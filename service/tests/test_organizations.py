@@ -1,0 +1,182 @@
+from datetime import timedelta
+
+import pytest
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models.deletion import ProtectedError
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
+from engage.lti.services import ROLE_PREFIX
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import (
+    appoint_officer,
+    approve_membership,
+    archive_organization,
+    associate_organization,
+    leave_membership,
+    remove_member,
+    request_membership,
+    restore_membership,
+)
+
+
+@pytest.fixture
+def staff(db):
+    return User.objects.create_user(
+        email="staff@example.edu",
+        display_name="Campus staff",
+        is_staff=True,
+    )
+
+
+@pytest.fixture
+def organization(staff):
+    return Organization.objects.create(
+        slug="robotics",
+        name="Robotics Club",
+        created_by=staff,
+        membership_policy=Organization.MembershipPolicy.APPROVAL,
+    )
+
+
+@pytest.mark.django_db
+def test_membership_approval_officer_removal_and_restore(organization, staff):
+    user = User.objects.create_user(email="learner@example.edu")
+    membership = request_membership(organization, user)
+
+    assert membership.state == Membership.State.PENDING
+    membership = approve_membership(staff, membership)
+    assert membership.state == Membership.State.ACTIVE
+
+    officer = appoint_officer(staff, membership, title="President")
+    assert officer.role == Membership.Role.OFFICER
+    with pytest.raises(PermissionDenied):
+        remove_member(user, officer)
+
+    membership = leave_membership(user, officer)
+    assert membership.state == Membership.State.LEFT
+    membership = request_membership(organization, user)
+    assert membership.state == Membership.State.PENDING
+    assert membership.role == Membership.Role.MEMBER
+
+    membership = approve_membership(staff, membership)
+    membership = remove_member(staff, membership)
+    assert membership.state == Membership.State.REMOVED
+    with pytest.raises(PermissionDenied):
+        request_membership(organization, user)
+    membership = restore_membership(staff, membership)
+    assert membership.state == Membership.State.ACTIVE
+    assert membership.role == Membership.Role.MEMBER
+
+
+@pytest.mark.django_db
+def test_archived_organization_rejects_participation(organization, staff):
+    archive_organization(staff, organization)
+    user = User.objects.create_user(email="learner@example.edu")
+
+    with pytest.raises(ValidationError):
+        request_membership(organization, user)
+
+
+@pytest.mark.django_db
+def test_email_failure_does_not_rollback_membership(organization, monkeypatch):
+    def fail(**kwargs):
+        raise OSError("SMTP unavailable")
+
+    monkeypatch.setattr("engage.notifications.get_connection", fail)
+    user = User.objects.create_user(email="learner@example.edu")
+
+    membership = request_membership(organization, user)
+
+    assert membership.state == Membership.State.PENDING
+
+
+@pytest.mark.django_db
+def test_membership_and_user_history_are_protected(organization, staff):
+    user = User.objects.create_user(email="learner@example.edu")
+    request_membership(organization, user)
+
+    with pytest.raises(ProtectedError):
+        organization.delete()
+    with pytest.raises(ProtectedError):
+        user.delete()
+
+
+@pytest.mark.django_db
+def test_context_association_requires_instructor_grant(organization, staff):
+    user = User.objects.create_user(email="instructor@example.edu")
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    deployment = LTIDeployment.objects.create(
+        registration=registration,
+        deployment_id="deployment-1",
+    )
+    context = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="course-1",
+        title="Campus course",
+    )
+    with pytest.raises(PermissionDenied):
+        associate_organization(staff, context, organization)
+
+    grant = LaunchGrant.objects.create(
+        user=user,
+        session_key="session-1",
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        resource_link_id="resource-1",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        expires_at=timezone.now() + timedelta(minutes=5),
+        elevated_role_expires_at=timezone.now() + timedelta(minutes=5),
+    )
+
+    association = associate_organization(
+        user,
+        context,
+        organization,
+        launch_grant=grant,
+        current_session_key="session-1",
+    )
+
+    assert association.organization_id == organization.pk
+    assert (
+        associate_organization(
+            user,
+            context,
+            organization,
+            launch_grant=grant,
+            current_session_key="session-1",
+        ).pk
+        == association.pk
+    )
+
+    grant.recognized_roles = [f"{ROLE_PREFIX}Learner"]
+    grant.save(update_fields=("recognized_roles",))
+    with pytest.raises(PermissionDenied):
+        associate_organization(
+            user,
+            context,
+            organization,
+            launch_grant=grant,
+            current_session_key="session-1",
+        )
+
+    grant.recognized_roles = [f"{ROLE_PREFIX}Instructor"]
+    grant.save(update_fields=("recognized_roles",))
+    with pytest.raises(PermissionDenied):
+        associate_organization(user, context, organization, launch_grant=grant)
+    with pytest.raises(PermissionDenied):
+        associate_organization(
+            user,
+            context,
+            organization,
+            launch_grant=grant,
+            current_session_key="another-session",
+        )

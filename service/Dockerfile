@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1.7
+
+ARG PYTHON_VERSION=3.11.11
+ARG UV_VERSION=0.12.3
+
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+FROM python:${PYTHON_VERSION}-slim-bookworm AS builder
+
+COPY --from=uv /uv /uvx /bin/
+
+ENV UV_PYTHON_DOWNLOADS=0 \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    ENGAGE_BASE_DIR=/app/service \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Keep dependency metadata separate from source so ordinary source edits reuse this layer.
+COPY pyproject.toml uv.lock .python-version ./
+COPY service/pyproject.toml service/pyproject.toml
+COPY tutor-plugin/pyproject.toml tutor-plugin/pyproject.toml
+RUN uv sync --locked --package engage-service --no-dev --no-install-workspace
+
+COPY service service
+RUN uv sync --locked --package engage-service --no-dev --no-editable \
+    && DJANGO_DEBUG=1 DJANGO_SECRET_KEY=build-only-static-secret \
+       uv run --no-sync --package engage-service python /app/service/manage.py collectstatic --noinput
+
+FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    ENGAGE_BASE_DIR="/app/service" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+RUN groupadd --system engage \
+    && useradd --system --gid engage --home-dir /app --no-create-home engage
+
+COPY --from=builder --chown=engage:engage /app/.venv /app/.venv
+COPY --from=builder --chown=engage:engage /app/service/manage.py /app/service/manage.py
+COPY --from=builder --chown=engage:engage /app/service/scripts/ensure_db_role.py /app/service/scripts/ensure_db_role.py
+COPY --from=builder --chown=engage:engage /app/service/staticfiles /app/service/staticfiles
+
+USER engage
+EXPOSE 8000
+
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "--access-logfile", "-", "--error-logfile", "-", "engage.project.wsgi:application"]

@@ -1,0 +1,35 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ organization.name }} · Engage</title>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  </head>
+  <body>
+    <main class="shell">
+      <h1>{{ organization.name }}</h1>
+      {% if organization.description %}<p>{{ organization.description }}</p>{% endif %}
+      {% if can_associate %}
+        <form method="post" action="{% url 'organization-associate' organization.slug %}">
+          {% csrf_token %}<button type="submit">Associate with this course</button>
+        </form>
+      {% endif %}
+      {% if membership and membership.is_active %}
+        <p>Your membership: {{ membership.get_role_display }}.</p>
+        <form method="post" action="{% url 'organization-leave' organization.slug %}">
+          {% csrf_token %}<button type="submit">Leave organization</button>
+        </form>
+      {% elif membership and membership.state == 'pending' %}
+        <p>Your membership request is pending.</p>
+      {% elif can_participate %}
+        <form method="post" action="{% url 'organization-join' organization.slug %}">
+          {% csrf_token %}<button type="submit">Join organization</button>
+        </form>
+      {% else %}
+        <p>Membership is not available from this discovery context.</p>
+      {% endif %}
+    </main>
+  </body>
+</html>

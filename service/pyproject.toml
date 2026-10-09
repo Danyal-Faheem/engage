@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "engage-service"
+version = "0.1.0"
+description = "Engage campus platform web service"
+requires-python = ">=3.11,<3.12"
+license = { text = "GNU Affero General Public License v3.0 or later" }
+dependencies = [
+    "Django>=5.2,<5.3",
+    "PyLTI1p3==2.0.0",
+    "gunicorn>=23,<24",
+    "icalendar>=6.1,<7",
+    "psycopg[binary]>=3.2,<4",
+    "whitenoise>=6.9,<7",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/engage"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/manage.py",
+]
+

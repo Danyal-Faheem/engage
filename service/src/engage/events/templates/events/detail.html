@@ -1,0 +1,36 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ event.title }} · Engage</title>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  </head>
+  <body>
+    <main class="shell">
+      <h1>{{ event.title }}</h1>
+      <p>{{ event.description }}</p>
+      <p><time datetime="{{ event.starts_at|date:'c' }}">{{ event.starts_at }}</time>–<time datetime="{{ event.ends_at|date:'c' }}">{{ event.ends_at }}</time></p>
+      {% if event.location %}<p>Location: {{ event.location }}</p>{% endif %}
+      {% if can_associate %}
+        <form method="post" action="{% url 'event-associate' event.pk %}">
+          {% csrf_token %}<button type="submit">Associate with this course</button>
+        </form>
+      {% endif %}
+      <p><a href="{% url 'event-ical' event.pk %}">Add to calendar</a></p>
+      {% if registration and registration.is_active %}
+        <p>You are registered.</p>
+        <form method="post" action="{% url 'event-unregister' event.pk %}">
+          {% csrf_token %}<button type="submit">Cancel registration</button>
+        </form>
+      {% elif can_register %}
+        <form method="post" action="{% url 'event-register' event.pk %}">
+          {% csrf_token %}<button type="submit">Register</button>
+        </form>
+      {% else %}
+        <p>Registration is not available for this event.</p>
+      {% endif %}
+    </main>
+  </body>
+</html>

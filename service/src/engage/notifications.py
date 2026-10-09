@@ -1,0 +1,33 @@
+"""Small, best-effort email helper used after authoritative state changes."""
+
+from __future__ import annotations
+
+import logging
+
+from django.conf import settings
+from django.core.mail import EmailMessage, get_connection
+from django.db import transaction
+
+logger = logging.getLogger(__name__)
+
+
+def queue_email(*, recipient: str | None, subject: str, body: str) -> None:
+    """Send an email after commit without making the database operation fail."""
+
+    if not recipient:
+        return
+
+    def deliver() -> None:
+        try:
+            timeout = getattr(settings, "EMAIL_TIMEOUT", 5) or 5
+            connection = get_connection(timeout=timeout)
+            EmailMessage(
+                subject=subject,
+                body=body,
+                to=[recipient],
+                connection=connection,
+            ).send()
+        except Exception:  # Email is advisory; persisted state is authoritative.
+            logger.exception("Engage email delivery failed for %s", recipient)
+
+    transaction.on_commit(deliver)

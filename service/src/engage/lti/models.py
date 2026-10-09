@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+
+class LTIRegistration(models.Model):
+    """One exact platform registration identified by issuer and client ID."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    issuer = models.URLField(max_length=500)
+    client_id = models.CharField(max_length=255)
+    auth_login_url = models.URLField(max_length=1000)
+    auth_token_url = models.URLField(max_length=1000)
+    platform_jwks_url = models.URLField(max_length=1000)
+    trusted_internal_jwks_url = models.URLField(max_length=1000, blank=True)
+    enabled = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("issuer", "client_id"),
+                name="lti_registration_issuer_client_unique",
+            )
+        ]
+        ordering = ("issuer", "client_id")
+
+    @property
+    def jwks_url(self) -> str:
+        """Return the explicitly configured endpoint used for signature keys."""
+
+        return self.trusted_internal_jwks_url or self.platform_jwks_url
+
+    def __str__(self) -> str:
+        return f"{self.issuer} ({self.client_id})"
+
+
+class LTIDeployment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.PROTECT, related_name="deployments"
+    )
+    deployment_id = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("registration", "deployment_id"),
+                name="lti_deployment_registration_id_unique",
+            )
+        ]
+        ordering = ("registration", "deployment_id")
+
+    def __str__(self) -> str:
+        return f"{self.registration} / {self.deployment_id}"
+
+
+class LTIIdentity(models.Model):
+    """A platform subject mapping; email is intentionally not part of the key."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.PROTECT, related_name="identities"
+    )
+    subject = models.CharField(max_length=512)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="lti_identities"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("registration", "subject"),
+                name="lti_identity_registration_subject_unique",
+            )
+        ]
+        ordering = ("registration", "subject")
+
+    def __str__(self) -> str:
+        return f"{self.registration} identity for {self.user_id}"
+
+
+class LTIContext(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    deployment = models.ForeignKey(LTIDeployment, on_delete=models.PROTECT, related_name="contexts")
+    context_id = models.CharField(max_length=512)
+    title = models.CharField(max_length=500, blank=True)
+    label = models.CharField(max_length=255, blank=True)
+    context_type = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("deployment", "context_id"),
+                name="lti_context_deployment_id_unique",
+            )
+        ]
+        ordering = ("deployment", "context_id")
+
+    def __str__(self) -> str:
+        return self.title or self.label or self.context_id
+
+
+class OIDCLoginAttempt(models.Model):
+    """Short-lived OIDC transaction; only digests of browser secrets are stored."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.PROTECT, related_name="login_attempts"
+    )
+    state_hash = models.CharField(max_length=64, unique=True)
+    nonce_hash = models.CharField(max_length=64)
+    browser_binding_hash = models.CharField(max_length=64)
+    expected_target = models.CharField(max_length=2048)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=("registration", "expires_at"), name="lti_attempt_expiry_idx"),
+        ]
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        return f"OIDC attempt for {self.registration}"
+
+
+class LaunchGrant(models.Model):
+    """Session-bound, revocable authority produced by a validated resource launch."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="lti_launch_grants"
+    )
+    session_key = models.CharField(max_length=128)
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.PROTECT, related_name="launch_grants"
+    )
+    deployment = models.ForeignKey(
+        LTIDeployment, on_delete=models.PROTECT, related_name="launch_grants"
+    )
+    context = models.ForeignKey(
+        LTIContext,
+        on_delete=models.PROTECT,
+        related_name="launch_grants",
+        null=True,
+        blank=True,
+    )
+    resource_link_id = models.CharField(max_length=512)
+    recognized_roles = models.JSONField(default=list)
+    issued_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    elevated_role_expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=("session_key", "revoked_at"), name="lti_grant_session_idx"),
+            models.Index(fields=("user", "expires_at"), name="lti_grant_user_expiry_idx"),
+        ]
+        ordering = ("-issued_at",)
+
+    @property
+    def is_revoked(self) -> bool:
+        return self.revoked_at is not None
+
+    def __str__(self) -> str:
+        return f"Launch grant for {self.user_id}"

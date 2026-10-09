@@ -1,0 +1,28 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Events · Engage</title>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  </head>
+  <body>
+    <main class="shell">
+      <h1>Events</h1>
+      {% if launch_context %}<p>Showing resources for {{ launch_context }} and campus discovery.</p>{% endif %}
+      {% if events %}
+        <ul>
+          {% for event in events %}
+            <li>
+              <a href="{% url 'event-detail' event.pk %}">{{ event.title }}</a>
+              <time datetime="{{ event.starts_at|date:'c' }}">{{ event.starts_at }}</time>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p>No events are currently available.</p>
+      {% endif %}
+    </main>
+  </body>
+</html>
