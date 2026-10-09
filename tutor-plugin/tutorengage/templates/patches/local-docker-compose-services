@@ -1,0 +1,26 @@
+engage-postgres:
+  image: {{ ENGAGE_POSTGRES_IMAGE }}
+  restart: unless-stopped
+  environment:
+    POSTGRES_DB: "{{ ENGAGE_DB_NAME }}"
+    POSTGRES_USER: "{{ ENGAGE_DB_ADMIN_USER }}"
+    POSTGRES_PASSWORD: "{{ ENGAGE_DB_ADMIN_PASSWORD }}"
+  volumes:
+    - ../../data/engage-postgres:/var/lib/postgresql/data
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 5s
+    timeout: 5s
+    retries: 12
+
+engage:
+  image: {{ ENGAGE_DOCKER_IMAGE }}
+  restart: unless-stopped
+  environment:
+    DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
+    DJANGO_DEBUG: "0"
+    DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
+    APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }}"
+  depends_on:
+    engage-postgres:
+      condition: service_healthy

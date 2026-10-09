@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tutor-contrib-engage"
+version = "0.1.0"
+description = "Tutor plugin for the Engage campus platform"
+requires-python = ">=3.11,<3.13"
+license = { text = "GNU Affero General Public License v3.0 or later" }
+dependencies = ["tutor==22.0.2"]
+
+[project.entry-points."tutor.plugin.v1"]
+engage = "tutorengage.plugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tutorengage"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/tutorengage"]
+
