@@ -1,0 +1,29 @@
+.PHONY: sync check test lint format build docker-build compose-config tutor-plugin
+
+sync:
+	uv sync --locked --group dev
+
+check:
+	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run --package engage-service python service/manage.py check
+
+test:
+	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest
+
+lint:
+	uv run ruff check .
+
+format:
+	uv run ruff format .
+
+build:
+	uv build --package engage-service --out-dir dist/service
+	uv build --package tutor-contrib-engage --out-dir dist/tutor-plugin
+
+docker-build:
+	docker build --file service/Dockerfile --tag engage:local .
+
+compose-config:
+	DJANGO_SECRET_KEY=local-development-only POSTGRES_ADMIN_PASSWORD=local-admin-password ENGAGE_DB_PASSWORD=local-app-password docker compose -f compose.yml config
+
+tutor-plugin:
+	uv run --package tutor-contrib-engage python -c 'import tutorengage.plugin'

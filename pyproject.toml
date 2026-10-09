@@ -1,0 +1,36 @@
+[project]
+name = "engage-workspace"
+version = "0.1.0"
+description = "uv workspace for the Engage campus platform"
+requires-python = ">=3.11,<3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+
+[tool.uv.workspace]
+members = ["service", "tutor-plugin"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-django>=4.9,<5",
+    "ruff>=0.9,<1",
+]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "engage.project.settings"
+python_files = ["test_*.py", "*_tests.py"]
+testpaths = ["service/tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["service/src", "service/tests", "tutor-plugin"]
+exclude = ["service/staticfiles", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+

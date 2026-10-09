@@ -1,0 +1,17 @@
+.git
+.github
+.codex
+.agents
+skills
+AGENTS.md
+README.md
+LICENSE
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+dist
+build
+service/staticfiles
+.env

@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_DEBUG: "1"
+      DJANGO_SECRET_KEY: ci-only-secret-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.3"
+          enable-cache: true
+      - run: uv lock --check
+      - run: uv sync --locked --group dev
+      - run: uv run --package engage-service python service/manage.py check
+      - run: uv run --package engage-service python service/manage.py migrate --check
+      - run: uv run pytest
+      - run: uv run ruff check .
+
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.3"
+          enable-cache: true
+      - run: uv sync --locked --group dev
+      - run: uv build --package engage-service --out-dir dist/service
+      - run: uv build --package tutor-contrib-engage --out-dir dist/tutor-plugin
+      - run: uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests/test_rendering.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-packages
+          path: dist/
+
+  pip-compatibility:
+    needs: packages
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_DEBUG: "1"
+      DJANGO_SECRET_KEY: ci-only-secret-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-packages
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m venv /tmp/engage-pip
+      - run: /tmp/engage-pip/bin/python -m pip install dist/service/*.whl dist/tutor-plugin/*.whl
+      - run: /tmp/engage-pip/bin/python service/manage.py check
+      - run: /tmp/engage-pip/bin/python service/manage.py migrate --noinput
+      - run: /tmp/engage-pip/bin/python -c "import engage, tutorengage.plugin"
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: service/Dockerfile
+          tags: engage:ci
+          load: true
+          push: false
+      - run: docker run --rm --entrypoint sh engage:ci -c 'test ! -e /bin/uv && ! python -c "import pytest"'
+      - run: docker run --rm --entrypoint sh engage:ci -c 'test -f /app/service/staticfiles/manifest.json && DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-only-secret-key python -c "import engage.project.settings; assert str(engage.project.settings.STATIC_ROOT) == \"/app/service/staticfiles\""'
+
+  compose:
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_SECRET_KEY: ci-only-secret-key
+      POSTGRES_ADMIN_PASSWORD: ci-only-admin-password
+      ENGAGE_DB_PASSWORD: ci-only-app-password
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
