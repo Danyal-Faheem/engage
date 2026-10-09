@@ -27,6 +27,24 @@ def ensure_role(admin_url: str, app_url: str) -> None:
     if admin_user == app_user:
         raise ValueError("the Engage database role must differ from the bootstrap admin role")
 
+    parsed_admin = urlparse(admin_url)
+    maintenance_admin_url = parsed_admin._replace(path="/postgres").geturl()
+
+    # Connect to maintenance database first to ensure target database exists
+    try:
+        with psycopg.connect(maintenance_admin_url, autocommit=True) as maint_conn:
+            db_exists = maint_conn.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s", (database,)
+            ).fetchone()
+            if not db_exists:
+                maint_conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                    sql.Identifier(database),
+                    sql.Identifier(admin_user),
+                ))
+    except Exception:
+        # If connecting to /postgres fails, proceed to connect to admin_url directly
+        pass
+
     with psycopg.connect(admin_url, autocommit=True) as connection:
         role = sql.Identifier(app_user)
         password = sql.Literal(unquote(urlparse(app_url).password or ""))
