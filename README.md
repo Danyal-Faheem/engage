@@ -42,7 +42,7 @@ run as the separate non-superuser `ENGAGE_DB_USER` role.
 The workspace has two independently installable packages:
 
 - `service/` — the Django application (`engage-service`).
-- `tutor-plugin/` — the Tutor 21.0.7 integration (`tutor-contrib-engage`).
+- `tutor-plugin/` — the Tutor 22.0.2 integration (`tutor-contrib-engage`).
 
 The Tutor plugin uses the same Engage image. Install it into the environment
 that owns Tutor, enable it, and render the Tutor environment:
@@ -51,8 +51,14 @@ that owns Tutor, enable it, and render the Tutor environment:
 python -m pip install ./tutor-plugin
 tutor plugins enable engage
 tutor config save
-tutor dev logs -f engage
-tutor local logs -f engage
+tutor dev launch
+```
+
+Platform initialization automatically configures LTI 1.3 between Open edX and Engage.
+To import the ready-to-use Engage showcase demo course into Open edX:
+
+```bash
+tutor engage import-demo-course --env dev
 ```
 
 For `tutor dev`, set `ENGAGE_SOURCE_DIR` to this checkout root in Tutor config

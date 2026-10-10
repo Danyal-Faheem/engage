@@ -1,0 +1,40 @@
+python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py shell -c '
+from engage.lti.models import LTIRegistration, LTIDeployment
+
+issuer = "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ LMS_HOST }}"
+client_id = "{{ ENGAGE_LTI_CLIENT_ID }}"
+passport_id = "{{ ENGAGE_LTI_PASSPORT_ID }}"
+deployment_id = "{{ ENGAGE_LTI_DEPLOYMENT_ID }}"
+
+auth_login_url = f"{issuer}/api/lti_consumer/v1/launch/"
+auth_token_url = f"{issuer}/api/lti_consumer/v1/token/{passport_id}"
+platform_jwks_url = f"{issuer}/api/lti_consumer/v1/public_keysets/{passport_id}"
+trusted_internal_jwks_url = f"http://lms:8000/api/lti_consumer/v1/public_keysets/{passport_id}"
+
+reg, created = LTIRegistration.objects.get_or_create(
+    issuer=issuer,
+    client_id=client_id,
+    defaults={
+        "auth_login_url": auth_login_url,
+        "auth_token_url": auth_token_url,
+        "platform_jwks_url": platform_jwks_url,
+        "trusted_internal_jwks_url": trusted_internal_jwks_url,
+        "enabled": True,
+    },
+)
+
+if not created:
+    reg.auth_login_url = auth_login_url
+    reg.auth_token_url = auth_token_url
+    reg.platform_jwks_url = platform_jwks_url
+    reg.trusted_internal_jwks_url = trusted_internal_jwks_url
+    reg.enabled = True
+    reg.save()
+
+dep, _ = LTIDeployment.objects.get_or_create(
+    registration=reg,
+    deployment_id=deployment_id,
+)
+
+print(f"Engage LTI registration configured: {reg.id} (deployment: {dep.deployment_id})")
+'

@@ -7,6 +7,7 @@ from typing import Literal
 from tutor import hooks
 
 from . import __version__
+from .commands import engage_command
 
 TEMPLATES = importlib.resources.files("tutorengage") / "templates"
 PATCHES = TEMPLATES / "patches"
@@ -23,6 +24,8 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_DB_USER", "engage_app"),
         ("ENGAGE_SOURCE_DIR", ""),
         ("ENGAGE_DEV_PORT", 8010),
+        ("ENGAGE_LTI_CLIENT_ID", "engage-client-id"),
+        ("ENGAGE_LTI_DEPLOYMENT_ID", "1"),
     ]
 )
 
@@ -31,6 +34,7 @@ hooks.Filters.CONFIG_UNIQUE.add_items(
         ("ENGAGE_SECRET_KEY", "{{ 64|random_string }}"),
         ("ENGAGE_DB_ADMIN_PASSWORD", "{{ 32|random_string }}"),
         ("ENGAGE_DB_PASSWORD", "{{ 32|random_string }}"),
+        ("ENGAGE_LTI_PASSPORT_ID", "2712b873-f4f7-4bfc-b94f-7540364ab13c"),
     ]
 )
 
@@ -65,9 +69,16 @@ for patch_path in sorted(Path(PATCHES).iterdir()):
             (patch_path.name, patch_path.read_text(encoding="utf-8"))
         )
 
-hooks.Filters.CLI_DO_INIT_TASKS.add_item(
-    (
-        "engage",
-        "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput",
-    )
+# Register CLI command
+hooks.Filters.CLI_COMMANDS.add_item(engage_command)
+
+# Initialization tasks
+LMS_INIT_PATH = TEMPLATES / "engage" / "tasks" / "lms" / "init"
+ENGAGE_INIT_PATH = TEMPLATES / "engage" / "tasks" / "engage" / "init"
+
+hooks.Filters.CLI_DO_INIT_TASKS.add_items(
+    [
+        ("lms", LMS_INIT_PATH.read_text(encoding="utf-8")),
+        ("engage", ENGAGE_INIT_PATH.read_text(encoding="utf-8")),
+    ]
 )
