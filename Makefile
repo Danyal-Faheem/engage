@@ -7,7 +7,7 @@ check:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run --package engage-service python service/manage.py check
 
 test:
-	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest
+	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest service/tests tutor-plugin/tests
 
 lint:
 	uv run ruff check .
