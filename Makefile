@@ -1,7 +1,7 @@
 .PHONY: sync check test lint format build docker-build compose-config tutor-plugin
 
 sync:
-	uv sync --locked --group dev
+	uv sync --locked --all-packages --group dev
 
 check:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run --package engage-service python service/manage.py check

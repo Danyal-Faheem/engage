@@ -1,0 +1,38 @@
+"""Security middleware for the Engage platform."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from django.conf import settings
+from django.http import HttpRequest, HttpResponse
+
+
+class ContentSecurityPolicyMiddleware:
+    """Set Content-Security-Policy header with configurable frame-ancestors."""
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        response = self.get_response(request)
+        allowed_origins = getattr(settings, "LTI_FRAME_ANCESTORS", []) or getattr(
+            settings, "CSP_FRAME_ANCESTORS", []
+        )
+        if isinstance(allowed_origins, str):
+            origins_str = allowed_origins.strip()
+        else:
+            origins_str = " ".join(item.strip() for item in allowed_origins if item.strip())
+
+        directive = (
+            f"frame-ancestors 'self' {origins_str}".strip()
+            if origins_str
+            else "frame-ancestors 'self'"
+        )
+        existing_csp = response.get("Content-Security-Policy", "")
+        if existing_csp:
+            if "frame-ancestors" not in existing_csp:
+                response["Content-Security-Policy"] = f"{existing_csp}; {directive}"
+        else:
+            response["Content-Security-Policy"] = directive
+        return response

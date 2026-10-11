@@ -228,6 +228,7 @@ class ValidatedLaunch:
     context_title: str
     context_label: str
     context_type: tuple[str, ...]
+    email: str | None = None
 
 
 def _digest(value: str) -> str:
@@ -572,6 +573,7 @@ def validate_launch_claims(
         name = " ".join(part for part in (given, family) if part)
     display_name = _optional_string(name, max_length=255) or "LTI user"
     subject = _required_string(claims, "sub", max_length=512)
+    email = _optional_string(claims.get("email"), max_length=254) or None
     return ValidatedLaunch(
         subject=subject,
         deployment_id=deployment_id,
@@ -583,6 +585,7 @@ def validate_launch_claims(
         context_title=context_title,
         context_label=context_label,
         context_type=context_type,
+        email=email,
     )
 
 
@@ -596,7 +599,18 @@ def _get_or_create_identity(
         .first()
     )
     if identity is None:
-        user = User.objects.create_user(display_name=launch.display_name)
+        user = None
+        if launch.email:
+            existing_user = User.objects.filter(email__iexact=launch.email).first()
+            if existing_user is not None:
+                if not existing_user.is_active:
+                    raise LTIValidationError
+                user = existing_user
+                if not user.display_name and launch.display_name:
+                    user.display_name = launch.display_name
+                    user.save(update_fields=["display_name"])
+        if user is None:
+            user = User.objects.create_user(email=launch.email, display_name=launch.display_name)
         identity = LTIIdentity.objects.create(
             registration=registration,
             subject=launch.subject,
@@ -605,6 +619,15 @@ def _get_or_create_identity(
     elif not identity.user.is_active:
         raise LTIValidationError
     else:
+        if launch.email and not identity.user.email:
+            duplicate = (
+                User.objects.filter(email__iexact=launch.email)
+                .exclude(pk=identity.user_id)
+                .exists()
+            )
+            if not duplicate:
+                identity.user.email = launch.email
+                identity.user.save(update_fields=["email"])
         identity.last_seen_at = now
         identity.save(update_fields=["last_seen_at"])
     return identity

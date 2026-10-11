@@ -71,6 +71,12 @@ def create_organization(
     slug: str,
     name: str,
     description: str = "",
+    category: str = Organization.Category.ACADEMIC,
+    tagline: str = "",
+    logo_url: str = "",
+    cover_image_url: str = "",
+    contact_email: str = "",
+    website_url: str = "",
     visibility: str = Organization.Visibility.LISTED,
     membership_policy: str = Organization.MembershipPolicy.OPEN,
 ) -> Organization:
@@ -80,6 +86,12 @@ def create_organization(
         slug=slug,
         name=name,
         description=description,
+        category=category,
+        tagline=tagline,
+        logo_url=logo_url,
+        cover_image_url=cover_image_url,
+        contact_email=contact_email,
+        website_url=website_url,
         visibility=visibility,
         membership_policy=membership_policy,
         created_by=actor,
@@ -97,7 +109,19 @@ def update_organization(
         raise PermissionDenied("Only campus staff can edit organizations.")
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
     for field, value in changes.items():
-        if field in {"slug", "name", "description", "visibility", "membership_policy"}:
+        if field in {
+            "slug",
+            "name",
+            "description",
+            "visibility",
+            "membership_policy",
+            "category",
+            "tagline",
+            "logo_url",
+            "cover_image_url",
+            "contact_email",
+            "website_url",
+        }:
             setattr(locked, field, value)
     locked.full_clean()
     locked.save()
@@ -216,11 +240,21 @@ def decline_membership(actor: object, membership: Membership) -> Membership:
 
 @transaction.atomic
 def leave_membership(user: object, membership: Membership) -> Membership:
-    locked = Membership.objects.select_for_update().get(pk=membership.pk)
+    locked = (
+        Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
+    )
     if locked.user_id != getattr(user, "pk", None):
         raise PermissionDenied("You can only leave your own memberships.")
     if locked.state not in {Membership.State.ACTIVE, Membership.State.PENDING}:
         raise ValidationError("This membership cannot be left.")
+    if locked.is_officer:
+        active_officers = Membership.objects.filter(
+            organization=locked.organization,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+        ).count()
+        if active_officers <= 1 and not _is_staff(user):
+            raise ValidationError("Cannot leave as the last active officer.")
     locked.state = Membership.State.LEFT
     locked.role = Membership.Role.MEMBER
     locked.officer_title = ""
@@ -281,11 +315,11 @@ def restore_membership(actor: object, membership: Membership) -> Membership:
 
 @transaction.atomic
 def appoint_officer(actor: object, membership: Membership, *, title: str = "") -> Membership:
-    if not _is_staff(actor):
-        raise PermissionDenied("Only campus staff can appoint officers.")
     locked = (
         Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
     )
+    if not can_manage_organization(actor, locked.organization):
+        raise PermissionDenied("You cannot appoint officers for this organization.")
     if locked.state != Membership.State.ACTIVE:
         raise ValidationError("Only active members can become officers.")
     if locked.organization.status != Organization.Status.ACTIVE:
@@ -300,11 +334,21 @@ def appoint_officer(actor: object, membership: Membership, *, title: str = "") -
 
 @transaction.atomic
 def remove_officer_role(actor: object, membership: Membership) -> Membership:
-    if not _is_staff(actor):
-        raise PermissionDenied("Only campus staff can remove officer roles.")
-    locked = Membership.objects.select_for_update().get(pk=membership.pk)
+    locked = (
+        Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
+    )
+    if not can_manage_organization(actor, locked.organization):
+        raise PermissionDenied("You cannot manage officer roles for this organization.")
     if locked.role != Membership.Role.OFFICER:
         return locked
+    if locked.is_officer:
+        active_officers = Membership.objects.filter(
+            organization=locked.organization,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+        ).count()
+        if active_officers <= 1 and not _is_staff(actor):
+            raise ValidationError("Cannot remove the last active officer.")
     locked.role = Membership.Role.MEMBER
     locked.officer_title = ""
     locked.role_changed_by = actor

@@ -19,6 +19,13 @@ class Event(models.Model):
         CAMPUS = "campus", "Campus"
         MEMBER = "member", "Organization members"
 
+    class Category(models.TextChoices):
+        WORKSHOP = "workshop", "Workshop"
+        SOCIAL = "social", "Social"
+        SPEAKER = "speaker", "Speaker"
+        COMPETITION = "competition", "Competition"
+        MEETING = "meeting", "Meeting"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(
         "organizations.Organization",
@@ -27,6 +34,12 @@ class Event(models.Model):
     )
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True)
+    category = models.CharField(
+        max_length=32,
+        choices=Category.choices,
+        default=Category.WORKSHOP,
+        blank=True,
+    )
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT)
     audience = models.CharField(max_length=16, choices=Audience.choices, default=Audience.CAMPUS)
     starts_at = models.DateTimeField()
@@ -34,6 +47,7 @@ class Event(models.Model):
     timezone = models.CharField(max_length=64, default="UTC")
     location = models.CharField(max_length=255, blank=True)
     capacity = models.PositiveIntegerField(null=True, blank=True)
+    checkin_pin = models.CharField(max_length=10, blank=True)
     calendar_sequence = models.PositiveIntegerField(default=0)
     creator = models.ForeignKey(
         settings.AUTH_USER_MODEL,

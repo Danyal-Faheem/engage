@@ -54,6 +54,12 @@ def test_membership_approval_officer_removal_and_restore(organization, staff):
     with pytest.raises(PermissionDenied):
         remove_member(user, officer)
 
+    with pytest.raises(ValidationError):
+        leave_membership(user, officer)
+
+    from engage.organizations.services import create_membership_for_staff
+
+    create_membership_for_staff(staff, organization, staff, role=Membership.Role.OFFICER)
     membership = leave_membership(user, officer)
     assert membership.state == Membership.State.LEFT
     membership = request_membership(organization, user)

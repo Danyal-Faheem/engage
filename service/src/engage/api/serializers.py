@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+from rest_framework import serializers
+
+from engage.accounts.models import User
+from engage.events.models import Attendance, Event, Registration
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import can_manage_organization
+
+
+class UserMeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ("id", "email", "display_name", "is_staff", "date_joined")
+        read_only_fields = fields
+
+
+class OrganizationShortSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Organization
+        fields = ("id", "slug", "name", "category", "logo_url")
+        read_only_fields = fields
+
+
+class OrganizationListSerializer(serializers.ModelSerializer):
+    member_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Organization
+        fields = (
+            "id",
+            "slug",
+            "name",
+            "category",
+            "tagline",
+            "logo_url",
+            "visibility",
+            "status",
+            "membership_policy",
+            "member_count",
+        )
+        read_only_fields = fields
+
+    def get_member_count(self, obj: Organization) -> int:
+        return obj.memberships.filter(state=Membership.State.ACTIVE).count()
+
+
+class OrganizationDetailSerializer(serializers.ModelSerializer):
+    member_count = serializers.SerializerMethodField()
+    is_member = serializers.SerializerMethodField()
+    is_officer = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Organization
+        fields = (
+            "id",
+            "slug",
+            "name",
+            "description",
+            "category",
+            "tagline",
+            "logo_url",
+            "cover_image_url",
+            "contact_email",
+            "website_url",
+            "visibility",
+            "status",
+            "membership_policy",
+            "created_at",
+            "updated_at",
+            "member_count",
+            "is_member",
+            "is_officer",
+        )
+        read_only_fields = fields
+
+    def get_member_count(self, obj: Organization) -> int:
+        return obj.memberships.filter(state=Membership.State.ACTIVE).count()
+
+    def get_is_member(self, obj: Organization) -> bool:
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        return obj.memberships.filter(user=request.user, state=Membership.State.ACTIVE).exists()
+
+    def get_is_officer(self, obj: Organization) -> bool:
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        return can_manage_organization(request.user, obj)
+
+
+class OrganizationWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Organization
+        fields = (
+            "slug",
+            "name",
+            "description",
+            "category",
+            "tagline",
+            "logo_url",
+            "cover_image_url",
+            "contact_email",
+            "website_url",
+            "visibility",
+            "membership_policy",
+        )
+
+
+class MembershipSerializer(serializers.ModelSerializer):
+    organization = OrganizationShortSerializer(read_only=True)
+    user = UserMeSerializer(read_only=True)
+
+    class Meta:
+        model = Membership
+        fields = (
+            "id",
+            "organization",
+            "user",
+            "role",
+            "state",
+            "officer_title",
+            "created_at",
+        )
+        read_only_fields = fields
+
+
+class EventListSerializer(serializers.ModelSerializer):
+    organization = OrganizationShortSerializer(read_only=True)
+    active_registrations_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Event
+        fields = (
+            "id",
+            "organization",
+            "title",
+            "description",
+            "category",
+            "status",
+            "audience",
+            "starts_at",
+            "ends_at",
+            "timezone",
+            "location",
+            "capacity",
+            "active_registrations_count",
+        )
+        read_only_fields = fields
+
+    def get_active_registrations_count(self, obj: Event) -> int:
+        return obj.registrations.filter(status=Registration.Status.REGISTERED).count()
+
+
+class EventDetailSerializer(serializers.ModelSerializer):
+    organization = OrganizationShortSerializer(read_only=True)
+    active_registrations_count = serializers.SerializerMethodField()
+    is_registered = serializers.SerializerMethodField()
+    checkin_pin = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Event
+        fields = (
+            "id",
+            "organization",
+            "title",
+            "description",
+            "category",
+            "status",
+            "audience",
+            "starts_at",
+            "ends_at",
+            "timezone",
+            "location",
+            "capacity",
+            "checkin_pin",
+            "created_at",
+            "is_registered",
+            "active_registrations_count",
+        )
+        read_only_fields = fields
+
+    def get_active_registrations_count(self, obj: Event) -> int:
+        return obj.registrations.filter(status=Registration.Status.REGISTERED).count()
+
+    def get_is_registered(self, obj: Event) -> bool:
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        return obj.registrations.filter(
+            user=request.user, status=Registration.Status.REGISTERED
+        ).exists()
+
+    def get_checkin_pin(self, obj: Event) -> str:
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return ""
+        if can_manage_organization(request.user, obj.organization):
+            return obj.checkin_pin
+        return ""
+
+
+class EventWriteSerializer(serializers.ModelSerializer):
+    organization = serializers.PrimaryKeyRelatedField(queryset=Organization.objects.all())
+
+    class Meta:
+        model = Event
+        fields = (
+            "organization",
+            "title",
+            "description",
+            "category",
+            "status",
+            "audience",
+            "starts_at",
+            "ends_at",
+            "timezone",
+            "location",
+            "capacity",
+            "checkin_pin",
+        )
+
+
+class RegistrationSerializer(serializers.ModelSerializer):
+    event = EventListSerializer(read_only=True)
+    user = UserMeSerializer(read_only=True)
+
+    class Meta:
+        model = Registration
+        fields = ("id", "event", "user", "status", "registered_at")
+        read_only_fields = fields
+
+
+class AttendanceSerializer(serializers.ModelSerializer):
+    registration = RegistrationSerializer(read_only=True)
+    checked_in_by = UserMeSerializer(read_only=True)
+    is_voided = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = Attendance
+        fields = (
+            "id",
+            "registration",
+            "checked_in_at",
+            "checked_in_by",
+            "is_voided",
+            "created_at",
+        )
+        read_only_fields = fields

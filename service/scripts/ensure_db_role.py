@@ -37,10 +37,12 @@ def ensure_role(admin_url: str, app_url: str) -> None:
                 "SELECT 1 FROM pg_database WHERE datname = %s", (database,)
             ).fetchone()
             if not db_exists:
-                maint_conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(
-                    sql.Identifier(database),
-                    sql.Identifier(admin_user),
-                ))
+                maint_conn.execute(
+                    sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                        sql.Identifier(database),
+                        sql.Identifier(admin_user),
+                    )
+                )
     except Exception:
         # If connecting to /postgres fails, proceed to connect to admin_url directly
         pass

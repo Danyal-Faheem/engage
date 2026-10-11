@@ -21,10 +21,28 @@ class Organization(models.Model):
         APPROVAL = "approval", "Approval required"
         CLOSED = "closed", "Closed"
 
+    class Category(models.TextChoices):
+        ACADEMIC = "academic", "Academic"
+        ENGINEERING_TECH = "engineering_tech", "Engineering & Tech"
+        ARTS_MEDIA = "arts_media", "Arts & Media"
+        SPORTS_WELLNESS = "sports_wellness", "Sports & Wellness"
+        SOCIAL_COMMUNITY = "social_community", "Social & Community"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     slug = models.SlugField(max_length=120, unique=True)
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
+    category = models.CharField(
+        max_length=32,
+        choices=Category.choices,
+        default=Category.ACADEMIC,
+        blank=True,
+    )
+    tagline = models.CharField(max_length=255, blank=True)
+    logo_url = models.URLField(max_length=500, blank=True)
+    cover_image_url = models.URLField(max_length=500, blank=True)
+    contact_email = models.EmailField(max_length=254, blank=True)
+    website_url = models.URLField(max_length=500, blank=True)
     visibility = models.CharField(
         max_length=16,
         choices=Visibility.choices,

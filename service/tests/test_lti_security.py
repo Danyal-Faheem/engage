@@ -137,7 +137,8 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
 
     response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
 
-    assert response.status_code == 302
+    assert response.status_code == 200
+    assert "__ENGAGE_BOOTSTRAP__" in response.content.decode()
     attempt.refresh_from_db()
     assert attempt.consumed_at is not None
     assert LTIIdentity.objects.count() == 1
@@ -157,7 +158,7 @@ def test_replay_is_rejected_after_atomic_consumption(client, monkeypatch, regist
     )
     payload = {"state": "state-1", "id_token": "opaque"}
 
-    assert client.post("/lti/launch/", payload).status_code == 302
+    assert client.post("/lti/launch/", payload).status_code == 200
     assert client.post("/lti/launch/", payload).status_code == 400
     assert LaunchGrant.objects.count() == 1
 
@@ -197,12 +198,12 @@ def test_account_switch_revokes_previous_session_grant(
     )
 
     assert (
-        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 302
+        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
     )
     first_grant = LaunchGrant.objects.get()
     client.cookies[CORRELATION_COOKIE] = "binding-2"
     assert (
-        client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"}).status_code == 302
+        client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"}).status_code == 200
     )
     first_grant.refresh_from_db()
     assert first_grant.revoked_at is not None

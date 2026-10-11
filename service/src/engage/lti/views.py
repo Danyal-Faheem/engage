@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import json
 import logging
 
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
-from django.shortcuts import redirect
+from django.shortcuts import redirect, render
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_POST
 
+from .auth import generate_lti_jwt
 from .models import LTIDeployment, LTIRegistration, OIDCLoginAttempt
 from .services import (
     CORRELATION_COOKIE,
@@ -77,6 +79,7 @@ def login_view(request: HttpRequest) -> HttpResponse:
 
 
 @csrf_exempt
+@xframe_options_exempt
 @sensitive_post_parameters()
 @sensitive_variables()
 @require_POST
@@ -96,7 +99,23 @@ def launch_view(request: HttpRequest) -> HttpResponse:
         claims = validate_signed_launch(request, attempt.registration)
         launch = validate_launch_claims(claims, attempt.registration, attempt)
         grant, _old_session_key = complete_launch(request, attempt.registration, attempt.pk, launch)
-        response = redirect("/")
+        token = generate_lti_jwt(
+            user_id=grant.user_id,
+            launch_grant_id=grant.pk,
+            context_id=grant.context_id,
+        )
+        bootstrap_data = {
+            "token": token,
+            "user_id": str(grant.user_id),
+            "launch_grant_id": str(grant.pk),
+            "context_id": str(grant.context_id) if grant.context_id else None,
+        }
+        bootstrap_json = json.dumps(bootstrap_data)
+        response = render(
+            request,
+            "lti/launch_bootstrap.html",
+            {"bootstrap_json": bootstrap_json},
+        )
         binding = matching_correlation_value(raw_cookie, attempt.browser_binding_hash)
         if binding:
             clear_correlation_cookie(response, request, raw_cookie, binding)

@@ -28,6 +28,8 @@ CALENDAR_FIELDS = {
     "audience",
     "capacity",
     "status",
+    "category",
+    "checkin_pin",
 }
 
 
@@ -83,11 +85,13 @@ def create_event(
     starts_at: datetime,
     ends_at: datetime,
     description: str = "",
+    category: str = Event.Category.WORKSHOP,
     status: str = Event.Status.DRAFT,
     audience: str = Event.Audience.CAMPUS,
     event_timezone: str = "UTC",
     location: str = "",
     capacity: int | None = None,
+    checkin_pin: str = "",
     timezone: str | None = None,
 ) -> Event:
     if organization.status != Organization.Status.ACTIVE:
@@ -101,6 +105,7 @@ def create_event(
         creator=actor,
         title=title,
         description=description,
+        category=category,
         status=status,
         audience=audience,
         starts_at=starts_at,
@@ -108,6 +113,7 @@ def create_event(
         timezone=event_timezone if timezone is None else timezone,
         location=location,
         capacity=capacity,
+        checkin_pin=checkin_pin,
     )
     event.full_clean()
     event.save()
@@ -267,6 +273,34 @@ def check_in_registration(
         raise ValidationError("Voided attendance must be restored explicitly.")
     attendance.checked_in_at = checked_in_at or timezone.now()
     attendance.checked_in_by = actor
+    attendance.save()
+    return attendance
+
+
+@transaction.atomic
+def self_check_in(user: object, event: Event, pin: str) -> Attendance:
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
+        raise PermissionDenied("Authentication required to check in.")
+    locked_event = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    if locked_event.status != Event.Status.PUBLISHED:
+        raise ValidationError("Only published events allow check-in.")
+    if not locked_event.checkin_pin or locked_event.checkin_pin.strip() != pin.strip():
+        raise ValidationError("Invalid check-in PIN.")
+
+    registration = (
+        Registration.objects.select_for_update().filter(event=locked_event, user=user).first()
+    )
+    if registration is None:
+        registration = register_for_event(locked_event, user)
+    elif registration.status != Registration.Status.REGISTERED:
+        registration = register_for_event(locked_event, user)
+
+    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
+    if attendance.is_voided:
+        raise ValidationError("Voided attendance must be restored explicitly.")
+    if not attendance.checked_in_at:
+        attendance.checked_in_at = timezone.now()
+    attendance.checked_in_by = user
     attendance.save()
     return attendance
 

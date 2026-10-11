@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from django.core.mail import EmailMessage, get_connection
 from django.db import transaction
 
 logger = logging.getLogger(__name__)
+
+_email_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="engage-email-")
 
 
 def queue_email(*, recipient: str | None, subject: str, body: str) -> None:
@@ -30,4 +33,4 @@ def queue_email(*, recipient: str | None, subject: str, body: str) -> None:
         except Exception:  # Email is advisory; persisted state is authoritative.
             logger.exception("Engage email delivery failed for %s", recipient)
 
-    transaction.on_commit(deliver)
+    transaction.on_commit(lambda: _email_executor.submit(deliver))
