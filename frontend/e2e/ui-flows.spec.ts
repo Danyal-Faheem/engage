@@ -7,9 +7,9 @@ test.describe("Engage UI Flows & Fluid Interactions", () => {
   });
 
   test("renders header, navigation tabs, and default officer persona", async ({ page }) => {
-    // Brand & Campus pill
+    // Brand & Student Life subtitle
     await expect(page.getByText("Engage", { exact: false }).first()).toBeVisible();
-    await expect(page.getByText("Campus", { exact: true })).toBeVisible();
+    await expect(page.getByText("Student Life")).toBeVisible();
 
     // Nav Tabs
     await expect(page.getByRole("button", { name: /Clubs Directory/i })).toBeVisible();
@@ -18,7 +18,7 @@ test.describe("Engage UI Flows & Fluid Interactions", () => {
 
     // Default persona is Alex Chen (Robotics Club President)
     await expect(page.getByText("Alex Chen").first()).toBeVisible();
-    await expect(page.getByText("Robotics Club President")).toBeVisible();
+    await expect(page.getByText("Robotics Club President").first()).toBeVisible();
 
     // Capture initial directory screenshot
     await page.screenshot({ path: "test-results/screenshots/01-club-directory.png", fullPage: true });
@@ -90,23 +90,33 @@ test.describe("Engage UI Flows & Fluid Interactions", () => {
     await expect(modal).not.toBeVisible();
   });
 
-  test("navigates to Campus Events, toggles RSVPs, and opens Check-In Keypad", async ({ page }) => {
+  test("navigates to Campus Events, verifies Officer PIN, toggles RSVPs, and checks in", async ({
+    page,
+  }) => {
     // Switch tab to Campus Events
     await page.getByRole("button", { name: /Campus Events/i }).click();
     await expect(page.getByRole("heading", { name: "Campus Events & Activities" })).toBeVisible();
 
     // Check Upcoming Rover Event is listed
-    await expect(
-      page.getByText("Autonomous Rover Hardware Showcase & Live Demo"),
-    ).toBeVisible();
+    const eventCard = page
+      .locator("article")
+      .filter({ hasText: "Autonomous Rover Hardware Showcase & Live Demo" });
+    await expect(eventCard).toBeVisible();
+
+    // Direct Officer PIN Display on card face for Alex Chen (officer of Robotics Society)
+    await expect(eventCard.getByText("Event PIN:")).toBeVisible();
+    await expect(eventCard.getByText("4829")).toBeVisible();
+
+    // Test 1-tap Copy PIN button with instant feedback
+    const copyPinBtn = eventCard.getByRole("button", { name: /Copy PIN/i });
+    await expect(copyPinBtn).toBeVisible();
+    await copyPinBtn.click();
+    await expect(eventCard.getByText("Copied")).toBeVisible();
 
     // Capture events feed screenshot
     await page.screenshot({ path: "test-results/screenshots/03-events-feed.png", fullPage: true });
 
     // Click Check In on the event
-    const eventCard = page
-      .locator("article")
-      .filter({ hasText: "Autonomous Rover Hardware Showcase & Live Demo" });
     await eventCard.getByRole("button", { name: /Check In/i }).click();
 
     // Check-in modal should appear with numeric keypad
@@ -127,36 +137,55 @@ test.describe("Engage UI Flows & Fluid Interactions", () => {
     await page.screenshot({ path: "test-results/screenshots/04-checkin-keypad-success.png" });
   });
 
-  test("switches personas using floating Dev Persona switcher pill", async ({ page }) => {
-    const devSwitcher = page.locator("aside[aria-label='Developer Persona Switcher']");
-    await expect(devSwitcher).toBeVisible();
+  test("switches personas using top-right UserMenu popover", async ({ page }) => {
+    const getUserMenuTrigger = () => page.getByRole("button", { name: /User menu for/i });
+    await expect(getUserMenuTrigger()).toBeVisible();
+
+    // Open top-right UserMenu popover
+    await getUserMenuTrigger().click();
+    const menu = page.locator("div[role='menu']");
+    await expect(menu).toBeVisible();
 
     // Switch to Student: Jane Doe
-    await devSwitcher.getByRole("button", { name: /Jane/i }).click();
+    await menu.getByRole("button", { name: /Jane Doe/i }).click();
     await expect(page.getByText("Jane Doe").first()).toBeVisible();
-    await expect(page.getByText("Undergraduate Student")).toBeVisible();
+    await expect(page.getByText("Undergraduate Student").first()).toBeVisible();
 
-    // Switch to Campus Admin: Dean Smith
-    await devSwitcher.getByRole("button", { name: /Dean/i }).click();
+    // Reopen menu and switch to Campus Admin: Dean Smith
+    await getUserMenuTrigger().click();
+    await expect(menu).toBeVisible();
+    await menu.getByRole("button", { name: /Dean Smith/i }).click();
     await expect(page.getByText("Dean Smith").first()).toBeVisible();
-    await expect(page.getByText("Dean of Student Life")).toBeVisible();
+    await expect(page.getByText("Dean of Student Life").first()).toBeVisible();
 
     // Capture admin persona screenshot
     await page.screenshot({ path: "test-results/screenshots/05-admin-persona.png" });
 
     // Restore to default officer persona Alex Chen
-    await devSwitcher.getByRole("button", { name: /Alex/i }).click();
+    await getUserMenuTrigger().click();
+    await expect(menu).toBeVisible();
+    await menu.getByRole("button", { name: /Alex Chen/i }).click();
+    await expect(page.getByText("Alex Chen").first()).toBeVisible();
+    await expect(page.getByText("Robotics Club President").first()).toBeVisible();
   });
 
-  test("navigates to My Involvement and displays engagement statistics", async ({ page }) => {
+  test("navigates to My Involvement and displays Student Involvement Pass", async ({ page }) => {
     // Switch to My Involvement tab
     await page.getByRole("button", { name: /My Involvement/i }).click();
     await expect(page.getByRole("heading", { name: "My Campus Involvement" })).toBeVisible();
 
-    // Verify statistics metrics cards are rendered
+    // Verify Student Involvement Pass and metrics
+    await expect(page.getByText("Official Pass")).toBeVisible();
     await expect(page.getByText("Enrolled Clubs")).toBeVisible();
     await expect(page.getByText("Event RSVPs")).toBeVisible();
     await expect(page.getByText("Verified Attendances")).toBeVisible();
+
+    // Verify Active Memberships and Verified Attendance Ledger
+    await expect(page.getByRole("heading", { name: "Active Memberships" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Verified Attendance Ledger" }),
+    ).toBeVisible();
+    await expect(page.getByText("Verified via PIN").first()).toBeVisible();
 
     // Capture involvement dashboard screenshot
     await page.screenshot({ path: "test-results/screenshots/06-my-involvement.png", fullPage: true });

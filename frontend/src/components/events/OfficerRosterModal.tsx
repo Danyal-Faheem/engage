@@ -46,11 +46,11 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
     >
       <div className="space-y-6">
         {/* Check-In PIN Card */}
-        <div className="rounded-2xl bg-gradient-to-br from-amber-500/10 via-amber-500/5 to-transparent dark:from-amber-500/20 dark:via-stone-900 dark:to-stone-900 border border-amber-500/30 dark:border-amber-500/30 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 mb-1">
               <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+              <h4 className="text-xs font-bold text-amber-900 dark:text-amber-200">
                 Self-Check-In PIN
               </h4>
             </div>
@@ -68,7 +68,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
               variant="outline"
               size="sm"
               onClick={handleCopyPin}
-              className="gap-1.5 text-xs bg-white dark:bg-stone-900"
+              className="gap-1.5 text-xs bg-white dark:bg-stone-900 border-amber-500/40"
             >
               {copied ? (
                 <>
@@ -88,7 +88,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
         {/* Attendee Roster List */}
         <div>
           <div className="flex items-center justify-between mb-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400 flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5" />
               <span>
                 Registered Attendees ({attendees?.length ?? event.active_registrations_count})
@@ -107,7 +107,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
               <Skeleton className="h-12 w-full" />
             </div>
           ) : attendees && attendees.length > 0 ? (
-            <div className="divide-y divide-stone-100 dark:divide-stone-800/80 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-900/50 overflow-hidden">
+            <div className="divide-y divide-stone-100 dark:divide-stone-800/80 rounded-xl border border-stone-200/90 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-900/50 overflow-hidden">
               {attendees.map((attendee) => (
                 <div
                   key={attendee.id}
@@ -121,7 +121,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                       <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
                         {attendee.display_name}
                       </p>
-                      <p className="text-[11px] text-stone-400 font-mono">
+                      <p className="text-[11px] text-stone-400 font-normal">
                         Registered {new Date(attendee.created_at).toLocaleDateString()}
                       </p>
                     </div>

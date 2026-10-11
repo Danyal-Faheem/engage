@@ -2,7 +2,7 @@ import { CheckCircle2, Delete, KeyRound, Loader2 } from "lucide-react";
 import { motion } from "motion/react";
 import React, { useState } from "react";
 import { useSelfCheckInMutation } from "../../hooks/useEvents";
-import { fluidSpring, microTapScale } from "../../lib/motion";
+import { fluidSpring } from "../../lib/motion";
 import type { CampusEvent } from "../../types";
 import { Modal } from "../common/Modal";
 
@@ -13,7 +13,8 @@ export interface CheckInModalProps {
 }
 
 /**
- * Tactile 4-digit numeric PIN entry keypad for student event attendance self-check-in.
+ * Tactile iOS Passcode-inspired 4-digit numeric PIN entry keypad
+ * for student event attendance self-check-in.
  */
 export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClose }) => {
   const [pin, setPin] = useState("");
@@ -78,16 +79,16 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
       maxWidth="sm"
     >
       <div className="flex flex-col items-center text-center">
-        {/* Event Meta Summary */}
-        <div className="w-12 h-12 rounded-2xl bg-amber-500/10 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-3">
-          <KeyRound className="w-6 h-6" />
+        {/* Clean Key Icon */}
+        <div className="w-12 h-12 rounded-2xl bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-stone-100 flex items-center justify-center mb-3 border border-stone-200/80 dark:border-stone-700/80">
+          <KeyRound className="w-5 h-5" />
         </div>
-        <p className="text-xs text-stone-500 dark:text-stone-400 max-w-xs mb-6">
-          Enter the 4-digit PIN displayed by the event organizers in{" "}
-          <strong className="text-stone-700 dark:text-stone-300">{event.location}</strong>.
+        <p className="text-xs text-stone-500 dark:text-stone-400 max-w-xs mb-6 leading-relaxed">
+          Enter the 4-digit PIN provided by event organizers in{" "}
+          <strong className="text-stone-800 dark:text-stone-200">{event.location}</strong>.
         </p>
 
-        {/* 4-Digit Display Boxes */}
+        {/* 4 High-Contrast Digit Display Boxes */}
         <div className="flex items-center gap-3 mb-6">
           {[0, 1, 2, 3].map((index) => {
             const digit = pin[index];
@@ -97,11 +98,11 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 key={`digit-${index}`}
                 animate={digit ? { scale: [1, 1.08, 1] } : {}}
                 transition={fluidSpring}
-                className={`w-12 h-14 rounded-xl border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
+                className={`w-12 h-14 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
                   digit
                     ? "bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 border-stone-900 dark:border-stone-100 shadow-xs"
                     : isCurrent
-                      ? "bg-white dark:bg-stone-900 border-amber-500 ring-2 ring-amber-500/20 text-stone-900 dark:text-stone-100"
+                      ? "bg-white dark:bg-stone-900 border-stone-900 dark:border-stone-100 ring-2 ring-stone-900/10 dark:ring-stone-100/10 text-stone-900 dark:text-stone-100"
                       : "bg-stone-100/70 dark:bg-stone-800/70 border-stone-200 dark:border-stone-700 text-stone-400"
                 }`}
               >
@@ -126,15 +127,15 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold mb-4 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/50"
+            className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold mb-4 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/60"
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
             <span>{successMsg}</span>
           </motion.div>
         )}
 
-        {/* Tactile Keypad */}
-        <div className="grid grid-cols-3 gap-2.5 w-full max-w-[260px] mb-4">
+        {/* iOS Passcode Tactile Keypad */}
+        <div className="grid grid-cols-3 gap-3 w-full max-w-[260px] mb-4">
           {keypadKeys.map((key) => {
             if (key === "spacer") {
               return <div key="spacer" />;
@@ -144,12 +145,13 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 <motion.button
                   key="del"
                   type="button"
-                  whileTap={microTapScale}
+                  whileTap={{ scale: 0.96 }}
                   onClick={handleBackspace}
                   disabled={checkInMutation.isPending}
-                  className="h-12 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 font-medium transition-colors cursor-pointer select-none"
+                  aria-label="Delete last digit"
+                  className="h-14 rounded-2xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 font-medium transition-colors cursor-pointer select-none"
                 >
-                  <Delete className="w-4 h-4" />
+                  <Delete className="w-5 h-5" />
                 </motion.button>
               );
             }
@@ -157,10 +159,11 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
               <motion.button
                 key={key}
                 type="button"
-                whileTap={microTapScale}
+                whileTap={{ scale: 0.96 }}
                 onClick={() => handleKeyPress(key)}
                 disabled={checkInMutation.isPending}
-                className="h-12 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 flex items-center justify-center text-stone-900 dark:text-stone-100 font-bold text-lg font-mono transition-colors cursor-pointer select-none"
+                aria-label={key}
+                className="h-14 rounded-2xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 flex items-center justify-center text-stone-900 dark:text-stone-100 font-bold text-xl transition-colors cursor-pointer select-none"
               >
                 {key}
               </motion.button>
@@ -170,7 +173,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
 
         {checkInMutation.isPending && (
           <div className="flex items-center gap-2 text-xs text-stone-500 mt-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-500" />
             <span>Verifying check-in...</span>
           </div>
         )}

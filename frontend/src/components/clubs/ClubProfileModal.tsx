@@ -54,19 +54,19 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
   return (
     <Modal isOpen={isOpen} onClose={onClose} maxWidth="xl" className="p-0">
       {/* Banner Cover Image */}
-      <div className="relative h-44 w-full bg-stone-100 dark:bg-stone-800 overflow-hidden">
+      <div className="relative h-44 w-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
         {organization.cover_image_url ? (
           <img src={organization.cover_image_url} alt="" className="w-full h-full object-cover" />
         ) : (
-          <div className="w-full h-full bg-gradient-to-r from-stone-800 to-stone-900" />
+          <div className="w-full h-full bg-stone-800 dark:bg-stone-900" />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
       </div>
 
       <div className="px-6 pb-6 pt-0 relative">
         {/* Floating Logo & Quick Actions */}
         <div className="flex items-end justify-between -mt-12 mb-4">
-          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white dark:bg-stone-900 border-2 border-white dark:border-stone-800 shadow-md">
+          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white dark:bg-stone-900 border-2 border-white dark:border-stone-800 shadow-sm">
             <img
               src={organization.logo_url}
               alt={organization.name}
@@ -83,7 +83,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
                   onClose();
                   onOpenEdit(organization);
                 }}
-                className="gap-1.5 text-xs shadow-xs"
+                className="gap-1.5 text-xs"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Edit Profile</span>
@@ -95,7 +95,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
               variant={isMember ? "secondary" : "primary"}
               isLoading={isPending}
               onClick={handleToggleMembership}
-              className="gap-1.5 text-xs shadow-xs"
+              className="gap-1.5 text-xs"
             >
               {isMember ? (
                 <>
@@ -154,22 +154,22 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
           )}
         </div>
 
-        {/* Description Body */}
+        {/* Description Body: natural title case */}
         <div className="mt-5 pt-5 border-t border-stone-100 dark:border-stone-800/80">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 mb-2">
-            About the Club
-          </h4>
+          <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-100 mb-2">
+            About this organization
+          </h3>
           <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed whitespace-pre-line">
             {organization.description}
           </p>
         </div>
 
-        {/* Leadership & Members Roster */}
+        {/* Leadership & Members Roster: natural title case */}
         <div className="mt-6 pt-5 border-t border-stone-100 dark:border-stone-800/80">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500 mb-3 flex items-center gap-1.5">
-            <Shield className="w-3.5 h-3.5 text-indigo-500" />
+          <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-100 mb-3 flex items-center gap-1.5">
+            <Shield className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
             <span>Leadership & Officers</span>
-          </h4>
+          </h3>
 
           {isLoadingMembers ? (
             <div className="space-y-2">
@@ -181,9 +181,9 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
               {officers.map((officer) => (
                 <div
                   key={officer.id}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-100 dark:border-stone-700/60"
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200/60 dark:border-stone-700/60"
                 >
-                  <div className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold text-xs">
+                  <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
                     {officer.display_name.charAt(0)}
                   </div>
                   <div>
@@ -200,7 +200,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
               {regularMembers.slice(0, 4).map((member) => (
                 <div
                   key={member.id}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-100 dark:border-stone-800"
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-200/50 dark:border-stone-800"
                 >
                   <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-xs">
                     {member.display_name.charAt(0)}

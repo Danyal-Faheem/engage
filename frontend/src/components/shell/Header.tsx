@@ -1,10 +1,9 @@
-import { Calendar, Compass, Sparkles, UserCheck } from "lucide-react";
+import { Calendar, Compass, UserCheck } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
-import { useAuth } from "../../hooks/useAuth";
 import { fluidSpring, microTapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
-import { Badge } from "../common/Badge";
+import { UserMenu } from "./UserMenu";
 
 export type NavTab = "clubs" | "events" | "involvement";
 
@@ -14,12 +13,30 @@ export interface HeaderProps {
 }
 
 /**
+ * Geometric academic crest emblem SVG in solid stone monochrome.
+ */
+const AcademicCrest: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M12 2L4 5v6.5c0 5 3.5 9.5 8 10.5 4.5-1 8-5.5 8-10.5V5l-8-3z" />
+    <path d="M12 7v6" />
+    <path d="M9 10h6" />
+  </svg>
+);
+
+/**
  * Top navigation shell with frosted glass surface, tab navigation,
- * and active persona/LTI role context indicator.
+ * academic crest emblem, and interactive UserMenu popover.
  */
 export const Header: React.FC<HeaderProps> = ({ activeTab, onTabChange }) => {
-  const { user, persona } = useAuth();
-
   const tabs: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: "clubs", label: "Clubs Directory", icon: <Compass className="w-4 h-4" /> },
     { id: "events", label: "Campus Events", icon: <Calendar className="w-4 h-4" /> },
@@ -31,16 +48,16 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, onTabChange }) => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Brand / Logo */}
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-stone-900 to-stone-700 dark:from-stone-100 dark:to-stone-300 flex items-center justify-center text-white dark:text-stone-900 shadow-xs">
-            <Sparkles className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center shadow-xs flex-shrink-0">
+            <AcademicCrest className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-baseline gap-1.5">
               <span className="font-bold text-lg tracking-tight text-stone-900 dark:text-stone-50">
                 Engage
               </span>
-              <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400">
-                Campus
+              <span className="text-xs text-stone-500 dark:text-stone-400 font-medium">
+                Student Life
               </span>
             </div>
           </div>
@@ -79,35 +96,8 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, onTabChange }) => {
           })}
         </nav>
 
-        {/* Active Role Indicator */}
-        <div className="flex items-center gap-3">
-          <div className="hidden md:flex flex-col items-end text-right">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-                {user?.display_name ?? persona.name}
-              </span>
-              <Badge
-                variant={
-                  persona.role === "admin"
-                    ? "admin"
-                    : persona.role === "officer"
-                      ? "officer"
-                      : "default"
-                }
-                size="sm"
-              >
-                {persona.title}
-              </Badge>
-            </div>
-            <span className="text-[11px] text-stone-400 dark:text-stone-500 font-mono">
-              {persona.email}
-            </span>
-          </div>
-
-          <div className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs select-none shadow-xs">
-            {persona.avatar}
-          </div>
-        </div>
+        {/* User Menu Popover */}
+        <UserMenu />
       </div>
     </header>
   );

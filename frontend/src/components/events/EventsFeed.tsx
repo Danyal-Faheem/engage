@@ -86,7 +86,7 @@ export const EventsFeed: React.FC = () => {
           {SKELETON_SLOTS.map((slotKey) => (
             <div
               key={slotKey}
-              className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 p-5 space-y-4"
+              className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 space-y-4"
             >
               <div className="flex items-start justify-between">
                 <Skeleton className="w-12 h-14 rounded-xl" />
