@@ -60,10 +60,8 @@ _ADMIN_ROLE_PREFIXES = (
     INSTITUTION_ROLE_PREFIX,
     HTTPS_INSTITUTION_ROLE_PREFIX,
 )
-RECOGNIZED_ROLES = frozenset(
-    f"{prefix}{role}"
-    for prefix in _ROLE_PREFIXES
-    for role in (
+RECOGNIZED_LEAF_ROLES = frozenset(
+    (
         "Administrator",
         "ContentDeveloper",
         "Instructor",
@@ -75,14 +73,55 @@ RECOGNIZED_ROLES = frozenset(
         "Student",
         "TeachingAssistant",
     )
-) | frozenset(
-    f"{prefix}{role}" for prefix in _ADMIN_ROLE_PREFIXES for role in ("Administrator", "Instructor")
 )
 CANONICAL_ADMINISTRATOR_ROLES = frozenset(
     f"{prefix}Administrator" for prefix in _ADMIN_ROLE_PREFIXES
+) | frozenset(["Administrator"])
+CANONICAL_INSTRUCTOR_ROLES = frozenset(
+    f"{prefix}Instructor" for prefix in _ADMIN_ROLE_PREFIXES
+) | frozenset(["Instructor"])
+TEACHING_ASSISTANT_ROLES = frozenset(
+    f"{prefix}TeachingAssistant" for prefix in _ADMIN_ROLE_PREFIXES
+) | frozenset(
+    [
+        "TeachingAssistant",
+        "http://purl.imsglobal.org/vocab/lis/v2/membership/TeachingAssistant#TeachingAssistant",
+        "https://purl.imsglobal.org/vocab/lis/v2/membership/TeachingAssistant#TeachingAssistant",
+    ]
 )
-CANONICAL_INSTRUCTOR_ROLES = frozenset(f"{prefix}Instructor" for prefix in _ADMIN_ROLE_PREFIXES)
-ELEVATED_ROLES = CANONICAL_ADMINISTRATOR_ROLES | CANONICAL_INSTRUCTOR_ROLES
+ELEVATED_ROLES = (
+    CANONICAL_ADMINISTRATOR_ROLES | CANONICAL_INSTRUCTOR_ROLES | TEACHING_ASSISTANT_ROLES
+)
+RECOGNIZED_ROLES = (
+    frozenset(f"{prefix}{role}" for prefix in _ROLE_PREFIXES for role in RECOGNIZED_LEAF_ROLES)
+    | frozenset(
+        f"{prefix}{role}"
+        for prefix in _ADMIN_ROLE_PREFIXES
+        for role in ("Administrator", "Instructor", "TeachingAssistant")
+    )
+    | RECOGNIZED_LEAF_ROLES
+    | TEACHING_ASSISTANT_ROLES
+)
+
+
+def normalize_role(role: str) -> str:
+    """Normalize role string by extracting leaf name to support sub-roles and simple names."""
+    if role in RECOGNIZED_ROLES and (
+        role.startswith(ROLE_PREFIX)
+        or role.startswith(HTTPS_ROLE_PREFIX)
+        or role.startswith(SYSTEM_ROLE_PREFIX)
+        or role.startswith(HTTPS_SYSTEM_ROLE_PREFIX)
+        or role.startswith(INSTITUTION_ROLE_PREFIX)
+        or role.startswith(HTTPS_INSTITUTION_ROLE_PREFIX)
+    ):
+        return role
+    leaf = role.split("/")[-1].split("#")[-1]
+    canonical = f"{ROLE_PREFIX}{leaf}"
+    if canonical in RECOGNIZED_ROLES:
+        return canonical
+    if leaf in RECOGNIZED_ROLES:
+        return leaf
+    return role
 
 
 class LTIError(Exception):
@@ -236,8 +275,13 @@ def _digest(value: str) -> str:
 
 
 def resolve_registration(issuer: str, client_id: str) -> LTIRegistration:
-    """Resolve only the exact configured issuer/client pair."""
+    """Resolve configured issuer/client pair, or single candidate when client_id is empty."""
 
+    if not client_id:
+        candidates = LTIRegistration.objects.filter(issuer=issuer, enabled=True)
+        if candidates.count() == 1:
+            return candidates.first()
+        raise RegistrationNotFound
     try:
         return LTIRegistration.objects.get(issuer=issuer, client_id=client_id, enabled=True)
     except LTIRegistration.DoesNotExist as exc:
@@ -546,7 +590,14 @@ def validate_launch_claims(
     roles = claims.get(LTI_ROLES_CLAIM)
     if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):
         raise LTIValidationError
-    recognized_roles = tuple(sorted(set(roles).intersection(RECOGNIZED_ROLES)))
+    normalized = []
+    for role in roles:
+        norm = normalize_role(role)
+        if norm in RECOGNIZED_ROLES:
+            normalized.append(norm)
+        elif role in RECOGNIZED_ROLES:
+            normalized.append(role)
+    recognized_roles = tuple(sorted(set(normalized)))
 
     context = claims.get(LTI_CONTEXT_CLAIM)
     if context is not None and not isinstance(context, dict):
@@ -559,8 +610,12 @@ def validate_launch_claims(
         context_id = _required_string(context, "id", max_length=512)
         context_title = _optional_string(context.get("title"), max_length=500)
         context_label = _optional_string(context.get("label"), max_length=255)
-        raw_context_type = context.get("type", [])
-        if not isinstance(raw_context_type, list) or not all(
+        raw_context_type = context.get("type")
+        if raw_context_type is None:
+            raw_context_type = []
+        elif isinstance(raw_context_type, str):
+            raw_context_type = [raw_context_type]
+        elif not isinstance(raw_context_type, list) or not all(
             isinstance(value, str) for value in raw_context_type
         ):
             raise LTIValidationError

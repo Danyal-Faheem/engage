@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 from datetime import datetime
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -281,19 +282,21 @@ def check_in_registration(
 def self_check_in(user: object, event: Event, pin: str) -> Attendance:
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         raise PermissionDenied("Authentication required to check in.")
-    locked_event = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
-    if locked_event.status != Event.Status.PUBLISHED:
+    current_event = Event.objects.select_related("organization").get(pk=event.pk)
+    if current_event.status != Event.Status.PUBLISHED:
         raise ValidationError("Only published events allow check-in.")
-    if not locked_event.checkin_pin or locked_event.checkin_pin.strip() != pin.strip():
+    if not current_event.checkin_pin or not secrets.compare_digest(
+        current_event.checkin_pin.strip(), pin.strip()
+    ):
         raise ValidationError("Invalid check-in PIN.")
 
     registration = (
-        Registration.objects.select_for_update().filter(event=locked_event, user=user).first()
+        Registration.objects.select_for_update().filter(event=current_event, user=user).first()
     )
     if registration is None:
-        registration = register_for_event(locked_event, user)
+        registration = register_for_event(current_event, user)
     elif registration.status != Registration.Status.REGISTERED:
-        registration = register_for_event(locked_event, user)
+        registration = register_for_event(current_event, user)
 
     attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
     if attendance.is_voided:

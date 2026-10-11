@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db.models import QuerySet
+from django.db.models import Count, Q, QuerySet
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 from engage.events.models import Attendance, Event, Registration
 from engage.events.services import (
     _require_event_manager,
+    associate_event,
     cancel_registration,
     check_in_registration,
     create_event,
@@ -24,7 +25,10 @@ from engage.events.services import (
 )
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
+    _is_staff,
     appoint_officer,
+    associate_organization,
+    can_manage_organization,
     create_organization,
     leave_membership,
     remove_officer_role,
@@ -42,6 +46,7 @@ from .serializers import (
     OrganizationDetailSerializer,
     OrganizationListSerializer,
     OrganizationWriteSerializer,
+    PublicMemberSerializer,
     RegistrationSerializer,
     UserMeSerializer,
 )
@@ -121,7 +126,11 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self) -> QuerySet[Organization]:
         context = getattr(self.request, "launch_context", None)
-        return visible_organizations_for(self.request.user, context=context)
+        return visible_organizations_for(self.request.user, context=context).annotate(
+            active_member_count=Count(
+                "memberships", filter=Q(memberships__state=Membership.State.ACTIVE)
+            )
+        )
 
     def get_serializer_class(self) -> type:
         if self.action == "list":
@@ -191,8 +200,34 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             .select_related("user")
             .order_by("user__display_name")
         )
+        if _is_staff(request.user) or can_manage_organization(request.user, org):
+            return Response(
+                MembershipSerializer(memberships, many=True, context={"request": request}).data
+            )
         return Response(
-            MembershipSerializer(memberships, many=True, context={"request": request}).data
+            PublicMemberSerializer(memberships, many=True, context={"request": request}).data
+        )
+
+    @action(detail=True, methods=["post"], url_path="associate-context")
+    def associate_context(self, request: Request, pk: str | None = None) -> Response:
+        org = self.get_object()
+        context = getattr(request, "lti_context", None) or getattr(request, "launch_context", None)
+        if not context:
+            raise ValidationError("An active LTI context is required to associate.")
+        grant = getattr(request, "launch_grant", None)
+        session_key = getattr(grant, "session_key", None) or getattr(
+            getattr(request, "session", None), "session_key", None
+        )
+        associate_organization(
+            request.user,
+            context,
+            org,
+            launch_grant=grant,
+            current_session_key=session_key,
+        )
+        return Response(
+            {"detail": "Organization associated with context.", "context_id": str(context.pk)},
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=True, methods=["post"], url_path="appoint-officer")
@@ -272,10 +307,20 @@ class EventViewSet(viewsets.ModelViewSet):
     search_fields = ["title", "description", "location"]
     ordering_fields = ["starts_at", "title"]
     ordering = ["starts_at"]
+    throttle_scope = None
 
     def get_queryset(self) -> QuerySet[Event]:
         context = getattr(self.request, "launch_context", None)
-        return visible_events_for(self.request.user, context=context)
+        return (
+            visible_events_for(self.request.user, context=context)
+            .select_related("organization")
+            .annotate(
+                active_reg_count=Count(
+                    "registrations",
+                    filter=Q(registrations__status=Registration.Status.REGISTERED),
+                )
+            )
+        )
 
     def get_serializer_class(self) -> type:
         if self.action == "list":
@@ -338,14 +383,14 @@ class EventViewSet(viewsets.ModelViewSet):
         cancelled = cancel_registration(request.user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
 
-    @action(detail=True, methods=["post"], url_path="self-check-in")
+    @action(detail=True, methods=["post"], url_path="self-check-in", throttle_scope="checkin")
     def self_check_in_action(self, request: Request, pk: str | None = None) -> Response:
         event = self.get_object()
         pin = request.data.get("pin", "")
         attendance = self_check_in(request.user, event, pin)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
-    @action(detail=True, methods=["post"], url_path="check-in")
+    @action(detail=True, methods=["post"], url_path="check-in", throttle_scope="checkin")
     def check_in(self, request: Request, pk: str | None = None) -> Response:
         event = self.get_object()
         pin = request.data.get("pin")
@@ -368,6 +413,28 @@ class EventViewSet(viewsets.ModelViewSet):
             raise NotFound("Registration not found.")
         attendance = check_in_registration(request.user, reg)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="associate-context")
+    def associate_context(self, request: Request, pk: str | None = None) -> Response:
+        event = self.get_object()
+        context = getattr(request, "lti_context", None) or getattr(request, "launch_context", None)
+        if not context:
+            raise ValidationError("An active LTI context is required to associate.")
+        grant = getattr(request, "launch_grant", None)
+        session_key = getattr(grant, "session_key", None) or getattr(
+            getattr(request, "session", None), "session_key", None
+        )
+        associate_event(
+            request.user,
+            context,
+            event,
+            launch_grant=grant,
+            current_session_key=session_key,
+        )
+        return Response(
+            {"detail": "Event associated with context.", "context_id": str(context.pk)},
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=True, methods=["get"])
     def registrations(self, request: Request, pk: str | None = None) -> Response:

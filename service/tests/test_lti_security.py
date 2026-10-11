@@ -248,3 +248,132 @@ def test_launch_claim_validation_rejects_protocol_mismatches(registration, deplo
 
     with pytest.raises(LTIValidationError):
         validate_launch_claims(claims, registration, attempt)
+
+
+@pytest.mark.django_db
+def test_resolve_registration_empty_client_id(registration):
+    from engage.lti.services import RegistrationNotFound, resolve_registration
+
+    # 1. Matches single enabled candidate when client_id is empty
+    resolved = resolve_registration(registration.issuer, "")
+    assert resolved == registration
+
+    # 2. Raises RegistrationNotFound if disabled
+    registration.enabled = False
+    registration.save(update_fields=["enabled"])
+    with pytest.raises(RegistrationNotFound):
+        resolve_registration(registration.issuer, "")
+
+    registration.enabled = True
+    registration.save(update_fields=["enabled"])
+
+    # 3. Raises RegistrationNotFound if multiple enabled candidates exist
+    LTIRegistration.objects.create(
+        issuer=registration.issuer,
+        client_id="second-client",
+        auth_login_url=registration.auth_login_url,
+        auth_token_url=registration.auth_token_url,
+        platform_jwks_url=registration.platform_jwks_url,
+        enabled=True,
+    )
+    with pytest.raises(RegistrationNotFound):
+        resolve_registration(registration.issuer, "")
+
+
+@pytest.mark.django_db
+def test_role_normalization_and_elevated_roles(registration, deployment):
+    from engage.lti.services import (
+        ELEVATED_ROLES,
+        TEACHING_ASSISTANT_ROLES,
+        has_elevated_role,
+        normalize_role,
+    )
+
+    # Canvas sub-role normalization
+    canvas_ta = (
+        "http://purl.imsglobal.org/vocab/lis/v2/membership/TeachingAssistant#TeachingAssistant"
+    )
+    assert normalize_role(canvas_ta) == f"{ROLE_PREFIX}TeachingAssistant"
+    assert f"{ROLE_PREFIX}TeachingAssistant" in TEACHING_ASSISTANT_ROLES
+    assert f"{ROLE_PREFIX}TeachingAssistant" in ELEVATED_ROLES
+
+    # Simple name normalization
+    assert normalize_role("Instructor") == f"{ROLE_PREFIX}Instructor"
+    assert normalize_role("Learner") == f"{ROLE_PREFIX}Learner"
+    assert normalize_role("TeachingAssistant") == f"{ROLE_PREFIX}TeachingAssistant"
+
+    # has_elevated_role checks
+    grant_ta = LaunchGrant(recognized_roles=[f"{ROLE_PREFIX}TeachingAssistant"])
+    assert has_elevated_role(grant_ta) is True
+
+    grant_inst = LaunchGrant(recognized_roles=[f"{ROLE_PREFIX}Instructor"])
+    assert has_elevated_role(grant_inst) is True
+
+    grant_learner = LaunchGrant(recognized_roles=[f"{ROLE_PREFIX}Learner"])
+    assert has_elevated_role(grant_learner) is False
+
+
+@pytest.mark.django_db
+def test_validate_launch_claims_resilient_context_type(registration, deployment):
+    attempt = _attempt(registration)
+
+    # String context.type
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CONTEXT_CLAIM]["type"] = "CourseOffering"
+    validated = validate_launch_claims(claims, registration, attempt)
+    assert validated.context_type == ("CourseOffering",)
+
+    # List context.type
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CONTEXT_CLAIM]["type"] = ["CourseOffering", "Group"]
+    validated = validate_launch_claims(claims, registration, attempt)
+    assert validated.context_type == ("CourseOffering", "Group")
+
+    # None context.type
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CONTEXT_CLAIM]["type"] = None
+    validated = validate_launch_claims(claims, registration, attempt)
+    assert validated.context_type == ()
+
+    # Missing context.type
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CONTEXT_CLAIM].pop("type", None)
+    validated = validate_launch_claims(claims, registration, attempt)
+    assert validated.context_type == ()
+
+
+@pytest.mark.django_db
+def test_jwt_key_derivation_and_token_claims():
+    from engage.lti.auth import decode_lti_jwt, generate_lti_jwt, get_jwt_signing_key
+
+    key = get_jwt_signing_key()
+    assert isinstance(key, bytes)
+    assert len(key) == 32
+
+    user_id = "test-user-id"
+    grant_id = "test-grant-id"
+    token = generate_lti_jwt(user_id=user_id, launch_grant_id=grant_id)
+    payload = decode_lti_jwt(token)
+
+    assert payload["iss"] == "engage"
+    assert payload["aud"] == "engage-api"
+    assert payload["sub"] == user_id
+    assert payload["launch_grant_id"] == grant_id
+
+
+@pytest.mark.django_db
+def test_csp_middleware_incorporates_db_issuers_and_settings(rf, settings, registration):
+    from django.http import HttpResponse
+
+    from engage.project.middleware import ContentSecurityPolicyMiddleware
+
+    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu"]
+    middleware = ContentSecurityPolicyMiddleware(lambda req: HttpResponse("OK"))
+
+    request = rf.get("/api/v1/auth/me/")
+    response = middleware(request)
+
+    csp = response["Content-Security-Policy"]
+    assert "frame-ancestors 'self'" in csp
+    assert "https://custom-lms.edu" in csp
+    assert registration.issuer in csp

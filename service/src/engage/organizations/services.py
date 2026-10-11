@@ -105,8 +105,14 @@ def create_organization(
 def update_organization(
     actor: object, organization: Organization, **changes: object
 ) -> Organization:
+    STAFF_ONLY_FIELDS = {"slug", "name", "category", "visibility", "status"}
     if not _is_staff(actor):
-        raise PermissionDenied("Only campus staff can edit organizations.")
+        if not _active_officer(actor, organization):
+            raise PermissionDenied("You cannot edit this organization.")
+        if any(field in changes for field in STAFF_ONLY_FIELDS):
+            raise PermissionDenied(
+                "Only campus staff can edit organization name, slug, category, or status."
+            )
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
     for field, value in changes.items():
         if field in {
@@ -248,8 +254,9 @@ def leave_membership(user: object, membership: Membership) -> Membership:
     if locked.state not in {Membership.State.ACTIVE, Membership.State.PENDING}:
         raise ValidationError("This membership cannot be left.")
     if locked.is_officer:
+        locked_org = Organization.objects.select_for_update().get(pk=locked.organization_id)
         active_officers = Membership.objects.filter(
-            organization=locked.organization,
+            organization=locked_org,
             role=Membership.Role.OFFICER,
             state=Membership.State.ACTIVE,
         ).count()
@@ -342,8 +349,9 @@ def remove_officer_role(actor: object, membership: Membership) -> Membership:
     if locked.role != Membership.Role.OFFICER:
         return locked
     if locked.is_officer:
+        locked_org = Organization.objects.select_for_update().get(pk=locked.organization_id)
         active_officers = Membership.objects.filter(
-            organization=locked.organization,
+            organization=locked_org,
             role=Membership.Role.OFFICER,
             state=Membership.State.ACTIVE,
         ).count()

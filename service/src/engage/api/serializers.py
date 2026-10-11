@@ -42,7 +42,10 @@ class OrganizationListSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_member_count(self, obj: Organization) -> int:
-        return obj.memberships.filter(state=Membership.State.ACTIVE).count()
+        return (
+            getattr(obj, "active_member_count", None)
+            or obj.memberships.filter(state=Membership.State.ACTIVE).count()
+        )
 
 
 class OrganizationDetailSerializer(serializers.ModelSerializer):
@@ -126,6 +129,23 @@ class MembershipSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class PublicMemberSerializer(serializers.ModelSerializer):
+    user_id = serializers.UUIDField(source="user.id", read_only=True)
+    display_name = serializers.CharField(source="user.display_name", read_only=True)
+
+    class Meta:
+        model = Membership
+        fields = (
+            "id",
+            "user_id",
+            "display_name",
+            "role",
+            "officer_title",
+            "created_at",
+        )
+        read_only_fields = fields
+
+
 class EventListSerializer(serializers.ModelSerializer):
     organization = OrganizationShortSerializer(read_only=True)
     active_registrations_count = serializers.SerializerMethodField()
@@ -150,7 +170,13 @@ class EventListSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_active_registrations_count(self, obj: Event) -> int:
-        return obj.registrations.filter(status=Registration.Status.REGISTERED).count()
+        return (
+            getattr(obj, "active_reg_count", None)
+            or obj.registrations.filter(status=Registration.Status.REGISTERED).count()
+        )
+
+    def get_registered_count(self, obj: Event) -> int:
+        return self.get_active_registrations_count(obj)
 
 
 class EventDetailSerializer(serializers.ModelSerializer):

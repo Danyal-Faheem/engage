@@ -186,3 +186,36 @@ def test_context_association_requires_instructor_grant(organization, staff):
             launch_grant=grant,
             current_session_key="another-session",
         )
+
+
+@pytest.mark.django_db
+def test_officers_permitted_to_edit_club_profile_excluding_staff_fields(organization, staff):
+    from engage.organizations.services import appoint_officer, update_organization
+
+    user = User.objects.create_user(email="officer@example.edu")
+    membership = request_membership(organization, user)
+    membership = approve_membership(staff, membership)
+    appoint_officer(staff, membership, title="President")
+
+    # 1. Officer can edit allowed non-staff fields
+    updated = update_organization(
+        user,
+        organization,
+        description="Updated robotics club description",
+        tagline="Innovating together",
+        website_url="https://robotics.example.edu",
+    )
+    assert updated.description == "Updated robotics club description"
+    assert updated.tagline == "Innovating together"
+
+    # 2. Officer cannot edit staff-only fields
+    for field in ("name", "slug", "category", "visibility", "status"):
+        with pytest.raises(PermissionDenied, match="Only campus staff can edit"):
+            update_organization(user, organization, **{field: "unauthorized_change"})
+
+    # 3. Regular member cannot edit
+    regular_user = User.objects.create_user(email="regular@example.edu")
+    m2 = request_membership(organization, regular_user)
+    approve_membership(staff, m2)
+    with pytest.raises(PermissionDenied, match="You cannot edit this organization"):
+        update_organization(regular_user, organization, description="Hacked")

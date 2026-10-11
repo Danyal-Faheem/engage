@@ -16,14 +16,32 @@ class ContentSecurityPolicyMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         response = self.get_response(request)
-        allowed_origins = getattr(settings, "LTI_FRAME_ANCESTORS", []) or getattr(
+        configured_ancestors = getattr(settings, "LTI_FRAME_ANCESTORS", []) or getattr(
             settings, "CSP_FRAME_ANCESTORS", []
         )
-        if isinstance(allowed_origins, str):
-            origins_str = allowed_origins.strip()
-        else:
-            origins_str = " ".join(item.strip() for item in allowed_origins if item.strip())
+        origins: list[str] = []
+        if isinstance(configured_ancestors, str):
+            origins.extend(configured_ancestors.split())
+        elif isinstance(configured_ancestors, (list, tuple, set)):
+            origins.extend(str(item) for item in configured_ancestors)
 
+        try:
+            from engage.lti.models import LTIRegistration
+
+            active_issuers = LTIRegistration.objects.filter(enabled=True).values_list(
+                "issuer", flat=True
+            )
+            origins.extend(active_issuers)
+        except Exception:
+            pass
+
+        cleaned_origins: list[str] = []
+        for origin in origins:
+            item = origin.strip().rstrip("/")
+            if item and item not in cleaned_origins:
+                cleaned_origins.append(item)
+
+        origins_str = " ".join(cleaned_origins)
         directive = (
             f"frame-ancestors 'self' {origins_str}".strip()
             if origins_str

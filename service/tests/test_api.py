@@ -381,3 +381,126 @@ def test_openapi_schema_generation(client: Any, learner_user: User) -> None:
 
     swagger_res = client.get("/api/v1/swagger-ui/", **headers)
     assert swagger_res.status_code == 200
+
+
+@pytest.mark.django_db
+def test_bearer_auth_grant_user_mismatch_rejected(
+    client: Any, learner_user: User, second_learner: User, lti_infra: tuple[LaunchGrant, LTIContext]
+) -> None:
+    grant, context = lti_infra
+    # Grant belongs to learner_user, but token claims sub is second_learner
+    mismatched_token = generate_lti_jwt(
+        user_id=second_learner.pk,
+        launch_grant_id=grant.pk,
+        context_id=context.pk,
+    )
+    headers = {"HTTP_AUTHORIZATION": f"Bearer {mismatched_token}"}
+    res = client.get("/api/v1/auth/me/", **headers)
+    assert res.status_code == 401
+
+
+@pytest.mark.django_db
+def test_public_member_serializer_ferpa_privacy(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(
+        staff_user,
+        slug="privacy-club",
+        name="Privacy Society",
+    )
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+    create_membership_for_staff(
+        staff_user, org, second_learner, role=Membership.Role.OFFICER, officer_title="President"
+    )
+
+    learner_headers = auth_header_for_user(learner_user)
+    staff_headers = auth_header_for_user(staff_user)
+
+    # 1. Non-staff member viewing members roster sees public serializer (no email)
+    res = client.get(f"/api/v1/organizations/{org.pk}/members/", **learner_headers)
+    assert res.status_code == 200
+    members = res.json()
+    assert len(members) == 2
+    for m in members:
+        assert "user_id" in m
+        assert "display_name" in m
+        assert "role" in m
+        assert "officer_title" in m
+        assert "user" not in m
+        assert "email" not in str(m)
+
+    # 2. Campus staff viewing members roster sees full details (including email)
+    staff_res = client.get(f"/api/v1/organizations/{org.pk}/members/", **staff_headers)
+    assert staff_res.status_code == 200
+    staff_members = staff_res.json()
+    assert len(staff_members) == 2
+    for m in staff_members:
+        assert "user" in m
+        assert "email" in m["user"]
+
+
+@pytest.mark.django_db
+def test_context_association_api(
+    client: Any, staff_user: User, learner_user: User, lti_infra: tuple[LaunchGrant, LTIContext]
+) -> None:
+    grant, context = lti_infra
+    org = create_organization(
+        staff_user,
+        slug="cs-club",
+        name="CS Club",
+        visibility=Organization.Visibility.LISTED,
+    )
+    now = timezone.now()
+    event = create_event(
+        staff_user,
+        org,
+        title="Hackathon",
+        category=Event.Category.COMPETITION,
+        starts_at=now + timedelta(days=1),
+        ends_at=now + timedelta(days=2),
+    )
+    publish_event(staff_user, event)
+
+    # Learner grant (not elevated) -> 403 Forbidden
+    learner_token = generate_lti_jwt(
+        user_id=learner_user.pk,
+        launch_grant_id=grant.pk,
+        context_id=context.pk,
+    )
+    learner_headers = {"HTTP_AUTHORIZATION": f"Bearer {learner_token}"}
+
+    res_org = client.post(f"/api/v1/organizations/{org.pk}/associate-context/", **learner_headers)
+    assert res_org.status_code == 403
+
+    res_evt = client.post(f"/api/v1/events/{event.pk}/associate-context/", **learner_headers)
+    assert res_evt.status_code == 403
+
+    # Instructor grant with elevated role -> 200 OK
+    instructor = User.objects.create_user(email="instructor@campus.edu", display_name="Professor")
+    instructor_grant = LaunchGrant.objects.create(
+        user=instructor,
+        session_key="browser-session-instructor",
+        registration=grant.registration,
+        deployment=grant.deployment,
+        context=context,
+        resource_link_id="res-link-1",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        expires_at=now + timedelta(hours=8),
+        elevated_role_expires_at=now + timedelta(hours=8),
+    )
+    instructor_token = generate_lti_jwt(
+        user_id=instructor.pk,
+        launch_grant_id=instructor_grant.pk,
+        context_id=context.pk,
+    )
+    instructor_headers = {"HTTP_AUTHORIZATION": f"Bearer {instructor_token}"}
+
+    res_org_ok = client.post(
+        f"/api/v1/organizations/{org.pk}/associate-context/", **instructor_headers
+    )
+    assert res_org_ok.status_code == 200
+    assert res_org_ok.json()["context_id"] == str(context.pk)
+
+    res_evt_ok = client.post(f"/api/v1/events/{event.pk}/associate-context/", **instructor_headers)
+    assert res_evt_ok.status_code == 200
+    assert res_evt_ok.json()["context_id"] == str(context.pk)

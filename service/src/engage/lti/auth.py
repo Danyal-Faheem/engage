@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,11 @@ from engage.accounts.models import User
 from engage.lti.models import LaunchGrant
 
 
+def get_jwt_signing_key() -> bytes:
+    secret = getattr(settings, "LTI_JWT_SECRET", None) or settings.SECRET_KEY
+    return hashlib.sha256(f"engage.lti.jwt.signing:{secret}".encode()).digest()
+
+
 def generate_lti_jwt(
     user_id: Any,
     launch_grant_id: Any,
@@ -23,13 +29,25 @@ def generate_lti_jwt(
 ) -> str:
     now = datetime.now(UTC)
     payload = {
+        "iss": "engage",
+        "aud": "engage-api",
         "sub": str(user_id),
         "launch_grant_id": str(launch_grant_id),
         "context_id": str(context_id) if context_id else None,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=expires_in_seconds)).timestamp()),
     }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
+    return jwt.encode(payload, get_jwt_signing_key(), algorithm="HS256")
+
+
+def decode_lti_jwt(raw_token: str) -> dict[str, Any]:
+    return jwt.decode(
+        raw_token,
+        get_jwt_signing_key(),
+        algorithms=["HS256"],
+        issuer="engage",
+        audience="engage-api",
+    )
 
 
 class LTIBearerAuthentication(BaseAuthentication):
@@ -46,7 +64,7 @@ class LTIBearerAuthentication(BaseAuthentication):
 
         raw_token = parts[1]
         try:
-            payload = jwt.decode(raw_token, settings.SECRET_KEY, algorithms=["HS256"])
+            payload = decode_lti_jwt(raw_token)
         except jwt.PyJWTError as exc:
             raise AuthenticationFailed(f"Invalid token: {exc}") from exc
 
@@ -68,6 +86,9 @@ class LTIBearerAuthentication(BaseAuthentication):
         except (LaunchGrant.DoesNotExist, ValueError):
             raise AuthenticationFailed("Launch grant not found.")
 
+        if grant.user_id != user.pk:
+            raise AuthenticationFailed("Launch grant user mismatch.")
+
         now = dj_timezone.now()
         if grant.revoked_at is not None or grant.expires_at <= now:
             raise AuthenticationFailed("Launch grant is expired or revoked.")
@@ -76,6 +97,7 @@ class LTIBearerAuthentication(BaseAuthentication):
 
         request.launch_grant = grant
         request.launch_context = grant.context
+        request.lti_context = grant.context
 
         return (user, raw_token)
 
