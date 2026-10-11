@@ -1,4 +1,4 @@
-.PHONY: sync check test lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-build frontend-qa
+.PHONY: sync check test lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-build frontend-qa frontend-e2e
 
 sync:
 	uv sync --locked --all-packages --group dev
@@ -34,6 +34,9 @@ frontend-build:
 	cd frontend && npm run build
 
 frontend-qa: frontend-lint frontend-typecheck frontend-build
+
+frontend-e2e:
+	cd frontend && npx playwright test
 
 qa: lint typecheck test frontend-qa
 

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import {
   DEFAULT_DEV_PERSONA,
@@ -9,6 +9,15 @@ import {
   savePersonaId,
 } from "../lib/auth";
 import type { DevPersona, UserMe } from "../types";
+
+type Listener = () => void;
+const personaListeners = new Set<Listener>();
+
+function notifyPersonaChange() {
+  for (const listener of personaListeners) {
+    listener();
+  }
+}
 
 /**
  * Authentication and Persona state hook.
@@ -20,6 +29,16 @@ export function useAuth() {
   const queryClient = useQueryClient();
   const [activePersonaId, setActivePersonaId] = useState<string>(getSavedPersonaId);
   const embedded = isEmbeddedInIframe();
+
+  useEffect(() => {
+    const handleUpdate = () => {
+      setActivePersonaId(getSavedPersonaId());
+    };
+    personaListeners.add(handleUpdate);
+    return () => {
+      personaListeners.delete(handleUpdate);
+    };
+  }, []);
 
   const userQuery = useQuery<UserMe>({
     queryKey: ["auth", "me", activePersonaId],
@@ -34,6 +53,7 @@ export function useAuth() {
     (personaId: string) => {
       savePersonaId(personaId);
       setActivePersonaId(personaId);
+      notifyPersonaChange();
       queryClient.invalidateQueries();
     },
     [queryClient],

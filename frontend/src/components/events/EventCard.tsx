@@ -53,7 +53,7 @@ export const EventCard: React.FC<EventCardProps> = ({
   };
 
   return (
-    <motion.div
+    <motion.article
       whileHover={cardHover}
       className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 p-5 shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
     >
@@ -170,6 +170,6 @@ export const EventCard: React.FC<EventCardProps> = ({
           </Button>
         </motion.div>
       </div>
-    </motion.div>
+    </motion.article>
   );
 };

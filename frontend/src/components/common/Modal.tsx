@@ -68,6 +68,8 @@ export const Modal: React.FC<ModalProps> = ({
 
           {/* Modal Content Window */}
           <motion.div
+            role="dialog"
+            aria-modal="true"
             variants={modalDialogVariants}
             initial="hidden"
             animate="visible"
@@ -94,11 +96,22 @@ export const Modal: React.FC<ModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
+                  aria-label="Close modal"
                   className="p-1.5 rounded-full text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
+            )}
+            {!title && !subtitle && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close modal"
+                className="absolute top-3.5 right-3.5 z-20 p-1.5 rounded-full bg-stone-100/80 hover:bg-stone-200 dark:bg-stone-800/80 dark:hover:bg-stone-700 text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-100 backdrop-blur-md transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
             )}
 
             {/* Body */}
