@@ -1,3 +1,5 @@
+"""Tutor plugin definition for Engage campus platform."""
+
 from __future__ import annotations
 
 import importlib.resources
@@ -41,6 +43,15 @@ hooks.Filters.CONFIG_UNIQUE.add_items(
 
 @hooks.Filters.APP_PUBLIC_HOSTS.add()
 def _engage_public_hosts(hosts: list[str], context_name: Literal["local", "dev"]) -> list[str]:
+    """Register public hosts for Engage web service.
+
+    Args:
+        hosts: Existing list of host strings.
+        context_name: Execution environment name.
+
+    Returns:
+        Updated list of hosts including Engage service host.
+    """
     hosts.append("{{ ENGAGE_HOST }}" + (":{{ ENGAGE_DEV_PORT }}" if context_name == "dev" else ""))
     return hosts
 

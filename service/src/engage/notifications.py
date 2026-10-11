@@ -15,12 +15,18 @@ _email_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="engage-e
 
 
 def queue_email(*, recipient: str | None, subject: str, body: str) -> None:
-    """Send an email after commit without making the database operation fail."""
+    """Send an advisory email asynchronously after the transaction commits.
 
+    Args:
+        recipient: Destination email address, or None to skip sending.
+        subject: Subject line of the email message.
+        body: Plain text content of the email message.
+    """
     if not recipient:
         return
 
     def deliver() -> None:
+        """Deliver the email via the configured Django email backend."""
         try:
             timeout = getattr(settings, "EMAIL_TIMEOUT", 5) or 5
             connection = get_connection(timeout=timeout)

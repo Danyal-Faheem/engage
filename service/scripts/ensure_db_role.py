@@ -11,6 +11,17 @@ from psycopg import sql
 
 
 def _url_parts(value: str) -> tuple[str, str]:
+    """Extract username and database name from a PostgreSQL connection URL.
+
+    Args:
+        value: PostgreSQL connection URL string.
+
+    Returns:
+        Tuple of (username, database_name).
+
+    Raises:
+        ValueError: If URL is missing username or database name.
+    """
     parsed = urlparse(value)
     user = unquote(parsed.username or "")
     database = unquote(parsed.path.lstrip("/"))
@@ -20,6 +31,15 @@ def _url_parts(value: str) -> tuple[str, str]:
 
 
 def ensure_role(admin_url: str, app_url: str) -> None:
+    """Ensure that the application database role and privileges exist in PostgreSQL.
+
+    Args:
+        admin_url: Database administrative connection URL.
+        app_url: Application connection URL defining the target role credentials.
+
+    Raises:
+        ValueError: If URLs target different databases or identical user accounts.
+    """
     admin_user, database = _url_parts(admin_url)
     app_user, app_database = _url_parts(app_url)
     if database != app_database:
@@ -80,6 +100,7 @@ def ensure_role(admin_url: str, app_url: str) -> None:
 
 
 def main() -> None:
+    """Execute ensure_role using DATABASE_ADMIN_URL and DATABASE_URL env vars."""
     ensure_role(os.environ["DATABASE_ADMIN_URL"], os.environ["DATABASE_URL"])
 
 

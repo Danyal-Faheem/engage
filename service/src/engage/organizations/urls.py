@@ -1,3 +1,5 @@
+"""URL patterns for student organization web views."""
+
 from django.urls import path
 
 from . import views

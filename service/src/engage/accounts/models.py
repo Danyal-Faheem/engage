@@ -1,24 +1,54 @@
+"""User accounts models and custom manager."""
+
 from __future__ import annotations
 
 import uuid
+from typing import ClassVar
 
 from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.db import models
 
 
-class UserManager(BaseUserManager):
+class UserManager(BaseUserManager["User"]):
+    """Custom manager for the custom User model with email authentication."""
+
     use_in_migrations = True
 
     def create_user(
         self, email: str | None = None, password: str | None = None, **extra_fields: object
     ) -> User:
+        """Create and persist a standard User.
+
+        Args:
+            email: User's primary email address.
+            password: Raw password string, or None.
+            **extra_fields: Additional fields for the User model.
+
+        Returns:
+            The created User instance.
+        """
         user = self.model(email=self.normalize_email(email) if email else None, **extra_fields)
         user.set_password(password)
         user.save(using=self._db)
         return user
 
-    def create_superuser(self, email: str, password: str | None = None, **extra_fields: object):
+    def create_superuser(
+        self, email: str, password: str | None = None, **extra_fields: object
+    ) -> User:
+        """Create and persist a superuser with admin privileges.
+
+        Args:
+            email: Superuser's email address.
+            password: Raw password string, or None.
+            **extra_fields: Additional fields for the User model.
+
+        Returns:
+            The created superuser User instance.
+
+        Raises:
+            ValueError: If is_staff or is_superuser flags are set to False.
+        """
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
         extra_fields.setdefault("is_active", True)
@@ -30,6 +60,8 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractBaseUser, PermissionsMixin):
+    """Custom User model representing campus users, identified by UUID and email."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     email = models.EmailField(unique=True, null=True, blank=True)
     display_name = models.CharField(max_length=255, blank=True)
@@ -40,7 +72,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     objects = UserManager()
 
     USERNAME_FIELD = "email"
-    REQUIRED_FIELDS: list[str] = []
+    REQUIRED_FIELDS: ClassVar[list[str]] = []
 
     def __str__(self) -> str:
+        """Return the user display name, email, or string primary key."""
         return self.display_name or self.email or str(self.pk)

@@ -1,3 +1,5 @@
+"""Django admin configuration for accounts app."""
+
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
@@ -6,6 +8,8 @@ from .models import User
 
 @admin.register(User)
 class UserAdmin(DjangoUserAdmin):
+    """Admin representation for custom User model."""
+
     ordering = ("email",)
     list_display = ("email", "display_name", "is_staff", "is_active")
     search_fields = ("email", "display_name")

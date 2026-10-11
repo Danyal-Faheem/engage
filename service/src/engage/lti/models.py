@@ -1,3 +1,5 @@
+"""LTI 1.3 models for registrations, deployments, identities, contexts, and grants."""
+
 from __future__ import annotations
 
 import uuid
@@ -29,17 +31,23 @@ class LTIRegistration(models.Model):
         ]
         ordering = ("issuer", "client_id")
 
+    def __str__(self) -> str:
+        """Return string representation of the LTI registration."""
+        return f"{self.issuer} ({self.client_id})"
+
     @property
     def jwks_url(self) -> str:
-        """Return the explicitly configured endpoint used for signature keys."""
+        """Return the explicitly configured endpoint used for signature keys.
 
+        Returns:
+            The URL string for JWKS key retrieval.
+        """
         return self.trusted_internal_jwks_url or self.platform_jwks_url
-
-    def __str__(self) -> str:
-        return f"{self.issuer} ({self.client_id})"
 
 
 class LTIDeployment(models.Model):
+    """Deployment of an LTI registration to a specific tool consumer instance."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     registration = models.ForeignKey(
         LTIRegistration, on_delete=models.PROTECT, related_name="deployments"
@@ -57,6 +65,7 @@ class LTIDeployment(models.Model):
         ordering = ("registration", "deployment_id")
 
     def __str__(self) -> str:
+        """Return string representation of the LTI deployment."""
         return f"{self.registration} / {self.deployment_id}"
 
 
@@ -84,10 +93,13 @@ class LTIIdentity(models.Model):
         ordering = ("registration", "subject")
 
     def __str__(self) -> str:
+        """Return string representation of the LTI identity."""
         return f"{self.registration} identity for {self.user_id}"
 
 
 class LTIContext(models.Model):
+    """LTI Context representing a course, group, or learning space."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     deployment = models.ForeignKey(LTIDeployment, on_delete=models.PROTECT, related_name="contexts")
     context_id = models.CharField(max_length=512)
@@ -107,6 +119,7 @@ class LTIContext(models.Model):
         ordering = ("deployment", "context_id")
 
     def __str__(self) -> str:
+        """Return string representation of the LTI context."""
         return self.title or self.label or self.context_id
 
 
@@ -132,6 +145,7 @@ class OIDCLoginAttempt(models.Model):
         ordering = ("-created_at",)
 
     def __str__(self) -> str:
+        """Return string representation of the OIDC login attempt."""
         return f"OIDC attempt for {self.registration}"
 
 
@@ -170,9 +184,15 @@ class LaunchGrant(models.Model):
         ]
         ordering = ("-issued_at",)
 
+    def __str__(self) -> str:
+        """Return string representation of the launch grant."""
+        return f"Launch grant for {self.user_id}"
+
     @property
     def is_revoked(self) -> bool:
-        return self.revoked_at is not None
+        """Check whether the launch grant has been revoked.
 
-    def __str__(self) -> str:
-        return f"Launch grant for {self.user_id}"
+        Returns:
+            True if revoked, False otherwise.
+        """
+        return self.revoked_at is not None

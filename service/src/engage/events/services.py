@@ -1,13 +1,18 @@
+"""Services for campus events, attendance management, check-in, and LTI discovery."""
+
 from __future__ import annotations
 
 import secrets
 from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from engage.accounts.models import User
+from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications import queue_email
 from engage.organizations.models import Membership, Organization
@@ -18,6 +23,9 @@ from engage.organizations.services import (
 )
 
 from .models import Attendance, ContextEvent, Event, Registration
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser
 
 CALENDAR_FIELDS = {
     "title",
@@ -35,6 +43,13 @@ CALENDAR_FIELDS = {
 
 
 def _notify_event(recipient: str | None, event: Event, message: str) -> None:
+    """Queue an advisory email notification regarding an event status change.
+
+    Args:
+        recipient: Email address of the recipient, or None.
+        event: Associated Event model instance.
+        message: Status update message text.
+    """
     queue_email(
         recipient=recipient,
         subject=f"{event.title}: {message}",
@@ -43,13 +58,30 @@ def _notify_event(recipient: str | None, event: Event, message: str) -> None:
 
 
 def _active_registration_count(event: Event) -> int:
+    """Count active registrations for an event.
+
+    Args:
+        event: Target Event model instance.
+
+    Returns:
+        Integer count of registered attendees.
+    """
     return Registration.objects.filter(
         event=event,
         status=Registration.Status.REGISTERED,
     ).count()
 
 
-def can_view_event(user: object, event: Event) -> bool:
+def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
+    """Determine whether an event is visible to a user.
+
+    Args:
+        user: Requesting user.
+        event: Target Event.
+
+    Returns:
+        True if the user has permission to view the event, False otherwise.
+    """
     if not getattr(user, "is_authenticated", False):
         return False
     if event.status != Event.Status.PUBLISHED:
@@ -60,6 +92,8 @@ def can_view_event(user: object, event: Event) -> bool:
         return False
     if _is_staff(user) or event.audience == Event.Audience.CAMPUS:
         return True
+    if not isinstance(user, User):
+        return False
     return Membership.objects.filter(
         organization=event.organization,
         user=user,
@@ -67,19 +101,36 @@ def can_view_event(user: object, event: Event) -> bool:
     ).exists()
 
 
-def _require_event_manager(actor: object, event: Event) -> None:
+def _require_event_manager(actor: User, event: Event) -> None:
+    """Ensure acting user has authority to manage an event.
+
+    Args:
+        actor: Acting user.
+        event: Target Event.
+
+    Raises:
+        PermissionDenied: If user cannot manage the event's organization.
+    """
     if not can_manage_organization(actor, event.organization):
         raise PermissionDenied("You cannot manage this event.")
 
 
 def _check_capacity(event: Event) -> None:
+    """Validate that event capacity is not lower than active registrations.
+
+    Args:
+        event: Target Event to check.
+
+    Raises:
+        ValidationError: If capacity is below currently registered count.
+    """
     if event.capacity is not None and _active_registration_count(event) > event.capacity:
         raise ValidationError("Capacity cannot be below active registrations.")
 
 
 @transaction.atomic
 def create_event(
-    actor: object,
+    actor: User,
     organization: Organization,
     *,
     title: str,
@@ -95,6 +146,31 @@ def create_event(
     checkin_pin: str = "",
     timezone: str | None = None,
 ) -> Event:
+    """Create a new event in draft status for an organization.
+
+    Args:
+        actor: Acting user creating the event.
+        organization: Hosting Organization.
+        title: Title of the event.
+        starts_at: Start timestamp with timezone.
+        ends_at: End timestamp with timezone.
+        description: Description of the event.
+        category: Event category string.
+        status: Initial status (must be draft).
+        audience: Target audience (campus or members).
+        event_timezone: IANA timezone identifier.
+        location: Venue or online meeting details.
+        capacity: Maximum attendee capacity.
+        checkin_pin: Optional alphanumeric PIN for attendee self-check-in.
+        timezone: Optional alias for event_timezone.
+
+    Returns:
+        Created Event model instance.
+
+    Raises:
+        ValidationError: If organization is archived or initial status is not draft.
+        PermissionDenied: If actor cannot manage the organization.
+    """
     if organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations cannot create events.")
     if not can_manage_organization(actor, organization):
@@ -121,7 +197,17 @@ def create_event(
     return event
 
 
-def _transition_status(locked: Event, actor: object, requested: str) -> None:
+def _transition_status(locked: Event, actor: User, requested: str) -> None:
+    """Transition event lifecycle status enforcing draft -> published -> cancelled.
+
+    Args:
+        locked: Locked Event instance.
+        actor: Acting user.
+        requested: Requested target status.
+
+    Raises:
+        ValidationError: If transition violates lifecycle sequence.
+    """
     if requested == locked.status:
         return
     if locked.status == Event.Status.DRAFT and requested == Event.Status.PUBLISHED:
@@ -137,7 +223,21 @@ def _transition_status(locked: Event, actor: object, requested: str) -> None:
 
 
 @transaction.atomic
-def update_event(actor: object, event: Event, **changes: object) -> Event:
+def update_event(actor: User, event: Event, **changes: Any) -> Event:
+    """Update event fields with validation and calendar sequence bumping.
+
+    Args:
+        actor: Acting user.
+        event: Target Event to modify.
+        **changes: Keyword arguments of fields to update.
+
+    Returns:
+        Updated Event model instance.
+
+    Raises:
+        PermissionDenied: If actor lacks management rights.
+        ValidationError: If event is cancelled, organization is archived, or capacity negative.
+    """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_manage_organization(actor, locked.organization):
         raise PermissionDenied("You cannot edit this event.")
@@ -157,9 +257,13 @@ def update_event(actor: object, event: Event, **changes: object) -> Event:
         if field in CALENDAR_FIELDS - {"status"}:
             old_value = getattr(locked, field)
             if field == "capacity":
-                if value is not None and int(value) < 0:
-                    raise ValidationError("Capacity cannot be negative.")
-                locked.capacity = value
+                if value is not None:
+                    int_val = int(value)
+                    if int_val < 0:
+                        raise ValidationError("Capacity cannot be negative.")
+                    locked.capacity = int_val
+                else:
+                    locked.capacity = None
             else:
                 setattr(locked, field, value)
             calendar_changed = calendar_changed or old_value != value
@@ -175,12 +279,30 @@ def update_event(actor: object, event: Event, **changes: object) -> Event:
 
 
 @transaction.atomic
-def publish_event(actor: object, event: Event) -> Event:
+def publish_event(actor: User, event: Event) -> Event:
+    """Publish a draft event making it visible to its audience.
+
+    Args:
+        actor: Acting manager user.
+        event: Draft Event to publish.
+
+    Returns:
+        Published Event instance.
+    """
     return update_event(actor, event, status=Event.Status.PUBLISHED)
 
 
 @transaction.atomic
-def cancel_event(actor: object, event: Event) -> Event:
+def cancel_event(actor: User, event: Event) -> Event:
+    """Cancel a published event.
+
+    Args:
+        actor: Acting manager user.
+        event: Target Event to cancel.
+
+    Returns:
+        Cancelled Event instance.
+    """
     locked = Event.objects.select_for_update().get(pk=event.pk)
     if locked.status == Event.Status.CANCELLED:
         return locked
@@ -188,18 +310,52 @@ def cancel_event(actor: object, event: Event) -> Event:
 
 
 @transaction.atomic
-def set_event_capacity(actor: object, event: Event, capacity: int | None) -> Event:
+def set_event_capacity(actor: User, event: Event, capacity: int | None) -> Event:
+    """Adjust attendee registration capacity for an event.
+
+    Args:
+        actor: Acting manager user.
+        event: Target Event.
+        capacity: New capacity integer or None for unlimited.
+
+    Returns:
+        Updated Event instance.
+
+    Raises:
+        ValidationError: If capacity is negative or below current active count.
+    """
     if capacity is not None and capacity < 0:
         raise ValidationError("Capacity cannot be negative.")
     return update_event(actor, event, capacity=capacity)
 
 
 def _registration_recipient(registration: Registration) -> str | None:
+    """Extract email address for registration notifications.
+
+    Args:
+        registration: Target Registration instance.
+
+    Returns:
+        Email string or None.
+    """
     return registration.user.email
 
 
 @transaction.atomic
-def register_for_event(event: Event, user: object) -> Registration:
+def register_for_event(event: Event, user: User) -> Registration:
+    """Register a user for an event.
+
+    Args:
+        event: Target Event to register for.
+        user: Active User attending the event.
+
+    Returns:
+        Active Registration model instance.
+
+    Raises:
+        PermissionDenied: If user is inactive or cannot view the event.
+        ValidationError: If event capacity is exhausted.
+    """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot register for events.")
     locked_event = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
@@ -231,7 +387,20 @@ def register_for_event(event: Event, user: object) -> Registration:
 
 
 @transaction.atomic
-def cancel_registration(actor: object, registration: Registration) -> Registration:
+def cancel_registration(actor: User, registration: Registration) -> Registration:
+    """Cancel an active registration.
+
+    Args:
+        actor: User cancelling the registration (attendee or manager).
+        registration: Target Registration to cancel.
+
+    Returns:
+        Cancelled Registration instance.
+
+    Raises:
+        PermissionDenied: If actor lacks authority to cancel.
+        ValidationError: If the parent event is already cancelled.
+    """
     event = Event.objects.select_for_update().get(pk=registration.event_id)
     locked = (
         Registration.objects.select_for_update()
@@ -256,11 +425,24 @@ def cancel_registration(actor: object, registration: Registration) -> Registrati
 
 @transaction.atomic
 def check_in_registration(
-    actor: object,
+    actor: User,
     registration: Registration,
     *,
     checked_in_at: datetime | None = None,
 ) -> Attendance:
+    """Mark an attendee as checked in by an event manager.
+
+    Args:
+        actor: Event manager performing check-in.
+        registration: Active Registration model instance.
+        checked_in_at: Optional check-in timestamp.
+
+    Returns:
+        Attendance model instance.
+
+    Raises:
+        ValidationError: If registration is not active or attendance was voided.
+    """
     locked = (
         Registration.objects.select_for_update()
         .select_related("event__organization")
@@ -279,7 +461,21 @@ def check_in_registration(
 
 
 @transaction.atomic
-def self_check_in(user: object, event: Event, pin: str) -> Attendance:
+def self_check_in(user: User, event: Event, pin: str) -> Attendance:
+    """Allow an attendee to self-check-in using the event PIN code.
+
+    Args:
+        user: Authenticated attendee User.
+        event: Target Event.
+        pin: Check-in PIN code provided by event organizers.
+
+    Returns:
+        Attendance record with check-in timestamp.
+
+    Raises:
+        PermissionDenied: If user is unauthenticated or inactive.
+        ValidationError: If PIN is incorrect, event not published, or attendance voided.
+    """
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         raise PermissionDenied("Authentication required to check in.")
     current_event = Event.objects.select_related("organization").get(pk=event.pk)
@@ -309,7 +505,16 @@ def self_check_in(user: object, event: Event, pin: str) -> Attendance:
 
 
 @transaction.atomic
-def void_attendance(actor: object, attendance: Attendance) -> Attendance:
+def void_attendance(actor: User, attendance: Attendance) -> Attendance:
+    """Void a recorded attendance check-in.
+
+    Args:
+        actor: Event manager voiding the check-in.
+        attendance: Target Attendance record.
+
+    Returns:
+        Attendance record with voided timestamp.
+    """
     locked = (
         Attendance.objects.select_for_update()
         .select_related("registration__event__organization")
@@ -325,7 +530,16 @@ def void_attendance(actor: object, attendance: Attendance) -> Attendance:
 
 
 @transaction.atomic
-def restore_attendance(actor: object, attendance: Attendance) -> Attendance:
+def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
+    """Restore a previously voided attendance check-in.
+
+    Args:
+        actor: Event manager restoring the check-in.
+        attendance: Voided Attendance record.
+
+    Returns:
+        Attendance record with void status cleared.
+    """
     locked = (
         Attendance.objects.select_for_update()
         .select_related("registration__event__organization")
@@ -341,7 +555,18 @@ def restore_attendance(actor: object, attendance: Attendance) -> Attendance:
     return locked
 
 
-def visible_events_for(user: object, *, context: object | None = None) -> QuerySet[Event]:
+def visible_events_for(
+    user: User | AnonymousUser | object, *, context: object | None = None
+) -> QuerySet[Event]:
+    """Return published events visible to the given user in an optional context.
+
+    Args:
+        user: The requesting user.
+        context: Optional LTI course context.
+
+    Returns:
+        QuerySet of visible published Event records.
+    """
     queryset = Event.objects.filter(
         status=Event.Status.PUBLISHED,
         organization__status=Organization.Status.ACTIVE,
@@ -353,13 +578,14 @@ def visible_events_for(user: object, *, context: object | None = None) -> QueryS
         )
     if _is_staff(user):
         return queryset
+    user_obj = user if isinstance(user, User) else None
     organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
-        organization__memberships__user=user,
+        organization__memberships__user=user_obj,
         organization__memberships__state=Membership.State.ACTIVE,
     )
     audience_visible = Q(audience=Event.Audience.CAMPUS) | Q(
         audience=Event.Audience.MEMBER,
-        organization__memberships__user=user,
+        organization__memberships__user=user_obj,
         organization__memberships__state=Membership.State.ACTIVE,
     )
     if context is not None:
@@ -369,17 +595,36 @@ def visible_events_for(user: object, *, context: object | None = None) -> QueryS
     return queryset.filter(organization_visible & audience_visible).distinct()
 
 
-def _grant_has_instructor_role(grant: object) -> bool:
+def _grant_has_instructor_role(grant: LaunchGrant | object) -> bool:
+    """Check whether a launch grant possesses instructor authority.
+
+    Args:
+        grant: Candidate launch grant.
+
+    Returns:
+        True if grant contains elevated instructor role, False otherwise.
+    """
     return has_elevated_role(grant)
 
 
 def _grant_is_valid(
-    grant: object,
-    actor: object,
-    context: object,
+    grant: LaunchGrant | object,
+    actor: User | object,
+    context: LTIContext | object,
     *,
     current_session_key: str | None,
 ) -> bool:
+    """Check validity of a launch grant for context mutation.
+
+    Args:
+        grant: Launch grant to inspect.
+        actor: Acting user.
+        context: Target context.
+        current_session_key: Active session key string.
+
+    Returns:
+        True if grant is valid and active, False otherwise.
+    """
     return launch_grant_is_valid_for_context(
         grant,
         actor,
@@ -390,13 +635,28 @@ def _grant_is_valid(
 
 @transaction.atomic
 def associate_event(
-    actor: object,
-    context: object,
+    actor: User,
+    context: LTIContext,
     event: Event,
     *,
-    launch_grant: object | None = None,
+    launch_grant: LaunchGrant | object | None = None,
     current_session_key: str | None = None,
 ) -> ContextEvent:
+    """Associate an event with an LTI course context for discovery.
+
+    Args:
+        actor: Acting instructor user.
+        context: Target LTIContext.
+        event: Target Event to associate.
+        launch_grant: Active launch grant.
+        current_session_key: Current session key.
+
+    Returns:
+        ContextEvent association record.
+
+    Raises:
+        PermissionDenied: If event is not visible or actor lacks instructor launch grant.
+    """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_view_event(actor, locked):
         raise PermissionDenied("Only currently visible published events can be associated.")

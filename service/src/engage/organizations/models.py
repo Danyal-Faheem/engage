@@ -1,3 +1,5 @@
+"""Models for campus organizations, memberships, and course context links."""
+
 from __future__ import annotations
 
 import uuid
@@ -8,20 +10,30 @@ from django.db import models
 
 
 class Organization(models.Model):
+    """Campus organization, club, or student society."""
+
     class Visibility(models.TextChoices):
+        """Organization visibility choices."""
+
         LISTED = "listed", "Listed"
         UNLISTED = "unlisted", "Unlisted"
 
     class Status(models.TextChoices):
+        """Organization status choices."""
+
         ACTIVE = "active", "Active"
         ARCHIVED = "archived", "Archived"
 
     class MembershipPolicy(models.TextChoices):
+        """Organization membership policy choices."""
+
         OPEN = "open", "Open"
         APPROVAL = "approval", "Approval required"
         CLOSED = "closed", "Closed"
 
     class Category(models.TextChoices):
+        """Organization category choices."""
+
         ACADEMIC = "academic", "Academic"
         ENGINEERING_TECH = "engineering_tech", "Engineering & Tech"
         ARTS_MEDIA = "arts_media", "Arts & Media"
@@ -68,23 +80,40 @@ class Organization(models.Model):
         ordering = ("name", "id")
 
     def __str__(self) -> str:
+        """Return the organization name."""
         return self.name
 
     @property
     def is_archived(self) -> bool:
+        """Check whether the organization is archived.
+
+        Returns:
+            True if status is archived, False otherwise.
+        """
         return self.status == self.Status.ARCHIVED
 
     def clean(self) -> None:
+        """Validate organization invariants before save.
+
+        Raises:
+            ValidationError: If attempting to create a new organization in archived status.
+        """
         if self.status == self.Status.ARCHIVED and not self.pk:
             raise ValidationError("An organization cannot be created archived.")
 
 
 class Membership(models.Model):
+    """Membership relationship between a user and an organization."""
+
     class Role(models.TextChoices):
+        """Membership role choices."""
+
         MEMBER = "member", "Member"
         OFFICER = "officer", "Officer"
 
     class State(models.TextChoices):
+        """Membership lifecycle state choices."""
+
         PENDING = "pending", "Pending"
         ACTIVE = "active", "Active"
         DECLINED = "declined", "Declined"
@@ -154,14 +183,25 @@ class Membership(models.Model):
         ]
 
     def __str__(self) -> str:
+        """Return formatted representation of organization and user."""
         return f"{self.organization}: {self.user}"
 
     @property
     def is_active(self) -> bool:
+        """Check whether the membership is active.
+
+        Returns:
+            True if state is active, False otherwise.
+        """
         return self.state == self.State.ACTIVE
 
     @property
     def is_officer(self) -> bool:
+        """Check whether the membership represents an active officer.
+
+        Returns:
+            True if membership is active and role is officer, False otherwise.
+        """
         return self.is_active and self.role == self.Role.OFFICER
 
 
@@ -197,4 +237,5 @@ class ContextOrganization(models.Model):
         ]
 
     def __str__(self) -> str:
+        """Return formatted representation of context and organization."""
         return f"{self.context}: {self.organization}"

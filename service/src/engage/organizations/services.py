@@ -1,72 +1,128 @@
+"""Services for managing campus organizations, memberships, and context links."""
+
 from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from engage.accounts.models import User
+from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications import queue_email
 
 from .models import ContextOrganization, Membership, Organization
 
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser
 
-def _is_staff(user: object) -> bool:
+
+def _is_staff(user: User | AnonymousUser | object) -> bool:
+    """Check whether a user instance has staff privileges.
+
+    Args:
+        user: User instance to check.
+
+    Returns:
+        True if user is staff, False otherwise.
+    """
     return bool(getattr(user, "is_staff", False))
 
 
-def _active_officer(user: object, organization: Organization) -> bool:
-    return bool(
-        getattr(user, "is_authenticated", False)
-        and Membership.objects.filter(
-            organization=organization,
-            user=user,
-            state=Membership.State.ACTIVE,
-            role=Membership.Role.OFFICER,
-        ).exists()
-    )
+def _active_officer(user: User | AnonymousUser | object, organization: Organization) -> bool:
+    """Check whether a user is an active officer of an organization.
+
+    Args:
+        user: User instance to check.
+        organization: Target organization.
+
+    Returns:
+        True if user is an active officer, False otherwise.
+    """
+    if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
+        return False
+    return Membership.objects.filter(
+        organization=organization,
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    ).exists()
 
 
-def can_manage_organization(user: object, organization: Organization) -> bool:
+def can_manage_organization(
+    user: User | AnonymousUser | object, organization: Organization
+) -> bool:
+    """Determine whether a user has authority to manage an organization.
+
+    Args:
+        user: Candidate User instance.
+        organization: Target Organization instance.
+
+    Returns:
+        True if user is staff or an active officer, False otherwise.
+    """
     return _is_staff(user) or _active_officer(user, organization)
 
 
 def visible_organizations_for(
-    user: object, *, context: object | None = None
+    user: User | AnonymousUser | object, *, context: object | None = None
 ) -> QuerySet[Organization]:
+    """Return active organizations visible to the given user in an optional context.
+
+    Args:
+        user: The requesting user.
+        context: Optional course/learning context.
+
+    Returns:
+        QuerySet of visible Organization instances.
+    """
     queryset = Organization.objects.filter(status=Organization.Status.ACTIVE)
     if not getattr(user, "is_authenticated", False):
         return queryset.filter(visibility=Organization.Visibility.LISTED)
     if _is_staff(user):
         return queryset
+    user_obj = user if isinstance(user, User) else None
     visible = Q(visibility=Organization.Visibility.LISTED) | Q(
-        memberships__user=user, memberships__state=Membership.State.ACTIVE
+        memberships__user=user_obj, memberships__state=Membership.State.ACTIVE
     )
     if context is not None:
         visible |= Q(context_associations__context=context)
     return queryset.filter(visible).distinct()
 
 
-def organization_is_visible_to(user: object, organization: Organization) -> bool:
+def organization_is_visible_to(
+    user: User | AnonymousUser | object, organization: Organization
+) -> bool:
+    """Check whether a specific organization is visible to a user.
+
+    Args:
+        user: The requesting user.
+        organization: Target organization to inspect.
+
+    Returns:
+        True if visible, False otherwise.
+    """
     if organization.status != Organization.Status.ACTIVE:
         return False
     if _is_staff(user):
         return True
     if organization.visibility == Organization.Visibility.LISTED:
         return True
-    return bool(
-        getattr(user, "is_authenticated", False)
-        and Membership.objects.filter(
-            organization=organization,
-            user=user,
-            state=Membership.State.ACTIVE,
-        ).exists()
-    )
+    if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
+        return False
+    return Membership.objects.filter(
+        organization=organization,
+        user=user,
+        state=Membership.State.ACTIVE,
+    ).exists()
 
 
 @transaction.atomic
 def create_organization(
-    actor: object,
+    actor: User,
     *,
     slug: str,
     name: str,
@@ -80,6 +136,28 @@ def create_organization(
     visibility: str = Organization.Visibility.LISTED,
     membership_policy: str = Organization.MembershipPolicy.OPEN,
 ) -> Organization:
+    """Create a new campus organization.
+
+    Args:
+        actor: Authenticated staff User creating the organization.
+        slug: Unique URL identifier slug.
+        name: Name of the organization.
+        description: Detailed markdown or plain description.
+        category: Category choice string.
+        tagline: Short summary tagline.
+        logo_url: URL to logo image.
+        cover_image_url: URL to banner image.
+        contact_email: Primary contact email.
+        website_url: Official website URL.
+        visibility: Visibility choice (listed/unlisted).
+        membership_policy: Membership joining policy.
+
+    Returns:
+        Newly created Organization instance.
+
+    Raises:
+        PermissionDenied: If actor is not campus staff.
+    """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can create organizations.")
     organization = Organization(
@@ -103,13 +181,26 @@ def create_organization(
 
 @transaction.atomic
 def update_organization(
-    actor: object, organization: Organization, **changes: object
+    actor: User, organization: Organization, **changes: Any
 ) -> Organization:
-    STAFF_ONLY_FIELDS = {"slug", "name", "category", "visibility", "status"}
+    """Update editable fields on an organization with role-based restrictions.
+
+    Args:
+        actor: Acting user (must be staff or active officer).
+        organization: Target Organization to update.
+        **changes: Field name to new value keyword arguments.
+
+    Returns:
+        Updated Organization instance.
+
+    Raises:
+        PermissionDenied: If actor lacks permission to edit the organization or fields.
+    """
+    staff_only_fields = {"slug", "name", "category", "visibility", "status"}
     if not _is_staff(actor):
         if not _active_officer(actor, organization):
             raise PermissionDenied("You cannot edit this organization.")
-        if any(field in changes for field in STAFF_ONLY_FIELDS):
+        if any(field in changes for field in staff_only_fields):
             raise PermissionDenied(
                 "Only campus staff can edit organization name, slug, category, or status."
             )
@@ -135,7 +226,19 @@ def update_organization(
 
 
 @transaction.atomic
-def archive_organization(actor: object, organization: Organization) -> Organization:
+def archive_organization(actor: User, organization: Organization) -> Organization:
+    """Archive an organization to deactivate all its public operations.
+
+    Args:
+        actor: Acting user (must be campus staff).
+        organization: Target Organization to archive.
+
+    Returns:
+        Archived Organization instance.
+
+    Raises:
+        PermissionDenied: If actor is not campus staff.
+    """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can archive organizations.")
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
@@ -144,13 +247,28 @@ def archive_organization(actor: object, organization: Organization) -> Organizat
     return locked
 
 
-def _membership_for_update(organization: Organization, user: object) -> Membership | None:
+def _membership_for_update(organization: Organization, user: User) -> Membership | None:
+    """Select a membership row for update given an organization and user.
+
+    Args:
+        organization: Target Organization.
+        user: Target User.
+
+    Returns:
+        Locked Membership instance or None.
+    """
     return (
         Membership.objects.select_for_update().filter(organization=organization, user=user).first()
     )
 
 
 def _notify_membership(membership: Membership, state: str) -> None:
+    """Queue an advisory email notification regarding a membership state change.
+
+    Args:
+        membership: Affected Membership record.
+        state: New state description string.
+    """
     queue_email(
         recipient=membership.user.email,
         subject=f"{membership.organization.name} membership update",
@@ -159,7 +277,20 @@ def _notify_membership(membership: Membership, state: str) -> None:
 
 
 @transaction.atomic
-def request_membership(organization: Organization, user: object) -> Membership:
+def request_membership(organization: Organization, user: User) -> Membership:
+    """Create or resume a membership request for a user.
+
+    Args:
+        organization: Target Organization to join.
+        user: Active User requesting membership.
+
+    Returns:
+        Active or pending Membership instance.
+
+    Raises:
+        PermissionDenied: If user is inactive, removed, or organization is closed.
+        ValidationError: If organization is archived.
+    """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot join organizations.")
     locked_org = Organization.objects.select_for_update().get(pk=organization.pk)
@@ -199,13 +330,34 @@ def request_membership(organization: Organization, user: object) -> Membership:
     return membership
 
 
-def _require_membership_manager(actor: object, membership: Membership) -> None:
+def _require_membership_manager(actor: User, membership: Membership) -> None:
+    """Ensure acting user can manage memberships of the organization.
+
+    Args:
+        actor: Acting user.
+        membership: Target Membership.
+
+    Raises:
+        PermissionDenied: If actor lacks management rights.
+    """
     if not can_manage_organization(actor, membership.organization):
         raise PermissionDenied("You cannot manage this organization's membership.")
 
 
 @transaction.atomic
-def approve_membership(actor: object, membership: Membership) -> Membership:
+def approve_membership(actor: User, membership: Membership) -> Membership:
+    """Approve a pending membership request.
+
+    Args:
+        actor: Managing user approving the request.
+        membership: The pending Membership to approve.
+
+    Returns:
+        Active Membership instance.
+
+    Raises:
+        ValidationError: If membership is not pending or organization is archived.
+    """
     locked = (
         Membership.objects.select_for_update()
         .select_related("organization", "user")
@@ -226,7 +378,19 @@ def approve_membership(actor: object, membership: Membership) -> Membership:
 
 
 @transaction.atomic
-def decline_membership(actor: object, membership: Membership) -> Membership:
+def decline_membership(actor: User, membership: Membership) -> Membership:
+    """Decline a pending membership request.
+
+    Args:
+        actor: Managing user declining the request.
+        membership: The pending Membership to decline.
+
+    Returns:
+        Declined Membership instance.
+
+    Raises:
+        ValidationError: If membership is not pending.
+    """
     locked = (
         Membership.objects.select_for_update()
         .select_related("organization", "user")
@@ -245,7 +409,20 @@ def decline_membership(actor: object, membership: Membership) -> Membership:
 
 
 @transaction.atomic
-def leave_membership(user: object, membership: Membership) -> Membership:
+def leave_membership(user: User, membership: Membership) -> Membership:
+    """Voluntarily relinquish an active or pending membership.
+
+    Args:
+        user: The member user leaving the organization.
+        membership: Target Membership instance.
+
+    Returns:
+        Updated Membership instance in LEFT state.
+
+    Raises:
+        PermissionDenied: If user is not the membership owner.
+        ValidationError: If membership cannot be left or user is the last active officer.
+    """
     locked = (
         Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
     )
@@ -273,7 +450,19 @@ def leave_membership(user: object, membership: Membership) -> Membership:
 
 
 @transaction.atomic
-def remove_member(actor: object, membership: Membership) -> Membership:
+def remove_member(actor: User, membership: Membership) -> Membership:
+    """Involuntarily remove a member from an organization.
+
+    Args:
+        actor: Managing user removing the member.
+        membership: Target Membership instance to remove.
+
+    Returns:
+        Updated Membership instance in REMOVED state.
+
+    Raises:
+        PermissionDenied: If member is not active or is an officer and actor is not staff.
+    """
     locked = (
         Membership.objects.select_for_update()
         .select_related("organization", "user")
@@ -299,7 +488,19 @@ def remove_member(actor: object, membership: Membership) -> Membership:
 
 
 @transaction.atomic
-def restore_membership(actor: object, membership: Membership) -> Membership:
+def restore_membership(actor: User, membership: Membership) -> Membership:
+    """Restore a previously removed membership back to active status.
+
+    Args:
+        actor: Managing user restoring the membership.
+        membership: Target Membership in REMOVED state.
+
+    Returns:
+        Restored active Membership instance.
+
+    Raises:
+        ValidationError: If membership was not removed or organization is archived.
+    """
     locked = (
         Membership.objects.select_for_update()
         .select_related("organization", "user")
@@ -321,7 +522,21 @@ def restore_membership(actor: object, membership: Membership) -> Membership:
 
 
 @transaction.atomic
-def appoint_officer(actor: object, membership: Membership, *, title: str = "") -> Membership:
+def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> Membership:
+    """Promote an active member to an officer role.
+
+    Args:
+        actor: Managing user appointing the officer.
+        membership: Target active Membership.
+        title: Optional functional officer title (e.g. President).
+
+    Returns:
+        Updated Membership instance with officer role.
+
+    Raises:
+        PermissionDenied: If actor cannot manage the organization.
+        ValidationError: If member is not active or organization is archived.
+    """
     locked = (
         Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
     )
@@ -340,7 +555,20 @@ def appoint_officer(actor: object, membership: Membership, *, title: str = "") -
 
 
 @transaction.atomic
-def remove_officer_role(actor: object, membership: Membership) -> Membership:
+def remove_officer_role(actor: User, membership: Membership) -> Membership:
+    """Demote an officer back to standard member status.
+
+    Args:
+        actor: Managing user demoting the officer.
+        membership: Target officer Membership.
+
+    Returns:
+        Updated Membership instance with member role.
+
+    Raises:
+        PermissionDenied: If actor cannot manage the organization.
+        ValidationError: If attempting to demote the sole remaining active officer.
+    """
     locked = (
         Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
     )
@@ -367,14 +595,31 @@ def remove_officer_role(actor: object, membership: Membership) -> Membership:
 
 @transaction.atomic
 def create_membership_for_staff(
-    actor: object,
+    actor: User,
     organization: Organization,
-    user: object,
+    user: User,
     *,
     role: str = Membership.Role.MEMBER,
     state: str = Membership.State.ACTIVE,
     officer_title: str = "",
 ) -> Membership:
+    """Create a membership directly on behalf of campus staff.
+
+    Args:
+        actor: Campus staff user.
+        organization: Target Organization.
+        user: Target User receiving membership.
+        role: Initial role (member/officer).
+        state: Initial state (active/pending).
+        officer_title: Officer title if role is officer.
+
+    Returns:
+        Created Membership instance.
+
+    Raises:
+        PermissionDenied: If actor is not staff.
+        ValidationError: If parameters violate organization or membership constraints.
+    """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can create memberships directly.")
     if organization.status != Organization.Status.ACTIVE:
@@ -402,15 +647,29 @@ def create_membership_for_staff(
 
 @transaction.atomic
 def admin_update_membership(
-    actor: object,
+    actor: User,
     membership: Membership,
     *,
     role: str,
     state: str,
     officer_title: str = "",
 ) -> Membership:
-    """Apply only transitions that have an explicit audited service path."""
+    """Apply only transitions that have an explicit audited service path.
 
+    Args:
+        actor: Campus staff administrator.
+        membership: Target Membership to update.
+        role: Desired membership role.
+        state: Desired membership state.
+        officer_title: Optional officer title string.
+
+    Returns:
+        Updated Membership instance.
+
+    Raises:
+        PermissionDenied: If actor is not campus staff.
+        ValidationError: If target state/role transition is invalid or unsupported.
+    """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can edit memberships.")
     locked = (
@@ -461,17 +720,36 @@ def admin_update_membership(
     return locked
 
 
-def _grant_has_instructor_role(grant: object) -> bool:
+def _grant_has_instructor_role(grant: LaunchGrant | object) -> bool:
+    """Check whether a launch grant possesses instructor or elevated permissions.
+
+    Args:
+        grant: Launch grant to inspect.
+
+    Returns:
+        True if grant has elevated role, False otherwise.
+    """
     return has_elevated_role(grant)
 
 
 def _grant_is_valid(
-    grant: object,
-    actor: object,
-    context: object,
+    grant: LaunchGrant | object,
+    actor: User | object,
+    context: LTIContext | object,
     *,
     current_session_key: str | None,
 ) -> bool:
+    """Verify validity of a launch grant for context mutation.
+
+    Args:
+        grant: Launch grant.
+        actor: Acting user.
+        context: Target context.
+        current_session_key: Active session key.
+
+    Returns:
+        True if grant is valid and active, False otherwise.
+    """
     return launch_grant_is_valid_for_context(
         grant,
         actor,
@@ -481,12 +759,23 @@ def _grant_is_valid(
 
 
 def _require_association_authority(
-    actor: object,
-    context: object,
-    grant: object | None,
+    actor: User | object,
+    context: LTIContext | object,
+    grant: LaunchGrant | object | None,
     *,
     current_session_key: str | None,
 ) -> None:
+    """Enforce instructor authorization for context association.
+
+    Args:
+        actor: Acting user.
+        context: Target LTI context.
+        grant: Launch grant or None.
+        current_session_key: Active session key.
+
+    Raises:
+        PermissionDenied: If launch grant is missing, invalid, or lacks instructor role.
+    """
     if (
         grant is None
         or not _grant_is_valid(
@@ -502,13 +791,28 @@ def _require_association_authority(
 
 @transaction.atomic
 def associate_organization(
-    actor: object,
-    context: object,
+    actor: User,
+    context: LTIContext,
     organization: Organization,
     *,
-    launch_grant: object | None = None,
+    launch_grant: LaunchGrant | object | None = None,
     current_session_key: str | None = None,
 ) -> ContextOrganization:
+    """Associate an organization with an LTI course context for discovery.
+
+    Args:
+        actor: Acting user.
+        context: Target LTIContext.
+        organization: Target Organization to associate.
+        launch_grant: Active launch grant.
+        current_session_key: Current session key.
+
+    Returns:
+        ContextOrganization association record.
+
+    Raises:
+        PermissionDenied: If organization is not visible or actor lacks authority.
+    """
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
     if not organization_is_visible_to(actor, locked):
         raise PermissionDenied("Only currently visible organizations can be associated.")

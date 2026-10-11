@@ -1,3 +1,5 @@
+"""HTTP views for LTI 1.3 OIDC login initiation and launch handling."""
+
 from __future__ import annotations
 
 import json
@@ -36,10 +38,27 @@ logger = logging.getLogger(__name__)
 
 
 def _parameter(request: HttpRequest, name: str) -> str:
+    """Extract a query or form parameter from an HTTP request.
+
+    Args:
+        request: The incoming HTTP request.
+        name: Name of the parameter to retrieve.
+
+    Returns:
+        The parameter string value, or empty string if not present.
+    """
     return request.POST.get(name) or request.GET.get(name) or ""
 
 
 def _invalid(message: str = "Invalid LTI request") -> HttpResponse:
+    """Return a 400 Bad Request HTTP response.
+
+    Args:
+        message: Error message string.
+
+    Returns:
+        HttpResponseBadRequest with the error message.
+    """
     return HttpResponseBadRequest(message)
 
 
@@ -49,6 +68,14 @@ def _invalid(message: str = "Invalid LTI request") -> HttpResponse:
 @sensitive_variables()
 @require_http_methods(["GET", "POST"])
 def login_view(request: HttpRequest) -> HttpResponse:
+    """Handle third-party initiated OIDC login requests from an LTI platform.
+
+    Args:
+        request: The incoming HTTP request.
+
+    Returns:
+        HTTP redirect to the platform authorization endpoint, or bad request response.
+    """
     try:
         registration = resolve_registration(
             _parameter(request, "iss"), _parameter(request, "client_id")
@@ -64,8 +91,6 @@ def login_view(request: HttpRequest) -> HttpResponse:
                 lti_message_hint=_parameter(request, "lti_message_hint"),
             )
         )
-        # The cookie is intentionally multi-valued so two launch tabs do not invalidate
-        # one another.
         set_correlation_cookie(
             response,
             request,
@@ -84,6 +109,14 @@ def login_view(request: HttpRequest) -> HttpResponse:
 @sensitive_variables()
 @require_POST
 def launch_view(request: HttpRequest) -> HttpResponse:
+    """Handle POST id_token from the platform, validating claims and establishing session.
+
+    Args:
+        request: The incoming HTTP POST request containing id_token and state.
+
+    Returns:
+        HTTP response rendering bootstrap HTML or bad request on failure.
+    """
     state = request.POST.get("state", "")
     raw_cookie = request.COOKIES.get(CORRELATION_COOKIE)
     try:
@@ -119,8 +152,6 @@ def launch_view(request: HttpRequest) -> HttpResponse:
         binding = matching_correlation_value(raw_cookie, attempt.browser_binding_hash)
         if binding:
             clear_correlation_cookie(response, request, raw_cookie, binding)
-        # Keep the grant only in the server-side session; its opaque UUID is not sent to
-        # the browser as a query parameter or written to logs.
         request.session[SESSION_GRANT_KEY] = str(grant.pk)
         request.session.save()
         return response

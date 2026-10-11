@@ -1,10 +1,13 @@
-.PHONY: sync check test lint format build docker-build compose-config tutor-plugin
+.PHONY: sync check test lint format build docker-build compose-config tutor-plugin typecheck qa
 
 sync:
 	uv sync --locked --all-packages --group dev
 
 check:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run --package engage-service python service/manage.py check
+
+typecheck:
+	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run mypy service/src
 
 test:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest service/tests tutor-plugin/tests
@@ -14,6 +17,8 @@ lint:
 
 format:
 	uv run ruff format .
+
+qa: lint typecheck test
 
 build:
 	uv build --package engage-service --out-dir dist/service

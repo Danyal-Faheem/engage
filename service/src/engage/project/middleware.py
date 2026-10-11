@@ -12,9 +12,22 @@ class ContentSecurityPolicyMiddleware:
     """Set Content-Security-Policy header with configurable frame-ancestors."""
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        """Initialize middleware with response handler callable.
+
+        Args:
+            get_response: The next middleware or view handler in the chain.
+        """
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        """Process the request and inject frame-ancestors into CSP headers.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            The HTTP response with Content-Security-Policy headers applied.
+        """
         response = self.get_response(request)
         configured_ancestors = getattr(settings, "LTI_FRAME_ANCESTORS", []) or getattr(
             settings, "CSP_FRAME_ANCESTORS", []

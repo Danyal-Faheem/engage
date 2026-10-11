@@ -1,3 +1,5 @@
+"""Custom REST Framework exception handler for Django core exceptions."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -11,7 +13,15 @@ from rest_framework.views import exception_handler
 
 
 def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Response | None:
-    """Translate Django core exceptions into proper DRF API responses."""
+    """Translate Django core exceptions into proper DRF API responses.
+
+    Args:
+        exc: Unhandled exception raised during request processing.
+        context: Context dictionary passed by Django REST Framework.
+
+    Returns:
+        Response instance if handled, or None to trigger standard Django handling.
+    """
     if isinstance(exc, DjangoValidationError):
         if hasattr(exc, "message_dict"):
             exc = DRFValidationError(detail=exc.message_dict)

@@ -15,15 +15,42 @@ BASE_DIR = Path(os.environ.get("ENGAGE_BASE_DIR", _DEFAULT_BASE_DIR))
 
 
 def _env(name: str, default: str = "") -> str:
+    """Read a string environment variable with trimming.
+
+    Args:
+        name: Environment variable name.
+        default: Default string value if not set.
+
+    Returns:
+        The trimmed environment variable string value.
+    """
     return os.environ.get(name, default).strip()
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
+    """Read a boolean environment variable.
+
+    Args:
+        name: Environment variable name.
+        default: Default boolean value if not set.
+
+    Returns:
+        True if the environment variable represents a truthy flag, False otherwise.
+    """
     value = _env(name)
     return default if not value else value.lower() in {"1", "true", "yes", "on"}
 
 
 def _env_list(name: str, default: str) -> list[str]:
+    """Read a comma-separated list of strings from an environment variable.
+
+    Args:
+        name: Environment variable name.
+        default: Default comma-separated string if not set.
+
+    Returns:
+        A list of non-empty string items.
+    """
     return [item.strip() for item in _env(name, default).split(",") if item.strip()]
 
 
@@ -96,6 +123,14 @@ ASGI_APPLICATION = "engage.project.asgi.application"
 
 
 def _database_from_url() -> dict[str, object]:
+    """Parse DATABASE_URL into a Django DATABASES settings dictionary.
+
+    Returns:
+        A dictionary configuration for Django's DATABASES setting.
+
+    Raises:
+        ImproperlyConfigured: If DATABASE_URL is missing in production or has an unsupported scheme.
+    """
     database_url = _env("DATABASE_URL")
     if not database_url:
         if not DEBUG:

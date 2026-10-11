@@ -1,6 +1,8 @@
+"""REST API views and viewsets for campus accounts, organizations, and events."""
+
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from django.db.models import Count, Q, QuerySet
 from rest_framework import status, viewsets
@@ -11,6 +13,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from engage.accounts.models import User
 from engage.events.models import Attendance, Event, Registration
 from engage.events.services import (
     _require_event_manager,
@@ -59,6 +62,14 @@ class AuthMeView(APIView):
     serializer_class = UserMeSerializer
 
     def get(self, request: Request) -> Response:
+        """Retrieve profile data and LTI context for current session.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing user profile and launch context ID/title.
+        """
         data = UserMeSerializer(request.user).data
         launch_context = getattr(request, "launch_context", None)
         if launch_context is not None:
@@ -76,9 +87,18 @@ class MyInvolvementView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request: Request) -> Response:
+        """Retrieve all active involvements for the current authenticated user.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response dictionary containing memberships, registrations, and attendances.
+        """
+        user = cast(User, request.user)
         memberships = (
             Membership.objects.filter(
-                user=request.user,
+                user=user,
                 state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
             )
             .select_related("organization")
@@ -86,7 +106,7 @@ class MyInvolvementView(APIView):
         )
         registrations = (
             Registration.objects.filter(
-                user=request.user,
+                user=user,
                 status=Registration.Status.REGISTERED,
             )
             .select_related("event__organization")
@@ -94,7 +114,7 @@ class MyInvolvementView(APIView):
         )
         attendances = (
             Attendance.objects.filter(
-                registration__user=request.user,
+                registration__user=user,
             )
             .select_related("registration__event__organization", "checked_in_by")
             .order_by("-checked_in_at")
@@ -125,14 +145,25 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     ordering = ["name"]
 
     def get_queryset(self) -> QuerySet[Organization]:
+        """Return organizations visible to the caller annotated with member counts.
+
+        Returns:
+            QuerySet of visible Organization instances.
+        """
+        user = cast(User, self.request.user)
         context = getattr(self.request, "launch_context", None)
-        return visible_organizations_for(self.request.user, context=context).annotate(
+        return visible_organizations_for(user, context=context).annotate(
             active_member_count=Count(
                 "memberships", filter=Q(memberships__state=Membership.State.ACTIVE)
             )
         )
 
     def get_serializer_class(self) -> type:
+        """Select serializer class based on the current action.
+
+        Returns:
+            Serializer class appropriate for the action.
+        """
         if self.action == "list":
             return OrganizationListSerializer
         if self.action in ("create", "update", "partial_update"):
@@ -140,11 +171,22 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         return OrganizationDetailSerializer
 
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Create a new campus organization via the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing the created organization details.
+        """
+        user = cast(User, request.user)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         org = create_organization(
-            actor=request.user,
+            actor=user,
             slug=data["slug"],
             name=data["name"],
             description=data.get("description", ""),
@@ -163,17 +205,38 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         )
 
     def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Update organization details via the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing the updated organization details.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
         partial = kwargs.get("partial", False)
         serializer = self.get_serializer(org, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
-        updated = update_organization(request.user, org, **serializer.validated_data)
+        updated = update_organization(user, org, **serializer.validated_data)
         return Response(OrganizationDetailSerializer(updated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"])
     def join(self, request: Request, pk: str | None = None) -> Response:
+        """Request membership in the organization.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response containing the resulting membership record.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
-        membership = request_membership(org, request.user)
+        membership = request_membership(org, user)
         return Response(
             MembershipSerializer(membership, context={"request": request}).data,
             status=status.HTTP_200_OK,
@@ -181,26 +244,49 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def leave(self, request: Request, pk: str | None = None) -> Response:
+        """Leave the organization voluntarily.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response containing the left membership record.
+
+        Raises:
+            NotFound: If user has no active or pending membership.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
         membership = Membership.objects.filter(
             organization=org,
-            user=request.user,
+            user=user,
             state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
         ).first()
         if not membership:
             raise NotFound("No active or pending membership found in this organization.")
-        left = leave_membership(request.user, membership)
+        left = leave_membership(user, membership)
         return Response(MembershipSerializer(left, context={"request": request}).data)
 
     @action(detail=True, methods=["get"])
     def members(self, request: Request, pk: str | None = None) -> Response:
+        """List active members of the organization with role-dependent details.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response containing list of member records.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
         memberships = (
             Membership.objects.filter(organization=org, state=Membership.State.ACTIVE)
             .select_related("user")
             .order_by("user__display_name")
         )
-        if _is_staff(request.user) or can_manage_organization(request.user, org):
+        if _is_staff(user) or can_manage_organization(user, org):
             return Response(
                 MembershipSerializer(memberships, many=True, context={"request": request}).data
             )
@@ -210,6 +296,19 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:
+        """Associate the organization with an active LTI course context.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response confirming association.
+
+        Raises:
+            ValidationError: If no active LTI context is bound to request.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
         context = getattr(request, "lti_context", None) or getattr(request, "launch_context", None)
         if not context:
@@ -219,7 +318,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             getattr(request, "session", None), "session_key", None
         )
         associate_organization(
-            request.user,
+            user,
             context,
             org,
             launch_grant=grant,
@@ -232,6 +331,20 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="appoint-officer")
     def appoint_officer(self, request: Request, pk: str | None = None) -> Response:
+        """Promote a member to officer role within the organization.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response with updated membership record.
+
+        Raises:
+            ValidationError: If neither user_id nor membership_id is provided.
+            NotFound: If target membership cannot be found.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
         user_id = request.data.get("user_id")
         membership_id = request.data.get("membership_id")
@@ -244,11 +357,25 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             raise ValidationError("Either 'user_id' or 'membership_id' is required.")
         if not membership:
             raise NotFound("Membership not found.")
-        updated = appoint_officer(request.user, membership, title=title)
+        updated = appoint_officer(user, membership, title=title)
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="remove-officer")
     def remove_officer(self, request: Request, pk: str | None = None) -> Response:
+        """Demote an officer back to regular member status.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response with updated membership record.
+
+        Raises:
+            ValidationError: If neither user_id nor membership_id is provided.
+            NotFound: If target membership cannot be found.
+        """
+        user = cast(User, request.user)
         org = self.get_object()
         user_id = request.data.get("user_id")
         membership_id = request.data.get("membership_id")
@@ -260,7 +387,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             raise ValidationError("Either 'user_id' or 'membership_id' is required.")
         if not membership:
             raise NotFound("Membership not found.")
-        updated = remove_officer_role(request.user, membership)
+        updated = remove_officer_role(user, membership)
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
 
@@ -271,31 +398,67 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = MembershipSerializer
 
     def get_queryset(self) -> QuerySet[Membership]:
-        if getattr(self.request.user, "is_staff", False):
+        """Return memberships for caller or all for campus staff.
+
+        Returns:
+            QuerySet of Membership instances.
+        """
+        user = cast(User, self.request.user)
+        if getattr(user, "is_staff", False):
             return Membership.objects.all().select_related("organization", "user")
         return (
-            Membership.objects.filter(user=self.request.user)
+            Membership.objects.filter(user=user)
             .select_related("organization", "user")
             .order_by("organization__name")
         )
 
     @action(detail=True, methods=["post"])
     def leave(self, request: Request, pk: str | None = None) -> Response:
+        """Relinquish the specified membership.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Membership primary key.
+
+        Returns:
+            Response with updated membership record.
+        """
+        user = cast(User, request.user)
         membership = self.get_object()
-        left = leave_membership(request.user, membership)
+        left = leave_membership(user, membership)
         return Response(MembershipSerializer(left, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="appoint-officer")
     def appoint_officer(self, request: Request, pk: str | None = None) -> Response:
+        """Promote membership to officer role.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Membership primary key.
+
+        Returns:
+            Response with updated membership record.
+        """
+        user = cast(User, request.user)
         membership = self.get_object()
         title = request.data.get("officer_title", "")
-        updated = appoint_officer(request.user, membership, title=title)
+        updated = appoint_officer(user, membership, title=title)
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="remove-officer")
     def remove_officer(self, request: Request, pk: str | None = None) -> Response:
+        """Demote membership from officer back to standard member.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Membership primary key.
+
+        Returns:
+            Response with updated membership record.
+        """
+        user = cast(User, request.user)
         membership = self.get_object()
-        updated = remove_officer_role(request.user, membership)
+        updated = remove_officer_role(user, membership)
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
 
@@ -310,9 +473,15 @@ class EventViewSet(viewsets.ModelViewSet):
     throttle_scope = None
 
     def get_queryset(self) -> QuerySet[Event]:
+        """Return visible events annotated with active registration counts.
+
+        Returns:
+            QuerySet of visible Event instances.
+        """
+        user = cast(User, self.request.user)
         context = getattr(self.request, "launch_context", None)
         return (
-            visible_events_for(self.request.user, context=context)
+            visible_events_for(user, context=context)
             .select_related("organization")
             .annotate(
                 active_reg_count=Count(
@@ -323,6 +492,11 @@ class EventViewSet(viewsets.ModelViewSet):
         )
 
     def get_serializer_class(self) -> type:
+        """Select serializer class based on the current action.
+
+        Returns:
+            Serializer class appropriate for the action.
+        """
         if self.action == "list":
             return EventListSerializer
         if self.action in ("create", "update", "partial_update"):
@@ -330,11 +504,22 @@ class EventViewSet(viewsets.ModelViewSet):
         return EventDetailSerializer
 
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Create a new event via the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing created event details.
+        """
+        user = cast(User, request.user)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         event = create_event(
-            actor=request.user,
+            actor=user,
             organization=data["organization"],
             title=data["title"],
             starts_at=data["starts_at"],
@@ -354,19 +539,40 @@ class EventViewSet(viewsets.ModelViewSet):
         )
 
     def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Update event details via the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing updated event details.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
         partial = kwargs.get("partial", False)
         serializer = self.get_serializer(event, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         changes = serializer.validated_data.copy()
         changes.pop("organization", None)
-        updated = update_event(request.user, event, **changes)
+        updated = update_event(user, event, **changes)
         return Response(EventDetailSerializer(updated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"])
     def rsvp(self, request: Request, pk: str | None = None) -> Response:
+        """Register the caller as an attendee for the event.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing registration record.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
-        reg = register_for_event(event, request.user)
+        reg = register_for_event(event, user)
         return Response(
             RegistrationSerializer(reg, context={"request": request}).data,
             status=status.HTTP_200_OK,
@@ -374,31 +580,67 @@ class EventViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="cancel-rsvp")
     def cancel_rsvp(self, request: Request, pk: str | None = None) -> Response:
+        """Cancel the caller's registration for the event.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing cancelled registration record.
+
+        Raises:
+            NotFound: If caller has no active registration.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
         reg = Registration.objects.filter(
-            event=event, user=request.user, status=Registration.Status.REGISTERED
+            event=event, user=user, status=Registration.Status.REGISTERED
         ).first()
         if not reg:
             raise NotFound("No active RSVP found for this event.")
-        cancelled = cancel_registration(request.user, reg)
+        cancelled = cancel_registration(user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="self-check-in", throttle_scope="checkin")
     def self_check_in_action(self, request: Request, pk: str | None = None) -> Response:
+        """Self-check-in as an attendee using the event PIN.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing attendance record.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
         pin = request.data.get("pin", "")
-        attendance = self_check_in(request.user, event, pin)
+        attendance = self_check_in(user, event, pin)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="check-in", throttle_scope="checkin")
     def check_in(self, request: Request, pk: str | None = None) -> Response:
+        """Perform attendee check-in using either PIN code or officer override.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing attendance record.
+
+        Raises:
+            ValidationError: If neither pin, registration_id, nor user_id is provided.
+            NotFound: If specified registration cannot be found.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
         pin = request.data.get("pin")
         if pin is not None:
-            attendance = self_check_in(request.user, event, str(pin))
+            attendance = self_check_in(user, event, str(pin))
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
-        # Officer check-in
         reg_id = request.data.get("registration_id")
         user_id = request.data.get("user_id")
         if reg_id:
@@ -411,11 +653,24 @@ class EventViewSet(viewsets.ModelViewSet):
             raise ValidationError("Either 'pin', 'registration_id', or 'user_id' is required.")
         if not reg:
             raise NotFound("Registration not found.")
-        attendance = check_in_registration(request.user, reg)
+        attendance = check_in_registration(user, reg)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:
+        """Associate the event with an active LTI course context.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response confirming association.
+
+        Raises:
+            ValidationError: If no active LTI context is bound to the request.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
         context = getattr(request, "lti_context", None) or getattr(request, "launch_context", None)
         if not context:
@@ -425,7 +680,7 @@ class EventViewSet(viewsets.ModelViewSet):
             getattr(request, "session", None), "session_key", None
         )
         associate_event(
-            request.user,
+            user,
             context,
             event,
             launch_grant=grant,
@@ -438,15 +693,35 @@ class EventViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def registrations(self, request: Request, pk: str | None = None) -> Response:
+        """List attendee registrations for the event (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing registrations list.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
-        _require_event_manager(request.user, event)
+        _require_event_manager(user, event)
         regs = event.registrations.all().select_related("user")
         return Response(RegistrationSerializer(regs, many=True, context={"request": request}).data)
 
     @action(detail=True, methods=["get"])
     def attendances(self, request: Request, pk: str | None = None) -> Response:
+        """List attendance records for the event (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing attendances list.
+        """
+        user = cast(User, request.user)
         event = self.get_object()
-        _require_event_manager(request.user, event)
+        _require_event_manager(user, event)
         attendances = (
             Attendance.objects.filter(registration__event=event)
             .select_related("registration__user", "checked_in_by")

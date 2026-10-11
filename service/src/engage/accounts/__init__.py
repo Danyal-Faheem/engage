@@ -1,1 +1,1 @@
-
+"""Accounts application package."""

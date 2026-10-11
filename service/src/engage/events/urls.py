@@ -1,3 +1,5 @@
+"""URL patterns for campus event web views and calendar feeds."""
+
 from django.urls import path
 
 from . import views

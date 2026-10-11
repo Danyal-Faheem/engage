@@ -1,3 +1,5 @@
+"""CLI commands for tutor-contrib-engage plugin."""
+
 from __future__ import annotations
 
 import importlib.resources
@@ -17,6 +19,7 @@ from tutor.commands.local import LocalContext
 
 @click.group(name="engage", help="Commands for the Engage campus platform.")
 def engage_command() -> None:
+    """Entry point for Engage campus platform CLI commands."""
     pass
 
 
@@ -35,6 +38,15 @@ def engage_command() -> None:
 )
 @click.pass_obj
 def import_demo_course(context: Context, environment: Literal["dev", "local"]) -> None:
+    """Import the Engage demo showcase course into Open edX Studio and LMS.
+
+    Args:
+        context: Tutor runtime execution context.
+        environment: Target runtime environment (dev or local).
+
+    Raises:
+        click.Abort: If Open edX is not running or import execution fails.
+    """
     config = tutor_config.load(context.root)
     passport_id = config.get("ENGAGE_LTI_PASSPORT_ID", "2712b873-f4f7-4bfc-b94f-7540364ab13c")
 

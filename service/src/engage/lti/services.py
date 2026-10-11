@@ -1,3 +1,5 @@
+"""LTI 1.3 service functions for OIDC flow, launch validation, and session grants."""
+
 from __future__ import annotations
 
 import hashlib
@@ -105,7 +107,14 @@ RECOGNIZED_ROLES = (
 
 
 def normalize_role(role: str) -> str:
-    """Normalize role string by extracting leaf name to support sub-roles and simple names."""
+    """Normalize role string by extracting leaf name to support sub-roles and simple names.
+
+    Args:
+        role: Raw role URI or leaf name string.
+
+    Returns:
+        Canonical role URI or accepted leaf name.
+    """
     if role in RECOGNIZED_ROLES and (
         role.startswith(ROLE_PREFIX)
         or role.startswith(HTTPS_ROLE_PREFIX)
@@ -128,17 +137,23 @@ class LTIError(Exception):
     """Base class for expected, non-sensitive LTI failures."""
 
 
-class RegistrationNotFound(LTIError):
-    pass
+class RegistrationNotFound(LTIError):  # noqa: N818
+    """Raised when an LTI registration cannot be found for given issuer and client ID."""
 
 
 class LTIValidationError(LTIError):
-    pass
+    """Raised when an incoming LTI message fails validation or claim checks."""
 
 
 def has_elevated_role(grant: LaunchGrant | object) -> bool:
-    """Return whether a grant contains a canonical elevated LTI role."""
+    """Return whether a grant contains a canonical elevated LTI role.
 
+    Args:
+        grant: A LaunchGrant instance or object with recognized_roles attribute.
+
+    Returns:
+        True if the grant contains an elevated role, False otherwise.
+    """
     roles = getattr(grant, "recognized_roles", ())
     return isinstance(roles, (list, tuple, set)) and bool(ELEVATED_ROLES.intersection(roles))
 
@@ -151,8 +166,18 @@ def launch_grant_is_valid_for_context(
     current_session_key: str | None,
     now: datetime | None = None,
 ) -> bool:
-    """Check the full browser-bound authority required for a course mutation."""
+    """Check the full browser-bound authority required for a course mutation.
 
+    Args:
+        grant: The candidate LaunchGrant object.
+        actor: The acting User object.
+        context: The target LTIContext object.
+        current_session_key: The session key of the active request.
+        now: Optional reference timestamp.
+
+    Returns:
+        True if the grant provides valid, unrevoked authority, False otherwise.
+    """
     current = now or timezone.now()
     if not current_session_key or getattr(grant, "session_key", None) != current_session_key:
         return False
@@ -201,11 +226,20 @@ def launch_grant_is_valid_for_context(
 def load_launch_grant(request: HttpRequest, *, require_elevated: bool = True) -> LaunchGrant:
     """Load the grant bound to this authenticated browser session.
 
-    The session contains only an opaque UUID.  Every binding is checked again at
+    The session contains only an opaque UUID. Every binding is checked again at
     the request boundary so callers do not accidentally treat an ambient session
     value as course authority.
-    """
 
+    Args:
+        request: The incoming HTTP request.
+        require_elevated: Whether to require elevated role permissions.
+
+    Returns:
+        The validated LaunchGrant bound to the active session.
+
+    Raises:
+        PermissionDenied: If the session has no valid, unexpired grant.
+    """
     if not getattr(request.user, "is_authenticated", False):
         raise PermissionDenied("An authenticated LTI launch is required.")
     session = getattr(request, "session", None)
@@ -249,6 +283,8 @@ def load_launch_grant(request: HttpRequest, *, require_elevated: bool = True) ->
 
 @dataclass(frozen=True)
 class OIDCTransaction:
+    """Ephemeral state data for an in-flight OIDC authentication request."""
+
     state: str
     nonce: str
     browser_binding: str
@@ -257,6 +293,8 @@ class OIDCTransaction:
 
 @dataclass(frozen=True)
 class ValidatedLaunch:
+    """Structured data extracted from a validated LTI 1.3 resource link launch."""
+
     subject: str
     deployment_id: str
     resource_link_id: str
@@ -271,16 +309,36 @@ class ValidatedLaunch:
 
 
 def _digest(value: str) -> str:
+    """Compute the SHA-256 hexadecimal digest of a string value.
+
+    Args:
+        value: Input string to hash.
+
+    Returns:
+        Hexadecimal SHA-256 digest string.
+    """
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def resolve_registration(issuer: str, client_id: str) -> LTIRegistration:
-    """Resolve configured issuer/client pair, or single candidate when client_id is empty."""
+    """Resolve configured issuer/client pair, or single candidate when client_id is empty.
 
+    Args:
+        issuer: LTI issuer URL string.
+        client_id: Client identifier string.
+
+    Returns:
+        The matched LTIRegistration instance.
+
+    Raises:
+        RegistrationNotFound: If no unique enabled registration is found.
+    """
     if not client_id:
         candidates = LTIRegistration.objects.filter(issuer=issuer, enabled=True)
         if candidates.count() == 1:
-            return candidates.first()
+            candidate = candidates.first()
+            if candidate is not None:
+                return candidate
         raise RegistrationNotFound
     try:
         return LTIRegistration.objects.get(issuer=issuer, client_id=client_id, enabled=True)
@@ -289,8 +347,18 @@ def resolve_registration(issuer: str, client_id: str) -> LTIRegistration:
 
 
 def normalize_target(request: HttpRequest, target: str) -> str:
-    """Accept only a same-origin absolute or root-relative target URI."""
+    """Accept only a same-origin absolute or root-relative target URI.
 
+    Args:
+        request: The incoming HTTP request.
+        target: Target URI string.
+
+    Returns:
+        Normalized absolute URI string.
+
+    Raises:
+        LTIValidationError: If the target is not same-origin or is invalid.
+    """
     target = target.strip()
     if not target or "#" in target:
         raise LTIValidationError
@@ -305,6 +373,15 @@ def normalize_target(request: HttpRequest, target: str) -> str:
 
 
 def create_oidc_transaction(registration: LTIRegistration, expected_target: str) -> OIDCTransaction:
+    """Create a persistent OIDC login attempt with cryptographic secrets.
+
+    Args:
+        registration: The LTIRegistration for the target platform.
+        expected_target: Target URI intended for post-launch redirection.
+
+    Returns:
+        OIDCTransaction containing raw tokens and the saved attempt model.
+    """
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     browser_binding = secrets.token_urlsafe(32)
@@ -327,6 +404,18 @@ def authorization_url(
     login_hint: str = "",
     lti_message_hint: str = "",
 ) -> str:
+    """Build the platform authorization URL with OIDC launch query parameters.
+
+    Args:
+        registration: Target platform registration.
+        request: Incoming HTTP request.
+        transaction_data: Active OIDCTransaction data.
+        login_hint: Platform login hint parameter.
+        lti_message_hint: Platform message hint parameter.
+
+    Returns:
+        Complete authorization URL string.
+    """
     params = {
         "iss": registration.issuer,
         "client_id": registration.client_id,
@@ -347,19 +436,44 @@ def authorization_url(
 
 
 def correlation_values(raw_cookie: str | None) -> list[str]:
+    """Parse comma-separated binding values from the correlation cookie.
+
+    Args:
+        raw_cookie: Raw correlation cookie string or None.
+
+    Returns:
+        List of binding value strings.
+    """
     if not raw_cookie:
         return []
     return [value for value in raw_cookie.split(",") if value]
 
 
 def append_correlation_binding(raw_cookie: str | None, binding: str) -> str:
+    """Append a new correlation binding to the cookie, capping at maximum retained bindings.
+
+    Args:
+        raw_cookie: Existing cookie string or None.
+        binding: New binding string to append.
+
+    Returns:
+        Updated comma-separated cookie string.
+    """
     values = [value for value in correlation_values(raw_cookie) if value != binding]
     values.append(binding)
-    # ponytail: retain eight simultaneous launch tabs; increase only for a demonstrated need.
     return ",".join(values[-MAX_CORRELATION_BINDINGS:])
 
 
 def correlation_matches(raw_cookie: str | None, expected_hash: str) -> bool:
+    """Check whether any correlation binding in the cookie matches the expected hash.
+
+    Args:
+        raw_cookie: Cookie string or None.
+        expected_hash: Expected SHA-256 hash digest string.
+
+    Returns:
+        True if any binding digest matches, False otherwise.
+    """
     return any(
         hmac.compare_digest(_digest(value), expected_hash)
         for value in correlation_values(raw_cookie)
@@ -367,6 +481,15 @@ def correlation_matches(raw_cookie: str | None, expected_hash: str) -> bool:
 
 
 def matching_correlation_value(raw_cookie: str | None, expected_hash: str) -> str | None:
+    """Find the specific binding value in the cookie matching the expected hash.
+
+    Args:
+        raw_cookie: Cookie string or None.
+        expected_hash: Expected SHA-256 hash digest string.
+
+    Returns:
+        The matched binding string, or None if no match found.
+    """
     for value in correlation_values(raw_cookie):
         if hmac.compare_digest(_digest(value), expected_hash):
             return value
@@ -374,10 +497,26 @@ def matching_correlation_value(raw_cookie: str | None, expected_hash: str) -> st
 
 
 def remove_correlation_binding(raw_cookie: str | None, binding: str) -> str:
+    """Remove a specific correlation binding value from the cookie string.
+
+    Args:
+        raw_cookie: Existing cookie string or None.
+        binding: Binding string to remove.
+
+    Returns:
+        Updated comma-separated cookie string.
+    """
     return ",".join(value for value in correlation_values(raw_cookie) if value != binding)
 
 
 def set_correlation_cookie(response: HttpResponse, request: HttpRequest, value: str) -> None:
+    """Set the correlation cookie on the HTTP response with secure defaults.
+
+    Args:
+        response: Outgoing HTTP response.
+        request: Incoming HTTP request.
+        value: Cookie string value.
+    """
     secure = request.is_secure()
     response.set_cookie(
         CORRELATION_COOKIE,
@@ -393,6 +532,14 @@ def set_correlation_cookie(response: HttpResponse, request: HttpRequest, value: 
 def clear_correlation_cookie(
     response: HttpResponse, request: HttpRequest, raw_cookie: str | None, binding: str
 ) -> None:
+    """Remove a single binding from the cookie, deleting the cookie if no bindings remain.
+
+    Args:
+        response: Outgoing HTTP response.
+        request: Incoming HTTP request.
+        raw_cookie: Existing cookie string or None.
+        binding: Binding string to clear.
+    """
     remaining = remove_correlation_binding(raw_cookie, binding)
     if remaining:
         set_correlation_cookie(response, request, remaining)
@@ -407,10 +554,24 @@ def clear_correlation_cookie(
 class DatabaseLaunchSessionService:
     """PyLTI adapter backed by the hashed OIDC attempt instead of Django session data."""
 
-    def __init__(self, request: HttpRequest):
+    def __init__(self, request: HttpRequest) -> None:
+        """Initialize session service with request reference.
+
+        Args:
+            request: The incoming HTTP request.
+        """
         self.request = request
 
     def _attempt(self, state: str, nonce: str | None = None) -> OIDCLoginAttempt | None:
+        """Look up the valid OIDC attempt matching state and optional nonce.
+
+        Args:
+            state: The OIDC state parameter.
+            nonce: Optional nonce parameter to match.
+
+        Returns:
+            The matched OIDCLoginAttempt or None if invalid or expired.
+        """
         if not state:
             return None
         filters: dict[str, Any] = {
@@ -431,26 +592,62 @@ class DatabaseLaunchSessionService:
         return attempt
 
     def check_state_is_valid(self, state: str, _id_token_hash: str) -> bool:
+        """Check whether state token corresponds to an active login attempt.
+
+        Args:
+            state: State string.
+            _id_token_hash: Unused ID token hash.
+
+        Returns:
+            True if state is valid, False otherwise.
+        """
         return self._attempt(state) is not None
 
     def check_nonce(self, nonce: str) -> bool:
+        """Check whether nonce corresponds to the active login attempt.
+
+        Args:
+            nonce: Nonce string.
+
+        Returns:
+            True if nonce is valid, False otherwise.
+        """
         return self._attempt(self.request.POST.get("state", ""), nonce) is not None
 
     def save_launch_data(self, _key: str, _jwt_body: dict[str, Any]) -> None:
-        # PyLTI's default implementation persists complete launch claims; Engage does not.
+        """No-op stub for PyLTI compatibility; Engage does not persist raw launch claims.
+
+        Args:
+            _key: Unused storage key.
+            _jwt_body: Unused JWT claims dictionary.
+        """
         return None
 
     def set_state_valid(self, _state: str, _id_token_hash: str) -> None:
-        # The OIDCLoginAttempt is the authoritative, one-time state record.
+        """No-op stub for PyLTI compatibility; OIDCLoginAttempt is authoritative.
+
+        Args:
+            _state: Unused state string.
+            _id_token_hash: Unused ID token hash.
+        """
         return None
 
 
 def _tool_config(registration: LTIRegistration) -> Any:
-    """Build PyLTI config from DB values; JWT key URLs are never taken from a token."""
+    """Build PyLTI config from DB values; JWT key URLs are never taken from a token.
 
+    Args:
+        registration: The target LTIRegistration instance.
+
+    Returns:
+        ToolConfDict instance configured for PyLTI.
+
+    Raises:
+        LTIValidationError: If pylti1p3 is not installed or importable.
+    """
     try:
         from pylti1p3.tool_config import ToolConfDict
-    except ImportError as exc:  # pragma: no cover - exercised by deployment smoke tests
+    except ImportError as exc:
         raise LTIValidationError from exc
 
     deployment_ids = list(
@@ -475,24 +672,42 @@ def _tool_config(registration: LTIRegistration) -> Any:
 
 
 def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) -> dict[str, Any]:
-    """Delegate JWT signature and protocol verification to PyLTI1p3."""
+    """Delegate JWT signature and protocol verification to PyLTI1p3.
 
+    Args:
+        request: The incoming HTTP POST request.
+        registration: The active LTIRegistration.
+
+    Returns:
+        Dictionary of validated launch claims.
+
+    Raises:
+        LTIValidationError: If signature verification or claim extraction fails.
+    """
     try:
         import requests
         from pylti1p3.contrib.django import DjangoMessageLaunch
 
         class BoundedRequestsSession(requests.Session):
-            def request(self, method: str, url: str, **kwargs: Any):
+            """Requests session with strict timeouts for JWKS fetching."""
+
+            def request(
+                self, method: str, url: str | bytes, *args: Any, **kwargs: Any
+            ) -> requests.Response:
+                """Send request with enforced timeout values."""
                 kwargs["timeout"] = (JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT)
-                return super().request(method, url, **kwargs)
+                return super().request(method, url, *args, **kwargs)
 
         class EngageMessageLaunch(DjangoMessageLaunch):
-            def get_client_id(self):
-                body = self._get_jwt_body()
+            """MessageLaunch subclass that handles multi-audience client resolution."""
+
+            def get_client_id(self) -> str:
+                """Resolve authorized party client ID when multiple audiences are present."""
+                body: dict[str, Any] = dict(self._get_jwt_body())
                 audience = body.get("aud")
                 if isinstance(audience, list) and len(audience) > 1 and body.get("azp"):
-                    return body["azp"]
-                return super().get_client_id()
+                    return str(body["azp"])
+                return str(super().get_client_id())
 
         launch = EngageMessageLaunch(
             request,
@@ -502,14 +717,26 @@ def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) 
         )
         claims = launch.get_launch_data()
     except Exception as exc:
-        # Never expose PyLTI/JWT messages: they can contain token material or claims.
         raise LTIValidationError from exc
     if not isinstance(claims, dict):
         raise LTIValidationError
-    return claims
+    return dict(claims)
 
 
 def _required_string(claims: dict[str, Any], key: str, *, max_length: int = 2048) -> str:
+    """Extract and validate a required string claim.
+
+    Args:
+        claims: Dictionary of claims.
+        key: Claim key name.
+        max_length: Maximum allowed string length.
+
+    Returns:
+        The validated string value.
+
+    Raises:
+        LTIValidationError: If missing, not a string, empty, or exceeds max_length.
+    """
     value = claims.get(key)
     if not isinstance(value, str) or not value or len(value) > max_length:
         raise LTIValidationError
@@ -517,6 +744,18 @@ def _required_string(claims: dict[str, Any], key: str, *, max_length: int = 2048
 
 
 def _optional_string(value: Any, *, max_length: int) -> str:
+    """Extract and validate an optional string value.
+
+    Args:
+        value: Candidate value or None.
+        max_length: Maximum allowed string length.
+
+    Returns:
+        The string value or empty string if None.
+
+    Raises:
+        LTIValidationError: If value is not a string or exceeds max_length.
+    """
     if value is None:
         return ""
     if not isinstance(value, str) or len(value) > max_length:
@@ -525,6 +764,18 @@ def _optional_string(value: Any, *, max_length: int) -> str:
 
 
 def _number_claim(claims: dict[str, Any], key: str) -> float:
+    """Extract and validate a numeric claim.
+
+    Args:
+        claims: Dictionary of claims.
+        key: Claim key name.
+
+    Returns:
+        Finite float value.
+
+    Raises:
+        LTIValidationError: If missing, non-numeric, boolean, or infinite.
+    """
     value = claims.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise LTIValidationError
@@ -541,8 +792,20 @@ def validate_launch_claims(
     *,
     now: datetime | None = None,
 ) -> ValidatedLaunch:
-    """Apply the Engage-specific checks PyLTI cannot know about."""
+    """Apply the Engage-specific checks PyLTI cannot know about.
 
+    Args:
+        claims: Raw verified JWT claims dictionary.
+        registration: The active LTIRegistration instance.
+        attempt: The corresponding OIDCLoginAttempt model.
+        now: Optional reference timestamp.
+
+    Returns:
+        ValidatedLaunch structured data.
+
+    Raises:
+        LTIValidationError: If any claim validation check fails.
+    """
     if claims.get("iss") != registration.issuer:
         raise LTIValidationError
 
@@ -647,6 +910,19 @@ def validate_launch_claims(
 def _get_or_create_identity(
     registration: LTIRegistration, launch: ValidatedLaunch, now: datetime
 ) -> LTIIdentity:
+    """Retrieve or create an LTIIdentity mapping for the validated launch.
+
+    Args:
+        registration: Locked LTIRegistration instance.
+        launch: ValidatedLaunch data.
+        now: Current timestamp.
+
+    Returns:
+        The active LTIIdentity model instance.
+
+    Raises:
+        LTIValidationError: If the associated user account is inactive.
+    """
     identity = (
         LTIIdentity.objects.select_for_update()
         .select_related("user")
@@ -691,19 +967,29 @@ def _get_or_create_identity(
 def complete_launch(
     request: HttpRequest,
     registration: LTIRegistration,
-    attempt_id: Any,
+    attempt_id: uuid.UUID | str,
     launch: ValidatedLaunch,
 ) -> tuple[LaunchGrant, str]:
-    """Consume the OIDC transaction and create one session-bound grant atomically."""
+    """Consume the OIDC transaction and create one session-bound grant atomically.
 
+    Args:
+        request: Incoming HTTP request.
+        registration: Target LTIRegistration.
+        attempt_id: Primary key of the OIDCLoginAttempt.
+        launch: ValidatedLaunch parameters.
+
+    Returns:
+        Tuple of (new LaunchGrant instance, old session key string).
+
+    Raises:
+        LTIValidationError: If verification fails or attempt is consumed/expired.
+    """
     request.session.save()
     old_session_key = request.session.session_key
     if not old_session_key:
         raise LTIValidationError
     now = timezone.now()
     with transaction.atomic():
-        # ponytail: registration-wide lock prevents duplicate subjects; shard by subject
-        # only if launch throughput makes this measurable.
         locked_registration = LTIRegistration.objects.select_for_update().get(pk=registration.pk)
         if not locked_registration.enabled:
             raise LTIValidationError
@@ -750,7 +1036,6 @@ def complete_launch(
                 if changed:
                     context.save(update_fields=[*changed, "updated_at"])
 
-        # Revoke all grants bound to the pre-launch browser session before rotating it.
         LaunchGrant.objects.filter(session_key=old_session_key, revoked_at__isnull=True).update(
             revoked_at=now
         )

@@ -1,6 +1,9 @@
+"""Models for campus events, attendee registrations, and check-in records."""
+
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -10,16 +13,24 @@ from django.utils import timezone
 
 
 class Event(models.Model):
+    """Campus event hosted by an organization."""
+
     class Status(models.TextChoices):
+        """Event lifecycle status choices."""
+
         DRAFT = "draft", "Draft"
         PUBLISHED = "published", "Published"
         CANCELLED = "cancelled", "Cancelled"
 
     class Audience(models.TextChoices):
+        """Event target audience choices."""
+
         CAMPUS = "campus", "Campus"
         MEMBER = "member", "Organization members"
 
     class Category(models.TextChoices):
+        """Event category classification choices."""
+
         WORKSHOP = "workshop", "Workshop"
         SOCIAL = "social", "Social"
         SPEAKER = "speaker", "Speaker"
@@ -69,9 +80,15 @@ class Event(models.Model):
         ordering = ("starts_at", "title", "id")
 
     def __str__(self) -> str:
+        """Return the event title."""
         return self.title
 
     def clean(self) -> None:
+        """Validate start, end, and timezone integrity.
+
+        Raises:
+            ValidationError: If timestamps are not timezone-aware, invalid, or backwards.
+        """
         errors: dict[str, str] = {}
         if self.starts_at is None or not timezone.is_aware(self.starts_at):
             errors["starts_at"] = "Event start must include a timezone."
@@ -94,7 +111,11 @@ class Event(models.Model):
 
 
 class Registration(models.Model):
+    """Attendee registration for a campus event."""
+
     class Status(models.TextChoices):
+        """Registration status choices."""
+
         REGISTERED = "registered", "Registered"
         CANCELLED = "cancelled", "Cancelled"
 
@@ -128,14 +149,22 @@ class Registration(models.Model):
         ]
 
     def __str__(self) -> str:
+        """Return formatted event and registrant string."""
         return f"{self.event}: {self.user}"
 
     @property
     def is_active(self) -> bool:
+        """Check whether the registration is active.
+
+        Returns:
+            True if status is registered, False otherwise.
+        """
         return self.status == self.Status.REGISTERED
 
 
 class Attendance(models.Model):
+    """Attendee check-in and presence record for an event registration."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     registration = models.OneToOneField(
         Registration,
@@ -172,18 +201,35 @@ class Attendance(models.Model):
     class Meta:
         ordering = ("-checked_in_at", "id")
 
+    def __str__(self) -> str:
+        """Return formatted representation of attendance record."""
+        return f"Attendance for {self.registration}"
+
     @property
     def is_voided(self) -> bool:
+        """Check whether check-in attendance was voided.
+
+        Returns:
+            True if voided, False otherwise.
+        """
         return self.voided_at is not None
 
     @property
-    def check_in_at(self):
-        """Compatibility alias for callers that use the noun form."""
+    def check_in_at(self) -> datetime | None:
+        """Compatibility alias for checked_in_at.
 
+        Returns:
+            The checked_in_at timestamp or None.
+        """
         return self.checked_in_at
 
     @check_in_at.setter
-    def check_in_at(self, value):
+    def check_in_at(self, value: datetime | None) -> None:
+        """Set the checked_in_at timestamp.
+
+        Args:
+            value: Timestamp to assign.
+        """
         self.checked_in_at = value
 
 
@@ -215,4 +261,5 @@ class ContextEvent(models.Model):
         ]
 
     def __str__(self) -> str:
+        """Return formatted representation of context and event."""
         return f"{self.context}: {self.event}"
