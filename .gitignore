@@ -12,3 +12,7 @@ service/db.sqlite3
 service/staticfiles/
 .env
 
+node_modules/
+frontend/dist/
+frontend/.turbo/
+*.tsbuildinfo

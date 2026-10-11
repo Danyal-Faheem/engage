@@ -1,0 +1,154 @@
+import { Calendar, CheckCircle2, History } from "lucide-react";
+import { motion } from "motion/react";
+import type React from "react";
+import { useState } from "react";
+import { useEvents } from "../../hooks/useEvents";
+import { fluidSpring, microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
+import { cn } from "../../lib/utils";
+import type { CampusEvent } from "../../types";
+import { EmptyState } from "../common/EmptyState";
+import { Skeleton } from "../common/Skeleton";
+import { CheckInModal } from "./CheckInModal";
+import { EventCard } from "./EventCard";
+import { OfficerRosterModal } from "./OfficerRosterModal";
+
+type EventFilterTab = "upcoming" | "past" | "rsvps";
+
+const SKELETON_SLOTS = ["ev-sk-1", "ev-sk-2", "ev-sk-3", "ev-sk-4", "ev-sk-5", "ev-sk-6"];
+
+/**
+ * Campus events feed view featuring filter tabs, RSVP states,
+ * attendance PIN check-in keypad modal, and officer roster management.
+ */
+export const EventsFeed: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<EventFilterTab>("upcoming");
+  const [checkInEvent, setCheckInEvent] = useState<CampusEvent | null>(null);
+  const [officerRosterEvent, setOfficerRosterEvent] = useState<CampusEvent | null>(null);
+
+  const { data: events, isLoading } = useEvents(activeTab);
+
+  const filterTabs: { id: EventFilterTab; label: string; icon: React.ReactNode }[] = [
+    { id: "upcoming", label: "Upcoming Events", icon: <Calendar className="w-3.5 h-3.5" /> },
+    { id: "rsvps", label: "My RSVPs", icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
+    { id: "past", label: "Past Events", icon: <History className="w-3.5 h-3.5" /> },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Header and Filter Pills */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+            Campus Events & Activities
+          </h1>
+          <p className="text-sm text-stone-500 dark:text-stone-400 mt-1">
+            Join workshops, guest lectures, hackathons, and community gatherings.
+          </p>
+        </div>
+
+        {/* Filter Tabs */}
+        <div className="flex items-center gap-1 bg-stone-100/80 dark:bg-stone-800/60 p-1 rounded-xl border border-stone-200/50 dark:border-stone-700/50 self-start sm:self-auto">
+          {filterTabs.map((tab) => {
+            const isSelected = activeTab === tab.id;
+            return (
+              <motion.button
+                key={tab.id}
+                type="button"
+                whileTap={microTapScale}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
+                  isSelected
+                    ? "text-stone-900 dark:text-stone-100"
+                    : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200",
+                )}
+              >
+                {isSelected && (
+                  <motion.div
+                    layoutId="activeEventTab"
+                    transition={fluidSpring}
+                    className="absolute inset-0 bg-white dark:bg-stone-900 rounded-lg shadow-xs border border-stone-200/60 dark:border-stone-700/60"
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-1.5">
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </span>
+              </motion.button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Events Grid */}
+      {isLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {SKELETON_SLOTS.map((slotKey) => (
+            <div
+              key={slotKey}
+              className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between">
+                <Skeleton className="w-12 h-14 rounded-xl" />
+                <Skeleton className="w-16 h-5 rounded-full" />
+              </div>
+              <Skeleton className="w-3/4 h-5 rounded-md" />
+              <Skeleton className="w-full h-8 rounded-md" />
+              <div className="pt-4 border-t border-stone-100 dark:border-stone-800 flex justify-between">
+                <Skeleton className="w-20 h-6 rounded-lg" />
+                <Skeleton className="w-16 h-6 rounded-lg" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : events && events.length > 0 ? (
+        <motion.div
+          variants={staggerContainer}
+          initial="hidden"
+          animate="visible"
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+        >
+          {events.map((evt) => (
+            <motion.div key={evt.id} variants={staggerItem}>
+              <EventCard
+                event={evt}
+                onOpenCheckIn={setCheckInEvent}
+                onOpenOfficerRoster={setOfficerRosterEvent}
+              />
+            </motion.div>
+          ))}
+        </motion.div>
+      ) : (
+        <EmptyState
+          icon={<Calendar className="w-6 h-6 text-stone-400" />}
+          title={
+            activeTab === "rsvps"
+              ? "No active RSVPs"
+              : activeTab === "past"
+                ? "No past events recorded"
+                : "No upcoming events scheduled"
+          }
+          description={
+            activeTab === "rsvps"
+              ? "Browse the upcoming events directory and RSVP to reserve your spot!"
+              : "Check back later for newly announced student club activities and workshops."
+          }
+        />
+      )}
+
+      {/* Check-In Keypad Modal */}
+      <CheckInModal
+        event={checkInEvent}
+        isOpen={Boolean(checkInEvent)}
+        onClose={() => setCheckInEvent(null)}
+      />
+
+      {/* Officer Roster & PIN Modal */}
+      <OfficerRosterModal
+        event={officerRosterEvent}
+        isOpen={Boolean(officerRosterEvent)}
+        onClose={() => setOfficerRosterEvent(null)}
+      />
+    </div>
+  );
+};

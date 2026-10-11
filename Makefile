@@ -1,4 +1,4 @@
-.PHONY: sync check test lint format build docker-build compose-config tutor-plugin typecheck qa
+.PHONY: sync check test lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-build frontend-qa
 
 sync:
 	uv sync --locked --all-packages --group dev
@@ -18,7 +18,24 @@ lint:
 format:
 	uv run ruff format .
 
-qa: lint typecheck test
+frontend-install:
+	cd frontend && npm install
+
+frontend-lint:
+	cd frontend && npx @biomejs/biome check src
+
+frontend-format:
+	cd frontend && npx @biomejs/biome format --write src
+
+frontend-typecheck:
+	cd frontend && npx tsc --noEmit
+
+frontend-build:
+	cd frontend && npm run build
+
+frontend-qa: frontend-lint frontend-typecheck frontend-build
+
+qa: lint typecheck test frontend-qa
 
 build:
 	uv build --package engage-service --out-dir dist/service
