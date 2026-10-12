@@ -7,6 +7,7 @@ import logging
 
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
+from django.utils.safestring import mark_safe
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
@@ -143,10 +144,10 @@ def launch_view(request: HttpRequest) -> HttpResponse:
             "launch_grant_id": str(grant.pk),
             "context_id": str(grant.context_id) if grant.context_id else None,
         }
-        bootstrap_json = json.dumps(bootstrap_data)
+        bootstrap_json = mark_safe(json.dumps(bootstrap_data))
         response = render(
             request,
-            "lti/launch_bootstrap.html",
+            ["index.html", "lti/launch_bootstrap.html"],
             {"bootstrap_json": bootstrap_json},
         )
         binding = matching_correlation_value(raw_cookie, attempt.browser_binding_hash)

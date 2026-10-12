@@ -3,10 +3,27 @@
 from django.contrib import admin
 from django.http import HttpRequest, JsonResponse
 from django.urls import include, path
+from django.utils.decorators import method_decorator
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.generic import TemplateView
 
-home_view = xframe_options_exempt(TemplateView.as_view(template_name="home.html"))
+
+@method_decorator(xframe_options_exempt, name="dispatch")
+class SPAIndexView(TemplateView):
+    """Serve the compiled React SPA index.html or fallback to home.html."""
+
+    template_names: list[str] = ["index.html", "home.html"]
+
+    def get_template_names(self) -> list[str]:
+        """Return candidate templates in priority order.
+
+        Returns:
+            A list of template names to try in order.
+        """
+        return self.template_names
+
+
+home_view = SPAIndexView.as_view()
 
 
 def healthz(request: HttpRequest) -> JsonResponse:

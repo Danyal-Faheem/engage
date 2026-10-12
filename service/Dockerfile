@@ -3,6 +3,16 @@
 ARG PYTHON_VERSION=3.11.11
 ARG UV_VERSION=0.12.3
 
+FROM node:22-bookworm-slim AS frontend-builder
+
+WORKDIR /app/frontend
+
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+
+COPY frontend/ ./
+RUN npm run build
+
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 FROM python:${PYTHON_VERSION}-slim-bookworm AS builder
 
@@ -24,6 +34,9 @@ COPY tutor-plugin/pyproject.toml tutor-plugin/pyproject.toml
 RUN uv sync --locked --package engage-service --no-dev --no-install-workspace
 
 COPY service service
+COPY --from=frontend-builder /app/frontend/dist/assets /app/service/src/engage/static/assets
+COPY --from=frontend-builder /app/frontend/dist/index.html /app/service/src/engage/templates/index.html
+
 RUN uv sync --locked --package engage-service --no-dev --no-editable \
     && DJANGO_DEBUG=1 DJANGO_SECRET_KEY=build-only-static-secret \
        uv run --no-sync --package engage-service python /app/service/manage.py collectstatic --noinput

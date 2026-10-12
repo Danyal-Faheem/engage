@@ -12,6 +12,7 @@ PACKAGE_DIR = Path(__file__).resolve().parents[1]
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_BASE_DIR = _SOURCE_ROOT if (_SOURCE_ROOT / "manage.py").exists() else Path.cwd()
 BASE_DIR = Path(os.environ.get("ENGAGE_BASE_DIR", _DEFAULT_BASE_DIR))
+_FRONTEND_DIST = _SOURCE_ROOT.parent / "frontend" / "dist"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -104,10 +105,14 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "engage.project.urls"
+_TEMPLATE_DIRS: list[Path] = [PACKAGE_DIR / "templates"]
+if _FRONTEND_DIST.exists():
+    _TEMPLATE_DIRS.append(_FRONTEND_DIST)
+
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [PACKAGE_DIR / "templates"],
+        "DIRS": _TEMPLATE_DIRS,
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -175,7 +180,9 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STATICFILES_DIRS = [PACKAGE_DIR / "static"]
+STATICFILES_DIRS: list[Path] = [PACKAGE_DIR / "static"]
+if _FRONTEND_DIST.exists():
+    STATICFILES_DIRS.append(_FRONTEND_DIST)
 STATIC_STORAGE_BACKEND = _env("STATIC_STORAGE_BACKEND", "whitenoise").lower()
 if STATIC_STORAGE_BACKEND == "s3":
     staticfiles_backend = "storages.backends.s3.S3Storage"

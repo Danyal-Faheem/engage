@@ -100,8 +100,9 @@ export function extractLtiBootstrap(): LtiBootstrapPayload | null {
   // 2. Check <script id="__ENGAGE_BOOTSTRAP__" type="application/json">
   try {
     const el = document.getElementById("__ENGAGE_BOOTSTRAP__");
-    if (el?.textContent) {
-      const parsed = JSON.parse(el.textContent) as LtiBootstrapPayload;
+    const rawContent = el?.textContent?.trim();
+    if (rawContent?.startsWith("{") && !rawContent.startsWith("{{")) {
+      const parsed = JSON.parse(rawContent) as LtiBootstrapPayload;
       if (parsed?.token) {
         return parsed;
       }
