@@ -20,7 +20,7 @@ engage:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
     DJANGO_DEBUG: "0"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
-    APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }}"
+    APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
   depends_on:
     engage-postgres:
       condition: service_healthy

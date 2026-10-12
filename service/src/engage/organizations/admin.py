@@ -28,9 +28,7 @@ class OrganizationAdmin(admin.ModelAdmin):
     search_fields = ("name", "slug")
     readonly_fields = ("created_by", "created_at", "updated_at")
 
-    def save_model(
-        self, request: HttpRequest, obj: Organization, form: Any, change: bool
-    ) -> None:
+    def save_model(self, request: HttpRequest, obj: Organization, form: Any, change: bool) -> None:
         """Save organization through service layer maintaining invariants and audit trail.
 
         Args:

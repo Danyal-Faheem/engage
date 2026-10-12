@@ -34,9 +34,7 @@ class EventAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
-    def save_model(
-        self, request: HttpRequest, obj: Event, form: Any, change: bool
-    ) -> None:
+    def save_model(self, request: HttpRequest, obj: Event, form: Any, change: bool) -> None:
         """Save event through service layer preserving validation and sequence logic.
 
         Args:
@@ -121,9 +119,7 @@ class RegistrationAdmin(admin.ModelAdmin):
         """
         return self._readonly_fields if obj else ()
 
-    def save_model(
-        self, request: HttpRequest, obj: Registration, form: Any, change: bool
-    ) -> None:
+    def save_model(self, request: HttpRequest, obj: Registration, form: Any, change: bool) -> None:
         """Save registration through service functions.
 
         Args:
@@ -142,9 +138,7 @@ class RegistrationAdmin(admin.ModelAdmin):
             updated = register_for_event(obj.event, obj.user)
         obj.__dict__.update(updated.__dict__)
 
-    def has_delete_permission(
-        self, request: HttpRequest, obj: Registration | None = None
-    ) -> bool:
+    def has_delete_permission(self, request: HttpRequest, obj: Registration | None = None) -> bool:
         """Disallow direct hard deletions through admin.
 
         Args:
@@ -174,9 +168,7 @@ class AttendanceAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
-    def has_delete_permission(
-        self, request: HttpRequest, obj: Attendance | None = None
-    ) -> bool:
+    def has_delete_permission(self, request: HttpRequest, obj: Attendance | None = None) -> bool:
         """Disallow direct hard deletions through admin.
 
         Args:
@@ -207,9 +199,7 @@ class ContextEventAdmin(admin.ModelAdmin):
         """
         return False
 
-    def has_change_permission(
-        self, request: HttpRequest, obj: ContextEvent | None = None
-    ) -> bool:
+    def has_change_permission(self, request: HttpRequest, obj: ContextEvent | None = None) -> bool:
         """Disallow manual changes to context associations through admin.
 
         Args:
@@ -221,9 +211,7 @@ class ContextEventAdmin(admin.ModelAdmin):
         """
         return False
 
-    def has_delete_permission(
-        self, request: HttpRequest, obj: ContextEvent | None = None
-    ) -> bool:
+    def has_delete_permission(self, request: HttpRequest, obj: ContextEvent | None = None) -> bool:
         """Disallow manual deletions of context associations through admin.
 
         Args:

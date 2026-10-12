@@ -180,9 +180,7 @@ def create_organization(
 
 
 @transaction.atomic
-def update_organization(
-    actor: User, organization: Organization, **changes: Any
-) -> Organization:
+def update_organization(actor: User, organization: Organization, **changes: Any) -> Organization:
     """Update editable fields on an organization with role-based restrictions.
 
     Args:

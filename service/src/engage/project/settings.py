@@ -72,8 +72,17 @@ if not DEBUG and (
     )
 if not SECRET_KEY:
     SECRET_KEY = "dev-only-insecure-secret-key-change-me"
-ALLOWED_HOSTS = _env_list("APP_PUBLIC_HOSTS", "localhost,127.0.0.1")
+_raw_hosts = _env_list("APP_PUBLIC_HOSTS", "localhost,127.0.0.1")
+ALLOWED_HOSTS = list(dict.fromkeys(_raw_hosts + ["localhost", "127.0.0.1"]))
 CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS", "")
+if not CSRF_TRUSTED_ORIGINS and ALLOWED_HOSTS:
+    _generated_origins: list[str] = []
+    for _host in ALLOWED_HOSTS:
+        _h = _host.strip()
+        if not _h or "*" in _h or _h.startswith("."):
+            continue
+        _generated_origins.extend([f"http://{_h}", f"https://{_h}"])
+    CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(_generated_origins))
 
 INSTALLED_APPS = [
     "django.contrib.admin",

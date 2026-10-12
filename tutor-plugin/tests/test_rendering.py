@@ -50,3 +50,19 @@ def test_engage_compose_patches_render_top_level_services(
 
     assert isinstance(services, dict)
     assert expected_services <= services.keys()
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        ("local", "docker-compose.yml"),
+        ("dev", "docker-compose.yml"),
+    ],
+)
+def test_engage_compose_patches_render_app_public_hosts(tutor_config, template):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, *template))
+    app_public_hosts = document["services"]["engage"]["environment"]["APP_PUBLIC_HOSTS"]
+    hosts = [h.strip() for h in app_public_hosts.split(",")]
+    assert "engage" in hosts
+    assert "localhost" in hosts
