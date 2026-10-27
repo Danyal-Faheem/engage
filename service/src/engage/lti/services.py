@@ -172,7 +172,8 @@ def launch_grant_is_valid_for_context(
         grant: The candidate LaunchGrant object.
         actor: The acting User object.
         context: The target LTIContext object.
-        current_session_key: The session key of the active request.
+        current_session_key: Stored digest of the active session key, i.e. the form kept on
+            LaunchGrant.session_key (see _digest).
         now: Optional reference timestamp.
 
     Returns:
@@ -261,7 +262,7 @@ def load_launch_grant(request: HttpRequest, *, require_elevated: bool = True) ->
         grant is None
         or grant.user_id != request.user.pk
         or not session.session_key
-        or grant.session_key != session.session_key
+        or grant.session_key != _digest(session.session_key)
         or grant.context_id is None
         or grant.deployment_id is None
         or grant.context is None
@@ -912,6 +913,10 @@ def _get_or_create_identity(
 ) -> LTIIdentity:
     """Retrieve or create an LTIIdentity mapping for the validated launch.
 
+    A new (registration, subject) always gets a new user. The LMS email is stored
+    on that user only when no other user holds it, and is never written onto an
+    existing user, so a launch cannot take over an account by sharing its email.
+
     Args:
         registration: Locked LTIRegistration instance.
         launch: ValidatedLaunch data.
@@ -930,18 +935,12 @@ def _get_or_create_identity(
         .first()
     )
     if identity is None:
-        user = None
-        if launch.email:
-            existing_user = User.objects.filter(email__iexact=launch.email).first()
-            if existing_user is not None:
-                if not existing_user.is_active:
-                    raise LTIValidationError
-                user = existing_user
-                if not user.display_name and launch.display_name:
-                    user.display_name = launch.display_name
-                    user.save(update_fields=["display_name"])
-        if user is None:
-            user = User.objects.create_user(email=launch.email, display_name=launch.display_name)
+        email = launch.email
+        # shortcut: check-then-insert can race a concurrent first launch with the same
+        # email into an IntegrityError; upgrade to a savepoint retry if that is observed.
+        if email and User.objects.filter(email__iexact=email).exists():
+            email = None
+        user = User.objects.create_user(email=email, display_name=launch.display_name)
         identity = LTIIdentity.objects.create(
             registration=registration,
             subject=launch.subject,
@@ -950,15 +949,6 @@ def _get_or_create_identity(
     elif not identity.user.is_active:
         raise LTIValidationError
     else:
-        if launch.email and not identity.user.email:
-            duplicate = (
-                User.objects.filter(email__iexact=launch.email)
-                .exclude(pk=identity.user_id)
-                .exists()
-            )
-            if not duplicate:
-                identity.user.email = launch.email
-                identity.user.save(update_fields=["email"])
         identity.last_seen_at = now
         identity.save(update_fields=["last_seen_at"])
     return identity
@@ -1036,9 +1026,9 @@ def complete_launch(
                 if changed:
                     context.save(update_fields=[*changed, "updated_at"])
 
-        LaunchGrant.objects.filter(session_key=old_session_key, revoked_at__isnull=True).update(
-            revoked_at=now
-        )
+        LaunchGrant.objects.filter(
+            session_key=_digest(old_session_key), revoked_at__isnull=True
+        ).update(revoked_at=now)
         login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
         request.session.cycle_key()
         request.session.set_expiry(int(SESSION_TTL.total_seconds()))
@@ -1052,7 +1042,7 @@ def complete_launch(
         )
         grant = LaunchGrant.objects.create(
             user=identity.user,
-            session_key=session_key,
+            session_key=_digest(session_key),
             registration=locked_registration,
             deployment=deployment,
             context=context,

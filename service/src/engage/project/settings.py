@@ -71,17 +71,23 @@ if not DEBUG and (
         "DJANGO_SECRET_KEY must be set to a unique secret when DJANGO_DEBUG is disabled"
     )
 if not SECRET_KEY:
+    if not (DEBUG and _env_bool("ENGAGE_ALLOW_INSECURE_DEV")):
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set; a built-in dev key is used only when "
+            "DJANGO_DEBUG=1 and ENGAGE_ALLOW_INSECURE_DEV=1"
+        )
     SECRET_KEY = "dev-only-insecure-secret-key-change-me"
 _raw_hosts = _env_list("APP_PUBLIC_HOSTS", "localhost,127.0.0.1")
 ALLOWED_HOSTS = list(dict.fromkeys(_raw_hosts + ["localhost", "127.0.0.1"]))
 CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS", "")
 if not CSRF_TRUSTED_ORIGINS and ALLOWED_HOSTS:
+    _schemes = ("http", "https") if DEBUG else ("https",)
     _generated_origins: list[str] = []
     for _host in ALLOWED_HOSTS:
         _h = _host.strip()
         if not _h or "*" in _h or _h.startswith("."):
             continue
-        _generated_origins.extend([f"http://{_h}", f"https://{_h}"])
+        _generated_origins.extend(f"{_scheme}://{_h}" for _scheme in _schemes)
     CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(_generated_origins))
 
 INSTALLED_APPS = [
@@ -254,7 +260,10 @@ SESSION_COOKIE_SAMESITE = "None"
 SESSION_COOKIE_AGE = 8 * 60 * 60
 CSRF_COOKIE_SAMESITE = "None"
 CSRF_COOKIE_SECURE = not DEBUG
-SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# Only trust X-Forwarded-Proto when a proxy we run sets it; otherwise clients can spoof it.
+SECURE_PROXY_SSL_HEADER = (
+    ("HTTP_X_FORWARDED_PROTO", "https") if _env_bool("ENGAGE_TRUST_PROXY") else None
+)
 
 EMAIL_TIMEOUT = int(_env("EMAIL_TIMEOUT", "5"))
 EMAIL_HOST = _env("EMAIL_HOST", "localhost")
@@ -265,4 +274,4 @@ EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS")
 EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL")
 DEFAULT_FROM_EMAIL = _env("DEFAULT_FROM_EMAIL", "engage@localhost")
 
-X_FRAME_OPTIONS = "SAMEORIGIN"
+X_FRAME_OPTIONS = "DENY"

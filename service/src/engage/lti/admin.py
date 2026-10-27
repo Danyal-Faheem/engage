@@ -52,5 +52,6 @@ class LaunchGrantAdmin(admin.ModelAdmin):
         "revoked_at",
     )
     list_filter = ("revoked_at", "registration")
-    search_fields = ("user__display_name", "resource_link_id", "session_key")
-    readonly_fields = ("user", "session_key", "registration", "deployment", "context")
+    search_fields = ("user__display_name", "resource_link_id")
+    readonly_fields = ("user", "registration", "deployment", "context")
+    exclude = ("session_key",)

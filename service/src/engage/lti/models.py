@@ -156,7 +156,7 @@ class LaunchGrant(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="lti_launch_grants"
     )
-    session_key = models.CharField(max_length=128)
+    session_key = models.CharField(max_length=128)  # sha256 hex of the Django session key
     registration = models.ForeignKey(
         LTIRegistration, on_delete=models.PROTECT, related_name="launch_grants"
     )

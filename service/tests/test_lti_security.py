@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from django.utils import timezone
 
+from engage.accounts.models import User
 from engage.lti.models import (
     LaunchGrant,
     LTIDeployment,
@@ -27,6 +28,7 @@ from engage.lti.services import (
     ROLE_PREFIX,
     LTIValidationError,
     _digest,
+    load_launch_grant,
     validate_launch_claims,
 )
 
@@ -139,6 +141,7 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
 
     assert response.status_code == 200
     assert "__ENGAGE_BOOTSTRAP__" in response.content.decode()
+    assert response["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
     attempt.refresh_from_db()
     assert attempt.consumed_at is not None
     assert LTIIdentity.objects.count() == 1
@@ -146,6 +149,27 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
     assert grant.user.lti_identities.get().subject == "subject-1"
     assert grant.recognized_roles == [f"{ROLE_PREFIX}Learner"]
     assert grant.context.context_id == "context-1"
+
+
+@pytest.mark.django_db
+def test_launch_grant_stores_session_digest_and_still_loads(
+    client, monkeypatch, registration, deployment
+):
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: _claims(attempt=attempt, deployment=deployment),
+    )
+    assert (
+        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
+    )
+
+    raw_session_key = client.session.session_key
+    grant = LaunchGrant.objects.get()
+    assert grant.session_key == hashlib.sha256(raw_session_key.encode()).hexdigest()
+    assert grant.session_key != raw_session_key
+    assert load_launch_grant(client.get("/").wsgi_request, require_elevated=False).pk == grant.pk
 
 
 @pytest.mark.django_db
@@ -208,6 +232,63 @@ def test_account_switch_revokes_previous_session_grant(
     first_grant.refresh_from_db()
     assert first_grant.revoked_at is not None
     assert LaunchGrant.objects.filter(revoked_at__isnull=True).count() == 1
+
+
+@pytest.mark.django_db
+def test_second_registration_with_staff_email_gets_separate_non_staff_user(client, monkeypatch):
+    staff = User.objects.create_user(email="staff@campus.edu", is_staff=True)
+    other = LTIRegistration.objects.create(
+        issuer="https://other-lms.example.test",
+        client_id="other-client",
+        auth_login_url="https://other-lms.example.test/oidc/auth",
+        auth_token_url="https://other-lms.example.test/oauth/token",
+        platform_jwks_url="https://other-lms.example.test/jwks",
+    )
+    other_deployment = LTIDeployment.objects.create(registration=other, deployment_id="dep-2")
+    attempt = _attempt(other, state="state-2", nonce="nonce-2", binding="binding-2")
+    claims = _claims(attempt=attempt, deployment=other_deployment, subject="subject-2")
+    claims["email"] = "staff@campus.edu"
+    client.cookies[CORRELATION_COOKIE] = "binding-2"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch", lambda request, configured: claims
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
+
+    assert response.status_code == 200
+    user = LTIIdentity.objects.get(registration=other, subject="subject-2").user
+    assert user.pk != staff.pk
+    assert not user.is_staff
+    assert user.email is None
+    staff.refresh_from_db()
+    assert staff.is_staff
+    assert staff.email == "staff@campus.edu"
+
+
+@pytest.mark.django_db
+def test_relaunch_never_writes_lms_email_onto_existing_user(
+    client, monkeypatch, registration, deployment
+):
+    first = _attempt(registration, state="state-1", nonce="nonce-1", binding="binding-1")
+    second = _attempt(registration, state="state-2", nonce="nonce-2", binding="binding-2")
+    claims = [_claims(attempt=first, deployment=deployment)]
+    claims.append(_claims(attempt=second, deployment=deployment))
+    claims[1]["email"] = "learner@campus.edu"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch", lambda request, configured: claims.pop(0)
+    )
+
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    assert (
+        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
+    )
+    client.cookies[CORRELATION_COOKIE] = "binding-2"
+    assert (
+        client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"}).status_code == 200
+    )
+
+    user = LTIIdentity.objects.get().user
+    assert user.email is None
 
 
 @pytest.mark.django_db
@@ -362,18 +443,33 @@ def test_jwt_key_derivation_and_token_claims():
 
 
 @pytest.mark.django_db
-def test_csp_middleware_incorporates_db_issuers_and_settings(rf, settings, registration):
-    from django.http import HttpResponse
+@pytest.mark.parametrize("path", ["/admin/login/", "/api/v1/", "/"])
+def test_non_lti_responses_forbid_framing(client, path):
+    response = client.get(path)
 
-    from engage.project.middleware import ContentSecurityPolicyMiddleware
+    assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert response["X-Frame-Options"] == "DENY"
 
-    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu"]
-    middleware = ContentSecurityPolicyMiddleware(lambda req: HttpResponse("OK"))
 
-    request = rf.get("/api/v1/auth/me/")
-    response = middleware(request)
+@pytest.mark.django_db
+def test_lti_login_frames_only_static_and_enabled_registration_origins(
+    client, settings, registration
+):
+    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu/"]
+    args = {
+        "iss": registration.issuer,
+        "client_id": registration.client_id,
+        "target_link_uri": "http://testserver/lti/launch/",
+    }
 
-    csp = response["Content-Security-Policy"]
-    assert "frame-ancestors 'self'" in csp
-    assert "https://custom-lms.edu" in csp
-    assert registration.issuer in csp
+    response = client.get("/lti/login/", args)
+    assert response.status_code == 302
+    assert response["Content-Security-Policy"] == (
+        f"frame-ancestors https://custom-lms.edu {registration.issuer}"
+    )
+
+    registration.enabled = False
+    registration.save(update_fields=["enabled"])
+    response = client.get("/lti/login/", args)
+    assert response.status_code == 400
+    assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
