@@ -16,3 +16,11 @@ node_modules/
 frontend/dist/
 frontend/.turbo/
 *.tsbuildinfo
+
+# local tooling
+.DS_Store
+graphify-out/
+.agents/
+skills/impeccable/scripts/bin/
+.venv-tutor/
+.tutor-root/
