@@ -1,10 +1,12 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, close_old_connections, connection, transaction
+from django.db.models import QuerySet
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
@@ -425,3 +427,28 @@ def test_database_rejects_events_that_end_before_they_start(draft_event, staff):
             starts_at=draft_event.ends_at,
             ends_at=draft_event.starts_at,
         )
+
+
+@pytest.mark.django_db
+def test_self_check_in_and_check_in_lock_the_event_before_registrations(
+    staff, organization, monkeypatch
+):
+    starts_at = timezone.now() + timedelta(hours=1)
+    monkeypatch.setattr(timezone, "now", lambda: starts_at)
+    event = _publish_checkin_event(staff, organization, starts_at=starts_at)
+    learner = User.objects.create_user(email="ordering@example.edu")
+    registration = register_for_event(event, learner)
+    locked: list[str] = []
+    original = QuerySet.select_for_update
+
+    def record(self: QuerySet, *args: Any, **kwargs: Any) -> QuerySet:
+        locked.append(self.model.__name__)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", record)
+    self_check_in(learner, event, event.checkin_pin)
+    assert locked[:2] == ["Event", "Registration"]
+
+    locked.clear()
+    check_in_registration(staff, registration)
+    assert locked[:2] == ["Event", "Registration"]

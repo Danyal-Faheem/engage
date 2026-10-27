@@ -519,6 +519,7 @@ def check_in_registration(
     Raises:
         ValidationError: If registration is not active or attendance was voided.
     """
+    Event.objects.select_for_update().get(pk=registration.event_id)
     locked = (
         Registration.objects.select_for_update()
         .select_related("event__organization")
