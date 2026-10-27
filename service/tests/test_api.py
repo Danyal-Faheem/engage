@@ -1005,6 +1005,60 @@ def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
 
 
 @pytest.mark.django_db
+def test_manager_check_ins_are_not_throttled(api_client: APIClient, staff_user: User) -> None:
+    org = create_organization(staff_user, slug="front-desk", name="Front Desk")
+    now = timezone.now()
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Registration day",
+            starts_at=now + timedelta(minutes=10),
+            ends_at=now + timedelta(hours=2),
+        ),
+    )
+    headers = auth_header_for_user(staff_user)
+    for index in range(12):
+        attendee = User.objects.create_user(email=f"walk-up-{index}@example.edu")
+        registration = register_for_event(event, attendee)
+        res = api_client.post(
+            f"/api/v1/events/{event.pk}/check-in/",
+            {"registration_id": str(registration.pk)},
+            format="json",
+            **headers,
+        )
+        assert res.status_code == 200, res.json()
+
+
+@pytest.mark.django_db
+def test_check_in_pin_guesses_stay_throttled(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="pin-desk", name="Pin Desk")
+    now = timezone.now()
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Open doors",
+            starts_at=now + timedelta(minutes=10),
+            ends_at=now + timedelta(hours=2),
+        ),
+    )
+    wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    headers = auth_header_for_user(learner_user)
+    statuses = [
+        api_client.post(
+            f"/api/v1/events/{event.pk}/check-in/", {"pin": wrong}, format="json", **headers
+        ).status_code
+        for _ in range(11)
+    ]
+    assert statuses == [400] * 10 + [429]
+
+
+@pytest.mark.django_db
 def test_event_counts_match_across_list_detail_and_database(
     api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
 ) -> None:

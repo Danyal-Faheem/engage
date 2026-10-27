@@ -795,7 +795,7 @@ class EventViewSet(viewsets.ModelViewSet):
         attendance = self_check_in(user, event, pin)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
-    @action(detail=True, methods=["post"], url_path="check-in", throttle_scope="checkin")
+    @action(detail=True, methods=["post"], url_path="check-in")
     def check_in(self, request: Request, pk: str | None = None) -> Response:
         """Perform attendee check-in using either PIN code or officer override.
 
@@ -811,12 +811,15 @@ class EventViewSet(viewsets.ModelViewSet):
             NotFound: If specified registration cannot be found.
         """
         user = cast(User, request.user)
-        event = self.get_object()
         pin = request.data.get("pin")
         if pin is not None:
-            attendance = self_check_in(user, event, pin)
+            # Only PIN guesses are rate limited; officer overrides below must not be throttled.
+            self.throttle_scope = "checkin"
+            self.check_throttles(request)
+            attendance = self_check_in(user, self.get_object(), pin)
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
+        event = self.get_object()
         reg_id = request.data.get("registration_id")
         user_id = request.data.get("user_id")
         if reg_id:

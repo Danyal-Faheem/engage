@@ -1,13 +1,26 @@
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from django.core.cache import cache
 from django.db import connection
 
 os.environ.setdefault("DJANGO_DEBUG", "1")
 os.environ.setdefault("DJANGO_SECRET_KEY", "test-only-secret-key")
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limit_counters() -> Iterator[None]:
+    """Clear throttle counters around every test so they cannot leak between tests.
+
+    Returns:
+        Nothing; the counters are cleared before and after the test body.
+    """
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture
