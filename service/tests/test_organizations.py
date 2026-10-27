@@ -1,7 +1,11 @@
 from datetime import timedelta
+from functools import partial
+from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import connection
+from django.db.models import QuerySet
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
@@ -14,6 +18,7 @@ from engage.organizations.services import (
     approve_membership,
     archive_organization,
     associate_organization,
+    create_membership_for_staff,
     leave_membership,
     remove_member,
     request_membership,
@@ -219,3 +224,47 @@ def test_officers_permitted_to_edit_club_profile_excluding_staff_fields(organiza
     approve_membership(staff, m2)
     with pytest.raises(PermissionDenied, match="You cannot edit this organization"):
         update_organization(regular_user, organization, description="Hacked")
+
+
+@pytest.mark.django_db
+def test_membership_writers_lock_the_organization_before_the_membership(
+    organization, staff, monkeypatch
+):
+    leaver = User.objects.create_user(email="leaver@example.edu")
+    other = User.objects.create_user(email="other@example.edu")
+    create_membership_for_staff(staff, organization, leaver, role=Membership.Role.OFFICER)
+    create_membership_for_staff(staff, organization, other, role=Membership.Role.OFFICER)
+    membership = Membership.objects.get(organization=organization, user=leaver)
+    locked: list[str] = []
+    original = QuerySet.select_for_update
+
+    def record(self: QuerySet, *args: Any, **kwargs: Any) -> QuerySet:
+        locked.append(self.model.__name__)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", record)
+    leave_membership(leaver, membership)
+    assert locked[:2] == ["Organization", "Membership"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_join_and_officer_leave_do_not_deadlock(staff, race):
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    for index in range(5):
+        organization = Organization.objects.create(
+            slug=f"race-club-{index}", name=f"Race club {index}", created_by=staff
+        )
+        leaver = User.objects.create_user(email=f"leaver-{index}@example.edu")
+        other = User.objects.create_user(email=f"other-{index}@example.edu")
+        create_membership_for_staff(staff, organization, leaver, role=Membership.Role.OFFICER)
+        create_membership_for_staff(staff, organization, other, role=Membership.Role.OFFICER)
+        membership = Membership.objects.get(organization=organization, user=leaver)
+
+        outcomes = race(
+            partial(request_membership, organization, leaver),
+            partial(leave_membership, leaver, membership),
+        )
+        assert all(
+            o is None or isinstance(o, (ValidationError, PermissionDenied)) for o in outcomes
+        ), outcomes

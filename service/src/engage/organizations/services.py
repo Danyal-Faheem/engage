@@ -259,6 +259,26 @@ def _membership_for_update(organization: Organization, user: User) -> Membership
     )
 
 
+def _lock_membership(membership: Membership) -> Membership:
+    """Lock a membership row, taking its organization lock first.
+
+    Every membership writer locks the organization before the membership, the order that
+    request_membership uses, so a concurrent join and leave cannot deadlock.
+
+    Args:
+        membership: Membership identifying the row to lock.
+
+    Returns:
+        Locked Membership with its organization and user loaded.
+    """
+    Organization.objects.select_for_update().get(pk=membership.organization_id)
+    return (
+        Membership.objects.select_for_update()
+        .select_related("organization", "user")
+        .get(pk=membership.pk)
+    )
+
+
 def _notify_membership(membership: Membership, state: str) -> None:
     """Queue an advisory email notification regarding a membership state change.
 
@@ -355,11 +375,7 @@ def approve_membership(actor: User, membership: Membership) -> Membership:
     Raises:
         ValidationError: If membership is not pending or organization is archived.
     """
-    locked = (
-        Membership.objects.select_for_update()
-        .select_related("organization", "user")
-        .get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     _require_membership_manager(actor, locked)
     if locked.state != Membership.State.PENDING:
         raise ValidationError("Only pending memberships can be approved.")
@@ -388,11 +404,7 @@ def decline_membership(actor: User, membership: Membership) -> Membership:
     Raises:
         ValidationError: If membership is not pending.
     """
-    locked = (
-        Membership.objects.select_for_update()
-        .select_related("organization", "user")
-        .get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     _require_membership_manager(actor, locked)
     if locked.state != Membership.State.PENDING:
         raise ValidationError("Only pending memberships can be declined.")
@@ -420,17 +432,14 @@ def leave_membership(user: User, membership: Membership) -> Membership:
         PermissionDenied: If user is not the membership owner.
         ValidationError: If membership cannot be left or user is the last active officer.
     """
-    locked = (
-        Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     if locked.user_id != getattr(user, "pk", None):
         raise PermissionDenied("You can only leave your own memberships.")
     if locked.state not in {Membership.State.ACTIVE, Membership.State.PENDING}:
         raise ValidationError("This membership cannot be left.")
     if locked.is_officer:
-        locked_org = Organization.objects.select_for_update().get(pk=locked.organization_id)
         active_officers = Membership.objects.filter(
-            organization=locked_org,
+            organization_id=locked.organization_id,
             role=Membership.Role.OFFICER,
             state=Membership.State.ACTIVE,
         ).count()
@@ -460,11 +469,7 @@ def remove_member(actor: User, membership: Membership) -> Membership:
     Raises:
         PermissionDenied: If member is not active or is an officer and actor is not staff.
     """
-    locked = (
-        Membership.objects.select_for_update()
-        .select_related("organization", "user")
-        .get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     _require_membership_manager(actor, locked)
     if locked.state != Membership.State.ACTIVE or (
         locked.role == Membership.Role.OFFICER and not _is_staff(actor)
@@ -498,11 +503,7 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
     Raises:
         ValidationError: If membership was not removed or organization is archived.
     """
-    locked = (
-        Membership.objects.select_for_update()
-        .select_related("organization", "user")
-        .get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     _require_membership_manager(actor, locked)
     if locked.state != Membership.State.REMOVED:
         raise ValidationError("Only removed memberships can be restored.")
@@ -534,9 +535,7 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
         PermissionDenied: If actor is not campus staff.
         ValidationError: If member is not active or organization is archived.
     """
-    locked = (
-        Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can appoint officers.")
     if locked.state != Membership.State.ACTIVE:
@@ -565,9 +564,7 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
     Raises:
         PermissionDenied: If actor is not campus staff.
     """
-    locked = (
-        Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can change officer roles.")
     if locked.role != Membership.Role.OFFICER:
@@ -659,9 +656,7 @@ def admin_update_membership(
     """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can edit memberships.")
-    locked = (
-        Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
-    )
+    locked = _lock_membership(membership)
     if role not in Membership.Role.values or state not in Membership.State.values:
         raise ValidationError("Unknown membership role or state.")
     if role == Membership.Role.OFFICER and state != Membership.State.ACTIVE:
