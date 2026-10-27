@@ -1,6 +1,7 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -421,6 +422,25 @@ def test_failed_pins_are_capped_per_event_across_accounts(staff, organization, m
 
     monkeypatch.setattr(timezone, "now", lambda: starts_at + timedelta(minutes=10))
     assert self_check_in(honest, event, event.checkin_pin).checked_in_at is not None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_self_check_in_and_cancellation_do_not_deadlock(
+    staff, organization, monkeypatch, race
+):
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    starts_at = timezone.now() + timedelta(hours=1)
+    monkeypatch.setattr(timezone, "now", lambda: starts_at)
+    event = _publish_checkin_event(staff, organization, starts_at=starts_at)
+    for index in range(5):
+        learner = User.objects.create_user(email=f"race-learner-{index}@example.edu")
+        registration = register_for_event(event, learner)
+        outcomes = race(
+            partial(self_check_in, learner, event, event.checkin_pin),
+            partial(cancel_registration, learner, registration),
+        )
+        assert all(o is None or isinstance(o, ValidationError) for o in outcomes), outcomes
 
 
 @pytest.mark.django_db
