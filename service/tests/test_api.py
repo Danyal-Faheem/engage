@@ -4,9 +4,11 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.db.models import ProtectedError
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.api.exceptions import custom_exception_handler
 from engage.events.models import Event
 from engage.events.services import create_event, publish_event
 from engage.lti.auth import generate_lti_jwt
@@ -540,3 +542,10 @@ def test_archive_requires_campus_staff(
     assert res.status_code == 200
     org.refresh_from_db()
     assert org.status == Organization.Status.ARCHIVED
+
+
+def test_protected_delete_maps_to_conflict() -> None:
+    response = custom_exception_handler(ProtectedError("still referenced", set()), {})
+
+    assert response is not None
+    assert response.status_code == 409

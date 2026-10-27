@@ -6,6 +6,8 @@ from typing import Any
 
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import ProtectedError
+from rest_framework import status
 from rest_framework.exceptions import PermissionDenied as DRFPermissionDenied
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
@@ -31,5 +33,11 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
             exc = DRFValidationError(detail=str(exc))
     elif isinstance(exc, DjangoPermissionDenied):
         exc = DRFPermissionDenied(detail=str(exc))
+    elif isinstance(exc, ProtectedError):
+        # Raised when a delete hits PROTECT foreign keys; the message would leak schema names.
+        return Response(
+            {"detail": "This record is still referenced and cannot be deleted."},
+            status=status.HTTP_409_CONFLICT,
+        )
 
     return exception_handler(exc, context)
