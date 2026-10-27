@@ -1,4 +1,4 @@
-.PHONY: sync check test lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-build frontend-qa frontend-e2e
+.PHONY: sync check test test-postgres collectstatic lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-build frontend-qa frontend-e2e
 
 sync:
 	uv sync --locked --all-packages --group dev
@@ -9,8 +9,14 @@ check:
 typecheck:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run mypy service/src
 
-test:
+test: collectstatic
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest service/tests tutor-plugin/tests
+
+test-postgres: collectstatic
+	DATABASE_URL="$${DATABASE_URL:?set DATABASE_URL to a postgresql:// URL}" DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest service/tests tutor-plugin/tests
+
+collectstatic:
+	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run --package engage-service python service/manage.py collectstatic --noinput
 
 lint:
 	uv run ruff check .

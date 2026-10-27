@@ -10,7 +10,8 @@ Run from the repository root:
 
 - `make sync` — install the locked workspace and development tools.
 - `make check` — run Django system checks with local development settings.
-- `make test` — run the service tests with pytest.
+- `make test` — run the service and Tutor plugin tests with pytest (SQLite unless `DATABASE_URL` is set).
+- `make test-postgres` — the same suite against PostgreSQL; requires `DATABASE_URL=postgresql://...`.
 - `make lint` — run backend Ruff checks (`E`, `W`, `F`, `I`, `UP`, `N`, `B`, `DJ`, `ANN`, `D`); `make format` applies formatting.
 - `make typecheck` — run backend `mypy` strict type checking with Django & DRF stubs.
 - `make build` — build both installable packages.
