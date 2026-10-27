@@ -1,8 +1,10 @@
+from collections.abc import Callable
 from datetime import timedelta
 from functools import partial
 from typing import Any
 
 import pytest
+from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.db.models import QuerySet
@@ -90,17 +92,53 @@ def test_archived_organization_rejects_participation(organization, staff):
         request_membership(organization, user)
 
 
+class _InlineExecutor:
+    """Runs email deliveries synchronously so a test can assert on mail.outbox."""
+
+    def submit(self, fn: Callable[..., object], *args: object, **kwargs: object) -> None:
+        fn(*args, **kwargs)
+
+
+@pytest.fixture
+def inline_email(monkeypatch):
+    monkeypatch.setattr("engage.notifications._email_executor", _InlineExecutor())
+
+
 @pytest.mark.django_db
-def test_email_failure_does_not_rollback_membership(organization, monkeypatch):
-    def fail(**kwargs):
+def test_membership_request_emails_the_learner(
+    organization, django_capture_on_commit_callbacks, inline_email
+):
+    user = User.objects.create_user(email="learner@example.edu")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        membership = request_membership(organization, user)
+
+    assert membership.state == Membership.State.PENDING
+    [message] = mail.outbox
+    assert message.to == ["learner@example.edu"]
+    assert message.subject == "Robotics Club membership update"
+    assert message.body == "Your membership in Robotics Club is now pending."
+
+
+@pytest.mark.django_db
+def test_email_failure_does_not_rollback_membership(
+    organization, monkeypatch, django_capture_on_commit_callbacks, inline_email
+):
+    attempts: list[dict[str, object]] = []
+
+    def fail(**kwargs: object) -> None:
+        attempts.append(kwargs)
         raise OSError("SMTP unavailable")
 
     monkeypatch.setattr("engage.notifications.get_connection", fail)
     user = User.objects.create_user(email="learner@example.edu")
 
-    membership = request_membership(organization, user)
+    with django_capture_on_commit_callbacks(execute=True):
+        membership = request_membership(organization, user)
 
-    assert membership.state == Membership.State.PENDING
+    assert len(attempts) == 1
+    assert mail.outbox == []
+    assert Membership.objects.get(pk=membership.pk).state == Membership.State.PENDING
 
 
 @pytest.mark.django_db
