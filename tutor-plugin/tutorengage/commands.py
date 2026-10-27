@@ -48,7 +48,7 @@ def import_demo_course(context: Context, environment: Literal["dev", "local"]) -
         click.Abort: If Open edX is not running or import execution fails.
     """
     config = tutor_config.load(context.root)
-    passport_id = config.get("ENGAGE_LTI_PASSPORT_ID", "2712b873-f4f7-4bfc-b94f-7540364ab13c")
+    passport_id = config["ENGAGE_LTI_PASSPORT_ID"]
 
     target_ctx = DevContext(context.root) if environment == "dev" else LocalContext(context.root)
     runner = target_ctx.job_runner(config)

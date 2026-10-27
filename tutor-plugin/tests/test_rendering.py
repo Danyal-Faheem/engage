@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import uuid
 
 import pytest
 
@@ -66,3 +67,17 @@ def test_engage_compose_patches_render_app_public_hosts(tutor_config, template):
     hosts = [h.strip() for h in app_public_hosts.split(",")]
     assert "engage" in hosts
     assert "localhost" in hosts
+
+
+def test_lti_identifiers_are_generated_per_render(tutor_config):
+    from tutor import config as tutor_config_module
+
+    def render() -> tuple[str, str]:
+        config = tutor_config_module.load_defaults()
+        tutor_config_module.update_with_base(config)
+        tutor_config_module.render_full(config)
+        return config["ENGAGE_LTI_CLIENT_ID"], config["ENGAGE_LTI_PASSPORT_ID"]
+
+    first, second = render(), render()
+    assert first != second
+    assert uuid.UUID(first[1]).version == 4

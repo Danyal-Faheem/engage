@@ -26,7 +26,7 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_DB_USER", "engage_app"),
         ("ENGAGE_SOURCE_DIR", ""),
         ("ENGAGE_DEV_PORT", 8010),
-        ("ENGAGE_LTI_CLIENT_ID", "engage-client-id"),
+        # Keep "1": Open edX lti_consumer hard-codes deployment_id 1 for passport tools.
         ("ENGAGE_LTI_DEPLOYMENT_ID", "1"),
     ]
 )
@@ -36,7 +36,8 @@ hooks.Filters.CONFIG_UNIQUE.add_items(
         ("ENGAGE_SECRET_KEY", "{{ 64|random_string }}"),
         ("ENGAGE_DB_ADMIN_PASSWORD", "{{ 32|random_string }}"),
         ("ENGAGE_DB_PASSWORD", "{{ 32|random_string }}"),
-        ("ENGAGE_LTI_PASSPORT_ID", "2712b873-f4f7-4bfc-b94f-7540364ab13c"),
+        ("ENGAGE_LTI_CLIENT_ID", "{{ 32|random_string }}"),
+        ("ENGAGE_LTI_PASSPORT_ID", "{{ 4|uuid }}"),
     ]
 )
 

@@ -91,9 +91,9 @@ Once imported, learners can access the Engage community immediately:
 | :--- | :--- | :--- |
 | `ENGAGE_HOST` | `engage.{{ LMS_HOST }}` | Hostname for the Engage web service. |
 | `ENGAGE_DEV_PORT` | `8010` | Port for the Engage dev service on host (`http://engage.local.openedx.io:8010`). |
-| `ENGAGE_LTI_CLIENT_ID` | `engage-client-id` | LTI 1.3 Client ID registered with Open edX. |
-| `ENGAGE_LTI_PASSPORT_ID` | `2712b873-f4f7-4bfc-b94f-7540364ab13c` | UUID of the Open edX `Lti1p3Passport`. |
-| `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | Default LTI 1.3 deployment ID. |
+| `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
+| `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |
+| `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | LTI 1.3 deployment ID. Fixed: Open edX sends `1` for passport-based tools. |
 | `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Docker image for Engage service. |
 | `ENGAGE_POSTGRES_IMAGE` | `postgres:16.4-bookworm` | Docker image for Engage database. |
 
