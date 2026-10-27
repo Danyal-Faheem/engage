@@ -639,7 +639,7 @@ class EventViewSet(viewsets.ModelViewSet):
         event = self.get_object()
         pin = request.data.get("pin")
         if pin is not None:
-            attendance = self_check_in(user, event, str(pin))
+            attendance = self_check_in(user, event, pin)
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
         reg_id = request.data.get("registration_id")

@@ -293,8 +293,8 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
         org,
         title="Intro to LLMs Workshop",
         category=Event.Category.WORKSHOP,
-        starts_at=now + timedelta(days=1),
-        ends_at=now + timedelta(days=1, hours=2),
+        starts_at=now + timedelta(minutes=10),
+        ends_at=now + timedelta(hours=2),
         capacity=1,
     )
     event = publish_event(staff_user, event)
@@ -568,3 +568,35 @@ def test_checkin_pin_is_server_generated_and_rotated_by_managers_only(
     rotated = client.post(f"/api/v1/events/{event_id}/rotate-pin/", **staff_headers)
     assert rotated.status_code == 200
     assert rotated.json()["checkin_pin"] == "000007"
+
+
+@pytest.mark.django_db
+def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
+    client: Any, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="walk-in", name="Walk In")
+    now = timezone.now()
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Open doors",
+            starts_at=now + timedelta(minutes=10),
+            ends_at=now + timedelta(hours=2),
+        ),
+    )
+    url = f"/api/v1/events/{event.pk}/self-check-in/"
+    numeric = client.post(
+        url, {"pin": int(event.checkin_pin)}, format="json", **auth_header_for_user(learner_user)
+    )
+    assert numeric.status_code == 200
+
+    fullwidth = "".join(chr(ord(digit) + 0xFEE0) for digit in event.checkin_pin)
+    wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    other = User.objects.create_user(email="other@example.edu")
+    headers = auth_header_for_user(other)
+    refused_non_ascii = client.post(url, {"pin": fullwidth}, format="json", **headers)
+    refused_wrong = client.post(url, {"pin": wrong}, format="json", **headers)
+    assert refused_non_ascii.status_code == refused_wrong.status_code == 400
+    assert refused_non_ascii.json() == refused_wrong.json()

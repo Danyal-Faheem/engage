@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -490,47 +490,102 @@ def check_in_registration(
     return attendance
 
 
-@transaction.atomic
-def self_check_in(user: User, event: Event, pin: str) -> Attendance:
-    """Allow an attendee to self-check-in using the event PIN code.
+CHECKIN_REFUSED = "Invalid check-in PIN."
+CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
+
+
+def _normalise_pin(value: object) -> str:
+    """Return a submitted PIN as ASCII digits, or an empty string if malformed.
+
+    Args:
+        value: Raw PIN from the request body (string or JSON number).
+
+    Returns:
+        Stripped ASCII digit string, or "" when the value is not a PIN.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = f"{value:06d}"  # JSON numbers drop leading zeros.
+    text = str(value).strip()
+    return text if text.isascii() and text.isdigit() else ""
+
+
+def _pin_matches(expected: str, value: object) -> bool:
+    """Compare a submitted PIN against the event PIN in constant time.
+
+    Args:
+        expected: Stored event PIN.
+        value: Raw submitted PIN.
+
+    Returns:
+        True only when both values are non-empty and equal.
+    """
+    given = _normalise_pin(value)
+    return bool(expected and given) and secrets.compare_digest(expected.encode(), given.encode())
+
+
+def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance | None:
+    """Attempt a PIN self-check-in under row locks, returning None when refused.
 
     Args:
         user: Authenticated attendee User.
         event: Target Event.
-        pin: Check-in PIN code provided by event organizers.
+        pin: Submitted PIN.
+
+    Returns:
+        Attendance record on success, or None for any refusal the caller must report generically.
+
+    Raises:
+        ValidationError: If the check-in window is closed (only after authorization).
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    registration = Registration.objects.select_for_update().filter(event=locked, user=user).first()
+    is_registered = registration is not None and registration.is_active
+    if not can_view_event(user, locked) or (locked.capacity is not None and not is_registered):
+        return None
+    now = timezone.now()
+    if not locked.starts_at - CHECKIN_OPENS_BEFORE_START <= now < locked.ends_at:
+        raise ValidationError(
+            "Check-in opens 30 minutes before the event starts and closes when it ends."
+        )
+    if not _pin_matches(locked.checkin_pin, pin):
+        return None
+
+    if not is_registered:
+        registration = register_for_event(locked, user)
+    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
+    if attendance.is_voided:
+        raise ValidationError("Voided attendance must be restored explicitly.")
+    if not attendance.checked_in_at:
+        attendance.checked_in_at = now
+    attendance.checked_in_by = user
+    attendance.save()
+    return attendance
+
+
+def self_check_in(user: User, event: Event, pin: object) -> Attendance:
+    """Allow an attendee to self-check-in using the event PIN code.
+
+    Authorization runs before the PIN is compared, and every refusal raises the same
+    generic error, so responses do not reveal whether the PIN or the access rule failed.
+
+    Args:
+        user: Authenticated attendee User.
+        event: Target Event.
+        pin: Submitted PIN (string or JSON number).
 
     Returns:
         Attendance record with check-in timestamp.
 
     Raises:
         PermissionDenied: If user is unauthenticated or inactive.
-        ValidationError: If PIN is incorrect, event not published, or attendance voided.
+        ValidationError: If the check-in is refused or the window is closed.
     """
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         raise PermissionDenied("Authentication required to check in.")
-    current_event = Event.objects.select_related("organization").get(pk=event.pk)
-    if current_event.status != Event.Status.PUBLISHED:
-        raise ValidationError("Only published events allow check-in.")
-    if not current_event.checkin_pin or not secrets.compare_digest(
-        current_event.checkin_pin.strip(), pin.strip()
-    ):
-        raise ValidationError("Invalid check-in PIN.")
-
-    registration = (
-        Registration.objects.select_for_update().filter(event=current_event, user=user).first()
-    )
-    if registration is None:
-        registration = register_for_event(current_event, user)
-    elif registration.status != Registration.Status.REGISTERED:
-        registration = register_for_event(current_event, user)
-
-    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
-    if attendance.is_voided:
-        raise ValidationError("Voided attendance must be restored explicitly.")
-    if not attendance.checked_in_at:
-        attendance.checked_in_at = timezone.now()
-    attendance.checked_in_by = user
-    attendance.save()
+    with transaction.atomic():
+        attendance = _attempt_self_check_in(user, event, pin)
+    if attendance is None:
+        raise ValidationError(CHECKIN_REFUSED)
     return attendance
 
 
