@@ -194,62 +194,50 @@ class PublicMemberSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class EventListSerializer(serializers.ModelSerializer):
-    """Serializer for listing campus events with computed registration counts."""
+EVENT_SUMMARY_FIELDS: tuple[str, ...] = (
+    "id",
+    "organization",
+    "title",
+    "description",
+    "category",
+    "status",
+    "audience",
+    "starts_at",
+    "ends_at",
+    "timezone",
+    "location",
+    "capacity",
+)
+
+
+class EventSummarySerializer(serializers.ModelSerializer):
+    """Compact campus event representation nested in registrations and attendances."""
 
     organization = OrganizationShortSerializer(read_only=True)
-    active_registrations_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
-        fields = (
-            "id",
-            "organization",
-            "title",
-            "description",
-            "category",
-            "status",
-            "audience",
-            "starts_at",
-            "ends_at",
-            "timezone",
-            "location",
-            "capacity",
-            "active_registrations_count",
-        )
+        fields = EVENT_SUMMARY_FIELDS
         read_only_fields = fields
 
-    def get_active_registrations_count(self, obj: Event) -> int:
-        """Compute the count of active registrations for the event.
 
-        Args:
-            obj: The Event instance.
+class EventListSerializer(serializers.ModelSerializer):
+    """Serializer for listing campus events; expects active_reg_count to be annotated."""
 
-        Returns:
-            Count of registered attendees.
-        """
-        return (
-            getattr(obj, "active_reg_count", None)
-            or obj.registrations.filter(status=Registration.Status.REGISTERED).count()
-        )
+    organization = OrganizationShortSerializer(read_only=True)
+    active_registrations_count = serializers.IntegerField(source="active_reg_count", read_only=True)
 
-    def get_registered_count(self, obj: Event) -> int:
-        """Compatibility alias for active registrations count.
-
-        Args:
-            obj: The Event instance.
-
-        Returns:
-            Count of registered attendees.
-        """
-        return self.get_active_registrations_count(obj)
+    class Meta:
+        model = Event
+        fields = (*EVENT_SUMMARY_FIELDS, "active_registrations_count")
+        read_only_fields = fields
 
 
 class EventDetailSerializer(serializers.ModelSerializer):
     """Detailed serializer for campus event with caller registration state."""
 
     organization = OrganizationShortSerializer(read_only=True)
-    active_registrations_count = serializers.SerializerMethodField()
+    active_registrations_count = serializers.IntegerField(source="active_reg_count", read_only=True)
     is_registered = serializers.SerializerMethodField()
     checkin_pin = serializers.SerializerMethodField()
 
@@ -274,17 +262,6 @@ class EventDetailSerializer(serializers.ModelSerializer):
             "active_registrations_count",
         )
         read_only_fields = fields
-
-    def get_active_registrations_count(self, obj: Event) -> int:
-        """Compute the count of active registrations for the event.
-
-        Args:
-            obj: The Event instance.
-
-        Returns:
-            Count of registered attendees.
-        """
-        return obj.registrations.filter(status=Registration.Status.REGISTERED).count()
 
     def get_is_registered(self, obj: Event) -> bool:
         """Check whether the requesting user is registered for the event.
@@ -344,7 +321,7 @@ class EventWriteSerializer(serializers.ModelSerializer):
 class RegistrationSerializer(serializers.ModelSerializer):
     """Serializer for event attendee registrations."""
 
-    event = EventListSerializer(read_only=True)
+    event = EventSummarySerializer(read_only=True)
     user = UserMeSerializer(read_only=True)
 
     class Meta:

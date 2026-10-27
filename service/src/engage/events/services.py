@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -78,6 +79,28 @@ def _active_registration_count(event: Event) -> int:
         event=event,
         status=Registration.Status.REGISTERED,
     ).count()
+
+
+def with_active_registration_count(queryset: QuerySet[Event]) -> QuerySet[Event]:
+    """Annotate events with their active registration count.
+
+    A correlated subquery keeps the count exact when the caller joins memberships or
+    associations, which would otherwise multiply registration rows.
+
+    Args:
+        queryset: Event queryset to annotate.
+
+    Returns:
+        Queryset whose events carry an ``active_reg_count`` integer.
+    """
+    active = (
+        Registration.objects.filter(event=OuterRef("pk"), status=Registration.Status.REGISTERED)
+        .order_by()
+        .values("event")
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
+    return queryset.annotate(active_reg_count=Coalesce(Subquery(active), 0))
 
 
 def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:

@@ -5,11 +5,13 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.events.models import Event
-from engage.events.services import create_event, publish_event
+from engage.events.models import Event, Registration
+from engage.events.services import create_event, publish_event, register_for_event
 from engage.lti.auth import generate_lti_jwt
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX
@@ -600,3 +602,81 @@ def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
     refused_wrong = client.post(url, {"pin": wrong}, format="json", **headers)
     assert refused_non_ascii.status_code == refused_wrong.status_code == 400
     assert refused_non_ascii.json() == refused_wrong.json()
+
+
+@pytest.mark.django_db
+def test_event_counts_match_across_list_detail_and_database(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(
+        staff_user,
+        slug="fanout-club",
+        name="Fanout Club",
+        visibility=Organization.Visibility.LISTED,
+    )
+    for index in range(3):
+        member = User.objects.create_user(email=f"member{index}@example.edu")
+        create_membership_for_staff(staff_user, org, member, role=Membership.Role.MEMBER)
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+    now = timezone.now()
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Counted",
+            starts_at=now + timedelta(days=1),
+            ends_at=now + timedelta(days=1, hours=1),
+        ),
+    )
+    register_for_event(event, learner_user)
+    register_for_event(event, second_learner)
+    headers = auth_header_for_user(learner_user)
+
+    listed = client.get("/api/v1/events/", **headers).json()["results"]
+    detail = client.get(f"/api/v1/events/{event.pk}/", **headers).json()
+
+    assert Registration.objects.filter(event=event, status="registered").count() == 2
+    assert [row["active_registrations_count"] for row in listed] == [2]
+    assert detail["active_registrations_count"] == 2
+
+
+def _query_count(client: Any, url: str, headers: dict[str, str]) -> int:
+    with CaptureQueriesContext(connection) as captured:
+        res = client.get(url, **headers)
+    assert res.status_code == 200
+    return len(captured.captured_queries)
+
+
+@pytest.mark.django_db
+def test_event_endpoints_issue_a_constant_number_of_queries(
+    client: Any, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="query-club", name="Query Club")
+    now = timezone.now()
+    headers = auth_header_for_user(learner_user)
+
+    def add_events(count: int) -> None:
+        for index in range(count):
+            event = publish_event(
+                staff_user,
+                create_event(
+                    staff_user,
+                    org,
+                    title=f"Event {index}",
+                    starts_at=now + timedelta(days=1, hours=index),
+                    ends_at=now + timedelta(days=1, hours=index + 1),
+                ),
+            )
+            if index % 2:
+                register_for_event(event, learner_user)
+
+    add_events(3)
+    few_events = _query_count(client, "/api/v1/events/", headers)
+    add_events(10)
+    assert _query_count(client, "/api/v1/events/", headers) == few_events
+
+    few_registrations = _query_count(client, "/api/v1/me/involvement/", headers)
+    for event in Event.objects.all()[:5]:
+        register_for_event(event, learner_user)
+    assert _query_count(client, "/api/v1/me/involvement/", headers) == few_registrations

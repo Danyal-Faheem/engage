@@ -26,6 +26,7 @@ from engage.events.services import (
     self_check_in,
     update_event,
     visible_events_for,
+    with_active_registration_count,
 )
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
@@ -110,14 +111,16 @@ class MyInvolvementView(APIView):
                 user=user,
                 status=Registration.Status.REGISTERED,
             )
-            .select_related("event__organization")
+            .select_related("event__organization", "user")
             .order_by("event__starts_at")
         )
         attendances = (
             Attendance.objects.filter(
                 registration__user=user,
             )
-            .select_related("registration__event__organization", "checked_in_by")
+            .select_related(
+                "registration__event__organization", "registration__user", "checked_in_by"
+            )
             .order_by("-checked_in_at")
         )
 
@@ -482,15 +485,21 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, self.request.user)
         context = getattr(self.request, "launch_context", None)
-        return (
-            visible_events_for(user, context=context)
-            .select_related("organization")
-            .annotate(
-                active_reg_count=Count(
-                    "registrations",
-                    filter=Q(registrations__status=Registration.Status.REGISTERED),
-                )
-            )
+        return with_active_registration_count(
+            visible_events_for(user, context=context).select_related("organization")
+        )
+
+    def _reloaded(self, event: Event) -> Event:
+        """Reload an event with the list annotations after a write.
+
+        Args:
+            event: Event instance returned by a service.
+
+        Returns:
+            Event with active registration count annotated.
+        """
+        return with_active_registration_count(Event.objects.select_related("organization")).get(
+            pk=event.pk
         )
 
     def get_serializer_class(self) -> type:
@@ -535,7 +544,7 @@ class EventViewSet(viewsets.ModelViewSet):
             capacity=data.get("capacity"),
         )
         return Response(
-            EventDetailSerializer(event, context={"request": request}).data,
+            EventDetailSerializer(self._reloaded(event), context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -558,7 +567,9 @@ class EventViewSet(viewsets.ModelViewSet):
         changes = serializer.validated_data.copy()
         changes.pop("organization", None)
         updated = update_event(user, event, **changes)
-        return Response(EventDetailSerializer(updated, context={"request": request}).data)
+        return Response(
+            EventDetailSerializer(self._reloaded(updated), context={"request": request}).data
+        )
 
     @action(detail=True, methods=["post"])
     def rsvp(self, request: Request, pk: str | None = None) -> Response:
@@ -670,7 +681,9 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         rotated = rotate_checkin_pin(user, self.get_object())
-        return Response(EventDetailSerializer(rotated, context={"request": request}).data)
+        return Response(
+            EventDetailSerializer(self._reloaded(rotated), context={"request": request}).data
+        )
 
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:
@@ -740,7 +753,9 @@ class EventViewSet(viewsets.ModelViewSet):
         _require_event_manager(user, event)
         attendances = (
             Attendance.objects.filter(registration__event=event)
-            .select_related("registration__user", "checked_in_by")
+            .select_related(
+                "registration__event__organization", "registration__user", "checked_in_by"
+            )
             .order_by("-checked_in_at")
         )
         return Response(
