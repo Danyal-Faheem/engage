@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@0.0.83", "--headless", "--isolated"],
+      "env": { "PLAYWRIGHT_BROWSERS_PATH": "frontend/node_modules/playwright-core/.local-browsers" }
+    }
+  }
+}
