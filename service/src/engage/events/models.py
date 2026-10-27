@@ -78,6 +78,12 @@ class Event(models.Model):
 
     class Meta:
         ordering = ("starts_at", "title", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(ends_at__gt=models.F("starts_at")),
+                name="events_event_ends_after_start",
+            )
+        ]
 
     def __str__(self) -> str:
         """Return the event title."""

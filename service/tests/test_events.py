@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import close_old_connections, connection
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
@@ -413,3 +413,15 @@ def test_invalid_timezone_names_are_validation_errors(draft_event):
         with pytest.raises(ValidationError) as excinfo:
             event.clean()
         assert "timezone" in excinfo.value.message_dict, name
+
+
+@pytest.mark.django_db
+def test_database_rejects_events_that_end_before_they_start(draft_event, staff):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Event.objects.create(
+            organization=draft_event.organization,
+            creator=staff,
+            title="Backwards",
+            starts_at=draft_event.ends_at,
+            ends_at=draft_event.starts_at,
+        )
