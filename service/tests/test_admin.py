@@ -1,0 +1,171 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+
+from engage.accounts.models import User
+from engage.events.models import Event
+from engage.events.services import create_event
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import (
+    archive_organization,
+    create_organization,
+)
+
+ORGANIZATION_FORM = {
+    "slug": "robotics",
+    "name": "Robotics Club",
+    "description": "Build things",
+    "category": "engineering_tech",
+    "tagline": "Build things together",
+    "logo_url": "https://cdn.example.edu/logo.png",
+    "cover_image_url": "https://cdn.example.edu/cover.png",
+    "contact_email": "robotics@example.edu",
+    "website_url": "https://robotics.example.edu",
+    "visibility": "listed",
+    "status": "active",
+    "membership_policy": "open",
+}
+
+
+def _event_form(organization: Organization, **overrides: str) -> dict[str, str]:
+    data = {
+        "organization": str(organization.pk),
+        "title": "Open house",
+        "description": "Come along",
+        "category": "workshop",
+        "status": "draft",
+        "audience": "campus",
+        "starts_at_0": "2030-03-01",
+        "starts_at_1": "12:00:00",
+        "ends_at_0": "2030-03-01",
+        "ends_at_1": "14:00:00",
+        "timezone": "UTC",
+        "location": "Lab",
+        "capacity": "",
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.mark.django_db
+def test_organization_admin_saves_every_editable_field(admin_client: Client) -> None:
+    response = admin_client.post(reverse("admin:organizations_organization_add"), ORGANIZATION_FORM)
+
+    assert response.status_code == 302
+    organization = Organization.objects.get(slug="robotics")
+    for field, value in ORGANIZATION_FORM.items():
+        if field != "status":
+            assert getattr(organization, field) == value, field
+
+
+@pytest.mark.django_db
+def test_archiving_an_organization_in_admin_keeps_the_other_edits(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+
+    response = admin_client.post(
+        reverse("admin:organizations_organization_change", args=[organization.pk]),
+        {**ORGANIZATION_FORM, "slug": "chess", "name": "Chess Society", "status": "archived"},
+    )
+
+    assert response.status_code == 302
+    organization.refresh_from_db()
+    assert organization.name == "Chess Society"
+    assert organization.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_organization_admin_shows_reactivation_refusal_on_the_form(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+    archive_organization(admin_user, organization)
+
+    response = admin_client.post(
+        reverse("admin:organizations_organization_change", args=[organization.pk]),
+        {**ORGANIZATION_FORM, "slug": "chess", "name": "Chess Club", "status": "active"},
+    )
+
+    assert response.status_code == 200
+    assert "Archived organizations cannot be reactivated here." in response.content.decode()
+    organization.refresh_from_db()
+    assert organization.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_event_admin_saves_category(admin_client: Client, admin_user: User) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+
+    response = admin_client.post(
+        reverse("admin:events_event_add"), _event_form(organization, category="social")
+    )
+
+    assert response.status_code == 302
+    assert Event.objects.get(title="Open house").category == Event.Category.SOCIAL
+
+
+@pytest.mark.django_db
+def test_event_admin_publishing_a_new_event_shows_a_form_error(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+
+    response = admin_client.post(
+        reverse("admin:events_event_add"), _event_form(organization, status="published")
+    )
+
+    assert response.status_code == 200
+    assert "New events must start as drafts." in response.content.decode()
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+def test_event_admin_refuses_cancelling_a_draft_on_the_form(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+    start = datetime(2030, 3, 1, 12, tzinfo=UTC)
+    event = create_event(
+        admin_user,
+        organization,
+        title="Open house",
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+    )
+
+    response = admin_client.post(
+        reverse("admin:events_event_change", args=[event.pk]),
+        _event_form(organization, status="cancelled"),
+    )
+
+    assert response.status_code == 200
+    assert "Events must move draft → published → cancelled." in response.content.decode()
+    event.refresh_from_db()
+    assert event.status == Event.Status.DRAFT
+
+
+@pytest.mark.django_db
+def test_service_refusal_in_membership_admin_is_a_message_not_a_server_error(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+    learner = User.objects.create_user(email="learner@example.edu")
+
+    response = admin_client.post(
+        reverse("admin:organizations_membership_add"),
+        {
+            "organization": str(organization.pk),
+            "user": str(learner.pk),
+            "role": Membership.Role.MEMBER,
+            "state": Membership.State.REMOVED,
+            "officer_title": "",
+        },
+        follow=True,
+    )
+
+    assert response.status_code == 200
+    assert "Staff-created memberships must be active or pending." in response.content.decode()
+    assert not Membership.objects.filter(organization=organization, user=learner).exists()

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+from django import forms
 from django.contrib import admin
 from django.http import HttpRequest
 
 from engage.accounts.models import User
+from engage.admin_errors import ServiceErrorAdminMixin
 
 from .models import ContextOrganization, Membership, Organization
 from .services import (
@@ -19,17 +21,37 @@ from .services import (
 )
 
 
+class OrganizationAdminForm(forms.ModelForm):
+    """Organization admin form that reports lifecycle rules as field errors."""
+
+    def clean(self) -> dict[str, Any]:
+        """Reject reactivating an archived organization, which no service supports.
+
+        Returns:
+            The cleaned form data.
+        """
+        cleaned = super().clean() or {}
+        if (
+            not self.instance._state.adding
+            and self.instance.status == Organization.Status.ARCHIVED
+            and cleaned.get("status") == Organization.Status.ACTIVE
+        ):
+            self.add_error("status", "Archived organizations cannot be reactivated here.")
+        return cleaned
+
+
 @admin.register(Organization)
-class OrganizationAdmin(admin.ModelAdmin):
+class OrganizationAdmin(ServiceErrorAdminMixin):
     """Admin interface for Organization models."""
 
+    form = OrganizationAdminForm
     list_display = ("name", "slug", "status", "visibility", "membership_policy")
     list_filter = ("status", "visibility", "membership_policy")
     search_fields = ("name", "slug")
     readonly_fields = ("created_by", "created_at", "updated_at")
 
     def save_model(self, request: HttpRequest, obj: Organization, form: Any, change: bool) -> None:
-        """Save organization through service layer maintaining invariants and audit trail.
+        """Save every editable field through the service layer, then archive if requested.
 
         Args:
             request: The incoming HTTP request.
@@ -38,32 +60,27 @@ class OrganizationAdmin(admin.ModelAdmin):
             change: True if updating an existing record, False if adding a new one.
         """
         user = cast(User, request.user)
+        fields = {
+            "slug": obj.slug,
+            "name": obj.name,
+            "description": obj.description,
+            "category": obj.category,
+            "tagline": obj.tagline,
+            "logo_url": obj.logo_url,
+            "cover_image_url": obj.cover_image_url,
+            "contact_email": obj.contact_email,
+            "website_url": obj.website_url,
+            "visibility": obj.visibility,
+            "membership_policy": obj.membership_policy,
+        }
         if change:
             current = Organization.objects.get(pk=obj.pk)
+            updated = update_organization(user, current, **fields)
             if obj.status == Organization.Status.ARCHIVED and current.status != obj.status:
-                updated = archive_organization(user, current)
-            else:
-                updated = update_organization(
-                    user,
-                    current,
-                    slug=obj.slug,
-                    name=obj.name,
-                    description=obj.description,
-                    visibility=obj.visibility,
-                    membership_policy=obj.membership_policy,
-                )
-            obj.__dict__.update(updated.__dict__)
+                updated = archive_organization(user, updated)
         else:
-            created = create_organization(
-                user,
-                slug=obj.slug,
-                name=obj.name,
-                description=obj.description,
-                visibility=obj.visibility,
-                membership_policy=obj.membership_policy,
-            )
-            obj.pk = created.pk
-            obj.created_by_id = created.created_by_id
+            updated = create_organization(user, **fields)
+        obj.__dict__.update(updated.__dict__)
 
     def has_delete_permission(self, request: HttpRequest, obj: Organization | None = None) -> bool:
         """Disallow direct hard deletions through admin interface.
@@ -79,7 +96,7 @@ class OrganizationAdmin(admin.ModelAdmin):
 
 
 @admin.register(Membership)
-class MembershipAdmin(admin.ModelAdmin):
+class MembershipAdmin(ServiceErrorAdminMixin):
     """Admin interface for Membership models."""
 
     list_display = ("organization", "user", "role", "state", "officer_title")

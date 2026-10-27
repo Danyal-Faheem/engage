@@ -4,24 +4,74 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+from django import forms
 from django.contrib import admin
 from django.http import HttpRequest
 
 from engage.accounts.models import User
+from engage.admin_errors import ServiceErrorAdminMixin
+from engage.organizations.models import Organization
 
 from .models import Attendance, ContextEvent, Event, Registration
 from .services import (
+    _active_registration_count,
     cancel_registration,
     create_event,
     register_for_event,
     update_event,
 )
 
+_EVENT_TRANSITIONS = {
+    (Event.Status.DRAFT, Event.Status.PUBLISHED),
+    (Event.Status.PUBLISHED, Event.Status.CANCELLED),
+}
+
+
+class EventAdminForm(forms.ModelForm):
+    """Event admin form that reports lifecycle and capacity rules as field errors."""
+
+    def clean(self) -> dict[str, Any]:
+        """Check the rules the event service enforces, so the admin shows them on the form.
+
+        Returns:
+            The cleaned form data.
+        """
+        cleaned = super().clean() or {}
+        status = cleaned.get("status")
+        if self.instance._state.adding:  # the UUID primary key is set before the first save
+            organization = cleaned.get("organization")
+            if organization is not None and organization.status != Organization.Status.ACTIVE:
+                self.add_error("organization", "Archived organizations cannot create events.")
+            if status is not None and status != Event.Status.DRAFT:
+                self.add_error("status", "New events must start as drafts.")
+            return cleaned
+
+        current = self.instance
+        if current.status == Event.Status.CANCELLED:
+            self.add_error(None, "Cancelled events are immutable.")
+            return cleaned
+        if (
+            current.organization.status != Organization.Status.ACTIVE
+            and status != Event.Status.CANCELLED
+        ):
+            self.add_error(None, "Archived organizations cannot change events.")
+        if (
+            status is not None
+            and status != current.status
+            and (current.status, status) not in (_EVENT_TRANSITIONS)
+        ):
+            self.add_error("status", "Events must move draft → published → cancelled.")
+        capacity = cleaned.get("capacity")
+        if capacity is not None and _active_registration_count(current) > capacity:
+            self.add_error("capacity", "Capacity cannot be below active registrations.")
+        return cleaned
+
 
 @admin.register(Event)
-class EventAdmin(admin.ModelAdmin):
+class EventAdmin(ServiceErrorAdminMixin):
     """Admin interface for managing Event instances."""
 
+    form = EventAdminForm
     list_display = ("title", "organization", "starts_at", "status", "capacity")
     list_filter = ("status", "audience", "organization")
     search_fields = ("title", "organization__name")
@@ -59,6 +109,7 @@ class EventAdmin(admin.ModelAdmin):
                 timezone=obj.timezone,
                 location=obj.location,
                 capacity=obj.capacity,
+                category=obj.category,
             )
         else:
             updated = create_event(
@@ -73,6 +124,7 @@ class EventAdmin(admin.ModelAdmin):
                 event_timezone=obj.timezone,
                 location=obj.location,
                 capacity=obj.capacity,
+                category=obj.category,
             )
         obj.__dict__.update(updated.__dict__)
 
@@ -90,7 +142,7 @@ class EventAdmin(admin.ModelAdmin):
 
 
 @admin.register(Registration)
-class RegistrationAdmin(admin.ModelAdmin):
+class RegistrationAdmin(ServiceErrorAdminMixin):
     """Admin interface for managing event attendee registrations."""
 
     list_display = ("event", "user", "status", "registered_at", "cancelled_at")
