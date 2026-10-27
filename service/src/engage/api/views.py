@@ -30,6 +30,7 @@ from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     _is_staff,
     appoint_officer,
+    archive_organization,
     associate_organization,
     can_manage_organization,
     create_organization,
@@ -139,6 +140,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus organizations."""
 
     permission_classes = [IsAuthenticated]
+    # Organizations are archived, never deleted: membership and history rows reference them.
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
     filterset_fields = ["category", "visibility", "status", "membership_policy"]
     search_fields = ["name", "description", "tagline", "slug"]
     ordering_fields = ["name", "created_at"]
@@ -222,6 +225,21 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         updated = update_organization(user, org, **serializer.validated_data)
         return Response(OrganizationDetailSerializer(updated, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"])
+    def archive(self, request: Request, pk: str | None = None) -> Response:
+        """Archive the organization (campus staff only, enforced by the service).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response containing the archived organization details.
+        """
+        user = cast(User, request.user)
+        archived = archive_organization(user, self.get_object())
+        return Response(OrganizationDetailSerializer(archived, context={"request": request}).data)
 
     @action(detail=True, methods=["post"])
     def join(self, request: Request, pk: str | None = None) -> Response:

@@ -504,3 +504,39 @@ def test_context_association_api(
     res_evt_ok = client.post(f"/api/v1/events/{event.pk}/associate-context/", **instructor_headers)
     assert res_evt_ok.status_code == 200
     assert res_evt_ok.json()["context_id"] == str(context.pk)
+
+
+@pytest.mark.django_db
+def test_organization_delete_is_rejected_for_every_user(
+    client: Any, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="chess", name="Chess Club")
+
+    for user in (staff_user, learner_user):
+        res = client.delete(f"/api/v1/organizations/{org.pk}/", **auth_header_for_user(user))
+        assert res.status_code == 405
+
+    org.refresh_from_db()
+    assert org.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_archive_requires_campus_staff(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(staff_user, slug="chess", name="Chess Club")
+    create_membership_for_staff(
+        staff_user, org, second_learner, role=Membership.Role.OFFICER, officer_title="President"
+    )
+    archive_url = f"/api/v1/organizations/{org.pk}/archive/"
+
+    # Members and officers are refused by the service with 403
+    assert client.post(archive_url, **auth_header_for_user(learner_user)).status_code == 403
+    assert client.post(archive_url, **auth_header_for_user(second_learner)).status_code == 403
+    org.refresh_from_db()
+    assert org.status == Organization.Status.ACTIVE
+
+    res = client.post(archive_url, **auth_header_for_user(staff_user))
+    assert res.status_code == 200
+    org.refresh_from_db()
+    assert org.status == Organization.Status.ARCHIVED
