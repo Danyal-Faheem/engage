@@ -31,6 +31,7 @@ from engage.events.services import (
     visible_events_for,
     void_attendance,
     with_active_registration_count,
+    with_viewer_state,
 )
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
@@ -489,8 +490,11 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, self.request.user)
         context = getattr(self.request, "launch_context", None)
-        return with_active_registration_count(
-            visible_events_for(user, context=context).select_related("organization")
+        return with_viewer_state(
+            with_active_registration_count(
+                visible_events_for(user, context=context).select_related("organization")
+            ),
+            user,
         )
 
     def _reloaded(self, event: Event) -> Event:
@@ -502,9 +506,10 @@ class EventViewSet(viewsets.ModelViewSet):
         Returns:
             Event with active registration count annotated.
         """
-        return with_active_registration_count(Event.objects.select_related("organization")).get(
-            pk=event.pk
-        )
+        return with_viewer_state(
+            with_active_registration_count(Event.objects.select_related("organization")),
+            cast(User, self.request.user),
+        ).get(pk=event.pk)
 
     def get_serializer_class(self) -> type:
         """Select serializer class based on the current action.

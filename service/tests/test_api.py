@@ -15,6 +15,7 @@ from engage.accounts.models import User
 from engage.events.models import Event, Registration
 from engage.events.services import (
     cancel_event,
+    cancel_registration,
     check_in_registration,
     create_event,
     publish_event,
@@ -862,3 +863,61 @@ def test_managers_void_and_restore_attendance_through_the_api(
         **staff_headers,
     )
     assert unknown.status_code == 404
+
+
+@pytest.mark.django_db
+def test_event_payloads_carry_per_viewer_flags(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="flags-club", name="Flags Club")
+    officer = User.objects.create_user(email="officer@example.edu", display_name="Officer")
+    create_membership_for_staff(
+        staff_user, org, officer, role=Membership.Role.OFFICER, officer_title="President"
+    )
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+    now = timezone.now()
+
+    def make(title: str, capacity: int | None) -> Event:
+        return publish_event(
+            staff_user,
+            create_event(
+                staff_user,
+                org,
+                title=title,
+                capacity=capacity,
+                starts_at=now + timedelta(days=1),
+                ends_at=now + timedelta(days=1, hours=1),
+            ),
+        )
+
+    capped = make("Capped", 3)
+    make("Open", None)
+    registration = register_for_event(capped, learner_user)
+    learner_headers = auth_header_for_user(learner_user)
+    officer_headers = auth_header_for_user(officer)
+
+    rows = {
+        row["title"]: row
+        for row in api_client.get("/api/v1/events/", **learner_headers).json()["results"]
+    }
+    assert rows["Capped"]["is_registered"] is True
+    assert rows["Capped"]["registration_status"] == "registered"
+    assert rows["Capped"]["spots_left"] == 2
+    assert rows["Capped"]["can_manage"] is False
+    assert rows["Open"]["is_registered"] is False
+    assert rows["Open"]["registration_status"] is None
+    assert rows["Open"]["spots_left"] is None
+
+    detail = api_client.get(f"/api/v1/events/{capped.pk}/", **learner_headers).json()
+    assert detail["is_registered"] is True
+    assert detail["spots_left"] == 2
+    assert detail["checkin_pin"] == ""
+    officer_view = api_client.get(f"/api/v1/events/{capped.pk}/", **officer_headers).json()
+    assert officer_view["can_manage"] is True
+    assert officer_view["checkin_pin"] == capped.checkin_pin
+
+    cancel_registration(learner_user, registration)
+    cancelled = api_client.get(f"/api/v1/events/{capped.pk}/", **learner_headers).json()
+    assert cancelled["registration_status"] == "cancelled"
+    assert cancelled["is_registered"] is False
+    assert cancelled["spots_left"] == 3

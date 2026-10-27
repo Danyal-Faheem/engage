@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -101,6 +101,29 @@ def with_active_registration_count(queryset: QuerySet[Event]) -> QuerySet[Event]
         .values("total")
     )
     return queryset.annotate(active_reg_count=Coalesce(Subquery(active), 0))
+
+
+def with_viewer_state(queryset: QuerySet[Event], user: User) -> QuerySet[Event]:
+    """Annotate events with the viewer's own registration status and officer role.
+
+    Args:
+        queryset: Event queryset to annotate.
+        user: Viewing user.
+
+    Returns:
+        Queryset whose events carry ``viewer_registration_status`` and ``viewer_is_officer``.
+    """
+    own_status = Registration.objects.filter(event=OuterRef("pk"), user=user).values("status")[:1]
+    officer = Membership.objects.filter(
+        organization=OuterRef("organization"),
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    return queryset.annotate(
+        viewer_registration_status=Subquery(own_status),
+        viewer_is_officer=Exists(officer),
+    )
 
 
 def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
