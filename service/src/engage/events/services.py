@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -563,6 +563,7 @@ def check_in_registration(
 CHECKIN_REFUSED = "Invalid check-in PIN."
 CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
 CHECKIN_MAX_FAILURES = 5
+CHECKIN_EVENT_MAX_FAILURES = 50
 CHECKIN_FAILURE_WINDOW = timedelta(minutes=10)
 
 
@@ -599,7 +600,8 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
     """Attempt a PIN self-check-in under row locks, returning None when refused.
 
     Failed PINs are counted per attendee and event and persisted by the caller before the
-    refusal is raised, so repeated guesses cannot roll their own counter back.
+    refusal is raised, so repeated guesses cannot roll their own counter back. A per-event
+    cap across all attendees stops many accounts from jointly guessing the PIN.
 
     Args:
         user: Authenticated attendee User.
@@ -622,6 +624,15 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
         raise ValidationError(
             "Check-in opens 30 minutes before the event starts and closes when it ends."
         )
+    # The event row lock serialises every attempt, so this total is exact across accounts.
+    recent_failures = (
+        CheckInAttempt.objects.filter(
+            event=locked, window_start__gt=now - CHECKIN_FAILURE_WINDOW
+        ).aggregate(total=Sum("failed_count"))["total"]
+        or 0
+    )
+    if recent_failures > CHECKIN_EVENT_MAX_FAILURES:
+        return None
     attempt, _ = CheckInAttempt.objects.select_for_update().get_or_create(event=locked, user=user)
     in_failure_window = (
         attempt.window_start is not None and now - attempt.window_start < CHECKIN_FAILURE_WINDOW

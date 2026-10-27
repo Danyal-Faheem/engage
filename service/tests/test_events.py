@@ -402,6 +402,28 @@ def test_wrong_pins_lock_the_attendee_out_for_ten_minutes(staff, organization, m
 
 
 @pytest.mark.django_db
+def test_failed_pins_are_capped_per_event_across_accounts(staff, organization, monkeypatch):
+    starts_at = timezone.now() + timedelta(hours=1)
+    monkeypatch.setattr(timezone, "now", lambda: starts_at)
+    event = _publish_checkin_event(staff, organization, starts_at=starts_at)
+    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+
+    # Eleven accounts with five wrong PINs each pass the 50-failure event cap.
+    for index in range(11):
+        guesser = User.objects.create_user(email=f"guesser-{index}@example.edu")
+        for _ in range(5):
+            with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
+                self_check_in(guesser, event, wrong_pin)
+
+    honest = User.objects.create_user(email="honest@example.edu")
+    with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
+        self_check_in(honest, event, event.checkin_pin)
+
+    monkeypatch.setattr(timezone, "now", lambda: starts_at + timedelta(minutes=10))
+    assert self_check_in(honest, event, event.checkin_pin).checked_in_at is not None
+
+
+@pytest.mark.django_db
 def test_invalid_timezone_names_are_validation_errors(draft_event):
     for name in ("../etc", "/etc/passwd", "Europe", "x" * 300, "UTC\x00", "Mars/Olympus", ""):
         event = Event(
