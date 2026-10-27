@@ -217,7 +217,7 @@ def test_organizations_listing_and_filtering_by_category(
 
 
 @pytest.mark.django_db
-def test_officer_quorum_on_demotion_and_leaving(
+def test_officer_quorum_on_leaving_and_staff_only_officer_changes(
     client: Any, staff_user: User, learner_user: User, second_learner: User
 ) -> None:
     org = create_organization(
@@ -240,29 +240,35 @@ def test_officer_quorum_on_demotion_and_leaving(
     assert res.status_code == 400
     assert "Cannot leave as the last active officer" in str(res.json())
 
-    # 2. Non-staff officer tries to remove their own officer role -> rejected by quorum
+    # 2. Officers cannot demote officers, not even themselves -> only campus staff can
     res = client.post(
         f"/api/v1/organizations/{org.pk}/remove-officer/",
         {"user_id": str(learner_user.pk)},
         format="json",
         **learner_headers,
     )
-    assert res.status_code == 400
-    assert "Cannot remove the last active officer" in str(res.json())
+    assert res.status_code == 403
 
-    # 3. Add second officer
+    # 3. Officers cannot appoint officers; staff can
     m_second = create_membership_for_staff(
         staff_user, org, second_learner, role=Membership.Role.MEMBER
     )
-    appoint_res = client.post(
+    officer_appoint_res = client.post(
         f"/api/v1/organizations/{org.pk}/appoint-officer/",
         {"user_id": str(second_learner.pk), "officer_title": "Vice President"},
         format="json",
         **learner_headers,
     )
+    assert officer_appoint_res.status_code == 403
+    appoint_res = client.post(
+        f"/api/v1/organizations/{org.pk}/appoint-officer/",
+        {"user_id": str(second_learner.pk), "officer_title": "Vice President"},
+        format="json",
+        **staff_headers,
+    )
     assert appoint_res.status_code == 200
 
-    # 4. Now with two officers, learner_user can demote second officer or leave
+    # 4. Now with two officers, learner_user can leave
     res = client.post(f"/api/v1/organizations/{org.pk}/leave/", **learner_headers)
     assert res.status_code == 200
     assert res.json()["state"] == "left"

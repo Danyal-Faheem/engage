@@ -532,14 +532,14 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
         Updated Membership instance with officer role.
 
     Raises:
-        PermissionDenied: If actor cannot manage the organization.
+        PermissionDenied: If actor is not campus staff.
         ValidationError: If member is not active or organization is archived.
     """
     locked = (
         Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
     )
-    if not can_manage_organization(actor, locked.organization):
-        raise PermissionDenied("You cannot appoint officers for this organization.")
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can appoint officers.")
     if locked.state != Membership.State.ACTIVE:
         raise ValidationError("Only active members can become officers.")
     if locked.organization.status != Organization.Status.ACTIVE:
@@ -564,25 +564,15 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
         Updated Membership instance with member role.
 
     Raises:
-        PermissionDenied: If actor cannot manage the organization.
-        ValidationError: If attempting to demote the sole remaining active officer.
+        PermissionDenied: If actor is not campus staff.
     """
     locked = (
         Membership.objects.select_for_update().select_related("organization").get(pk=membership.pk)
     )
-    if not can_manage_organization(actor, locked.organization):
-        raise PermissionDenied("You cannot manage officer roles for this organization.")
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can change officer roles.")
     if locked.role != Membership.Role.OFFICER:
         return locked
-    if locked.is_officer:
-        locked_org = Organization.objects.select_for_update().get(pk=locked.organization_id)
-        active_officers = Membership.objects.filter(
-            organization=locked_org,
-            role=Membership.Role.OFFICER,
-            state=Membership.State.ACTIVE,
-        ).count()
-        if active_officers <= 1 and not _is_staff(actor):
-            raise ValidationError("Cannot remove the last active officer.")
     locked.role = Membership.Role.MEMBER
     locked.officer_title = ""
     locked.role_changed_by = actor
