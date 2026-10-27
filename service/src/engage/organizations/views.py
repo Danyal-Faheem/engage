@@ -64,9 +64,7 @@ def organization_list(request: HttpRequest) -> HttpResponse:
         request,
         "organizations/list.html",
         {
-            "organizations": visible_organizations_for(
-                user, context=grant.context if grant else None
-            ),
+            "organizations": visible_organizations_for(user),
             "launch_context": grant.context if grant else None,
         },
     )
@@ -87,10 +85,7 @@ def organization_detail(request: HttpRequest, slug: str) -> HttpResponse:
     grant = _optional_launch_grant(request, require_elevated=False)
     association_grant = _optional_launch_grant(request, require_elevated=True)
     user = cast(User, request.user)
-    organization = get_object_or_404(
-        visible_organizations_for(user, context=grant.context if grant else None),
-        slug=slug,
-    )
+    organization = get_object_or_404(visible_organizations_for(user), slug=slug)
     membership = organization.memberships.filter(user=user).first()
     return render(
         request,
