@@ -2,6 +2,7 @@ services:
   engage-init:
     environment:
       DJANGO_DEBUG: "1"
+      ENGAGE_ALLOW_INSECURE_DEV: "1"
       PYTHONPATH: /app/service/src
     volumes:
       - ./service:/app/service
@@ -9,6 +10,7 @@ services:
   engage:
     environment:
       DJANGO_DEBUG: "1"
+      ENGAGE_ALLOW_INSECURE_DEV: "1"
       PYTHONPATH: /app/service/src
     command: ["python", "service/manage.py", "runserver", "0.0.0.0:8000"]
     ports:

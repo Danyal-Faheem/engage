@@ -86,6 +86,9 @@ export DATABASE_URL='postgresql://engage_app:replace-with-a-password@db.example.
 
 Production requires `DATABASE_URL` with a `postgresql://` or `postgres://` URL;
 SQLite is available only when `DJANGO_DEBUG=1` for local development and tests.
+Set `ENGAGE_TRUST_PROXY=1` only when a proxy you run terminates TLS and overwrites
+`X-Forwarded-Proto`. A built-in dev secret is used only with both `DJANGO_DEBUG=1` and
+`ENGAGE_ALLOW_INSECURE_DEV=1`; the dev Compose and Tutor patches set the latter.
 The institution supplies PostgreSQL, TLS termination, process supervision,
 backups, SMTP, and log rotation. Do not commit `.env`, `.venv`, credentials, or
 generated static files.
