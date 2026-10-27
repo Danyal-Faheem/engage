@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -78,6 +78,12 @@ class Event(models.Model):
 
     class Meta:
         ordering = ("starts_at", "title", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(ends_at__gt=models.F("starts_at")),
+                name="events_event_ends_after_start",
+            )
+        ]
 
     def __str__(self) -> str:
         """Return the event title."""
@@ -104,7 +110,7 @@ class Event(models.Model):
                 errors["ends_at"] = "Event end must be after its start."
         try:
             ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, TypeError):
+        except (ValueError, OSError, KeyError, TypeError):
             errors["timezone"] = "Use a valid IANA timezone name."
         if errors:
             raise ValidationError(errors)
@@ -231,6 +237,32 @@ class Attendance(models.Model):
             value: Timestamp to assign.
         """
         self.checked_in_at = value
+
+
+class CheckInAttempt(models.Model):
+    """Failed self-check-in PIN attempts by one attendee at one event."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="checkin_attempts")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="checkin_attempts",
+    )
+    failed_count = models.PositiveSmallIntegerField(default=0)
+    window_start = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("event", "user"),
+                name="events_checkinattempt_event_user_uniq",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Return formatted representation of the attempt counter."""
+        return f"{self.user} at {self.event}"
 
 
 class ContextEvent(models.Model):

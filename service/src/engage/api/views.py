@@ -19,13 +19,20 @@ from engage.events.models import Attendance, Event, Registration
 from engage.events.services import (
     _require_event_manager,
     associate_event,
+    cancel_event,
     cancel_registration,
     check_in_registration,
     create_event,
+    publish_event,
     register_for_event,
+    restore_attendance,
+    rotate_checkin_pin,
     self_check_in,
     update_event,
     visible_events_for,
+    void_attendance,
+    with_active_registration_count,
+    with_viewer_state,
 )
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
@@ -114,14 +121,16 @@ class MyInvolvementView(APIView):
                 user=user,
                 status=Registration.Status.REGISTERED,
             )
-            .select_related("event__organization")
+            .select_related("event__organization", "user")
             .order_by("event__starts_at")
         )
         attendances = (
             Attendance.objects.filter(
                 registration__user=user,
             )
-            .select_related("registration__event__organization", "checked_in_by")
+            .select_related(
+                "registration__event__organization", "registration__user", "checked_in_by"
+            )
             .order_by("-checked_in_at")
         )
 
@@ -592,6 +601,7 @@ class EventViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus events."""
 
     permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
     filterset_fields = ["category", "audience", "status", "organization"]
     search_fields = ["title", "description", "location"]
     ordering_fields = ["starts_at", "title"]
@@ -606,16 +616,26 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, self.request.user)
         context = getattr(self.request, "launch_context", None)
-        return (
-            visible_events_for(user, context=context)
-            .select_related("organization")
-            .annotate(
-                active_reg_count=Count(
-                    "registrations",
-                    filter=Q(registrations__status=Registration.Status.REGISTERED),
-                )
-            )
+        return with_viewer_state(
+            with_active_registration_count(
+                visible_events_for(user, context=context).select_related("organization")
+            ),
+            user,
         )
+
+    def _reloaded(self, event: Event) -> Event:
+        """Reload an event with the list annotations after a write.
+
+        Args:
+            event: Event instance returned by a service.
+
+        Returns:
+            Event with active registration count annotated.
+        """
+        return with_viewer_state(
+            with_active_registration_count(Event.objects.select_related("organization")),
+            cast(User, self.request.user),
+        ).get(pk=event.pk)
 
     def get_serializer_class(self) -> type:
         """Select serializer class based on the current action.
@@ -657,10 +677,9 @@ class EventViewSet(viewsets.ModelViewSet):
             event_timezone=data.get("timezone", "UTC"),
             location=data.get("location", ""),
             capacity=data.get("capacity"),
-            checkin_pin=data.get("checkin_pin", ""),
         )
         return Response(
-            EventDetailSerializer(event, context={"request": request}).data,
+            EventDetailSerializer(self._reloaded(event), context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -683,7 +702,9 @@ class EventViewSet(viewsets.ModelViewSet):
         changes = serializer.validated_data.copy()
         changes.pop("organization", None)
         updated = update_event(user, event, **changes)
-        return Response(EventDetailSerializer(updated, context={"request": request}).data)
+        return Response(
+            EventDetailSerializer(self._reloaded(updated), context={"request": request}).data
+        )
 
     @action(detail=True, methods=["post"])
     def rsvp(self, request: Request, pk: str | None = None) -> Response:
@@ -704,6 +725,40 @@ class EventViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(detail=True, methods=["post"])
+    def publish(self, request: Request, pk: str | None = None) -> Response:
+        """Publish a draft event (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the published event.
+        """
+        user = cast(User, request.user)
+        published = publish_event(user, self.get_object())
+        return Response(
+            EventDetailSerializer(self._reloaded(published), context={"request": request}).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request: Request, pk: str | None = None) -> Response:
+        """Cancel a published event and release its registrations (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the cancelled event.
+        """
+        user = cast(User, request.user)
+        cancelled = cancel_event(user, self.get_object())
+        return Response(
+            EventDetailSerializer(self._reloaded(cancelled), context={"request": request}).data
+        )
+
     @action(detail=True, methods=["post"], url_path="cancel-rsvp")
     def cancel_rsvp(self, request: Request, pk: str | None = None) -> Response:
         """Cancel the caller's registration for the event.
@@ -720,10 +775,8 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         event = self.get_object()
-        reg = Registration.objects.filter(
-            event=event, user=user, status=Registration.Status.REGISTERED
-        ).first()
-        if not reg:
+        reg = Registration.objects.filter(event=event, user=user).first()
+        if reg is None or (not reg.is_active and event.status != Event.Status.CANCELLED):
             raise NotFound("No active RSVP found for this event.")
         cancelled = cancel_registration(user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
@@ -764,7 +817,7 @@ class EventViewSet(viewsets.ModelViewSet):
         event = self.get_object()
         pin = request.data.get("pin")
         if pin is not None:
-            attendance = self_check_in(user, event, str(pin))
+            attendance = self_check_in(user, event, pin)
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
         reg_id = request.data.get("registration_id")
@@ -781,6 +834,78 @@ class EventViewSet(viewsets.ModelViewSet):
             raise NotFound("Registration not found.")
         attendance = check_in_registration(user, reg)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="void-attendance")
+    def void_attendance_action(self, request: Request, pk: str | None = None) -> Response:
+        """Void the attendance of a registration (event managers only).
+
+        Args:
+            request: The incoming HTTP request; body carries registration_id.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the voided attendance record.
+        """
+        user = cast(User, request.user)
+        attendance = self._attendance_for(self.get_object(), request)
+        voided = void_attendance(user, attendance)
+        return Response(AttendanceSerializer(voided, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="restore-attendance")
+    def restore_attendance_action(self, request: Request, pk: str | None = None) -> Response:
+        """Restore a voided attendance of a registration (event managers only).
+
+        Args:
+            request: The incoming HTTP request; body carries registration_id.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the restored attendance record.
+        """
+        user = cast(User, request.user)
+        attendance = self._attendance_for(self.get_object(), request)
+        restored = restore_attendance(user, attendance)
+        return Response(AttendanceSerializer(restored, context={"request": request}).data)
+
+    def _attendance_for(self, event: Event, request: Request) -> Attendance:
+        """Look up the attendance of a registration that belongs to the event.
+
+        Args:
+            event: Event the registration must belong to.
+            request: The incoming HTTP request; body carries registration_id.
+
+        Returns:
+            Matching Attendance record.
+
+        Raises:
+            NotFound: If no attendance exists for the registration.
+        """
+        registration_id = request.data.get("registration_id")
+        attendance = None
+        if registration_id:
+            attendance = Attendance.objects.filter(
+                registration_id=str(registration_id), registration__event=event
+            ).first()
+        if attendance is None:
+            raise NotFound("Attendance not found.")
+        return attendance
+
+    @action(detail=True, methods=["post"], url_path="rotate-pin")
+    def rotate_pin(self, request: Request, pk: str | None = None) -> Response:
+        """Replace the event self-check-in PIN (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing event details with the new PIN.
+        """
+        user = cast(User, request.user)
+        rotated = rotate_checkin_pin(user, self.get_object())
+        return Response(
+            EventDetailSerializer(self._reloaded(rotated), context={"request": request}).data
+        )
 
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:
@@ -850,7 +975,9 @@ class EventViewSet(viewsets.ModelViewSet):
         _require_event_manager(user, event)
         attendances = (
             Attendance.objects.filter(registration__event=event)
-            .select_related("registration__user", "checked_in_by")
+            .select_related(
+                "registration__event__organization", "registration__user", "checked_in_by"
+            )
             .order_by("-checked_in_at")
         )
         return Response(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from rest_framework import serializers
 
 from engage.accounts.models import User
@@ -216,63 +218,120 @@ class PublicMemberSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class EventListSerializer(serializers.ModelSerializer):
-    """Serializer for listing campus events with computed registration counts."""
+EVENT_SUMMARY_FIELDS: tuple[str, ...] = (
+    "id",
+    "organization",
+    "title",
+    "description",
+    "category",
+    "status",
+    "audience",
+    "starts_at",
+    "ends_at",
+    "timezone",
+    "location",
+    "capacity",
+)
+
+
+class EventSummarySerializer(serializers.ModelSerializer):
+    """Compact campus event representation nested in registrations and attendances."""
 
     organization = OrganizationShortSerializer(read_only=True)
-    active_registrations_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Event
+        fields = EVENT_SUMMARY_FIELDS
+        read_only_fields = fields
+
+
+def _annotation(obj: Event, name: str) -> Any:
+    """Read a queryset annotation, raising AttributeError if the queryset did not add it.
+
+    Args:
+        obj: The Event instance.
+        name: Annotation attribute name.
+
+    Returns:
+        The annotated value.
+    """
+    return getattr(obj, name)
+
+
+class EventViewerSerializer(serializers.ModelSerializer):
+    """Base for event payloads with per-viewer flags read from query annotations.
+
+    Subclasses must be fed querysets annotated by ``with_active_registration_count`` and
+    ``with_viewer_state``, so the flags cost no per-row queries.
+    """
+
+    organization = OrganizationShortSerializer(read_only=True)
+    active_registrations_count = serializers.IntegerField(source="active_reg_count", read_only=True)
+    registration_status = serializers.CharField(
+        source="viewer_registration_status", read_only=True, allow_null=True
+    )
+    is_registered = serializers.SerializerMethodField()
+    can_manage = serializers.SerializerMethodField()
+    spots_left = serializers.SerializerMethodField()
+
+    def get_is_registered(self, obj: Event) -> bool:
+        """Report whether the requesting user holds an active registration.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            True if the registration status is active, False otherwise.
+        """
+        return _annotation(obj, "viewer_registration_status") == Registration.Status.REGISTERED
+
+    def get_can_manage(self, obj: Event) -> bool:
+        """Report whether the requesting user may manage the event.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            True for staff or active officers of the hosting organization.
+        """
+        request = self.context.get("request")
+        if request is None:
+            return False
+        return bool(request.user.is_staff) or bool(_annotation(obj, "viewer_is_officer"))
+
+    def get_spots_left(self, obj: Event) -> int | None:
+        """Return remaining capacity, or None for uncapped events.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            Non-negative spots left, or None when the event has no capacity limit.
+        """
+        if obj.capacity is None:
+            return None
+        return max(obj.capacity - _annotation(obj, "active_reg_count"), 0)
+
+
+class EventListSerializer(EventViewerSerializer):
+    """Serializer for listing campus events with per-viewer registration flags."""
 
     class Meta:
         model = Event
         fields = (
-            "id",
-            "organization",
-            "title",
-            "description",
-            "category",
-            "status",
-            "audience",
-            "starts_at",
-            "ends_at",
-            "timezone",
-            "location",
-            "capacity",
+            *EVENT_SUMMARY_FIELDS,
             "active_registrations_count",
+            "registration_status",
+            "is_registered",
+            "can_manage",
+            "spots_left",
         )
         read_only_fields = fields
 
-    def get_active_registrations_count(self, obj: Event) -> int:
-        """Compute the count of active registrations for the event.
 
-        Args:
-            obj: The Event instance.
+class EventDetailSerializer(EventViewerSerializer):
+    """Detailed serializer for campus event with caller registration state and PIN."""
 
-        Returns:
-            Count of registered attendees.
-        """
-        return (
-            getattr(obj, "active_reg_count", None)
-            or obj.registrations.filter(status=Registration.Status.REGISTERED).count()
-        )
-
-    def get_registered_count(self, obj: Event) -> int:
-        """Compatibility alias for active registrations count.
-
-        Args:
-            obj: The Event instance.
-
-        Returns:
-            Count of registered attendees.
-        """
-        return self.get_active_registrations_count(obj)
-
-
-class EventDetailSerializer(serializers.ModelSerializer):
-    """Detailed serializer for campus event with caller registration state."""
-
-    organization = OrganizationShortSerializer(read_only=True)
-    active_registrations_count = serializers.SerializerMethodField()
-    is_registered = serializers.SerializerMethodField()
     checkin_pin = serializers.SerializerMethodField()
 
     class Meta:
@@ -292,40 +351,16 @@ class EventDetailSerializer(serializers.ModelSerializer):
             "capacity",
             "checkin_pin",
             "created_at",
+            "registration_status",
             "is_registered",
+            "can_manage",
+            "spots_left",
             "active_registrations_count",
         )
         read_only_fields = fields
 
-    def get_active_registrations_count(self, obj: Event) -> int:
-        """Compute the count of active registrations for the event.
-
-        Args:
-            obj: The Event instance.
-
-        Returns:
-            Count of registered attendees.
-        """
-        return obj.registrations.filter(status=Registration.Status.REGISTERED).count()
-
-    def get_is_registered(self, obj: Event) -> bool:
-        """Check whether the requesting user is registered for the event.
-
-        Args:
-            obj: The Event instance.
-
-        Returns:
-            True if requesting user has an active registration, False otherwise.
-        """
-        request = self.context.get("request")
-        if not request or not request.user.is_authenticated:
-            return False
-        return obj.registrations.filter(
-            user=request.user, status=Registration.Status.REGISTERED
-        ).exists()
-
     def get_checkin_pin(self, obj: Event) -> str:
-        """Return check-in PIN only if requesting user has manager permissions.
+        """Return the check-in PIN only to users who may manage the event.
 
         Args:
             obj: The Event instance.
@@ -333,12 +368,7 @@ class EventDetailSerializer(serializers.ModelSerializer):
         Returns:
             PIN code string if authorized, otherwise empty string.
         """
-        request = self.context.get("request")
-        if not request or not request.user.is_authenticated:
-            return ""
-        if can_manage_organization(request.user, obj.organization):
-            return obj.checkin_pin
-        return ""
+        return obj.checkin_pin if self.get_can_manage(obj) else ""
 
 
 class EventWriteSerializer(serializers.ModelSerializer):
@@ -360,14 +390,14 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "timezone",
             "location",
             "capacity",
-            "checkin_pin",
         )
+        read_only_fields = ("status",)
 
 
 class RegistrationSerializer(serializers.ModelSerializer):
     """Serializer for event attendee registrations."""
 
-    event = EventListSerializer(read_only=True)
+    event = EventSummarySerializer(read_only=True)
     user = UserMeSerializer(read_only=True)
 
     class Meta:

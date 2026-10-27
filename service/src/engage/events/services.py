@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -22,7 +23,7 @@ from engage.organizations.services import (
     organization_is_visible_to,
 )
 
-from .models import Attendance, ContextEvent, Event, Registration
+from .models import Attendance, CheckInAttempt, ContextEvent, Event, Registration
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
@@ -38,8 +39,16 @@ CALENDAR_FIELDS = {
     "capacity",
     "status",
     "category",
-    "checkin_pin",
 }
+
+
+def _new_checkin_pin() -> str:
+    """Generate a random six-digit check-in PIN.
+
+    Returns:
+        Zero-padded six-digit PIN string.
+    """
+    return f"{secrets.randbelow(1_000_000):06d}"
 
 
 def _notify_event(recipient: str | None, event: Event, message: str) -> None:
@@ -70,6 +79,51 @@ def _active_registration_count(event: Event) -> int:
         event=event,
         status=Registration.Status.REGISTERED,
     ).count()
+
+
+def with_active_registration_count(queryset: QuerySet[Event]) -> QuerySet[Event]:
+    """Annotate events with their active registration count.
+
+    A correlated subquery keeps the count exact when the caller joins memberships or
+    associations, which would otherwise multiply registration rows.
+
+    Args:
+        queryset: Event queryset to annotate.
+
+    Returns:
+        Queryset whose events carry an ``active_reg_count`` integer.
+    """
+    active = (
+        Registration.objects.filter(event=OuterRef("pk"), status=Registration.Status.REGISTERED)
+        .order_by()
+        .values("event")
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
+    return queryset.annotate(active_reg_count=Coalesce(Subquery(active), 0))
+
+
+def with_viewer_state(queryset: QuerySet[Event], user: User) -> QuerySet[Event]:
+    """Annotate events with the viewer's own registration status and officer role.
+
+    Args:
+        queryset: Event queryset to annotate.
+        user: Viewing user.
+
+    Returns:
+        Queryset whose events carry ``viewer_registration_status`` and ``viewer_is_officer``.
+    """
+    own_status = Registration.objects.filter(event=OuterRef("pk"), user=user).values("status")[:1]
+    officer = Membership.objects.filter(
+        organization=OuterRef("organization"),
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    return queryset.annotate(
+        viewer_registration_status=Subquery(own_status),
+        viewer_is_officer=Exists(officer),
+    )
 
 
 def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
@@ -143,7 +197,6 @@ def create_event(
     event_timezone: str = "UTC",
     location: str = "",
     capacity: int | None = None,
-    checkin_pin: str = "",
     timezone: str | None = None,
 ) -> Event:
     """Create a new event in draft status for an organization.
@@ -161,7 +214,6 @@ def create_event(
         event_timezone: IANA timezone identifier.
         location: Venue or online meeting details.
         capacity: Maximum attendee capacity.
-        checkin_pin: Optional alphanumeric PIN for attendee self-check-in.
         timezone: Optional alias for event_timezone.
 
     Returns:
@@ -190,7 +242,7 @@ def create_event(
         timezone=event_timezone if timezone is None else timezone,
         location=location,
         capacity=capacity,
-        checkin_pin=checkin_pin,
+        checkin_pin=_new_checkin_pin(),
     )
     event.full_clean()
     event.save()
@@ -252,6 +304,8 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     ):
         raise ValidationError("Archived organizations cannot change events.")
     _transition_status(locked, actor, str(requested_status))
+    if requested_status == Event.Status.CANCELLED:
+        _cancel_active_registrations(actor, locked)
     calendar_changed = requested_status != old_status
     for field, value in changes.items():
         if field in CALENDAR_FIELDS - {"status"}:
@@ -327,6 +381,51 @@ def set_event_capacity(actor: User, event: Event, capacity: int | None) -> Event
     if capacity is not None and capacity < 0:
         raise ValidationError("Capacity cannot be negative.")
     return update_event(actor, event, capacity=capacity)
+
+
+@transaction.atomic
+def rotate_checkin_pin(actor: User, event: Event) -> Event:
+    """Replace the self-check-in PIN of an event with a fresh random one.
+
+    Args:
+        actor: Acting manager user.
+        event: Target Event.
+
+    Returns:
+        Event instance carrying the new PIN.
+
+    Raises:
+        PermissionDenied: If actor cannot manage the event organization.
+        ValidationError: If the event is cancelled.
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    _require_event_manager(actor, locked)
+    if locked.status == Event.Status.CANCELLED:
+        raise ValidationError("Cancelled events are immutable.")
+    locked.checkin_pin = _new_checkin_pin()
+    locked.save(update_fields=["checkin_pin", "updated_at"])
+    return locked
+
+
+def _cancel_active_registrations(actor: User, event: Event) -> None:
+    """Cancel every active registration of an event being cancelled and notify attendees.
+
+    Args:
+        actor: Acting manager user.
+        event: Locked Event being cancelled.
+    """
+    now = timezone.now()
+    registrations = (
+        Registration.objects.select_for_update()
+        .select_related("user")
+        .filter(event=event, status=Registration.Status.REGISTERED)
+    )
+    for registration in registrations:
+        registration.status = Registration.Status.CANCELLED
+        registration.cancelled_by = actor
+        registration.cancelled_at = now
+        registration.save()
+        _notify_event(_registration_recipient(registration), event, "event cancelled")
 
 
 def _registration_recipient(registration: Registration) -> str | None:
@@ -443,6 +542,7 @@ def check_in_registration(
     Raises:
         ValidationError: If registration is not active or attendance was voided.
     """
+    Event.objects.select_for_update().get(pk=registration.event_id)
     locked = (
         Registration.objects.select_for_update()
         .select_related("event__organization")
@@ -460,47 +560,118 @@ def check_in_registration(
     return attendance
 
 
-@transaction.atomic
-def self_check_in(user: User, event: Event, pin: str) -> Attendance:
-    """Allow an attendee to self-check-in using the event PIN code.
+CHECKIN_REFUSED = "Invalid check-in PIN."
+CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
+CHECKIN_MAX_FAILURES = 5
+CHECKIN_FAILURE_WINDOW = timedelta(minutes=10)
+
+
+def _normalise_pin(value: object) -> str:
+    """Return a submitted PIN as ASCII digits, or an empty string if malformed.
+
+    Args:
+        value: Raw PIN from the request body (string or JSON number).
+
+    Returns:
+        Stripped ASCII digit string, or "" when the value is not a PIN.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = f"{value:06d}"  # JSON numbers drop leading zeros.
+    text = str(value).strip()
+    return text if text.isascii() and text.isdigit() else ""
+
+
+def _pin_matches(expected: str, value: object) -> bool:
+    """Compare a submitted PIN against the event PIN in constant time.
+
+    Args:
+        expected: Stored event PIN.
+        value: Raw submitted PIN.
+
+    Returns:
+        True only when both values are non-empty and equal.
+    """
+    given = _normalise_pin(value)
+    return bool(expected and given) and secrets.compare_digest(expected.encode(), given.encode())
+
+
+def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance | None:
+    """Attempt a PIN self-check-in under row locks, returning None when refused.
+
+    Failed PINs are counted per attendee and event and persisted by the caller before the
+    refusal is raised, so repeated guesses cannot roll their own counter back.
 
     Args:
         user: Authenticated attendee User.
         event: Target Event.
-        pin: Check-in PIN code provided by event organizers.
+        pin: Submitted PIN.
+
+    Returns:
+        Attendance record on success, or None for any refusal the caller must report generically.
+
+    Raises:
+        ValidationError: If the check-in window is closed (only after authorization).
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    registration = Registration.objects.select_for_update().filter(event=locked, user=user).first()
+    is_registered = registration is not None and registration.is_active
+    if not can_view_event(user, locked) or (locked.capacity is not None and not is_registered):
+        return None
+    now = timezone.now()
+    if not locked.starts_at - CHECKIN_OPENS_BEFORE_START <= now < locked.ends_at:
+        raise ValidationError(
+            "Check-in opens 30 minutes before the event starts and closes when it ends."
+        )
+    attempt, _ = CheckInAttempt.objects.select_for_update().get_or_create(event=locked, user=user)
+    in_failure_window = (
+        attempt.window_start is not None and now - attempt.window_start < CHECKIN_FAILURE_WINDOW
+    )
+    if in_failure_window and attempt.failed_count >= CHECKIN_MAX_FAILURES:
+        return None
+    if not _pin_matches(locked.checkin_pin, pin):
+        if not in_failure_window:
+            attempt.window_start = now
+            attempt.failed_count = 0
+        attempt.failed_count += 1
+        attempt.save(update_fields=["failed_count", "window_start"])
+        return None
+
+    if not is_registered:
+        registration = register_for_event(locked, user)
+    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
+    if attendance.is_voided:
+        raise ValidationError("Voided attendance must be restored explicitly.")
+    if not attendance.checked_in_at:
+        attendance.checked_in_at = now
+    attendance.checked_in_by = user
+    attendance.save()
+    return attendance
+
+
+def self_check_in(user: User, event: Event, pin: object) -> Attendance:
+    """Allow an attendee to self-check-in using the event PIN code.
+
+    Authorization runs before the PIN is compared, and every refusal raises the same
+    generic error, so responses do not reveal whether the PIN or the access rule failed.
+
+    Args:
+        user: Authenticated attendee User.
+        event: Target Event.
+        pin: Submitted PIN (string or JSON number).
 
     Returns:
         Attendance record with check-in timestamp.
 
     Raises:
         PermissionDenied: If user is unauthenticated or inactive.
-        ValidationError: If PIN is incorrect, event not published, or attendance voided.
+        ValidationError: If the check-in is refused or the window is closed.
     """
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         raise PermissionDenied("Authentication required to check in.")
-    current_event = Event.objects.select_related("organization").get(pk=event.pk)
-    if current_event.status != Event.Status.PUBLISHED:
-        raise ValidationError("Only published events allow check-in.")
-    if not current_event.checkin_pin or not secrets.compare_digest(
-        current_event.checkin_pin.strip(), pin.strip()
-    ):
-        raise ValidationError("Invalid check-in PIN.")
-
-    registration = (
-        Registration.objects.select_for_update().filter(event=current_event, user=user).first()
-    )
-    if registration is None:
-        registration = register_for_event(current_event, user)
-    elif registration.status != Registration.Status.REGISTERED:
-        registration = register_for_event(current_event, user)
-
-    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
-    if attendance.is_voided:
-        raise ValidationError("Voided attendance must be restored explicitly.")
-    if not attendance.checked_in_at:
-        attendance.checked_in_at = timezone.now()
-    attendance.checked_in_by = user
-    attendance.save()
+    with transaction.atomic():
+        attendance = _attempt_self_check_in(user, event, pin)
+    if attendance is None:
+        raise ValidationError(CHECKIN_REFUSED)
     return attendance
 
 
@@ -556,43 +727,56 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
 
 
 def visible_events_for(
-    user: User | AnonymousUser | object, *, context: object | None = None
+    user: User | AnonymousUser | object, *, context: LTIContext | None = None
 ) -> QuerySet[Event]:
-    """Return published events visible to the given user in an optional context.
+    """Return events the user may see, optionally widened by an LTI course context.
+
+    Published events follow audience and organization visibility. Cancelled events remain
+    visible to anyone registered for them. Drafts and cancelled events are visible to officers
+    of the hosting organization, and staff see every event of an active organization.
 
     Args:
         user: The requesting user.
         context: Optional LTI course context.
 
     Returns:
-        QuerySet of visible published Event records.
+        QuerySet of visible Event records.
     """
-    queryset = Event.objects.filter(
-        status=Event.Status.PUBLISHED,
-        organization__status=Organization.Status.ACTIVE,
-    )
+    queryset = Event.objects.filter(organization__status=Organization.Status.ACTIVE)
     if not getattr(user, "is_authenticated", False):
         return queryset.filter(
+            status=Event.Status.PUBLISHED,
             audience=Event.Audience.CAMPUS,
             organization__visibility=Organization.Visibility.LISTED,
         )
     if _is_staff(user):
         return queryset
     user_obj = user if isinstance(user, User) else None
-    organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
-        organization__memberships__user=user_obj,
-        organization__memberships__state=Membership.State.ACTIVE,
+    member_orgs = Membership.objects.filter(user=user_obj, state=Membership.State.ACTIVE).values(
+        "organization"
     )
-    audience_visible = Q(audience=Event.Audience.CAMPUS) | Q(
-        audience=Event.Audience.MEMBER,
-        organization__memberships__user=user_obj,
-        organization__memberships__state=Membership.State.ACTIVE,
+    officer_orgs = Membership.objects.filter(
+        user=user_obj, state=Membership.State.ACTIVE, role=Membership.Role.OFFICER
+    ).values("organization")
+    organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
+        organization__in=member_orgs
     )
     if context is not None:
-        return queryset.filter(
-            audience_visible & (organization_visible | Q(context_associations__context=context))
-        ).distinct()
-    return queryset.filter(organization_visible & audience_visible).distinct()
+        organization_visible |= Q(
+            pk__in=ContextEvent.objects.filter(context=context).values("event")
+        )
+    audience_visible = Q(audience=Event.Audience.CAMPUS) | Q(
+        audience=Event.Audience.MEMBER, organization__in=member_orgs
+    )
+    registered = Q(pk__in=Registration.objects.filter(user=user_obj).values("event"))
+    published = Q(status=Event.Status.PUBLISHED) | (Q(status=Event.Status.CANCELLED) & registered)
+    return queryset.filter(
+        (published & audience_visible & organization_visible)
+        | Q(
+            status__in=[Event.Status.DRAFT, Event.Status.CANCELLED],
+            organization__in=officer_orgs,
+        )
+    )
 
 
 def _grant_has_instructor_role(grant: LaunchGrant | object) -> bool:
