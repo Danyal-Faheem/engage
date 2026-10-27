@@ -1,87 +1,73 @@
 # Engage handoff
 
-## Goal and decisions
+Last updated: 2026-10-28. Read `IMPLEMENTATION_PLAN.md` for decisions and the step-by-step
+plan; this file records where work stands and how to pick it up.
 
-Engage is a Django campus community tool launched from learning platforms over
-LTI 1.3. Docker/Compose is the reference deployment; the same service is a
-pip-installable Python package. The Tutor integration is a separate package in
-`tutor-plugin/`. The workspace uses Python 3.11 and uv. A cookiecutter was
-skipped because the scaffold is small.
+## Where things are
 
-V1 scope is Open edX Resource Link launches, organizations and memberships,
-events and attendance, and iCalendar exports. Deep Linking, NRPS, AGS, Moodle,
-and Canvas support are intentionally not claimed.
+- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main`.
+- **Stages 0 and 1 are DONE.** Stage 2 (identity, LMS login, top-level launch) is next.
+- Product direction (settled): open-source, self-hosted, one institution per install;
+  React-only product UI; "Log in with your LMS" (Open edX OAuth2 first) with every LTI launch
+  bound to the OAuth user; LTI-only fallback for platforms without a provider; launches open
+  a new top-level tab; pre-1.0 installs are reset-only.
 
-## What is implemented
+## What stages 0–1 changed
 
-- `service/` contains the Django project, UUID custom user model, initial
-  migrations, server-rendered pages, and installable `engage-service` package.
-- `engage.lti` contains platform registration/deployment and identity models,
-  browser-bound OIDC attempts, PyLTI1p3 launch validation, session-bound launch
-  grants, and Resource Link login/launch endpoints.
-- `engage.organizations` and `engage.events` contain the campus domain,
-  membership workflows, event capacity/registration services, attendance,
-  context associations, and calendar exports.
-- `service/Dockerfile`, `compose.yml`, and `compose.dev.yml` provide a
-  non-root OCI runtime, PostgreSQL, a separate non-superuser app role, and a
-  migration/init job. Production settings require a real secret and PostgreSQL
-  `DATABASE_URL`.
-- `tutor-plugin/` targets Tutor 22.0.2 and provides local/dev/jobs templates,
-  Caddy routing, image hooks, and an init task.
-- CI covers tests, package builds, pip installation, Docker image checks,
-  Compose config, and Tutor template rendering.
+- Edly identifiers removed (`ghcr.io/danyal-faheem/engage`, demo course
+  `course-v1:Engage+ENG101+Demo`); LTI client and passport IDs are random per install;
+  deployment ID stays `"1"` (lti_consumer requirement).
+- Security: no DELETE on orgs/events; no email-based identity linking; framing denied
+  everywhere except LTI login/launch; staff-only officer appointment; course association never
+  widens visibility; server-generated check-in PINs with authorise-first, time window,
+  per-user and per-event failure caps; hashed launch-grant session keys; explicit opt-ins for
+  insecure dev secrets (`ENGAGE_ALLOW_INSECURE_DEV=1`) and proxy trust
+  (`ENGAGE_TRUST_PROXY=1`).
+- Correctness: subquery-based counts with constant query counts; draft/publish/cancel
+  lifecycle; officer membership and attendance actions in the API; per-viewer flags on org
+  and event payloads; DB constraint `ends_at > starts_at`; fixed lock order everywhere;
+  admin routed through services.
+- CI: workspace install fixed; jobs for SQLite tests, PostgreSQL 16, mypy, frontend QA,
+  packages + Tutor tests, pip compatibility, Docker build, Compose config.
 
-## Security and behavior to preserve
+## Verification at handoff
 
-- Never link LTI identities by email. Do not store raw launch JWTs or full
-  launch claims.
-- OIDC state, nonce, and browser binding are stored as hashes and consumed
-  once. LTI launch endpoints are the only CSRF exemptions.
-- A course association requires a valid, elevated launch grant tied to the
-  current user, session, context, deployment, and registration. Associations
-  affect discovery only; membership and event audience rules still apply.
-- LTI instructor/admin roles do not grant campus staff or organization officer
-  permissions.
-- Seat changes and capacity checks go through event services under a row lock.
-  Preserve historical records using archive/status changes and `PROTECT`.
-- Keep default framing denied; only the intended LMS product views opt into
-  embedding.
+- `make lint` and `make typecheck` pass.
+- SQLite `make test`: 118+ passed, 3 skipped (PostgreSQL-only concurrency tests).
+- PostgreSQL `make test-postgres`: 121+ passed; concurrency tests 10/10 each.
+- GitHub CI: all 8 jobs green on the first stage 1 push.
+- Independent Sonnet 5.5 review of stages 0–1: no critical findings; the two code findings
+  (manager check-in throttled, check-in attempts blocking user deletion) are fixed; the rest
+  are recorded under "Known gaps carried forward" in `IMPLEMENTATION_PLAN.md`.
 
-## Current checkout and verification
+## Known state to be aware of
 
-The branch is `main` with no commits yet. Project files are currently
-untracked; review and commit them incrementally with Conventional Commit
-subjects after completing the initial validation.
+- **The frontend still uses mock data and bearer tokens.** It is rebuilt in stage 3. Until
+  then the UI is not a reliable signal of backend behaviour; test through the API.
+- Server-rendered org/event pages no longer render inside an LMS iframe (intended; deleted in
+  stage 4).
+- The image `ghcr.io/danyal-faheem/engage` is not published yet (stage 5), so
+  `tutor local launch` cannot pull it; use `tutor dev` with `ENGAGE_SOURCE_DIR`.
+- Not yet run: a real signed Open edX launch with the new per-install identifiers, Tutor
+  clean-host install, backup/restore drill.
 
-`uv.lock` is absent. The previous session tried `uv lock`, but PyPI DNS lookup
-failed in the sandbox. It therefore could not run the Django suite, package
-builds, or Docker image build. The last reported checks that did pass were
-Ruff lint/format, Python compilation, standalone and dev Compose rendering,
-and four Tutor 22.0.2 Compose template tests (`4 passed`). Treat those results
-as prior-session evidence, not a current run.
+## How to work on it
+
+```bash
+make sync                      # install workspace + dev tools
+make qa                        # lint, typecheck, tests, frontend QA
+docker run --rm -d --name engage-pg-test -p 55432:5432 \
+  -e POSTGRES_PASSWORD=pg -e POSTGRES_DB=engage postgres:16
+DATABASE_URL=postgresql://postgres:pg@localhost:55432/engage make test-postgres
+```
+
+- Tests need `collectstatic` first (the Makefile `test` target does it).
+- Local dev needs `DJANGO_DEBUG=1 DJANGO_SECRET_KEY=… ENGAGE_ALLOW_INSECURE_DEV=1`.
+- Repo-local agent tooling: `.claude/skills/` (ponytail, ponytail-review, impeccable) and
+  `.mcp.json` (Playwright MCP; browsers live in `frontend/node_modules`).
 
 ## Next steps
 
-When package-index access is available, run from the repository root:
-
-```bash
-uv lock
-uv sync --locked --group dev
-uv run --package engage-service python service/manage.py check
-uv run --package engage-service python service/manage.py migrate --check
-uv run pytest
-uv run ruff check .
-uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests/test_rendering.py
-uv build --package engage-service --out-dir dist/service
-uv build --package tutor-contrib-engage --out-dir dist/tutor-plugin
-```
-
-Then validate the Docker build and pip-only install lane. Before calling the
-platform ready for deployment, still run PostgreSQL concurrency tests, a real
-HTTPS launch in supported browsers, Tutor local/dev acceptance, secret/log
-scans, and a clean-host backup/restore drill.
-
-See `README.md` for local development, deployment, upgrade, and recovery
-commands. The phased delivery and acceptance checklist is in
-`IMPLEMENTATION_PLAN.md`. Repository-specific contributor instructions are in
-`AGENTS.md`.
+Start stage 2 in `IMPLEMENTATION_PLAN.md`, in order 2.1 → 2.8. Before coding 2.2 and 2.7,
+confirm the Open edX Verawood JWT claims, JWKS URL, `manage_user` and
+`create_dot_application` flags against the running Tutor dev LMS.
