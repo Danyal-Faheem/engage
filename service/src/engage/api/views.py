@@ -466,6 +466,7 @@ class EventViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus events."""
 
     permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
     filterset_fields = ["category", "audience", "status", "organization"]
     search_fields = ["title", "description", "location"]
     ordering_fields = ["starts_at", "title"]

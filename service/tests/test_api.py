@@ -504,3 +504,25 @@ def test_context_association_api(
     res_evt_ok = client.post(f"/api/v1/events/{event.pk}/associate-context/", **instructor_headers)
     assert res_evt_ok.status_code == 200
     assert res_evt_ok.json()["context_id"] == str(context.pk)
+
+
+@pytest.mark.django_db
+def test_event_delete_is_rejected_and_keeps_the_event(client: Any, staff_user: User) -> None:
+    org = create_organization(staff_user, slug="delete-club", name="Delete Club")
+    start = timezone.now() + timedelta(days=1)
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Do not delete",
+            starts_at=start,
+            ends_at=start + timedelta(hours=1),
+        ),
+    )
+    headers = auth_header_for_user(staff_user)
+
+    res = client.delete(f"/api/v1/events/{event.pk}/", **headers)
+
+    assert res.status_code == 405
+    assert Event.objects.filter(pk=event.pk).exists()
