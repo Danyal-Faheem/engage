@@ -172,7 +172,8 @@ def launch_grant_is_valid_for_context(
         grant: The candidate LaunchGrant object.
         actor: The acting User object.
         context: The target LTIContext object.
-        current_session_key: The session key of the active request.
+        current_session_key: Stored digest of the active session key, i.e. the form kept on
+            LaunchGrant.session_key (see _digest).
         now: Optional reference timestamp.
 
     Returns:
@@ -261,7 +262,7 @@ def load_launch_grant(request: HttpRequest, *, require_elevated: bool = True) ->
         grant is None
         or grant.user_id != request.user.pk
         or not session.session_key
-        or grant.session_key != session.session_key
+        or grant.session_key != _digest(session.session_key)
         or grant.context_id is None
         or grant.deployment_id is None
         or grant.context is None
@@ -1025,9 +1026,9 @@ def complete_launch(
                 if changed:
                     context.save(update_fields=[*changed, "updated_at"])
 
-        LaunchGrant.objects.filter(session_key=old_session_key, revoked_at__isnull=True).update(
-            revoked_at=now
-        )
+        LaunchGrant.objects.filter(
+            session_key=_digest(old_session_key), revoked_at__isnull=True
+        ).update(revoked_at=now)
         login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
         request.session.cycle_key()
         request.session.set_expiry(int(SESSION_TTL.total_seconds()))
@@ -1041,7 +1042,7 @@ def complete_launch(
         )
         grant = LaunchGrant.objects.create(
             user=identity.user,
-            session_key=session_key,
+            session_key=_digest(session_key),
             registration=locked_registration,
             deployment=deployment,
             context=context,

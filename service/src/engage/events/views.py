@@ -121,7 +121,7 @@ def event_associate(request: HttpRequest, event_id: uuid.UUID | str) -> HttpResp
             grant.context,
             event,
             launch_grant=grant,
-            current_session_key=request.session.session_key,
+            current_session_key=grant.session_key,
         )
     return redirect("event-detail", event_id=event.pk)
 

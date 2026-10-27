@@ -13,6 +13,7 @@ from engage.lti.services import (
     INSTITUTION_ROLE_PREFIX,
     ROLE_PREFIX,
     SESSION_GRANT_KEY,
+    _digest,
     load_launch_grant,
 )
 from engage.organizations.models import ContextOrganization, Organization
@@ -54,7 +55,7 @@ def _grant_for(client, user, context, *, roles=None, elevated=True):
     session = client.session
     session[SESSION_GRANT_KEY] = str(grant.pk)
     session.save()
-    grant.session_key = session.session_key
+    grant.session_key = _digest(session.session_key)
     grant.save(update_fields=("session_key",))
     return grant
 
@@ -111,7 +112,7 @@ def test_association_requires_csrf_and_elevated_launch(client, launch_context):
     session = csrf_client.session
     session[SESSION_GRANT_KEY] = str(grant.pk)
     session.save()
-    grant.session_key = session.session_key
+    grant.session_key = _digest(session.session_key)
     grant.save(update_fields=("session_key",))
 
     assert csrf_client.post("/organizations/robotics/associate/").status_code == 403

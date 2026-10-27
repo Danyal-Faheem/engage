@@ -28,6 +28,7 @@ from engage.lti.services import (
     ROLE_PREFIX,
     LTIValidationError,
     _digest,
+    load_launch_grant,
     validate_launch_claims,
 )
 
@@ -148,6 +149,27 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
     assert grant.user.lti_identities.get().subject == "subject-1"
     assert grant.recognized_roles == [f"{ROLE_PREFIX}Learner"]
     assert grant.context.context_id == "context-1"
+
+
+@pytest.mark.django_db
+def test_launch_grant_stores_session_digest_and_still_loads(
+    client, monkeypatch, registration, deployment
+):
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: _claims(attempt=attempt, deployment=deployment),
+    )
+    assert (
+        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
+    )
+
+    raw_session_key = client.session.session_key
+    grant = LaunchGrant.objects.get()
+    assert grant.session_key == hashlib.sha256(raw_session_key.encode()).hexdigest()
+    assert grant.session_key != raw_session_key
+    assert load_launch_grant(client.get("/").wsgi_request, require_elevated=False).pk == grant.pk
 
 
 @pytest.mark.django_db

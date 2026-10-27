@@ -187,7 +187,7 @@ def organization_associate(request: HttpRequest, slug: str) -> HttpResponse:
             grant.context,
             organization,
             launch_grant=grant,
-            current_session_key=request.session.session_key,
+            current_session_key=grant.session_key,
         )
     return redirect("organization-detail", slug=slug)
 
