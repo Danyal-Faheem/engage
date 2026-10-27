@@ -85,10 +85,11 @@ def visible_organizations_for(user: User | AnonymousUser | object) -> QuerySet[O
     if _is_staff(user):
         return queryset
     user_obj = user if isinstance(user, User) else None
-    visible = Q(visibility=Organization.Visibility.LISTED) | Q(
-        memberships__user=user_obj, memberships__state=Membership.State.ACTIVE
+    # A subquery, not a join: joining memberships here would skew Count annotations on the result.
+    member_of = Membership.objects.filter(user=user_obj, state=Membership.State.ACTIVE).values(
+        "organization"
     )
-    return queryset.filter(visible).distinct()
+    return queryset.filter(Q(visibility=Organization.Visibility.LISTED) | Q(pk__in=member_of))
 
 
 def organization_is_visible_to(

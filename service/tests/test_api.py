@@ -4,7 +4,9 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.db import connection
 from django.db.models import ProtectedError
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -602,3 +604,47 @@ def test_course_association_exposes_unlisted_org_only_to_members(
     res = client.get("/api/v1/organizations/", **insider)
     assert str(org.pk) in [item["id"] for item in res.json()["results"]]
     assert client.get(f"/api/v1/organizations/{org.pk}/", **insider).status_code == 200
+
+
+@pytest.mark.django_db
+def test_member_count_agrees_between_list_and_detail(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(
+        staff_user,
+        slug="jazz",
+        name="Jazz Collective",
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    third = User.objects.create_user(email="third@example.edu", display_name="Third Member")
+    pending = User.objects.create_user(email="pending@example.edu", display_name="Pending")
+    for member in (learner_user, second_learner, third):
+        create_membership_for_staff(staff_user, org, member, role=Membership.Role.MEMBER)
+    Membership.objects.create(organization=org, user=pending, state=Membership.State.PENDING)
+
+    headers = auth_header_for_user(learner_user)
+    listed = client.get("/api/v1/organizations/", **headers).json()["results"]
+    row = next(item for item in listed if item["id"] == str(org.pk))
+    detail = client.get(f"/api/v1/organizations/{org.pk}/", **headers).json()
+
+    active = Membership.objects.filter(organization=org, state=Membership.State.ACTIVE).count()
+    assert active == 3
+    assert row["member_count"] == detail["member_count"] == active
+
+
+@pytest.mark.django_db
+def test_organization_list_query_count_does_not_grow_with_orgs(
+    client: Any, django_assert_num_queries: Any, staff_user: User, learner_user: User
+) -> None:
+    headers = auth_header_for_user(learner_user)
+    for index in range(3):
+        create_organization(staff_user, slug=f"club-{index}", name=f"Club {index}")
+    with CaptureQueriesContext(connection) as baseline:
+        assert client.get("/api/v1/organizations/", **headers).status_code == 200
+
+    for index in range(3, 10):
+        create_organization(staff_user, slug=f"club-{index}", name=f"Club {index}")
+    with django_assert_num_queries(len(baseline.captured_queries)):
+        res = client.get("/api/v1/organizations/", **headers)
+    assert res.status_code == 200
+    assert res.json()["count"] == 10

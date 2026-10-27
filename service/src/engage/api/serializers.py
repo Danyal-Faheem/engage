@@ -31,7 +31,7 @@ class OrganizationShortSerializer(serializers.ModelSerializer):
 class OrganizationListSerializer(serializers.ModelSerializer):
     """Serializer for organization catalog list items with computed member count."""
 
-    member_count = serializers.SerializerMethodField()
+    member_count = serializers.IntegerField(source="active_member_count", read_only=True)
 
     class Meta:
         model = Organization
@@ -48,20 +48,6 @@ class OrganizationListSerializer(serializers.ModelSerializer):
             "member_count",
         )
         read_only_fields = fields
-
-    def get_member_count(self, obj: Organization) -> int:
-        """Compute the count of active members for the organization.
-
-        Args:
-            obj: The Organization instance.
-
-        Returns:
-            Count of active members.
-        """
-        return (
-            getattr(obj, "active_member_count", None)
-            or obj.memberships.filter(state=Membership.State.ACTIVE).count()
-        )
 
 
 class OrganizationDetailSerializer(serializers.ModelSerializer):
