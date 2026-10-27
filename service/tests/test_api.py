@@ -711,3 +711,96 @@ def test_organization_flags_describe_the_caller(
     assert staff_flags["outside-org"]["can_manage"] is True
     assert staff_flags["outside-org"]["is_officer"] is False
     assert staff_flags["outside-org"]["membership_status"] is None
+
+
+@pytest.mark.django_db
+def test_officers_manage_membership_queue_through_api(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(
+        staff_user,
+        slug="debate",
+        name="Debate Society",
+        membership_policy=Organization.MembershipPolicy.APPROVAL,
+    )
+    create_membership_for_staff(
+        staff_user, org, learner_user, role=Membership.Role.OFFICER, officer_title="Captain"
+    )
+    applicant = User.objects.create_user(email="applicant@example.edu", display_name="Applicant")
+    decliner = User.objects.create_user(email="decliner@example.edu", display_name="Decliner")
+    to_approve = Membership.objects.create(
+        organization=org, user=applicant, state=Membership.State.PENDING
+    )
+    to_decline = Membership.objects.create(
+        organization=org, user=decliner, state=Membership.State.PENDING
+    )
+    officer_headers = auth_header_for_user(learner_user)
+    base = f"/api/v1/organizations/{org.pk}"
+
+    res = client.post(
+        f"{base}/approve-membership/",
+        {"membership_id": str(to_approve.pk)},
+        format="json",
+        **officer_headers,
+    )
+    assert res.status_code == 200
+    assert res.json()["state"] == "active"
+
+    res = client.post(
+        f"{base}/decline-membership/",
+        {"membership_id": str(to_decline.pk)},
+        format="json",
+        **officer_headers,
+    )
+    assert res.status_code == 200
+    assert res.json()["state"] == "declined"
+
+    res = client.post(
+        f"{base}/remove-member/", {"user_id": str(applicant.pk)}, format="json", **officer_headers
+    )
+    assert res.status_code == 200
+    assert res.json()["state"] == "removed"
+
+    res = client.post(
+        f"{base}/restore-membership/",
+        {"membership_id": str(to_approve.pk)},
+        format="json",
+        **officer_headers,
+    )
+    assert res.status_code == 200
+    assert res.json()["state"] == "active"
+
+
+@pytest.mark.django_db
+def test_plain_members_cannot_use_membership_actions(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(staff_user, slug="debate-2", name="Debate Two")
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+    pending = Membership.objects.create(
+        organization=org, user=second_learner, state=Membership.State.PENDING
+    )
+    third = User.objects.create_user(email="third2@example.edu", display_name="Third")
+    active = create_membership_for_staff(staff_user, org, third, role=Membership.Role.MEMBER)
+    removed = Membership.objects.create(
+        organization=org,
+        user=User.objects.create_user(email="gone@example.edu"),
+        state=Membership.State.REMOVED,
+    )
+    headers = auth_header_for_user(learner_user)
+    base = f"/api/v1/organizations/{org.pk}"
+
+    for action, target in (
+        ("approve-membership", pending),
+        ("decline-membership", pending),
+        ("remove-member", active),
+        ("restore-membership", removed),
+    ):
+        res = client.post(
+            f"{base}/{action}/", {"membership_id": str(target.pk)}, format="json", **headers
+        )
+        assert res.status_code == 403, action
+    pending.refresh_from_db()
+    active.refresh_from_db()
+    assert pending.state == Membership.State.PENDING
+    assert active.state == Membership.State.ACTIVE

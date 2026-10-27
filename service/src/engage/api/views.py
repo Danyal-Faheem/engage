@@ -30,13 +30,17 @@ from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     _is_staff,
     appoint_officer,
+    approve_membership,
     archive_organization,
     associate_organization,
     can_manage_organization,
     create_organization,
+    decline_membership,
     leave_membership,
+    remove_member,
     remove_officer_role,
     request_membership,
+    restore_membership,
     update_organization,
     visible_organizations_for,
 )
@@ -393,17 +397,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         org = self.get_object()
-        user_id = request.data.get("user_id")
-        membership_id = request.data.get("membership_id")
+        membership = self._target_membership(request, org)
         title = request.data.get("officer_title", "")
-        if membership_id:
-            membership = Membership.objects.filter(pk=membership_id, organization=org).first()
-        elif user_id:
-            membership = Membership.objects.filter(user_id=user_id, organization=org).first()
-        else:
-            raise ValidationError("Either 'user_id' or 'membership_id' is required.")
-        if not membership:
-            raise NotFound("Membership not found.")
         updated = appoint_officer(user, membership, title=title)
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
@@ -424,8 +419,89 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         org = self.get_object()
-        user_id = request.data.get("user_id")
+        updated = remove_officer_role(user, self._target_membership(request, org))
+        return Response(MembershipSerializer(updated, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="approve-membership")
+    def approve_membership(self, request: Request, pk: str | None = None) -> Response:
+        """Approve a pending membership request (officers and campus staff).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response with the approved membership record.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        approved = approve_membership(user, self._target_membership(request, org))
+        return Response(MembershipSerializer(approved, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="decline-membership")
+    def decline_membership(self, request: Request, pk: str | None = None) -> Response:
+        """Decline a pending membership request (officers and campus staff).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response with the declined membership record.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        declined = decline_membership(user, self._target_membership(request, org))
+        return Response(MembershipSerializer(declined, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="remove-member")
+    def remove_member(self, request: Request, pk: str | None = None) -> Response:
+        """Remove an active ordinary member (officers and campus staff).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response with the removed membership record.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        removed = remove_member(user, self._target_membership(request, org))
+        return Response(MembershipSerializer(removed, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="restore-membership")
+    def restore_membership(self, request: Request, pk: str | None = None) -> Response:
+        """Restore a removed member (officers and campus staff).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key.
+
+        Returns:
+            Response with the restored membership record.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        restored = restore_membership(user, self._target_membership(request, org))
+        return Response(MembershipSerializer(restored, context={"request": request}).data)
+
+    def _target_membership(self, request: Request, org: Organization) -> Membership:
+        """Resolve the membership named by `membership_id` or `user_id` in the request body.
+
+        Args:
+            request: The incoming HTTP request.
+            org: Organization the membership must belong to.
+
+        Returns:
+            Membership within the organization.
+
+        Raises:
+            ValidationError: If neither membership_id nor user_id is provided.
+            NotFound: If no such membership exists in the organization.
+        """
         membership_id = request.data.get("membership_id")
+        user_id = request.data.get("user_id")
         if membership_id:
             membership = Membership.objects.filter(pk=membership_id, organization=org).first()
         elif user_id:
@@ -434,8 +510,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             raise ValidationError("Either 'user_id' or 'membership_id' is required.")
         if not membership:
             raise NotFound("Membership not found.")
-        updated = remove_officer_role(user, membership)
-        return Response(MembershipSerializer(updated, context={"request": request}).data)
+        return membership
 
 
 class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
