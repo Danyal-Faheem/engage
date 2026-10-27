@@ -726,18 +726,16 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
     return locked
 
 
-def visible_events_for(
-    user: User | AnonymousUser | object, *, context: LTIContext | None = None
-) -> QuerySet[Event]:
-    """Return events the user may see, optionally widened by an LTI course context.
+def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
+    """Return events the user may see.
 
     Published events follow audience and organization visibility. Cancelled events remain
     visible to anyone registered for them. Drafts and cancelled events are visible to officers
-    of the hosting organization, and staff see every event of an active organization.
+    of the hosting organization, and staff see every event of an active organization. Course
+    associations are discovery hints and never widen visibility.
 
     Args:
         user: The requesting user.
-        context: Optional LTI course context.
 
     Returns:
         QuerySet of visible Event records.
@@ -761,10 +759,6 @@ def visible_events_for(
     organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
         organization__in=member_orgs
     )
-    if context is not None:
-        organization_visible |= Q(
-            pk__in=ContextEvent.objects.filter(context=context).values("event")
-        )
     audience_visible = Q(audience=Event.Audience.CAMPUS) | Q(
         audience=Event.Audience.MEMBER, organization__in=member_orgs
     )

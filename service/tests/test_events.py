@@ -183,7 +183,7 @@ def test_event_association_requires_view_access_and_hides_member_only_context_ev
         associate_event(staff, context, event)
 
     ContextEvent.objects.create(context=context, event=event, created_by=staff)
-    assert event not in visible_events_for(instructor, context=context)
+    assert event not in visible_events_for(instructor)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -233,7 +233,7 @@ def _course_context() -> LTIContext:
 
 
 @pytest.mark.django_db
-def test_course_association_exposes_campus_events_only_to_non_members(staff, organization):
+def test_course_association_does_not_change_listed_org_event_visibility(staff, organization):
     context = _course_context()
     campus = publish_event(
         staff,
@@ -262,11 +262,11 @@ def test_course_association_exposes_campus_events_only_to_non_members(staff, org
     member = User.objects.create_user(email="member@example.edu")
     Membership.objects.create(organization=organization, user=member, state=Membership.State.ACTIVE)
 
-    learner_events = visible_events_for(learner, context=context)
+    learner_events = visible_events_for(learner)
     assert campus in learner_events
     assert members_only not in learner_events
-    assert members_only in visible_events_for(member, context=context)
-    assert members_only in visible_events_for(staff, context=context)
+    assert members_only in visible_events_for(member)
+    assert members_only in visible_events_for(staff)
 
 
 @pytest.mark.django_db

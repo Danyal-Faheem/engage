@@ -61,7 +61,7 @@ def event_list(request: HttpRequest) -> HttpResponse:
         request,
         "events/list.html",
         {
-            "events": visible_events_for(user, context=grant.context if grant else None),
+            "events": visible_events_for(user),
             "launch_context": grant.context if grant else None,
         },
     )
@@ -82,10 +82,7 @@ def event_detail(request: HttpRequest, event_id: uuid.UUID | str) -> HttpRespons
     grant = _optional_launch_grant(request, require_elevated=False)
     association_grant = _optional_launch_grant(request, require_elevated=True)
     user = cast(User, request.user)
-    event = get_object_or_404(
-        visible_events_for(user, context=grant.context if grant else None),
-        pk=event_id,
-    )
+    event = get_object_or_404(visible_events_for(user), pk=event_id)
     registration = event.registrations.filter(user=user).first()
     return render(
         request,

@@ -615,11 +615,8 @@ class EventViewSet(viewsets.ModelViewSet):
             QuerySet of visible Event instances.
         """
         user = cast(User, self.request.user)
-        context = getattr(self.request, "launch_context", None)
         return with_viewer_state(
-            with_active_registration_count(
-                visible_events_for(user, context=context).select_related("organization")
-            ),
+            with_active_registration_count(visible_events_for(user).select_related("organization")),
             user,
         )
 

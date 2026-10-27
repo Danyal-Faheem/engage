@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.api.exceptions import custom_exception_handler
-from engage.events.models import Event, Registration
+from engage.events.models import ContextEvent, Event, Registration
 from engage.events.services import (
     cancel_event,
     cancel_registration,
@@ -618,6 +618,49 @@ def test_course_association_exposes_unlisted_org_only_to_members(
     res = client.get("/api/v1/organizations/", **insider)
     assert str(org.pk) in [item["id"] for item in res.json()["results"]]
     assert client.get(f"/api/v1/organizations/{org.pk}/", **insider).status_code == 200
+
+
+@pytest.mark.django_db
+def test_course_association_exposes_unlisted_org_events_only_to_members(
+    client: Any,
+    staff_user: User,
+    learner_user: User,
+    second_learner: User,
+    lti_infra: tuple[LaunchGrant, LTIContext],
+) -> None:
+    _, context = lti_infra
+    org = create_organization(
+        staff_user,
+        slug="secret-lab",
+        name="Secret Lab",
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    starts_at = timezone.now() + timedelta(days=7)
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Lab open house",
+            starts_at=starts_at,
+            ends_at=starts_at + timedelta(hours=2),
+        ),
+    )
+    ContextEvent.objects.create(context=context, event=event, created_by=staff_user)
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+
+    # A non-member in the course neither lists nor fetches the unlisted org's event
+    outsider = context_headers_for(second_learner, context)
+    res = client.get("/api/v1/events/", **outsider)
+    assert res.status_code == 200
+    assert str(event.pk) not in [item["id"] for item in res.json()["results"]]
+    assert client.get(f"/api/v1/events/{event.pk}/", **outsider).status_code == 404
+
+    # An active member in the course sees it in both places
+    insider = context_headers_for(learner_user, context)
+    res = client.get("/api/v1/events/", **insider)
+    assert str(event.pk) in [item["id"] for item in res.json()["results"]]
+    assert client.get(f"/api/v1/events/{event.pk}/", **insider).status_code == 200
 
 
 @pytest.mark.django_db
