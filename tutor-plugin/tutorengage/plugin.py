@@ -17,8 +17,8 @@ PATCHES = TEMPLATES / "patches"
 hooks.Filters.CONFIG_DEFAULTS.add_items(
     [
         ("ENGAGE_VERSION", __version__),
-        ("ENGAGE_DOCKER_IMAGE", "ghcr.io/edly/engage:{{ ENGAGE_VERSION }}"),
-        ("ENGAGE_BASE_IMAGE", "ghcr.io/edly/engage:latest"),
+        ("ENGAGE_DOCKER_IMAGE", "ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}"),
+        ("ENGAGE_BASE_IMAGE", "ghcr.io/danyal-faheem/engage:latest"),
         ("ENGAGE_POSTGRES_IMAGE", "postgres:16.4-bookworm"),
         ("ENGAGE_HOST", "engage.{{ LMS_HOST }}"),
         ("ENGAGE_DB_NAME", "engage"),

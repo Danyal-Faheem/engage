@@ -91,7 +91,7 @@ from xmodule.modulestore.django import modulestore
 from django.contrib.auth import get_user_model
 
 store = modulestore()
-course_key = CourseLocator(org="Edly", course="ENG101", run="Demo")
+course_key = CourseLocator(org="Engage", course="ENG101", run="Demo")
 course = store.get_course(course_key)
 if course:
     User = get_user_model()
@@ -118,7 +118,7 @@ from common.djangoapps.student.models import CourseEnrollment
 from opaque_keys.edx.locator import CourseLocator
 
 User = get_user_model()
-course_key = CourseLocator(org="Edly", course="ENG101", run="Demo")
+course_key = CourseLocator(org="Engage", course="ENG101", run="Demo")
 for username in ["admin", "student"]:
     try:
         user = User.objects.get(username=username)
@@ -135,7 +135,7 @@ for username in ["admin", "student"]:
     )
 
     fmt.echo_info("Engage demo course successfully imported and published!")
-    fmt.echo_info("Course Key: course-v1:Edly+ENG101+Demo")
+    fmt.echo_info("Course Key: course-v1:Engage+ENG101+Demo")
     fmt.echo_info(
-        "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Edly+ENG101+Demo/courseware/"
+        "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
     )

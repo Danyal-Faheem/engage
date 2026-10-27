@@ -64,7 +64,7 @@ During initialization tasks (`do init`), the plugin automatically:
 
 ## Showcase Demo Course
 
-The plugin includes a ready-to-run demo course (`course-v1:Edly+ENG101+Demo`) pre-configured with:
+The plugin includes a ready-to-run demo course (`course-v1:Engage+ENG101+Demo`) pre-configured with:
 - An **Engage Community Hub** unit embedded via LTI 1.3 (`lti_consumer` XBlock).
 - Automatic parameter synchronization linking the course unit to Engage.
 - Auto-enrollment for default users (`admin` and `student`).
@@ -80,8 +80,8 @@ tutor engage import-demo-course --env local
 ```
 
 Once imported, learners can access the Engage community immediately:
-- **Courseware Link**: `http://local.openedx.io:8000/courses/course-v1:Edly+ENG101+Demo/courseware/`
-- **Studio Link**: `http://studio.local.openedx.io:8001/course/course-v1:Edly+ENG101+Demo`
+- **Courseware Link**: `http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/`
+- **Studio Link**: `http://studio.local.openedx.io:8001/course/course-v1:Engage+ENG101+Demo`
 
 ---
 
@@ -94,7 +94,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_LTI_CLIENT_ID` | `engage-client-id` | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | `2712b873-f4f7-4bfc-b94f-7540364ab13c` | UUID of the Open edX `Lti1p3Passport`. |
 | `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | Default LTI 1.3 deployment ID. |
-| `ENGAGE_DOCKER_IMAGE` | `ghcr.io/edly/engage:{{ ENGAGE_VERSION }}` | Docker image for Engage service. |
+| `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Docker image for Engage service. |
 | `ENGAGE_POSTGRES_IMAGE` | `postgres:16.4-bookworm` | Docker image for Engage database. |
 
 ---

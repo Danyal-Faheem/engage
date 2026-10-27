@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.resources
+import tarfile
 
 import pytest
 
@@ -15,6 +17,15 @@ def test_engage_command_structure():
     cmd = engage_command.commands["import-demo-course"]
     param_names = [p.name for p in cmd.params]
     assert "environment" in param_names
+
+
+def test_demo_archive_declares_course_key_used_by_import():
+    # commands.py looks up CourseLocator(org="Engage", course="ENG101", run="Demo").
+    archive = importlib.resources.files("tutorengage") / "data" / "engage_demo_course.tar.gz"
+    with tarfile.open(str(archive)) as tar:
+        course_xml = tar.extractfile("./course.xml")
+        assert course_xml is not None
+        assert b'org="Engage" course="ENG101"' in course_xml.read()
 
 
 def test_engage_plugin_registers_cli_and_init_tasks():
