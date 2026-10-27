@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from django.utils import timezone
 
+from engage.accounts.models import User
 from engage.lti.models import (
     LaunchGrant,
     LTIDeployment,
@@ -208,6 +209,63 @@ def test_account_switch_revokes_previous_session_grant(
     first_grant.refresh_from_db()
     assert first_grant.revoked_at is not None
     assert LaunchGrant.objects.filter(revoked_at__isnull=True).count() == 1
+
+
+@pytest.mark.django_db
+def test_second_registration_with_staff_email_gets_separate_non_staff_user(client, monkeypatch):
+    staff = User.objects.create_user(email="staff@campus.edu", is_staff=True)
+    other = LTIRegistration.objects.create(
+        issuer="https://other-lms.example.test",
+        client_id="other-client",
+        auth_login_url="https://other-lms.example.test/oidc/auth",
+        auth_token_url="https://other-lms.example.test/oauth/token",
+        platform_jwks_url="https://other-lms.example.test/jwks",
+    )
+    other_deployment = LTIDeployment.objects.create(registration=other, deployment_id="dep-2")
+    attempt = _attempt(other, state="state-2", nonce="nonce-2", binding="binding-2")
+    claims = _claims(attempt=attempt, deployment=other_deployment, subject="subject-2")
+    claims["email"] = "staff@campus.edu"
+    client.cookies[CORRELATION_COOKIE] = "binding-2"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch", lambda request, configured: claims
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
+
+    assert response.status_code == 200
+    user = LTIIdentity.objects.get(registration=other, subject="subject-2").user
+    assert user.pk != staff.pk
+    assert not user.is_staff
+    assert user.email is None
+    staff.refresh_from_db()
+    assert staff.is_staff
+    assert staff.email == "staff@campus.edu"
+
+
+@pytest.mark.django_db
+def test_relaunch_never_writes_lms_email_onto_existing_user(
+    client, monkeypatch, registration, deployment
+):
+    first = _attempt(registration, state="state-1", nonce="nonce-1", binding="binding-1")
+    second = _attempt(registration, state="state-2", nonce="nonce-2", binding="binding-2")
+    claims = [_claims(attempt=first, deployment=deployment)]
+    claims.append(_claims(attempt=second, deployment=deployment))
+    claims[1]["email"] = "learner@campus.edu"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch", lambda request, configured: claims.pop(0)
+    )
+
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    assert (
+        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
+    )
+    client.cookies[CORRELATION_COOKIE] = "binding-2"
+    assert (
+        client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"}).status_code == 200
+    )
+
+    user = LTIIdentity.objects.get().user
+    assert user.email is None
 
 
 @pytest.mark.django_db
