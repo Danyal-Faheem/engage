@@ -403,6 +403,25 @@ def test_wrong_pins_lock_the_attendee_out_for_ten_minutes(staff, organization, m
 
 
 @pytest.mark.django_db
+def test_check_in_attempts_do_not_block_deleting_users_or_events(staff, organization):
+    starts_at = timezone.now() + timedelta(minutes=10)
+    event = _publish_checkin_event(staff, organization, starts_at=starts_at)
+    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    guesser = User.objects.create_user(email="guesser-deleted@example.edu")
+    with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
+        self_check_in(guesser, event, wrong_pin)
+
+    guesser.delete()
+    assert not CheckInAttempt.objects.filter(event=event).exists()
+
+    other = User.objects.create_user(email="guesser-event@example.edu")
+    with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
+        self_check_in(other, event, wrong_pin)
+    event.delete()
+    assert not CheckInAttempt.objects.filter(user=other).exists()
+
+
+@pytest.mark.django_db
 def test_failed_pins_are_capped_per_event_across_accounts(staff, organization, monkeypatch):
     starts_at = timezone.now() + timedelta(hours=1)
     monkeypatch.setattr(timezone, "now", lambda: starts_at)

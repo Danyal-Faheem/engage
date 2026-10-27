@@ -243,10 +243,10 @@ class CheckInAttempt(models.Model):
     """Failed self-check-in PIN attempts by one attendee at one event."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="checkin_attempts")
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="checkin_attempts")
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
+        on_delete=models.CASCADE,
         related_name="checkin_attempts",
     )
     failed_count = models.PositiveSmallIntegerField(default=0)
