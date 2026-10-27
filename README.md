@@ -72,6 +72,10 @@ The dev service is exposed at `http://engage.local.openedx.io:8010` and local
 production uses Tutor Caddy at the configured `ENGAGE_HOST`. Real deployments
 must use a trusted HTTPS hostname and certificate.
 
+**Pre-1.0 installs are reset-only.** There is no upgrade path until v0.1: to move
+to a new version, reset the Tutor environment and reinstall. LTI client and
+passport IDs are generated per install on the first `tutor config save`.
+
 ## Plain virtualenv deployment
 
 ```bash
