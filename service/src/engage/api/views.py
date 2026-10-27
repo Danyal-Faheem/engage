@@ -18,9 +18,11 @@ from engage.events.models import Attendance, Event, Registration
 from engage.events.services import (
     _require_event_manager,
     associate_event,
+    cancel_event,
     cancel_registration,
     check_in_registration,
     create_event,
+    publish_event,
     register_for_event,
     rotate_checkin_pin,
     self_check_in,
@@ -590,6 +592,40 @@ class EventViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(detail=True, methods=["post"])
+    def publish(self, request: Request, pk: str | None = None) -> Response:
+        """Publish a draft event (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the published event.
+        """
+        user = cast(User, request.user)
+        published = publish_event(user, self.get_object())
+        return Response(
+            EventDetailSerializer(self._reloaded(published), context={"request": request}).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request: Request, pk: str | None = None) -> Response:
+        """Cancel a published event and release its registrations (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the cancelled event.
+        """
+        user = cast(User, request.user)
+        cancelled = cancel_event(user, self.get_object())
+        return Response(
+            EventDetailSerializer(self._reloaded(cancelled), context={"request": request}).data
+        )
+
     @action(detail=True, methods=["post"], url_path="cancel-rsvp")
     def cancel_rsvp(self, request: Request, pk: str | None = None) -> Response:
         """Cancel the caller's registration for the event.
@@ -606,10 +642,8 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         event = self.get_object()
-        reg = Registration.objects.filter(
-            event=event, user=user, status=Registration.Status.REGISTERED
-        ).first()
-        if not reg:
+        reg = Registration.objects.filter(event=event, user=user).first()
+        if reg is None or (not reg.is_active and event.status != Event.Status.CANCELLED):
             raise NotFound("No active RSVP found for this event.")
         cancelled = cancel_registration(user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)

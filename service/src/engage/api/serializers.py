@@ -316,6 +316,7 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "location",
             "capacity",
         )
+        read_only_fields = ("status",)
 
 
 class RegistrationSerializer(serializers.ModelSerializer):

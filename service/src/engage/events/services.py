@@ -281,6 +281,8 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     ):
         raise ValidationError("Archived organizations cannot change events.")
     _transition_status(locked, actor, str(requested_status))
+    if requested_status == Event.Status.CANCELLED:
+        _cancel_active_registrations(actor, locked)
     calendar_changed = requested_status != old_status
     for field, value in changes.items():
         if field in CALENDAR_FIELDS - {"status"}:
@@ -380,6 +382,27 @@ def rotate_checkin_pin(actor: User, event: Event) -> Event:
     locked.checkin_pin = _new_checkin_pin()
     locked.save(update_fields=["checkin_pin", "updated_at"])
     return locked
+
+
+def _cancel_active_registrations(actor: User, event: Event) -> None:
+    """Cancel every active registration of an event being cancelled and notify attendees.
+
+    Args:
+        actor: Acting manager user.
+        event: Locked Event being cancelled.
+    """
+    now = timezone.now()
+    registrations = (
+        Registration.objects.select_for_update()
+        .select_related("user")
+        .filter(event=event, status=Registration.Status.REGISTERED)
+    )
+    for registration in registrations:
+        registration.status = Registration.Status.CANCELLED
+        registration.cancelled_by = actor
+        registration.cancelled_at = now
+        registration.save()
+        _notify_event(_registration_recipient(registration), event, "event cancelled")
 
 
 def _registration_recipient(registration: Registration) -> str | None:
@@ -682,41 +705,54 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
 def visible_events_for(
     user: User | AnonymousUser | object, *, context: object | None = None
 ) -> QuerySet[Event]:
-    """Return published events visible to the given user in an optional context.
+    """Return events the user may see, optionally widened by an LTI course context.
+
+    Published events follow audience and organization visibility. Cancelled events remain
+    visible to anyone registered for them. Drafts and cancelled events are visible to officers
+    of the hosting organization, and staff see every event of an active organization.
 
     Args:
         user: The requesting user.
         context: Optional LTI course context.
 
     Returns:
-        QuerySet of visible published Event records.
+        QuerySet of visible Event records.
     """
-    queryset = Event.objects.filter(
-        status=Event.Status.PUBLISHED,
-        organization__status=Organization.Status.ACTIVE,
-    )
+    queryset = Event.objects.filter(organization__status=Organization.Status.ACTIVE)
     if not getattr(user, "is_authenticated", False):
         return queryset.filter(
+            status=Event.Status.PUBLISHED,
             audience=Event.Audience.CAMPUS,
             organization__visibility=Organization.Visibility.LISTED,
         )
     if _is_staff(user):
         return queryset
     user_obj = user if isinstance(user, User) else None
-    organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
-        organization__memberships__user=user_obj,
-        organization__memberships__state=Membership.State.ACTIVE,
+    member_orgs = Membership.objects.filter(user=user_obj, state=Membership.State.ACTIVE).values(
+        "organization"
     )
-    audience_visible = Q(audience=Event.Audience.CAMPUS) | Q(
-        audience=Event.Audience.MEMBER,
-        organization__memberships__user=user_obj,
-        organization__memberships__state=Membership.State.ACTIVE,
+    officer_orgs = Membership.objects.filter(
+        user=user_obj, state=Membership.State.ACTIVE, role=Membership.Role.OFFICER
+    ).values("organization")
+    organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
+        organization__in=member_orgs
     )
     if context is not None:
-        return queryset.filter(
-            audience_visible & (organization_visible | Q(context_associations__context=context))
-        ).distinct()
-    return queryset.filter(organization_visible & audience_visible).distinct()
+        organization_visible |= Q(
+            pk__in=ContextEvent.objects.filter(context=context).values("event")
+        )
+    audience_visible = Q(audience=Event.Audience.CAMPUS) | Q(
+        audience=Event.Audience.MEMBER, organization__in=member_orgs
+    )
+    registered = Q(pk__in=Registration.objects.filter(user=user_obj).values("event"))
+    published = Q(status=Event.Status.PUBLISHED) | (Q(status=Event.Status.CANCELLED) & registered)
+    return queryset.filter(
+        (published & audience_visible & organization_visible)
+        | Q(
+            status__in=[Event.Status.DRAFT, Event.Status.CANCELLED],
+            organization__in=officer_orgs,
+        )
+    )
 
 
 def _grant_has_instructor_role(grant: LaunchGrant | object) -> bool:

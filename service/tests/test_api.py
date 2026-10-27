@@ -8,10 +8,16 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.events.models import Event, Registration
-from engage.events.services import create_event, publish_event, register_for_event
+from engage.events.services import (
+    cancel_event,
+    create_event,
+    publish_event,
+    register_for_event,
+)
 from engage.lti.auth import generate_lti_jwt
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX
@@ -79,6 +85,11 @@ def lti_infra(db: None, learner_user: User) -> tuple[LaunchGrant, LTIContext]:
         elevated_role_expires_at=None,
     )
     return grant, context
+
+
+@pytest.fixture
+def api_client() -> APIClient:
+    return APIClient()
 
 
 def auth_header_for_user(
@@ -509,7 +520,9 @@ def test_context_association_api(
 
 
 @pytest.mark.django_db
-def test_event_delete_is_rejected_and_keeps_the_event(client: Any, staff_user: User) -> None:
+def test_event_delete_is_rejected_and_keeps_the_event(
+    api_client: APIClient, staff_user: User
+) -> None:
     org = create_organization(staff_user, slug="delete-club", name="Delete Club")
     start = timezone.now() + timedelta(days=1)
     event = publish_event(
@@ -524,7 +537,7 @@ def test_event_delete_is_rejected_and_keeps_the_event(client: Any, staff_user: U
     )
     headers = auth_header_for_user(staff_user)
 
-    res = client.delete(f"/api/v1/events/{event.pk}/", **headers)
+    res = api_client.delete(f"/api/v1/events/{event.pk}/", **headers)
 
     assert res.status_code == 405
     assert Event.objects.filter(pk=event.pk).exists()
@@ -532,14 +545,14 @@ def test_event_delete_is_rejected_and_keeps_the_event(client: Any, staff_user: U
 
 @pytest.mark.django_db
 def test_checkin_pin_is_server_generated_and_rotated_by_managers_only(
-    client: Any, staff_user: User, learner_user: User, monkeypatch: pytest.MonkeyPatch
+    api_client: APIClient, staff_user: User, learner_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org = create_organization(staff_user, slug="pin-club", name="Pin Club")
     start = timezone.now() + timedelta(days=1)
     staff_headers = auth_header_for_user(staff_user)
     learner_headers = auth_header_for_user(learner_user)
 
-    created = client.post(
+    created = api_client.post(
         "/api/v1/events/",
         {
             "organization": str(org.pk),
@@ -558,23 +571,24 @@ def test_checkin_pin_is_server_generated_and_rotated_by_managers_only(
     assert pin != "1234"
     publish_event(staff_user, Event.objects.get(pk=event_id))
 
-    learner_view = client.get(f"/api/v1/events/{event_id}/", **learner_headers)
+    learner_view = api_client.get(f"/api/v1/events/{event_id}/", **learner_headers)
     assert learner_view.json()["checkin_pin"] == ""
-    manager_view = client.get(f"/api/v1/events/{event_id}/", **staff_headers)
+    manager_view = api_client.get(f"/api/v1/events/{event_id}/", **staff_headers)
     assert manager_view.json()["checkin_pin"] == pin
 
     assert (
-        client.post(f"/api/v1/events/{event_id}/rotate-pin/", **learner_headers).status_code == 403
+        api_client.post(f"/api/v1/events/{event_id}/rotate-pin/", **learner_headers).status_code
+        == 403
     )
     monkeypatch.setattr("engage.events.services.secrets.randbelow", lambda _bound: 7)
-    rotated = client.post(f"/api/v1/events/{event_id}/rotate-pin/", **staff_headers)
+    rotated = api_client.post(f"/api/v1/events/{event_id}/rotate-pin/", **staff_headers)
     assert rotated.status_code == 200
     assert rotated.json()["checkin_pin"] == "000007"
 
 
 @pytest.mark.django_db
 def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
-    client: Any, staff_user: User, learner_user: User
+    api_client: APIClient, staff_user: User, learner_user: User
 ) -> None:
     org = create_organization(staff_user, slug="walk-in", name="Walk In")
     now = timezone.now()
@@ -589,7 +603,7 @@ def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
         ),
     )
     url = f"/api/v1/events/{event.pk}/self-check-in/"
-    numeric = client.post(
+    numeric = api_client.post(
         url, {"pin": int(event.checkin_pin)}, format="json", **auth_header_for_user(learner_user)
     )
     assert numeric.status_code == 200
@@ -598,15 +612,15 @@ def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
     wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
     other = User.objects.create_user(email="other@example.edu")
     headers = auth_header_for_user(other)
-    refused_non_ascii = client.post(url, {"pin": fullwidth}, format="json", **headers)
-    refused_wrong = client.post(url, {"pin": wrong}, format="json", **headers)
+    refused_non_ascii = api_client.post(url, {"pin": fullwidth}, format="json", **headers)
+    refused_wrong = api_client.post(url, {"pin": wrong}, format="json", **headers)
     assert refused_non_ascii.status_code == refused_wrong.status_code == 400
     assert refused_non_ascii.json() == refused_wrong.json()
 
 
 @pytest.mark.django_db
 def test_event_counts_match_across_list_detail_and_database(
-    client: Any, staff_user: User, learner_user: User, second_learner: User
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
 ) -> None:
     org = create_organization(
         staff_user,
@@ -633,24 +647,24 @@ def test_event_counts_match_across_list_detail_and_database(
     register_for_event(event, second_learner)
     headers = auth_header_for_user(learner_user)
 
-    listed = client.get("/api/v1/events/", **headers).json()["results"]
-    detail = client.get(f"/api/v1/events/{event.pk}/", **headers).json()
+    listed = api_client.get("/api/v1/events/", **headers).json()["results"]
+    detail = api_client.get(f"/api/v1/events/{event.pk}/", **headers).json()
 
     assert Registration.objects.filter(event=event, status="registered").count() == 2
     assert [row["active_registrations_count"] for row in listed] == [2]
     assert detail["active_registrations_count"] == 2
 
 
-def _query_count(client: Any, url: str, headers: dict[str, str]) -> int:
+def _query_count(api_client: APIClient, url: str, headers: dict[str, str]) -> int:
     with CaptureQueriesContext(connection) as captured:
-        res = client.get(url, **headers)
+        res = api_client.get(url, **headers)
     assert res.status_code == 200
     return len(captured.captured_queries)
 
 
 @pytest.mark.django_db
 def test_event_endpoints_issue_a_constant_number_of_queries(
-    client: Any, staff_user: User, learner_user: User
+    api_client: APIClient, staff_user: User, learner_user: User
 ) -> None:
     org = create_organization(staff_user, slug="query-club", name="Query Club")
     now = timezone.now()
@@ -672,11 +686,139 @@ def test_event_endpoints_issue_a_constant_number_of_queries(
                 register_for_event(event, learner_user)
 
     add_events(3)
-    few_events = _query_count(client, "/api/v1/events/", headers)
+    few_events = _query_count(api_client, "/api/v1/events/", headers)
     add_events(10)
-    assert _query_count(client, "/api/v1/events/", headers) == few_events
+    assert _query_count(api_client, "/api/v1/events/", headers) == few_events
 
-    few_registrations = _query_count(client, "/api/v1/me/involvement/", headers)
+    few_registrations = _query_count(api_client, "/api/v1/me/involvement/", headers)
     for event in Event.objects.all()[:5]:
         register_for_event(event, learner_user)
-    assert _query_count(client, "/api/v1/me/involvement/", headers) == few_registrations
+    assert _query_count(api_client, "/api/v1/me/involvement/", headers) == few_registrations
+
+
+def _event_in(staff: User, org: Organization, title: str, *, publish: bool = True) -> Event:
+    start = timezone.now() + timedelta(days=1)
+    event = create_event(
+        staff,
+        org,
+        title=title,
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
+    )
+    return publish_event(staff, event) if publish else event
+
+
+@pytest.mark.django_db
+def test_drafts_are_visible_only_to_officers_and_staff(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(
+        staff_user, slug="draft-club", name="Draft Club", visibility=Organization.Visibility.LISTED
+    )
+    officer = User.objects.create_user(email="officer@example.edu", display_name="Officer")
+    create_membership_for_staff(
+        staff_user, org, officer, role=Membership.Role.OFFICER, officer_title="President"
+    )
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+    draft = _event_in(staff_user, org, "Draft", publish=False)
+
+    officer_headers = auth_header_for_user(officer)
+    listed = api_client.get("/api/v1/events/", **officer_headers).json()["results"]
+    assert "Draft" in {row["title"] for row in listed}
+    assert api_client.get(f"/api/v1/events/{draft.pk}/", **officer_headers).status_code == 200
+    learner_headers = auth_header_for_user(learner_user)
+    assert api_client.get(f"/api/v1/events/{draft.pk}/", **learner_headers).status_code == 404
+
+
+@pytest.mark.django_db
+def test_officers_publish_and_cancel_drafts_and_published_events(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="lifecycle", name="Lifecycle Club")
+    officer = User.objects.create_user(email="officer@example.edu", display_name="Officer")
+    create_membership_for_staff(
+        staff_user, org, officer, role=Membership.Role.OFFICER, officer_title="President"
+    )
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+    draft = _event_in(staff_user, org, "Lifecycle", publish=False)
+    officer_headers = auth_header_for_user(officer)
+
+    published = api_client.post(f"/api/v1/events/{draft.pk}/publish/", **officer_headers)
+    assert published.status_code == 200
+    assert published.json()["status"] == "published"
+
+    learner_headers = auth_header_for_user(learner_user)
+    assert (
+        api_client.post(f"/api/v1/events/{draft.pk}/cancel/", **learner_headers).status_code == 403
+    )
+    cancelled = api_client.post(f"/api/v1/events/{draft.pk}/cancel/", **officer_headers)
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+    unpublished = _event_in(staff_user, org, "Still draft", publish=False)
+    refused = api_client.post(f"/api/v1/events/{unpublished.pk}/cancel/", **officer_headers)
+    assert refused.status_code == 400
+
+
+@pytest.mark.django_db
+def test_cancelling_releases_registrations_and_notifies_registrants(
+    api_client: APIClient,
+    staff_user: User,
+    learner_user: User,
+    second_learner: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = create_organization(staff_user, slug="cancel-club", name="Cancel Club")
+    event = _event_in(staff_user, org, "Will cancel")
+    register_for_event(event, learner_user)
+    register_for_event(event, second_learner)
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr("engage.events.services.queue_email", lambda **kwargs: sent.append(kwargs))
+
+    res = api_client.post(f"/api/v1/events/{event.pk}/cancel/", **auth_header_for_user(staff_user))
+
+    assert res.status_code == 200
+    assert Registration.objects.filter(event=event, status="registered").count() == 0
+    notified = {mail["recipient"] for mail in sent}
+    assert notified == {learner_user.email, second_learner.email}
+
+
+@pytest.mark.django_db
+def test_registrants_keep_cancelled_events_and_cancel_rsvp_is_a_no_op(
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(staff_user, slug="kept-club", name="Kept Club")
+    event = _event_in(staff_user, org, "Cancelled later")
+    register_for_event(event, learner_user)
+    cancel_event(staff_user, event)
+    learner_headers = auth_header_for_user(learner_user)
+
+    detail = api_client.get(f"/api/v1/events/{event.pk}/", **learner_headers)
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "cancelled"
+    outsider_headers = auth_header_for_user(second_learner)
+    assert api_client.get(f"/api/v1/events/{event.pk}/", **outsider_headers).status_code == 404
+    rsvp_again = api_client.post(f"/api/v1/events/{event.pk}/cancel-rsvp/", **learner_headers)
+    assert rsvp_again.status_code == 200
+    assert rsvp_again.json()["status"] == "cancelled"
+
+
+@pytest.mark.django_db
+def test_patch_cannot_cancel_an_event_around_its_registrations(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="patch-club", name="Patch Club")
+    event = _event_in(staff_user, org, "Stays published")
+    register_for_event(event, learner_user)
+
+    res = api_client.patch(
+        f"/api/v1/events/{event.pk}/",
+        {"status": "cancelled"},
+        format="json",
+        **auth_header_for_user(staff_user),
+    )
+
+    assert res.status_code == 200
+    event.refresh_from_db()
+    assert event.status == Event.Status.PUBLISHED
+    assert Registration.objects.get(event=event, user=learner_user).is_active
