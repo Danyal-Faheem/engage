@@ -14,7 +14,7 @@ from engage.events.services import create_event, publish_event
 from engage.lti.auth import generate_lti_jwt
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import ContextOrganization, Membership, Organization
 from engage.organizations.services import (
     create_membership_for_staff,
     create_organization,
@@ -555,3 +555,50 @@ def test_protected_delete_maps_to_conflict() -> None:
 
     assert response is not None
     assert response.status_code == 409
+
+
+def context_headers_for(user: User, context: LTIContext) -> dict[str, str]:
+    grant = LaunchGrant.objects.create(
+        user=user,
+        session_key=f"session-{user.pk}",
+        registration=context.deployment.registration,
+        deployment=context.deployment,
+        context=context,
+        resource_link_id="res-course",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=timezone.now() + timedelta(hours=8),
+    )
+    token = generate_lti_jwt(user_id=user.pk, launch_grant_id=grant.pk, context_id=context.pk)
+    return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+
+@pytest.mark.django_db
+def test_course_association_exposes_unlisted_org_only_to_members(
+    client: Any,
+    staff_user: User,
+    learner_user: User,
+    second_learner: User,
+    lti_infra: tuple[LaunchGrant, LTIContext],
+) -> None:
+    _, context = lti_infra
+    org = create_organization(
+        staff_user,
+        slug="secret-club",
+        name="Secret Club",
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    ContextOrganization.objects.create(context=context, organization=org)
+    create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+
+    # Non-member in the course cannot see or fetch the unlisted organization
+    outsider = context_headers_for(second_learner, context)
+    res = client.get("/api/v1/organizations/", **outsider)
+    assert res.status_code == 200
+    assert str(org.pk) not in [item["id"] for item in res.json()["results"]]
+    assert client.get(f"/api/v1/organizations/{org.pk}/", **outsider).status_code == 404
+
+    # Active member in the course sees it
+    insider = context_headers_for(learner_user, context)
+    res = client.get("/api/v1/organizations/", **insider)
+    assert str(org.pk) in [item["id"] for item in res.json()["results"]]
+    assert client.get(f"/api/v1/organizations/{org.pk}/", **insider).status_code == 200

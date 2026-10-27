@@ -154,8 +154,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             QuerySet of visible Organization instances.
         """
         user = cast(User, self.request.user)
-        context = getattr(self.request, "launch_context", None)
-        return visible_organizations_for(user, context=context).annotate(
+        return visible_organizations_for(user).annotate(
             active_member_count=Count(
                 "memberships", filter=Q(memberships__state=Membership.State.ACTIVE)
             )

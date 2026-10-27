@@ -67,14 +67,14 @@ def can_manage_organization(
     return _is_staff(user) or _active_officer(user, organization)
 
 
-def visible_organizations_for(
-    user: User | AnonymousUser | object, *, context: object | None = None
-) -> QuerySet[Organization]:
-    """Return active organizations visible to the given user in an optional context.
+def visible_organizations_for(user: User | AnonymousUser | object) -> QuerySet[Organization]:
+    """Return active organizations visible to the given user.
+
+    Unlisted organizations are visible only to their active members. Course associations
+    are discovery hints and never widen visibility.
 
     Args:
         user: The requesting user.
-        context: Optional course/learning context.
 
     Returns:
         QuerySet of visible Organization instances.
@@ -88,8 +88,6 @@ def visible_organizations_for(
     visible = Q(visibility=Organization.Visibility.LISTED) | Q(
         memberships__user=user_obj, memberships__state=Membership.State.ACTIVE
     )
-    if context is not None:
-        visible |= Q(context_associations__context=context)
     return queryset.filter(visible).distinct()
 
 
