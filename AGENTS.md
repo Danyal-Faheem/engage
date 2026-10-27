@@ -15,7 +15,7 @@ Run from the repository root:
 - `make typecheck` — run backend `mypy` strict type checking with Django & DRF stubs.
 - `make build` — build both installable packages.
 - `make tutor-plugin` — verify the Tutor plugin imports.
-- `uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests/test_rendering.py` — run the Tutor plugin test.
+- `DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci ENGAGE_ALLOW_INSECURE_DEV=1 uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests` — run the Tutor plugin tests (same command as CI; the Django env is required because the root pytest config loads Engage's settings).
 - `make frontend-install` — install frontend npm dependencies.
 - `make frontend-lint` — run frontend Biome linter and formatter checks.
 - `make frontend-typecheck` — run frontend `tsc --noEmit` strict type check.
@@ -23,7 +23,7 @@ Run from the repository root:
 - `make frontend-qa` — run frontend lint, typecheck, and build.
 - `make qa` — full stack verification (`lint` + `typecheck` + `test` + `frontend-qa`).
 
-CI also checks the lockfile with `uv lock --check`, validates migrations with `uv run --package engage-service python service/manage.py migrate --check`, and runs `uv run ruff check .`.
+CI also checks the lockfile with `uv lock --check`, validates migrations with `migrate`, `migrate --check` and `makemigrations --check --dry-run` (all via `uv run --package engage-service python service/manage.py`), and runs `uv run ruff check .`.
 
 ## Coding Standards
 

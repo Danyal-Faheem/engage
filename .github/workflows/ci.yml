@@ -20,9 +20,13 @@ jobs:
           version: "0.12.3"
           enable-cache: true
       - run: uv lock --check
-      - run: uv sync --locked --group dev
+      - run: uv sync --locked --all-packages --group dev
       - run: uv run --package engage-service python service/manage.py check
+      - run: uv run --package engage-service python service/manage.py migrate --noinput
       - run: uv run --package engage-service python service/manage.py migrate --check
+      - run: uv run --package engage-service python service/manage.py makemigrations --check --dry-run
+      # Tests render {% static %} through the manifest storage, which needs collected files.
+      - run: uv run --package engage-service python service/manage.py collectstatic --noinput
       - run: uv run pytest
       - run: uv run ruff check .
 
@@ -34,10 +38,16 @@ jobs:
         with:
           version: "0.12.3"
           enable-cache: true
-      - run: uv sync --locked --group dev
+      - run: uv sync --locked --all-packages --group dev
       - run: uv build --package engage-service --out-dir dist/service
       - run: uv build --package tutor-contrib-engage --out-dir dist/tutor-plugin
-      - run: uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests/test_rendering.py
+      # The root pytest config loads engage's Django settings, so the Django env is required.
+      - name: Tutor plugin tests
+        env:
+          DJANGO_DEBUG: "1"
+          DJANGO_SECRET_KEY: ci
+          ENGAGE_ALLOW_INSECURE_DEV: "1"
+        run: uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests
       - uses: actions/upload-artifact@v4
         with:
           name: python-packages
@@ -77,7 +87,7 @@ jobs:
           load: true
           push: false
       - run: docker run --rm --entrypoint sh engage:ci -c 'test ! -e /bin/uv && ! python -c "import pytest"'
-      - run: docker run --rm --entrypoint sh engage:ci -c 'test -f /app/service/staticfiles/manifest.json && DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-only-secret-key python -c "import engage.project.settings; assert str(engage.project.settings.STATIC_ROOT) == \"/app/service/staticfiles\""'
+      - run: docker run --rm --entrypoint sh engage:ci -c 'test -f /app/service/staticfiles/staticfiles.json && DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-only-secret-key python -c "import engage.project.settings; assert str(engage.project.settings.STATIC_ROOT) == \"/app/service/staticfiles\""'
 
   compose:
     runs-on: ubuntu-latest
