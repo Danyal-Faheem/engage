@@ -9,7 +9,7 @@ from rest_framework import serializers
 from engage.accounts.models import User
 from engage.events.models import Attendance, Event, Registration
 from engage.organizations.models import Membership, Organization
-from engage.organizations.services import _is_staff, can_manage_organization
+from engage.organizations.services import _is_staff
 
 
 class UserMeSerializer(serializers.ModelSerializer):
