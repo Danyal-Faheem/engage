@@ -235,7 +235,7 @@ def test_organizations_listing_and_filtering_by_category(
 
 @pytest.mark.django_db
 def test_officer_quorum_on_leaving_and_staff_only_officer_changes(
-    client: Any, staff_user: User, learner_user: User, second_learner: User
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
 ) -> None:
     org = create_organization(
         staff_user,
@@ -253,12 +253,12 @@ def test_officer_quorum_on_leaving_and_staff_only_officer_changes(
     staff_headers = auth_header_for_user(staff_user)
 
     # 1. Sole officer tries to leave -> rejected by officer quorum
-    res = client.post(f"/api/v1/organizations/{org.pk}/leave/", **learner_headers)
+    res = api_client.post(f"/api/v1/organizations/{org.pk}/leave/", **learner_headers)
     assert res.status_code == 400
     assert "Cannot leave as the last active officer" in str(res.json())
 
     # 2. Officers cannot demote officers, not even themselves -> only campus staff can
-    res = client.post(
+    res = api_client.post(
         f"/api/v1/organizations/{org.pk}/remove-officer/",
         {"user_id": str(learner_user.pk)},
         format="json",
@@ -270,14 +270,14 @@ def test_officer_quorum_on_leaving_and_staff_only_officer_changes(
     m_second = create_membership_for_staff(
         staff_user, org, second_learner, role=Membership.Role.MEMBER
     )
-    officer_appoint_res = client.post(
+    officer_appoint_res = api_client.post(
         f"/api/v1/organizations/{org.pk}/appoint-officer/",
         {"user_id": str(second_learner.pk), "officer_title": "Vice President"},
         format="json",
         **learner_headers,
     )
     assert officer_appoint_res.status_code == 403
-    appoint_res = client.post(
+    appoint_res = api_client.post(
         f"/api/v1/organizations/{org.pk}/appoint-officer/",
         {"user_id": str(second_learner.pk), "officer_title": "Vice President"},
         format="json",
@@ -286,12 +286,12 @@ def test_officer_quorum_on_leaving_and_staff_only_officer_changes(
     assert appoint_res.status_code == 200
 
     # 4. Now with two officers, learner_user can leave
-    res = client.post(f"/api/v1/organizations/{org.pk}/leave/", **learner_headers)
+    res = api_client.post(f"/api/v1/organizations/{org.pk}/leave/", **learner_headers)
     assert res.status_code == 200
     assert res.json()["state"] == "left"
 
     # 5. Staff can remove the last remaining officer
-    staff_remove_res = client.post(
+    staff_remove_res = api_client.post(
         f"/api/v1/memberships/{m_second.pk}/remove-officer/",
         **staff_headers,
     )
@@ -301,7 +301,7 @@ def test_officer_quorum_on_leaving_and_staff_only_officer_changes(
 
 @pytest.mark.django_db
 def test_event_rsvp_capacity_hard_cap_and_checkin(
-    client: Any, staff_user: User, learner_user: User, second_learner: User
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
 ) -> None:
     org = create_organization(
         staff_user,
@@ -328,27 +328,27 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
     staff_headers = auth_header_for_user(staff_user)
 
     # 1. Learner 1 RSVPs -> succeeds
-    res1 = client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner1_headers)
+    res1 = api_client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner1_headers)
     assert res1.status_code == 200
     assert res1.json()["status"] == "registered"
 
     # 2. Learner 2 tries to RSVP -> fails due to capacity hard-cap
-    res2 = client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner2_headers)
+    res2 = api_client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner2_headers)
     assert res2.status_code == 400
     assert "This event is full" in str(res2.json())
 
     # 3. Learner 1 cancels RSVP -> succeeds
-    cancel_res = client.post(f"/api/v1/events/{event.pk}/cancel-rsvp/", **learner1_headers)
+    cancel_res = api_client.post(f"/api/v1/events/{event.pk}/cancel-rsvp/", **learner1_headers)
     assert cancel_res.status_code == 200
     assert cancel_res.json()["status"] == "cancelled"
 
     # 4. Now Learner 2 can RSVP
-    res2_again = client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner2_headers)
+    res2_again = api_client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner2_headers)
     assert res2_again.status_code == 200
     assert res2_again.json()["status"] == "registered"
 
     # 5. PIN self-check-in with wrong PIN -> fails
-    bad_pin_res = client.post(
+    bad_pin_res = api_client.post(
         f"/api/v1/events/{event.pk}/self-check-in/",
         {"pin": "0000"},
         format="json",
@@ -358,7 +358,7 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
     assert "Invalid check-in PIN" in str(bad_pin_res.json())
 
     # 6. PIN self-check-in with correct PIN -> succeeds
-    good_pin_res = client.post(
+    good_pin_res = api_client.post(
         f"/api/v1/events/{event.pk}/self-check-in/",
         {"pin": event.checkin_pin},
         format="json",
@@ -371,9 +371,9 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
     # Register learner 1 again now that capacity can allow or officer checks in
     event.capacity = 5
     event.save(update_fields=["capacity"])
-    client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner1_headers)
+    api_client.post(f"/api/v1/events/{event.pk}/rsvp/", **learner1_headers)
 
-    officer_checkin = client.post(
+    officer_checkin = api_client.post(
         f"/api/v1/events/{event.pk}/check-in/",
         {"user_id": str(learner_user.pk)},
         format="json",
@@ -383,7 +383,7 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
     assert officer_checkin.json()["checked_in_at"] is not None
 
     # 8. Check my involvement endpoint
-    involvement_res = client.get("/api/v1/me/involvement/", **learner2_headers)
+    involvement_res = api_client.get("/api/v1/me/involvement/", **learner2_headers)
     assert involvement_res.status_code == 200
     inv_data = involvement_res.json()
     assert len(inv_data["registrations"]) >= 1
@@ -772,7 +772,7 @@ def test_organization_flags_describe_the_caller(
 
 @pytest.mark.django_db
 def test_officers_manage_membership_queue_through_api(
-    client: Any, staff_user: User, learner_user: User, second_learner: User
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
 ) -> None:
     org = create_organization(
         staff_user,
@@ -794,7 +794,7 @@ def test_officers_manage_membership_queue_through_api(
     officer_headers = auth_header_for_user(learner_user)
     base = f"/api/v1/organizations/{org.pk}"
 
-    res = client.post(
+    res = api_client.post(
         f"{base}/approve-membership/",
         {"membership_id": str(to_approve.pk)},
         format="json",
@@ -803,7 +803,7 @@ def test_officers_manage_membership_queue_through_api(
     assert res.status_code == 200
     assert res.json()["state"] == "active"
 
-    res = client.post(
+    res = api_client.post(
         f"{base}/decline-membership/",
         {"membership_id": str(to_decline.pk)},
         format="json",
@@ -812,13 +812,13 @@ def test_officers_manage_membership_queue_through_api(
     assert res.status_code == 200
     assert res.json()["state"] == "declined"
 
-    res = client.post(
+    res = api_client.post(
         f"{base}/remove-member/", {"user_id": str(applicant.pk)}, format="json", **officer_headers
     )
     assert res.status_code == 200
     assert res.json()["state"] == "removed"
 
-    res = client.post(
+    res = api_client.post(
         f"{base}/restore-membership/",
         {"membership_id": str(to_approve.pk)},
         format="json",
@@ -830,7 +830,7 @@ def test_officers_manage_membership_queue_through_api(
 
 @pytest.mark.django_db
 def test_plain_members_cannot_use_membership_actions(
-    client: Any, staff_user: User, learner_user: User, second_learner: User
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
 ) -> None:
     org = create_organization(staff_user, slug="debate-2", name="Debate Two")
     create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
@@ -853,7 +853,7 @@ def test_plain_members_cannot_use_membership_actions(
         ("remove-member", active),
         ("restore-membership", removed),
     ):
-        res = client.post(
+        res = api_client.post(
             f"{base}/{action}/", {"membership_id": str(target.pk)}, format="json", **headers
         )
         assert res.status_code == 403, action
