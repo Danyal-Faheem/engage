@@ -8,6 +8,7 @@ from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -28,7 +29,6 @@ from engage.events.services import (
 )
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
-    _is_staff,
     appoint_officer,
     approve_membership,
     archive_organization,
@@ -321,7 +321,11 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def members(self, request: Request, pk: str | None = None) -> Response:
-        """List active members of the organization with role-dependent details.
+        """List members with role-dependent detail.
+
+        Managers (campus staff and active officers) see memberships in the state named by
+        `?status=` (default active; `pending` is the approval queue). Everyone else sees the
+        public roster of active members.
 
         Args:
             request: The incoming HTTP request.
@@ -331,18 +335,18 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             Response containing list of member records.
         """
         user = cast(User, request.user)
-        org = self.get_object()
-        memberships = (
-            Membership.objects.filter(organization=org, state=Membership.State.ACTIVE)
-            .select_related("user")
-            .order_by("user__display_name")
-        )
-        if _is_staff(user) or can_manage_organization(user, org):
+        # Skip filter backends: `status` here is a membership state, not the organization filter.
+        org = get_object_or_404(self.get_queryset(), pk=pk)
+        memberships = Membership.objects.filter(organization=org).select_related("user")
+        if can_manage_organization(user, org):
+            state = request.query_params.get("status", Membership.State.ACTIVE)
+            queue = memberships.filter(state=state).order_by("user__display_name")
             return Response(
-                MembershipSerializer(memberships, many=True, context={"request": request}).data
+                MembershipSerializer(queue, many=True, context={"request": request}).data
             )
+        roster = memberships.filter(state=Membership.State.ACTIVE).order_by("user__display_name")
         return Response(
-            PublicMemberSerializer(memberships, many=True, context={"request": request}).data
+            PublicMemberSerializer(roster, many=True, context={"request": request}).data
         )
 
     @action(detail=True, methods=["post"], url_path="associate-context")

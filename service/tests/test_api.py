@@ -804,3 +804,45 @@ def test_plain_members_cannot_use_membership_actions(
     active.refresh_from_db()
     assert pending.state == Membership.State.PENDING
     assert active.state == Membership.State.ACTIVE
+
+
+@pytest.mark.django_db
+def test_pending_queue_is_visible_only_to_managers(
+    client: Any, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    org = create_organization(
+        staff_user,
+        slug="film",
+        name="Film Society",
+        membership_policy=Organization.MembershipPolicy.APPROVAL,
+    )
+    create_membership_for_staff(
+        staff_user, org, learner_user, role=Membership.Role.OFFICER, officer_title="Chair"
+    )
+    create_membership_for_staff(staff_user, org, second_learner, role=Membership.Role.MEMBER)
+    applicant = User.objects.create_user(
+        email="applicant3@example.edu", display_name="Applicant Three"
+    )
+    Membership.objects.create(organization=org, user=applicant, state=Membership.State.PENDING)
+    url = f"/api/v1/organizations/{org.pk}/members/"
+
+    # Plain member: public active roster only, the status filter is ignored
+    res = client.get(f"{url}?status=pending", **auth_header_for_user(second_learner))
+    assert res.status_code == 200
+    roster = res.json()
+    assert {m["user_id"] for m in roster} == {str(learner_user.pk), str(second_learner.pk)}
+    assert all("user" not in m for m in roster)
+
+    # Officer and staff: the requested state with full member details
+    for headers in (auth_header_for_user(learner_user), auth_header_for_user(staff_user)):
+        res = client.get(f"{url}?status=pending", **headers)
+        assert res.status_code == 200
+        queue = res.json()
+        assert [m["user"]["id"] for m in queue] == [str(applicant.pk)]
+        assert queue[0]["user"]["email"] == "applicant3@example.edu"
+        assert queue[0]["state"] == "pending"
+
+    # Managers without a status parameter still get the active roster
+    res = client.get(url, **auth_header_for_user(learner_user))
+    assert {m["state"] for m in res.json()} == {"active"}
+    assert len(res.json()) == 2
