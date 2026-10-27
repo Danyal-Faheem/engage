@@ -233,6 +233,32 @@ class Attendance(models.Model):
         self.checked_in_at = value
 
 
+class CheckInAttempt(models.Model):
+    """Failed self-check-in PIN attempts by one attendee at one event."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="checkin_attempts")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="checkin_attempts",
+    )
+    failed_count = models.PositiveSmallIntegerField(default=0)
+    window_start = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("event", "user"),
+                name="events_checkinattempt_event_user_uniq",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Return formatted representation of the attempt counter."""
+        return f"{self.user} at {self.event}"
+
+
 class ContextEvent(models.Model):
     """Explicit discovery association between an LTI context and an event."""
 

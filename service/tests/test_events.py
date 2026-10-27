@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.events.calendar import event_calendar
-from engage.events.models import Attendance, ContextEvent, Event, Registration
+from engage.events.models import Attendance, CheckInAttempt, ContextEvent, Event, Registration
 from engage.events.services import (
     CHECKIN_REFUSED,
     associate_event,
@@ -377,3 +377,23 @@ def test_pin_input_is_normalised_before_comparison(staff, organization, monkeypa
         user = User.objects.create_user(email=f"bad-{index}@example.edu")
         with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
             self_check_in(user, event, pin)
+
+
+@pytest.mark.django_db
+def test_wrong_pins_lock_the_attendee_out_for_ten_minutes(staff, organization, monkeypatch):
+    starts_at = timezone.now() + timedelta(hours=1)
+    monkeypatch.setattr(timezone, "now", lambda: starts_at)
+    event = _publish_checkin_event(staff, organization, starts_at=starts_at)
+    learner = User.objects.create_user(email="guesser@example.edu")
+    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+
+    for _ in range(5):
+        with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
+            self_check_in(learner, event, wrong_pin)
+    assert CheckInAttempt.objects.get(event=event, user=learner).failed_count == 5
+
+    with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
+        self_check_in(learner, event, event.checkin_pin)
+
+    monkeypatch.setattr(timezone, "now", lambda: starts_at + timedelta(minutes=10))
+    assert self_check_in(learner, event, event.checkin_pin).checked_in_at is not None

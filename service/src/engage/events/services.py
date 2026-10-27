@@ -22,7 +22,7 @@ from engage.organizations.services import (
     organization_is_visible_to,
 )
 
-from .models import Attendance, ContextEvent, Event, Registration
+from .models import Attendance, CheckInAttempt, ContextEvent, Event, Registration
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
@@ -492,6 +492,8 @@ def check_in_registration(
 
 CHECKIN_REFUSED = "Invalid check-in PIN."
 CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
+CHECKIN_MAX_FAILURES = 5
+CHECKIN_FAILURE_WINDOW = timedelta(minutes=10)
 
 
 def _normalise_pin(value: object) -> str:
@@ -526,6 +528,9 @@ def _pin_matches(expected: str, value: object) -> bool:
 def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance | None:
     """Attempt a PIN self-check-in under row locks, returning None when refused.
 
+    Failed PINs are counted per attendee and event and persisted by the caller before the
+    refusal is raised, so repeated guesses cannot roll their own counter back.
+
     Args:
         user: Authenticated attendee User.
         event: Target Event.
@@ -547,7 +552,18 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
         raise ValidationError(
             "Check-in opens 30 minutes before the event starts and closes when it ends."
         )
+    attempt, _ = CheckInAttempt.objects.select_for_update().get_or_create(event=locked, user=user)
+    in_failure_window = (
+        attempt.window_start is not None and now - attempt.window_start < CHECKIN_FAILURE_WINDOW
+    )
+    if in_failure_window and attempt.failed_count >= CHECKIN_MAX_FAILURES:
+        return None
     if not _pin_matches(locked.checkin_pin, pin):
+        if not in_failure_window:
+            attempt.window_start = now
+            attempt.failed_count = 0
+        attempt.failed_count += 1
+        attempt.save(update_fields=["failed_count", "window_start"])
         return None
 
     if not is_registered:
