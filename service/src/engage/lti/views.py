@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
 from django.utils.safestring import mark_safe
@@ -49,6 +50,20 @@ def _parameter(request: HttpRequest, name: str) -> str:
         The parameter string value, or empty string if not present.
     """
     return request.POST.get(name) or request.GET.get(name) or ""
+
+
+def _lms_frame_policy() -> str:
+    """Build the frame-ancestors policy that lets registered LMS platforms frame LTI responses.
+
+    Returns:
+        A CSP ``frame-ancestors`` directive listing static and enabled issuer origins.
+    """
+    sources = [
+        *settings.LTI_FRAME_ANCESTORS,
+        *LTIRegistration.objects.filter(enabled=True).values_list("issuer", flat=True),
+    ]
+    unique = list(dict.fromkeys(source.rstrip("/") for source in sources if source))
+    return f"frame-ancestors {' '.join(unique)}" if unique else "frame-ancestors 'none'"
 
 
 def _invalid(message: str = "Invalid LTI request") -> HttpResponse:
@@ -99,6 +114,7 @@ def login_view(request: HttpRequest) -> HttpResponse:
                 request.COOKIES.get(CORRELATION_COOKIE), transaction_data.browser_binding
             ),
         )
+        response["Content-Security-Policy"] = _lms_frame_policy()
         return response
     except LTIError:
         return _invalid()
@@ -150,6 +166,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
             ["index.html", "lti/launch_bootstrap.html"],
             {"bootstrap_json": bootstrap_json},
         )
+        response["Content-Security-Policy"] = _lms_frame_policy()
         binding = matching_correlation_value(raw_cookie, attempt.browser_binding_hash)
         if binding:
             clear_correlation_cookie(response, request, raw_cookie, binding)

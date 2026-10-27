@@ -140,6 +140,7 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
 
     assert response.status_code == 200
     assert "__ENGAGE_BOOTSTRAP__" in response.content.decode()
+    assert response["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
     attempt.refresh_from_db()
     assert attempt.consumed_at is not None
     assert LTIIdentity.objects.count() == 1
@@ -420,18 +421,33 @@ def test_jwt_key_derivation_and_token_claims():
 
 
 @pytest.mark.django_db
-def test_csp_middleware_incorporates_db_issuers_and_settings(rf, settings, registration):
-    from django.http import HttpResponse
+@pytest.mark.parametrize("path", ["/admin/login/", "/api/v1/", "/"])
+def test_non_lti_responses_forbid_framing(client, path):
+    response = client.get(path)
 
-    from engage.project.middleware import ContentSecurityPolicyMiddleware
+    assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert response["X-Frame-Options"] == "DENY"
 
-    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu"]
-    middleware = ContentSecurityPolicyMiddleware(lambda req: HttpResponse("OK"))
 
-    request = rf.get("/api/v1/auth/me/")
-    response = middleware(request)
+@pytest.mark.django_db
+def test_lti_login_frames_only_static_and_enabled_registration_origins(
+    client, settings, registration
+):
+    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu/"]
+    args = {
+        "iss": registration.issuer,
+        "client_id": registration.client_id,
+        "target_link_uri": "http://testserver/lti/launch/",
+    }
 
-    csp = response["Content-Security-Policy"]
-    assert "frame-ancestors 'self'" in csp
-    assert "https://custom-lms.edu" in csp
-    assert registration.issuer in csp
+    response = client.get("/lti/login/", args)
+    assert response.status_code == 302
+    assert response["Content-Security-Policy"] == (
+        f"frame-ancestors https://custom-lms.edu {registration.issuer}"
+    )
+
+    registration.enabled = False
+    registration.save(update_fields=["enabled"])
+    response = client.get("/lti/login/", args)
+    assert response.status_code == 400
+    assert response["Content-Security-Policy"] == "frame-ancestors 'none'"

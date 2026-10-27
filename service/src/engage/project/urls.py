@@ -3,12 +3,9 @@
 from django.contrib import admin
 from django.http import HttpRequest, JsonResponse
 from django.urls import include, path
-from django.utils.decorators import method_decorator
-from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.generic import TemplateView
 
 
-@method_decorator(xframe_options_exempt, name="dispatch")
 class SPAIndexView(TemplateView):
     """Serve the compiled React SPA index.html or fallback to home.html."""
 
