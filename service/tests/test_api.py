@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -14,6 +15,7 @@ from engage.accounts.models import User
 from engage.events.models import Event, Registration
 from engage.events.services import (
     cancel_event,
+    check_in_registration,
     create_event,
     publish_event,
     register_for_event,
@@ -822,3 +824,41 @@ def test_patch_cannot_cancel_an_event_around_its_registrations(
     event.refresh_from_db()
     assert event.status == Event.Status.PUBLISHED
     assert Registration.objects.get(event=event, user=learner_user).is_active
+
+
+@pytest.mark.django_db
+def test_managers_void_and_restore_attendance_through_the_api(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(staff_user, slug="void-club", name="Void Club")
+    event = _event_in(staff_user, org, "Checked in")
+    registration = register_for_event(event, learner_user)
+    check_in_registration(staff_user, registration)
+    staff_headers = auth_header_for_user(staff_user)
+    learner_headers = auth_header_for_user(learner_user)
+    body = {"registration_id": str(registration.pk)}
+
+    refused = api_client.post(
+        f"/api/v1/events/{event.pk}/void-attendance/", body, format="json", **learner_headers
+    )
+    assert refused.status_code == 403
+
+    voided = api_client.post(
+        f"/api/v1/events/{event.pk}/void-attendance/", body, format="json", **staff_headers
+    )
+    assert voided.status_code == 200
+    assert voided.json()["is_voided"] is True
+
+    restored = api_client.post(
+        f"/api/v1/events/{event.pk}/restore-attendance/", body, format="json", **staff_headers
+    )
+    assert restored.status_code == 200
+    assert restored.json()["is_voided"] is False
+
+    unknown = api_client.post(
+        f"/api/v1/events/{event.pk}/void-attendance/",
+        {"registration_id": str(uuid.uuid4())},
+        format="json",
+        **staff_headers,
+    )
+    assert unknown.status_code == 404

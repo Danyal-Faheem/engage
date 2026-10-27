@@ -24,10 +24,12 @@ from engage.events.services import (
     create_event,
     publish_event,
     register_for_event,
+    restore_attendance,
     rotate_checkin_pin,
     self_check_in,
     update_event,
     visible_events_for,
+    void_attendance,
     with_active_registration_count,
 )
 from engage.organizations.models import Membership, Organization
@@ -701,6 +703,61 @@ class EventViewSet(viewsets.ModelViewSet):
             raise NotFound("Registration not found.")
         attendance = check_in_registration(user, reg)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="void-attendance")
+    def void_attendance_action(self, request: Request, pk: str | None = None) -> Response:
+        """Void the attendance of a registration (event managers only).
+
+        Args:
+            request: The incoming HTTP request; body carries registration_id.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the voided attendance record.
+        """
+        user = cast(User, request.user)
+        attendance = self._attendance_for(self.get_object(), request)
+        voided = void_attendance(user, attendance)
+        return Response(AttendanceSerializer(voided, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="restore-attendance")
+    def restore_attendance_action(self, request: Request, pk: str | None = None) -> Response:
+        """Restore a voided attendance of a registration (event managers only).
+
+        Args:
+            request: The incoming HTTP request; body carries registration_id.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the restored attendance record.
+        """
+        user = cast(User, request.user)
+        attendance = self._attendance_for(self.get_object(), request)
+        restored = restore_attendance(user, attendance)
+        return Response(AttendanceSerializer(restored, context={"request": request}).data)
+
+    def _attendance_for(self, event: Event, request: Request) -> Attendance:
+        """Look up the attendance of a registration that belongs to the event.
+
+        Args:
+            event: Event the registration must belong to.
+            request: The incoming HTTP request; body carries registration_id.
+
+        Returns:
+            Matching Attendance record.
+
+        Raises:
+            NotFound: If no attendance exists for the registration.
+        """
+        registration_id = request.data.get("registration_id")
+        attendance = None
+        if registration_id:
+            attendance = Attendance.objects.filter(
+                registration_id=str(registration_id), registration__event=event
+            ).first()
+        if attendance is None:
+            raise NotFound("Attendance not found.")
+        return attendance
 
     @action(detail=True, methods=["post"], url_path="rotate-pin")
     def rotate_pin(self, request: Request, pk: str | None = None) -> Response:

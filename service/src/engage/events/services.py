@@ -703,7 +703,7 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
 
 
 def visible_events_for(
-    user: User | AnonymousUser | object, *, context: object | None = None
+    user: User | AnonymousUser | object, *, context: LTIContext | None = None
 ) -> QuerySet[Event]:
     """Return events the user may see, optionally widened by an LTI course context.
 
