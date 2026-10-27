@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
@@ -148,16 +148,49 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     ordering = ["name"]
 
     def get_queryset(self) -> QuerySet[Organization]:
-        """Return organizations visible to the caller annotated with member counts.
+        """Return organizations visible to the caller, annotated for serialization.
 
         Returns:
             QuerySet of visible Organization instances.
         """
         user = cast(User, self.request.user)
-        return visible_organizations_for(user).annotate(
+        return self._annotate_for_caller(visible_organizations_for(user))
+
+    def _annotate_for_caller(self, queryset: QuerySet[Organization]) -> QuerySet[Organization]:
+        """Annotate member count and the caller's membership so serializers never query per row.
+
+        Args:
+            queryset: Organization queryset to annotate.
+
+        Returns:
+            Queryset annotated with active_member_count, my_state and my_role.
+        """
+        user = cast(User, self.request.user)
+        mine = Membership.objects.filter(organization=OuterRef("pk"), user_id=user.pk)
+        return queryset.annotate(
             active_member_count=Count(
                 "memberships", filter=Q(memberships__state=Membership.State.ACTIVE)
-            )
+            ),
+            my_state=Subquery(mine.values("state")),
+            my_role=Subquery(mine.values("role")),
+        )
+
+    def _detail_response(
+        self, org: Organization, http_status: int = status.HTTP_200_OK
+    ) -> Response:
+        """Serialize an organization returned by a service, with the caller's annotations.
+
+        Args:
+            org: Organization returned by the service layer.
+            http_status: HTTP status code for the response.
+
+        Returns:
+            Response containing the organization details.
+        """
+        fresh = self._annotate_for_caller(Organization.objects.filter(pk=org.pk)).get()
+        return Response(
+            OrganizationDetailSerializer(fresh, context={"request": self.request}).data,
+            status=http_status,
         )
 
     def get_serializer_class(self) -> type:
@@ -201,10 +234,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             visibility=data.get("visibility", Organization.Visibility.LISTED),
             membership_policy=data.get("membership_policy", Organization.MembershipPolicy.OPEN),
         )
-        return Response(
-            OrganizationDetailSerializer(org, context={"request": request}).data,
-            status=status.HTTP_201_CREATED,
-        )
+        return self._detail_response(org, status.HTTP_201_CREATED)
 
     def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Update organization details via the service layer.
@@ -223,7 +253,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(org, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         updated = update_organization(user, org, **serializer.validated_data)
-        return Response(OrganizationDetailSerializer(updated, context={"request": request}).data)
+        return self._detail_response(updated)
 
     @action(detail=True, methods=["post"])
     def archive(self, request: Request, pk: str | None = None) -> Response:
@@ -238,7 +268,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         archived = archive_organization(user, self.get_object())
-        return Response(OrganizationDetailSerializer(archived, context={"request": request}).data)
+        return self._detail_response(archived)
 
     @action(detail=True, methods=["post"])
     def join(self, request: Request, pk: str | None = None) -> Response:

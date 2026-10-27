@@ -7,7 +7,7 @@ from rest_framework import serializers
 from engage.accounts.models import User
 from engage.events.models import Attendance, Event, Registration
 from engage.organizations.models import Membership, Organization
-from engage.organizations.services import can_manage_organization
+from engage.organizations.services import _is_staff, can_manage_organization
 
 
 class UserMeSerializer(serializers.ModelSerializer):
@@ -28,10 +28,83 @@ class OrganizationShortSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class OrganizationListSerializer(serializers.ModelSerializer):
-    """Serializer for organization catalog list items with computed member count."""
+def _caller_membership(obj: Organization) -> tuple[str | None, str | None]:
+    """Read the caller's membership state and role annotated onto an organization.
+
+    Args:
+        obj: Organization annotated by OrganizationViewSet.
+
+    Returns:
+        Tuple of (membership state, membership role), both None without a membership.
+    """
+    return getattr(obj, "my_state", None), getattr(obj, "my_role", None)
+
+
+class OrganizationFlagsSerializer(serializers.ModelSerializer):
+    """Base organization serializer exposing the caller's membership flags.
+
+    Querysets must be annotated with `active_member_count`, `my_state` and `my_role`
+    (see OrganizationViewSet) so these fields never query per row.
+    """
 
     member_count = serializers.IntegerField(source="active_member_count", read_only=True)
+    is_member = serializers.SerializerMethodField()
+    is_officer = serializers.SerializerMethodField()
+    can_manage = serializers.SerializerMethodField()
+    membership_status = serializers.SerializerMethodField()
+
+    def get_is_member(self, obj: Organization) -> bool:
+        """Check whether the requesting user is an active member.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            True if the caller's membership is active, False otherwise.
+        """
+        state, _ = _caller_membership(obj)
+        return state == Membership.State.ACTIVE
+
+    def get_is_officer(self, obj: Organization) -> bool:
+        """Check whether the requesting user is an active officer of the organization.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            True if the caller is an active officer, False otherwise.
+        """
+        state, role = _caller_membership(obj)
+        return state == Membership.State.ACTIVE and role == Membership.Role.OFFICER
+
+    def get_can_manage(self, obj: Organization) -> bool:
+        """Check whether the requesting user can manage the organization.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            True if the caller is campus staff or an active officer, False otherwise.
+        """
+        request = self.context.get("request")
+        is_staff = request is not None and _is_staff(request.user)
+        return is_staff or self.get_is_officer(obj)
+
+    def get_membership_status(self, obj: Organization) -> str | None:
+        """Return the requesting user's membership state in the organization.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            Membership state such as "active" or "pending", or None without a membership.
+        """
+        state, _ = _caller_membership(obj)
+        return state
+
+
+class OrganizationListSerializer(OrganizationFlagsSerializer):
+    """Serializer for organization catalog list items with member count and caller flags."""
 
     class Meta:
         model = Organization
@@ -46,16 +119,16 @@ class OrganizationListSerializer(serializers.ModelSerializer):
             "status",
             "membership_policy",
             "member_count",
+            "is_member",
+            "is_officer",
+            "can_manage",
+            "membership_status",
         )
         read_only_fields = fields
 
 
-class OrganizationDetailSerializer(serializers.ModelSerializer):
-    """Detailed serializer for organization profile with caller membership state."""
-
-    member_count = serializers.SerializerMethodField()
-    is_member = serializers.SerializerMethodField()
-    is_officer = serializers.SerializerMethodField()
+class OrganizationDetailSerializer(OrganizationFlagsSerializer):
+    """Detailed serializer for organization profile with caller membership flags."""
 
     class Meta:
         model = Organization
@@ -78,47 +151,10 @@ class OrganizationDetailSerializer(serializers.ModelSerializer):
             "member_count",
             "is_member",
             "is_officer",
+            "can_manage",
+            "membership_status",
         )
         read_only_fields = fields
-
-    def get_member_count(self, obj: Organization) -> int:
-        """Return the active member count for the organization.
-
-        Args:
-            obj: The Organization instance.
-
-        Returns:
-            Integer active member count.
-        """
-        return obj.memberships.filter(state=Membership.State.ACTIVE).count()
-
-    def get_is_member(self, obj: Organization) -> bool:
-        """Check whether the requesting user is an active member.
-
-        Args:
-            obj: The Organization instance.
-
-        Returns:
-            True if requesting user is an active member, False otherwise.
-        """
-        request = self.context.get("request")
-        if not request or not request.user.is_authenticated:
-            return False
-        return obj.memberships.filter(user=request.user, state=Membership.State.ACTIVE).exists()
-
-    def get_is_officer(self, obj: Organization) -> bool:
-        """Check whether the requesting user is an active officer or manager.
-
-        Args:
-            obj: The Organization instance.
-
-        Returns:
-            True if requesting user has management rights, False otherwise.
-        """
-        request = self.context.get("request")
-        if not request or not request.user.is_authenticated:
-            return False
-        return can_manage_organization(request.user, obj)
 
 
 class OrganizationWriteSerializer(serializers.ModelSerializer):

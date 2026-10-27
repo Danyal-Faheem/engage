@@ -632,19 +632,82 @@ def test_member_count_agrees_between_list_and_detail(
     assert row["member_count"] == detail["member_count"] == active
 
 
+def add_org_for_query_count(staff_user: User, learner_user: User, index: int) -> None:
+    org = create_organization(staff_user, slug=f"club-{index}", name=f"Club {index}")
+    if index % 2 == 0:
+        create_membership_for_staff(staff_user, org, learner_user, role=Membership.Role.MEMBER)
+
+
 @pytest.mark.django_db
 def test_organization_list_query_count_does_not_grow_with_orgs(
     client: Any, django_assert_num_queries: Any, staff_user: User, learner_user: User
 ) -> None:
     headers = auth_header_for_user(learner_user)
     for index in range(3):
-        create_organization(staff_user, slug=f"club-{index}", name=f"Club {index}")
+        add_org_for_query_count(staff_user, learner_user, index)
     with CaptureQueriesContext(connection) as baseline:
         assert client.get("/api/v1/organizations/", **headers).status_code == 200
 
     for index in range(3, 10):
-        create_organization(staff_user, slug=f"club-{index}", name=f"Club {index}")
+        add_org_for_query_count(staff_user, learner_user, index)
     with django_assert_num_queries(len(baseline.captured_queries)):
         res = client.get("/api/v1/organizations/", **headers)
     assert res.status_code == 200
     assert res.json()["count"] == 10
+
+
+@pytest.mark.django_db
+def test_organization_flags_describe_the_caller(
+    client: Any, staff_user: User, learner_user: User
+) -> None:
+    officer_org = create_organization(staff_user, slug="officer-org", name="A Officer Org")
+    pending_org = create_organization(
+        staff_user,
+        slug="pending-org",
+        name="B Pending Org",
+        membership_policy=Organization.MembershipPolicy.APPROVAL,
+    )
+    create_organization(staff_user, slug="outside-org", name="C Outside Org")
+    create_membership_for_staff(
+        staff_user, officer_org, learner_user, role=Membership.Role.OFFICER, officer_title="Chair"
+    )
+    Membership.objects.create(
+        organization=pending_org, user=learner_user, state=Membership.State.PENDING
+    )
+
+    headers = auth_header_for_user(learner_user)
+    listed = {
+        item["slug"]: item
+        for item in client.get("/api/v1/organizations/", **headers).json()["results"]
+    }
+    expected = {
+        "officer-org": {
+            "is_member": True,
+            "is_officer": True,
+            "can_manage": True,
+            "membership_status": "active",
+        },
+        "pending-org": {
+            "is_member": False,
+            "is_officer": False,
+            "can_manage": False,
+            "membership_status": "pending",
+        },
+        "outside-org": {
+            "is_member": False,
+            "is_officer": False,
+            "can_manage": False,
+            "membership_status": None,
+        },
+    }
+    for slug, flags in expected.items():
+        assert {key: listed[slug][key] for key in flags} == flags
+        detail = client.get(f"/api/v1/organizations/{listed[slug]['id']}/", **headers).json()
+        assert {key: detail[key] for key in flags} == flags
+
+    # Campus staff can manage every organization without holding a membership
+    staff_listed = client.get("/api/v1/organizations/", **auth_header_for_user(staff_user)).json()
+    staff_flags = {item["slug"]: item for item in staff_listed["results"]}
+    assert staff_flags["outside-org"]["can_manage"] is True
+    assert staff_flags["outside-org"]["is_officer"] is False
+    assert staff_flags["outside-org"]["membership_status"] is None
