@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -104,7 +104,7 @@ class Event(models.Model):
                 errors["ends_at"] = "Event end must be after its start."
         try:
             ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, TypeError):
+        except (ValueError, OSError, KeyError, TypeError):
             errors["timezone"] = "Use a valid IANA timezone name."
         if errors:
             raise ValidationError(errors)

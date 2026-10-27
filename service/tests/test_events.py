@@ -397,3 +397,19 @@ def test_wrong_pins_lock_the_attendee_out_for_ten_minutes(staff, organization, m
 
     monkeypatch.setattr(timezone, "now", lambda: starts_at + timedelta(minutes=10))
     assert self_check_in(learner, event, event.checkin_pin).checked_in_at is not None
+
+
+@pytest.mark.django_db
+def test_invalid_timezone_names_are_validation_errors(draft_event):
+    for name in ("../etc", "/etc/passwd", "Europe", "x" * 300, "UTC\x00", "Mars/Olympus", ""):
+        event = Event(
+            organization=draft_event.organization,
+            creator=draft_event.creator,
+            title="Bad zone",
+            starts_at=draft_event.starts_at,
+            ends_at=draft_event.ends_at,
+            timezone=name,
+        )
+        with pytest.raises(ValidationError) as excinfo:
+            event.clean()
+        assert "timezone" in excinfo.value.message_dict, name
