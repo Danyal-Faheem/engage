@@ -38,8 +38,16 @@ CALENDAR_FIELDS = {
     "capacity",
     "status",
     "category",
-    "checkin_pin",
 }
+
+
+def _new_checkin_pin() -> str:
+    """Generate a random six-digit check-in PIN.
+
+    Returns:
+        Zero-padded six-digit PIN string.
+    """
+    return f"{secrets.randbelow(1_000_000):06d}"
 
 
 def _notify_event(recipient: str | None, event: Event, message: str) -> None:
@@ -143,7 +151,6 @@ def create_event(
     event_timezone: str = "UTC",
     location: str = "",
     capacity: int | None = None,
-    checkin_pin: str = "",
     timezone: str | None = None,
 ) -> Event:
     """Create a new event in draft status for an organization.
@@ -161,7 +168,6 @@ def create_event(
         event_timezone: IANA timezone identifier.
         location: Venue or online meeting details.
         capacity: Maximum attendee capacity.
-        checkin_pin: Optional alphanumeric PIN for attendee self-check-in.
         timezone: Optional alias for event_timezone.
 
     Returns:
@@ -190,7 +196,7 @@ def create_event(
         timezone=event_timezone if timezone is None else timezone,
         location=location,
         capacity=capacity,
-        checkin_pin=checkin_pin,
+        checkin_pin=_new_checkin_pin(),
     )
     event.full_clean()
     event.save()
@@ -327,6 +333,30 @@ def set_event_capacity(actor: User, event: Event, capacity: int | None) -> Event
     if capacity is not None and capacity < 0:
         raise ValidationError("Capacity cannot be negative.")
     return update_event(actor, event, capacity=capacity)
+
+
+@transaction.atomic
+def rotate_checkin_pin(actor: User, event: Event) -> Event:
+    """Replace the self-check-in PIN of an event with a fresh random one.
+
+    Args:
+        actor: Acting manager user.
+        event: Target Event.
+
+    Returns:
+        Event instance carrying the new PIN.
+
+    Raises:
+        PermissionDenied: If actor cannot manage the event organization.
+        ValidationError: If the event is cancelled.
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    _require_event_manager(actor, locked)
+    if locked.status == Event.Status.CANCELLED:
+        raise ValidationError("Cancelled events are immutable.")
+    locked.checkin_pin = _new_checkin_pin()
+    locked.save(update_fields=["checkin_pin", "updated_at"])
+    return locked
 
 
 def _registration_recipient(registration: Registration) -> str | None:

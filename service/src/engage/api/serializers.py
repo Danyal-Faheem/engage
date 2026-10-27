@@ -338,7 +338,6 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "timezone",
             "location",
             "capacity",
-            "checkin_pin",
         )
 
 

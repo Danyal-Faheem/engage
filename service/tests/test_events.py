@@ -1,3 +1,4 @@
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
@@ -262,3 +263,19 @@ def test_course_association_exposes_campus_events_only_to_non_members(staff, org
     assert members_only not in learner_events
     assert members_only in visible_events_for(member, context=context)
     assert members_only in visible_events_for(staff, context=context)
+
+
+@pytest.mark.django_db
+def test_generated_checkin_pins_are_six_digits(draft_event, staff, monkeypatch):
+    assert re.fullmatch(r"\d{6}", draft_event.checkin_pin)
+    monkeypatch.setattr("engage.events.services.secrets.randbelow", lambda _bound: 42)
+    assert (
+        create_event(
+            staff,
+            draft_event.organization,
+            title="Zero padded",
+            starts_at=draft_event.starts_at,
+            ends_at=draft_event.ends_at,
+        ).checkin_pin
+        == "000042"
+    )

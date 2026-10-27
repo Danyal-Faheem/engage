@@ -22,6 +22,7 @@ from engage.events.services import (
     check_in_registration,
     create_event,
     register_for_event,
+    rotate_checkin_pin,
     self_check_in,
     update_event,
     visible_events_for,
@@ -532,7 +533,6 @@ class EventViewSet(viewsets.ModelViewSet):
             event_timezone=data.get("timezone", "UTC"),
             location=data.get("location", ""),
             capacity=data.get("capacity"),
-            checkin_pin=data.get("checkin_pin", ""),
         )
         return Response(
             EventDetailSerializer(event, context={"request": request}).data,
@@ -656,6 +656,21 @@ class EventViewSet(viewsets.ModelViewSet):
             raise NotFound("Registration not found.")
         attendance = check_in_registration(user, reg)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="rotate-pin")
+    def rotate_pin(self, request: Request, pk: str | None = None) -> Response:
+        """Replace the event self-check-in PIN (event managers only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing event details with the new PIN.
+        """
+        user = cast(User, request.user)
+        rotated = rotate_checkin_pin(user, self.get_object())
+        return Response(EventDetailSerializer(rotated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:

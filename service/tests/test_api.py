@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -295,7 +296,6 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
         starts_at=now + timedelta(days=1),
         ends_at=now + timedelta(days=1, hours=2),
         capacity=1,
-        checkin_pin="4321",
     )
     event = publish_event(staff_user, event)
 
@@ -336,7 +336,7 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
     # 6. PIN self-check-in with correct PIN -> succeeds
     good_pin_res = client.post(
         f"/api/v1/events/{event.pk}/self-check-in/",
-        {"pin": "4321"},
+        {"pin": event.checkin_pin},
         format="json",
         **learner2_headers,
     )
@@ -526,3 +526,45 @@ def test_event_delete_is_rejected_and_keeps_the_event(client: Any, staff_user: U
 
     assert res.status_code == 405
     assert Event.objects.filter(pk=event.pk).exists()
+
+
+@pytest.mark.django_db
+def test_checkin_pin_is_server_generated_and_rotated_by_managers_only(
+    client: Any, staff_user: User, learner_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = create_organization(staff_user, slug="pin-club", name="Pin Club")
+    start = timezone.now() + timedelta(days=1)
+    staff_headers = auth_header_for_user(staff_user)
+    learner_headers = auth_header_for_user(learner_user)
+
+    created = client.post(
+        "/api/v1/events/",
+        {
+            "organization": str(org.pk),
+            "title": "Pinned",
+            "starts_at": start.isoformat(),
+            "ends_at": (start + timedelta(hours=1)).isoformat(),
+            "checkin_pin": "1234",
+        },
+        format="json",
+        **staff_headers,
+    )
+    assert created.status_code == 201
+    event_id = created.json()["id"]
+    pin = created.json()["checkin_pin"]
+    assert re.fullmatch(r"\d{6}", pin)
+    assert pin != "1234"
+    publish_event(staff_user, Event.objects.get(pk=event_id))
+
+    learner_view = client.get(f"/api/v1/events/{event_id}/", **learner_headers)
+    assert learner_view.json()["checkin_pin"] == ""
+    manager_view = client.get(f"/api/v1/events/{event_id}/", **staff_headers)
+    assert manager_view.json()["checkin_pin"] == pin
+
+    assert (
+        client.post(f"/api/v1/events/{event_id}/rotate-pin/", **learner_headers).status_code == 403
+    )
+    monkeypatch.setattr("engage.events.services.secrets.randbelow", lambda _bound: 7)
+    rotated = client.post(f"/api/v1/events/{event_id}/rotate-pin/", **staff_headers)
+    assert rotated.status_code == 200
+    assert rotated.json()["checkin_pin"] == "000007"

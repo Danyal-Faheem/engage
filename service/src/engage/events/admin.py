@@ -27,6 +27,7 @@ class EventAdmin(admin.ModelAdmin):
     search_fields = ("title", "organization__name")
     readonly_fields = (
         "creator",
+        "checkin_pin",
         "cancelled_by",
         "cancelled_at",
         "calendar_sequence",
