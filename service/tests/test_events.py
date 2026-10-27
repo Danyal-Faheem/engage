@@ -24,7 +24,7 @@ from engage.events.services import (
 )
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX
-from engage.organizations.models import Organization
+from engage.organizations.models import Membership, Organization
 
 
 @pytest.fixture
@@ -213,3 +213,52 @@ def test_postgres_capacity_lock_allows_one_concurrent_registration(draft_event, 
         ).count()
         == 1
     )
+
+
+def _course_context() -> LTIContext:
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="dep-1")
+    return LTIContext.objects.create(deployment=deployment, context_id="course-1", title="Course")
+
+
+@pytest.mark.django_db
+def test_course_association_exposes_campus_events_only_to_non_members(staff, organization):
+    context = _course_context()
+    campus = publish_event(
+        staff,
+        create_event(
+            staff,
+            organization,
+            title="Open to campus",
+            starts_at=datetime(2030, 3, 1, 12, tzinfo=UTC),
+            ends_at=datetime(2030, 3, 1, 14, tzinfo=UTC),
+        ),
+    )
+    members_only = publish_event(
+        staff,
+        create_event(
+            staff,
+            organization,
+            title="Members only",
+            audience=Event.Audience.MEMBER,
+            starts_at=datetime(2030, 3, 2, 12, tzinfo=UTC),
+            ends_at=datetime(2030, 3, 2, 14, tzinfo=UTC),
+        ),
+    )
+    ContextEvent.objects.create(context=context, event=campus, created_by=staff)
+    ContextEvent.objects.create(context=context, event=members_only, created_by=staff)
+    learner = User.objects.create_user(email="learner@example.edu")
+    member = User.objects.create_user(email="member@example.edu")
+    Membership.objects.create(organization=organization, user=member, state=Membership.State.ACTIVE)
+
+    learner_events = visible_events_for(learner, context=context)
+    assert campus in learner_events
+    assert members_only not in learner_events
+    assert members_only in visible_events_for(member, context=context)
+    assert members_only in visible_events_for(staff, context=context)
