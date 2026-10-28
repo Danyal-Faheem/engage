@@ -9,10 +9,11 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
 
-from django.contrib.auth import login
+from django.contrib.auth import login as auth_login
+from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse
@@ -27,6 +28,7 @@ from .models import (
     LTIIdentity,
     LTIRegistration,
     OIDCLoginAttempt,
+    PendingLaunch,
 )
 
 ATTEMPT_TTL = timedelta(minutes=5)
@@ -373,7 +375,9 @@ def normalize_target(request: HttpRequest, target: str) -> str:
     return request.build_absolute_uri(target)
 
 
-def create_oidc_transaction(registration: LTIRegistration, expected_target: str) -> OIDCTransaction:
+def create_oidc_transaction(
+    registration: LTIRegistration, expected_target: str
+) -> OIDCTransaction:
     """Create a persistent OIDC login attempt with cryptographic secrets.
 
     Args:
@@ -1029,7 +1033,7 @@ def complete_launch(
         LaunchGrant.objects.filter(
             session_key=_digest(old_session_key), revoked_at__isnull=True
         ).update(revoked_at=now)
-        login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
+        auth_login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
         request.session.cycle_key()
         request.session.set_expiry(int(SESSION_TTL.total_seconds()))
         session_key = request.session.session_key
@@ -1054,3 +1058,115 @@ def complete_launch(
         attempt.consumed_at = now
         attempt.save(update_fields=["consumed_at"])
     return grant, old_session_key
+
+
+def issue_launch_grant(
+    request: HttpRequest,
+    pending: PendingLaunch,
+    user: User,
+) -> LaunchGrant:
+    """Establish authenticated session and issue a session-bound LaunchGrant.
+
+    Preserves other context grants within the same browser session so multi-course
+    workflows in separate tabs remain active. Revokes previous session state only
+    when the authenticated user identity actually changes.
+
+    Args:
+        request: The incoming HTTP request.
+        pending: The validated PendingLaunch instance.
+        user: The authenticated User to bind to the launch grant.
+
+    Returns:
+        The newly created LaunchGrant instance.
+    """
+    old_key = getattr(request.session, "session_key", None)
+    old_digest = _digest(old_key) if old_key else None
+
+    if getattr(request.user, "is_authenticated", False) and request.user.pk != user.pk:
+        if old_digest:
+            LaunchGrant.objects.filter(
+                session_key=old_digest, revoked_at__isnull=True
+            ).update(revoked_at=timezone.now())
+        auth_logout(request)
+        old_key = None
+        old_digest = None
+
+    if not (getattr(request.user, "is_authenticated", False) and request.user.pk == user.pk):
+        auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    request.session.cycle_key()
+    request.session.set_expiry(int(SESSION_TTL.total_seconds()))
+
+    session_key = request.session.session_key
+    if not session_key:
+        request.session.save()
+        session_key = request.session.session_key or ""
+    session_digest = _digest(session_key)
+
+    if old_digest and old_digest != session_digest:
+        LaunchGrant.objects.filter(
+            session_key=old_digest, user=user, revoked_at__isnull=True
+        ).update(session_key=session_digest)
+
+    now = timezone.now()
+    recognized = set(pending.recognized_roles) if pending.recognized_roles else set()
+    elevated_expiry = now + ELEVATED_ROLE_TTL if ELEVATED_ROLES.intersection(recognized) else None
+
+    grant = LaunchGrant.objects.create(
+        user=user,
+        session_key=session_digest,
+        registration=pending.registration,
+        deployment=pending.deployment,
+        context=pending.context,
+        resource_link_id=pending.resource_link_id,
+        recognized_roles=list(pending.recognized_roles),
+        expires_at=now + SESSION_TTL,
+        elevated_role_expires_at=elevated_expiry,
+    )
+    request.session[SESSION_GRANT_KEY] = str(grant.pk)
+    request.session.modified = True
+    return grant
+
+
+def grant_for_context(
+    request: HttpRequest,
+    context_id: uuid.UUID | str,
+) -> LaunchGrant | None:
+    """Retrieve the active LaunchGrant for this session digest and target context.
+
+    Args:
+        request: The incoming HTTP request containing the user session.
+        context_id: UUID or string primary key of the target LTIContext.
+
+    Returns:
+        Matching unrevoked, unexpired LaunchGrant or None.
+    """
+    if not getattr(request.user, "is_authenticated", False):
+        return None
+
+    session = getattr(request, "session", None)
+    if not session or not session.session_key:
+        return None
+
+    try:
+        target_uuid = (
+            context_id if isinstance(context_id, uuid.UUID) else uuid.UUID(str(context_id))
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+    session_digest = _digest(session.session_key)
+    now = timezone.now()
+
+    user = cast(User, request.user)
+    return (
+        LaunchGrant.objects.select_related("context", "deployment", "registration")
+        .filter(
+            session_key=session_digest,
+            context_id=target_uuid,
+            user=user,
+            revoked_at__isnull=True,
+            expires_at__gt=now,
+            registration__enabled=True,
+        )
+        .first()
+    )

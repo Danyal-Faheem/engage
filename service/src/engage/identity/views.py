@@ -33,6 +33,7 @@ from engage.identity.services import (
     resolve_provider_user,
 )
 from engage.lti.models import LaunchGrant
+from engage.lti.services import issue_launch_grant
 
 logger = logging.getLogger(__name__)
 
@@ -271,9 +272,9 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                 status_code=400,
             )
 
-        if attempt.pending_launch and not attempt.pending_launch.is_valid:
+        if attempt.pending_launch and (attempt.pending_launch.expires_at <= timezone.now()):
             logger.warning(
-                "OAuth attempt linked to expired or consumed PendingLaunch: %s",
+                "OAuth attempt linked to expired PendingLaunch: %s",
                 attempt.pending_launch_id,
             )
             return _render_error(
@@ -316,7 +317,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
 
     # Attach pending LTI launch if linked to this attempt
     if attempt.pending_launch:
-        if not attempt.pending_launch.is_valid:
+        if attempt.pending_launch.expires_at <= timezone.now():
             return _render_error(
                 request,
                 code="state_invalid",
@@ -327,6 +328,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             user = attach_lti_identity(attempt.pending_launch, user)
             attempt.pending_launch.consumed_at = timezone.now()
             attempt.pending_launch.save(update_fields=["consumed_at"])
+            issue_launch_grant(request, attempt.pending_launch, user)
         except IdentityConflictError as exc:
             return _render_error(
                 request,
@@ -335,6 +337,16 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                 status_code=409,
                 title="Account Linking Conflict",
             )
+
+        default_target = (
+            f"/c/{attempt.pending_launch.context.id}/"
+            if attempt.pending_launch.context
+            else attempt.next_path
+        )
+        target_url = default_target if _is_safe_same_origin_path(default_target) else "/"
+        response = redirect(target_url)
+        response["X-Frame-Options"] = "DENY"
+        return response
 
     # Establish session
     auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")

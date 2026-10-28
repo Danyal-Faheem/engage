@@ -6,6 +6,9 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.conf import settings
+from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
+from django.contrib.sessions.backends.db import SessionStore
 from django.db import connection
 from django.db.models import ProtectedError
 from django.test.utils import CaptureQueriesContext
@@ -23,9 +26,8 @@ from engage.events.services import (
     publish_event,
     register_for_event,
 )
-from engage.lti.auth import generate_lti_jwt
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
-from engage.lti.services import ROLE_PREFIX
+from engage.lti.services import ROLE_PREFIX, _digest
 from engage.organizations.models import ContextOrganization, Membership, Organization
 from engage.organizations.services import (
     create_membership_for_staff,
@@ -100,6 +102,14 @@ def api_client() -> APIClient:
 def auth_header_for_user(
     user: User, grant: LaunchGrant | None = None, context: LTIContext | None = None
 ) -> dict[str, str]:
+    session = SessionStore()
+    session[SESSION_KEY] = str(user.pk)
+    session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
+    session[HASH_SESSION_KEY] = user.get_session_auth_hash()
+    session.save()
+    session_key = session.session_key or ""
+    session_digest = _digest(session_key)
+
     if grant is None:
         registration = LTIRegistration.objects.first() or LTIRegistration.objects.create(
             issuer="https://lms.test",
@@ -111,57 +121,58 @@ def auth_header_for_user(
         deployment = LTIDeployment.objects.first() or LTIDeployment.objects.create(
             registration=registration, deployment_id="dep-1"
         )
+        roles = [f"{ROLE_PREFIX}Instructor"] if user.is_staff else [f"{ROLE_PREFIX}Learner"]
         grant = LaunchGrant.objects.create(
             user=user,
-            session_key="session-dummy",
+            session_key=session_digest,
             registration=registration,
             deployment=deployment,
+            context=context,
             resource_link_id="res-1",
-            recognized_roles=[f"{ROLE_PREFIX}Learner"],
+            recognized_roles=roles,
             expires_at=timezone.now() + timedelta(hours=8),
+            elevated_role_expires_at=(
+                (timezone.now() + timedelta(hours=8)) if user.is_staff else None
+            ),
         )
-    token = generate_lti_jwt(
-        user_id=user.pk,
-        launch_grant_id=grant.pk,
-        context_id=context.pk if context else None,
-    )
-    return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+    else:
+        grant.session_key = session_digest
+        if context:
+            grant.context = context
+        grant.save()
+
+    cookie_name = settings.SESSION_COOKIE_NAME
+    return {"HTTP_COOKIE": f"{cookie_name}={session_key}"}
 
 
 @pytest.mark.django_db
-def test_bearer_auth_me_and_invalid_tokens(
+def test_session_auth_me_and_contexts(
     client: Any, learner_user: User, lti_infra: tuple[LaunchGrant, LTIContext]
 ) -> None:
     grant, context = lti_infra
-    token = generate_lti_jwt(
-        user_id=learner_user.pk,
-        launch_grant_id=grant.pk,
-        context_id=context.pk,
-    )
 
     # 1. Unauthenticated request rejected
     res = client.get("/api/v1/auth/me/")
-    assert res.status_code == 401
+    assert res.status_code == 403
 
-    # 2. Valid Bearer token authenticated
-    headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+    # 2. Authenticated with session & grant
+    headers = auth_header_for_user(learner_user, grant=grant, context=context)
     res = client.get("/api/v1/auth/me/", **headers)
     assert res.status_code == 200
     data = res.json()
     assert data["id"] == str(learner_user.pk)
     assert data["email"] == "learner@example.edu"
     assert data["context_id"] == str(context.pk)
+    assert len(data["contexts"]) == 1
+    assert data["contexts"][0]["id"] == str(context.pk)
+    assert data["contexts"][0]["title"] == "Intro to Robotics"
 
-    # 3. Invalid token rejected
-    bad_headers = {"HTTP_AUTHORIZATION": "Bearer invalid.token.payload"}
-    res = client.get("/api/v1/auth/me/", **bad_headers)
-    assert res.status_code == 401
-
-    # 4. Revoked grant rejected
+    # 3. Revoked grant is omitted from contexts list
     grant.revoked_at = timezone.now()
     grant.save(update_fields=["revoked_at"])
     res = client.get("/api/v1/auth/me/", **headers)
-    assert res.status_code == 401
+    assert res.status_code == 200
+    assert len(res.json()["contexts"]) == 0
 
 
 @pytest.mark.django_db
@@ -408,19 +419,18 @@ def test_openapi_schema_generation(client: Any, learner_user: User) -> None:
 
 
 @pytest.mark.django_db
-def test_bearer_auth_grant_user_mismatch_rejected(
-    client: Any, learner_user: User, second_learner: User, lti_infra: tuple[LaunchGrant, LTIContext]
+def test_session_auth_grant_user_mismatch_rejected(
+    client: Any,
+    learner_user: User,
+    second_learner: User,
+    lti_infra: tuple[LaunchGrant, LTIContext],
 ) -> None:
     grant, context = lti_infra
-    # Grant belongs to learner_user, but token claims sub is second_learner
-    mismatched_token = generate_lti_jwt(
-        user_id=second_learner.pk,
-        launch_grant_id=grant.pk,
-        context_id=context.pk,
-    )
-    headers = {"HTTP_AUTHORIZATION": f"Bearer {mismatched_token}"}
+    # Grant belongs to learner_user, but request is authenticated as second_learner
+    headers = auth_header_for_user(second_learner)
     res = client.get("/api/v1/auth/me/", **headers)
-    assert res.status_code == 401
+    assert res.status_code == 200
+    assert len(res.json()["contexts"]) == 0
 
 
 @pytest.mark.django_db
@@ -486,17 +496,20 @@ def test_context_association_api(
     publish_event(staff_user, event)
 
     # Learner grant (not elevated) -> 403 Forbidden
-    learner_token = generate_lti_jwt(
-        user_id=learner_user.pk,
-        launch_grant_id=grant.pk,
-        context_id=context.pk,
-    )
-    learner_headers = {"HTTP_AUTHORIZATION": f"Bearer {learner_token}"}
+    learner_headers = auth_header_for_user(learner_user, grant=grant, context=context)
 
-    res_org = client.post(f"/api/v1/organizations/{org.pk}/associate-context/", **learner_headers)
+    res_org = client.post(
+        f"/api/v1/organizations/{org.pk}/associate-context/",
+        {"context": str(context.pk)},
+        **learner_headers,
+    )
     assert res_org.status_code == 403
 
-    res_evt = client.post(f"/api/v1/events/{event.pk}/associate-context/", **learner_headers)
+    res_evt = client.post(
+        f"/api/v1/events/{event.pk}/associate-context/",
+        {"context": str(context.pk)},
+        **learner_headers,
+    )
     assert res_evt.status_code == 403
 
     # Instructor grant with elevated role -> 200 OK
@@ -512,20 +525,21 @@ def test_context_association_api(
         expires_at=now + timedelta(hours=8),
         elevated_role_expires_at=now + timedelta(hours=8),
     )
-    instructor_token = generate_lti_jwt(
-        user_id=instructor.pk,
-        launch_grant_id=instructor_grant.pk,
-        context_id=context.pk,
-    )
-    instructor_headers = {"HTTP_AUTHORIZATION": f"Bearer {instructor_token}"}
+    instructor_headers = auth_header_for_user(instructor, grant=instructor_grant, context=context)
 
     res_org_ok = client.post(
-        f"/api/v1/organizations/{org.pk}/associate-context/", **instructor_headers
+        f"/api/v1/organizations/{org.pk}/associate-context/",
+        {"context": str(context.pk)},
+        **instructor_headers,
     )
     assert res_org_ok.status_code == 200
     assert res_org_ok.json()["context_id"] == str(context.pk)
 
-    res_evt_ok = client.post(f"/api/v1/events/{event.pk}/associate-context/", **instructor_headers)
+    res_evt_ok = client.post(
+        f"/api/v1/events/{event.pk}/associate-context/",
+        {"context": str(context.pk)},
+        **instructor_headers,
+    )
     assert res_evt_ok.status_code == 200
     assert res_evt_ok.json()["context_id"] == str(context.pk)
 
@@ -574,18 +588,7 @@ def test_protected_delete_maps_to_conflict() -> None:
 
 
 def context_headers_for(user: User, context: LTIContext) -> dict[str, str]:
-    grant = LaunchGrant.objects.create(
-        user=user,
-        session_key=f"session-{user.pk}",
-        registration=context.deployment.registration,
-        deployment=context.deployment,
-        context=context,
-        resource_link_id="res-course",
-        recognized_roles=[f"{ROLE_PREFIX}Learner"],
-        expires_at=timezone.now() + timedelta(hours=8),
-    )
-    token = generate_lti_jwt(user_id=user.pk, launch_grant_id=grant.pk, context_id=context.pk)
-    return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+    return auth_header_for_user(user, context=context)
 
 
 @pytest.mark.django_db

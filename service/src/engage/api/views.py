@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, cast
 
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
@@ -34,6 +36,8 @@ from engage.events.services import (
     with_active_registration_count,
     with_viewer_state,
 )
+from engage.lti.models import LaunchGrant
+from engage.lti.services import _digest, grant_for_context
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -74,19 +78,57 @@ class AuthMeView(APIView):
     serializer_class = UserMeSerializer
 
     def get(self, request: Request) -> Response:
-        """Retrieve profile data and LTI context for current session.
+        """Retrieve profile data and all active LTI launch contexts for current session.
 
         Args:
             request: The incoming HTTP request.
 
         Returns:
-            Response containing user profile and launch context ID/title.
+            Response containing user profile, contexts list, and legacy context fields.
         """
-        data = UserMeSerializer(request.user).data
-        launch_context = getattr(request, "launch_context", None)
-        if launch_context is not None:
-            data["context_id"] = str(launch_context.pk)
-            data["context_title"] = launch_context.title
+        user = cast(User, request.user)
+        data = UserMeSerializer(user).data
+
+        contexts_data: list[dict[str, Any]] = []
+        session = getattr(request, "session", None)
+        if session and session.session_key:
+            session_digest = _digest(session.session_key)
+            now = timezone.now()
+            grants = (
+                LaunchGrant.objects.filter(
+                    session_key=session_digest,
+                    user=user,
+                    revoked_at__isnull=True,
+                    expires_at__gt=now,
+                    context__isnull=False,
+                    registration__enabled=True,
+                )
+                .select_related("context")
+                .order_by("-issued_at")
+            )
+            seen_context_ids: set[uuid.UUID] = set()
+            for grant in grants:
+                if not grant.context or grant.context.pk in seen_context_ids:
+                    continue
+                seen_context_ids.add(grant.context.pk)
+                elevated_until = (
+                    grant.elevated_role_expires_at.isoformat()
+                    if grant.elevated_role_expires_at and grant.elevated_role_expires_at > now
+                    else None
+                )
+                contexts_data.append(
+                    {
+                        "id": str(grant.context.pk),
+                        "title": grant.context.title,
+                        "label": grant.context.label,
+                        "elevated_until": elevated_until,
+                    }
+                )
+
+        data["contexts"] = contexts_data
+        if contexts_data:
+            data["context_id"] = contexts_data[0]["id"]
+            data["context_title"] = contexts_data[0]["title"]
         else:
             data["context_id"] = None
             data["context_title"] = None
@@ -167,7 +209,14 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             QuerySet of visible Organization instances.
         """
         user = cast(User, self.request.user)
-        return self._annotate_for_caller(visible_organizations_for(user))
+        qs = visible_organizations_for(user)
+        context_param = self.request.query_params.get("context")
+        if context_param:
+            grant = grant_for_context(self.request, context_param)
+            if not grant or not grant.context_id:
+                raise PermissionDenied("Active launch grant for this context is required.")
+            qs = qs.filter(context_associations__context_id=grant.context_id)
+        return self._annotate_for_caller(qs)
 
     def _annotate_for_caller(self, queryset: QuerySet[Organization]) -> QuerySet[Organization]:
         """Annotate member count and the caller's membership so serializers never query per row.
@@ -370,26 +419,43 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             Response confirming association.
 
         Raises:
-            ValidationError: If no active LTI context is bound to request.
+            ValidationError: If no context identifier is provided.
+            PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
         org = self.get_object()
-        context = getattr(request, "lti_context", None) or getattr(request, "launch_context", None)
-        if not context:
-            raise ValidationError("An active LTI context is required to associate.")
-        grant = getattr(request, "launch_grant", None)
-        session_key = getattr(grant, "session_key", None) or getattr(
-            getattr(request, "session", None), "session_key", None
+        context_val = (
+            request.data.get("context")
+            or request.query_params.get("context")
+            or getattr(request, "lti_context", None)
+            or getattr(request, "launch_context", None)
         )
+        if not context_val:
+            raise ValidationError("An active LTI context is required to associate.")
+
+        context_id = getattr(context_val, "pk", context_val)
+        grant = grant_for_context(request, context_id)
+        now = timezone.now()
+        if (
+            not grant
+            or not grant.elevated_role_expires_at
+            or grant.elevated_role_expires_at <= now
+            or not grant.context
+        ):
+            raise PermissionDenied("Active elevated permissions in this context are required.")
+
         associate_organization(
             user,
-            context,
+            grant.context,
             org,
             launch_grant=grant,
-            current_session_key=session_key,
+            current_session_key=grant.session_key,
         )
         return Response(
-            {"detail": "Organization associated with context.", "context_id": str(context.pk)},
+            {
+                "detail": "Organization associated with context.",
+                "context_id": str(grant.context.pk),
+            },
             status=status.HTTP_200_OK,
         )
 
@@ -615,8 +681,15 @@ class EventViewSet(viewsets.ModelViewSet):
             QuerySet of visible Event instances.
         """
         user = cast(User, self.request.user)
+        qs = visible_events_for(user).select_related("organization")
+        context_param = self.request.query_params.get("context")
+        if context_param:
+            grant = grant_for_context(self.request, context_param)
+            if not grant or not grant.context_id:
+                raise PermissionDenied("Active launch grant for this context is required.")
+            qs = qs.filter(context_associations__context_id=grant.context_id)
         return with_viewer_state(
-            with_active_registration_count(visible_events_for(user).select_related("organization")),
+            with_active_registration_count(qs),
             user,
         )
 
@@ -919,26 +992,40 @@ class EventViewSet(viewsets.ModelViewSet):
             Response confirming association.
 
         Raises:
-            ValidationError: If no active LTI context is bound to the request.
+            ValidationError: If no context identifier is provided.
+            PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
         event = self.get_object()
-        context = getattr(request, "lti_context", None) or getattr(request, "launch_context", None)
-        if not context:
-            raise ValidationError("An active LTI context is required to associate.")
-        grant = getattr(request, "launch_grant", None)
-        session_key = getattr(grant, "session_key", None) or getattr(
-            getattr(request, "session", None), "session_key", None
+        context_val = (
+            request.data.get("context")
+            or request.query_params.get("context")
+            or getattr(request, "lti_context", None)
+            or getattr(request, "launch_context", None)
         )
+        if not context_val:
+            raise ValidationError("An active LTI context is required to associate.")
+
+        context_id = getattr(context_val, "pk", context_val)
+        grant = grant_for_context(request, context_id)
+        now = timezone.now()
+        if (
+            not grant
+            or not grant.elevated_role_expires_at
+            or grant.elevated_role_expires_at <= now
+            or not grant.context
+        ):
+            raise PermissionDenied("Active elevated permissions in this context are required.")
+
         associate_event(
             user,
-            context,
+            grant.context,
             event,
             launch_grant=grant,
-            current_session_key=session_key,
+            current_session_key=grant.session_key,
         )
         return Response(
-            {"detail": "Event associated with context.", "context_id": str(context.pk)},
+            {"detail": "Event associated with context.", "context_id": str(grant.context.pk)},
             status=status.HTTP_200_OK,
         )
 

@@ -3,17 +3,26 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.test import Client
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
+from engage.lti.models import (
+    LaunchGrant,
+    LTIContext,
+    LTIDeployment,
+    LTIRegistration,
+    PendingLaunch,
+)
 from engage.lti.services import (
     INSTITUTION_ROLE_PREFIX,
     ROLE_PREFIX,
     SESSION_GRANT_KEY,
     _digest,
+    grant_for_context,
+    issue_launch_grant,
     load_launch_grant,
 )
 from engage.organizations.models import ContextOrganization, Organization
@@ -137,3 +146,75 @@ def test_association_requires_csrf_and_elevated_launch(client, launch_context):
         ).status_code
         == 403
     )
+
+
+@pytest.mark.django_db
+def test_multi_context_grants_in_single_session(client, launch_context):
+    """Verify that multiple course contexts launched in one session coexist."""
+    user = User.objects.create_user(email="instructor@example.edu")
+
+    pending_1 = PendingLaunch.objects.create(
+        token_hash=_digest("token-1"),
+        correlation_hash=_digest("corr-1"),
+        registration=launch_context.deployment.registration,
+        deployment=launch_context.deployment,
+        subject="subject-1",
+        context=launch_context,
+        resource_link_id="resource-1",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+
+    context_2 = LTIContext.objects.create(
+        deployment=launch_context.deployment,
+        context_id="context-2",
+        title="Second Course",
+    )
+    pending_2 = PendingLaunch.objects.create(
+        token_hash=_digest("token-2"),
+        correlation_hash=_digest("corr-2"),
+        registration=context_2.deployment.registration,
+        deployment=context_2.deployment,
+        subject="subject-1",
+        context=context_2,
+        resource_link_id="resource-2",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+
+    req1 = client.get("/").wsgi_request
+    grant_1 = issue_launch_grant(req1, pending_1, user)
+    req1.session.save()
+    client.cookies[settings.SESSION_COOKIE_NAME] = req1.session.session_key
+
+    req2 = client.get("/").wsgi_request
+    grant_2 = issue_launch_grant(req2, pending_2, user)
+    req2.session.save()
+    client.cookies[settings.SESSION_COOKIE_NAME] = req2.session.session_key
+
+    req3 = client.get("/").wsgi_request
+    g1 = grant_for_context(req3, launch_context.pk)
+    g2 = grant_for_context(req3, context_2.pk)
+    assert g1 is not None and g1.pk == grant_1.pk
+    assert g2 is not None and g2.pk == grant_2.pk
+
+    # Verify /api/v1/auth/me/ returns both contexts
+    res = client.get("/api/v1/auth/me/")
+    assert res.status_code == 200
+    contexts = res.json()["contexts"]
+    assert len(contexts) == 2
+    context_ids = {c["id"] for c in contexts}
+    assert str(launch_context.pk) in context_ids
+    assert str(context_2.pk) in context_ids
+
+
+@pytest.mark.django_db
+def test_grant_for_context_unauthenticated_returns_none(client, launch_context):
+    """Verify that unauthenticated request to grant_for_context returns None."""
+    user = User.objects.create_user(email="instructor@example.edu")
+    _grant_for(client, user, launch_context)
+
+    anon_client = Client()
+    req = anon_client.get("/").wsgi_request
+    assert not getattr(req.user, "is_authenticated", False)
+    assert grant_for_context(req, launch_context.pk) is None

@@ -317,6 +317,10 @@ def test_callback_view_with_pending_launch_attaches_identity(
     pending_launch.refresh_from_db()
     assert pending_launch.is_consumed
 
+    # Verify session-bound LaunchGrant was issued
+    grant = LaunchGrant.objects.filter(user=user).first()
+    assert grant is not None
+
 
 @pytest.mark.django_db
 def test_logout_view(client: Client, login_provider: LoginProvider) -> None:

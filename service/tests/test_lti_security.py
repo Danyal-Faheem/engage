@@ -14,6 +14,7 @@ from engage.lti.models import (
     LTIIdentity,
     LTIRegistration,
     OIDCLoginAttempt,
+    PendingLaunch,
 )
 from engage.lti.services import (
     CORRELATION_COOKIE,
@@ -28,6 +29,7 @@ from engage.lti.services import (
     ROLE_PREFIX,
     LTIValidationError,
     _digest,
+    grant_for_context,
     load_launch_grant,
     validate_launch_claims,
 )
@@ -139,11 +141,20 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
 
     response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
 
-    assert response.status_code == 200
-    assert "__ENGAGE_BOOTSTRAP__" in response.content.decode()
+    assert response.status_code == 303
+    assert response["Location"].startswith("/lti/continue/")
     assert response["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
     attempt.refresh_from_db()
     assert attempt.consumed_at is not None
+    assert PendingLaunch.objects.count() == 1
+    pending = PendingLaunch.objects.get()
+    assert pending.subject == "subject-1"
+    assert pending.context.context_id == "context-1"
+
+    # Follow continuation
+    continue_res = client.get(response["Location"])
+    assert continue_res.status_code == 302
+    assert continue_res["Location"] == f"/c/{pending.context.id}/"
     assert LTIIdentity.objects.count() == 1
     grant = LaunchGrant.objects.get()
     assert grant.user.lti_identities.get().subject == "subject-1"
@@ -161,9 +172,10 @@ def test_launch_grant_stores_session_digest_and_still_loads(
         "engage.lti.views.validate_signed_launch",
         lambda request, configured: _claims(attempt=attempt, deployment=deployment),
     )
-    assert (
-        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
-    )
+    launch_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert launch_res.status_code == 303
+    continue_res = client.get(launch_res["Location"])
+    assert continue_res.status_code == 302
 
     raw_session_key = client.session.session_key
     grant = LaunchGrant.objects.get()
@@ -182,9 +194,9 @@ def test_replay_is_rejected_after_atomic_consumption(client, monkeypatch, regist
     )
     payload = {"state": "state-1", "id_token": "opaque"}
 
-    assert client.post("/lti/launch/", payload).status_code == 200
+    assert client.post("/lti/launch/", payload).status_code == 303
     assert client.post("/lti/launch/", payload).status_code == 400
-    assert LaunchGrant.objects.count() == 1
+    assert PendingLaunch.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -221,14 +233,14 @@ def test_account_switch_revokes_previous_session_grant(
         "engage.lti.views.validate_signed_launch", lambda request, configured: claims.pop(0)
     )
 
-    assert (
-        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
-    )
+    res1 = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert res1.status_code == 303
+    assert client.get(res1["Location"]).status_code == 302
     first_grant = LaunchGrant.objects.get()
     client.cookies[CORRELATION_COOKIE] = "binding-2"
-    assert (
-        client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"}).status_code == 200
-    )
+    res2 = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
+    assert res2.status_code == 303
+    assert client.get(res2["Location"]).status_code == 302
     first_grant.refresh_from_db()
     assert first_grant.revoked_at is not None
     assert LaunchGrant.objects.filter(revoked_at__isnull=True).count() == 1
@@ -255,7 +267,8 @@ def test_second_registration_with_staff_email_gets_separate_non_staff_user(clien
 
     response = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
 
-    assert response.status_code == 200
+    assert response.status_code == 303
+    assert client.get(response["Location"]).status_code == 302
     user = LTIIdentity.objects.get(registration=other, subject="subject-2").user
     assert user.pk != staff.pk
     assert not user.is_staff
@@ -279,13 +292,14 @@ def test_relaunch_never_writes_lms_email_onto_existing_user(
     )
 
     client.cookies[CORRELATION_COOKIE] = "binding-1"
-    assert (
-        client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}).status_code == 200
-    )
+    r1 = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert r1.status_code == 303
+    assert client.get(r1["Location"]).status_code == 302
+
     client.cookies[CORRELATION_COOKIE] = "binding-2"
-    assert (
-        client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"}).status_code == 200
-    )
+    r2 = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
+    assert r2.status_code == 303
+    assert client.get(r2["Location"]).status_code == 302
 
     user = LTIIdentity.objects.get().user
     assert user.email is None
@@ -424,25 +438,6 @@ def test_validate_launch_claims_resilient_context_type(registration, deployment)
 
 
 @pytest.mark.django_db
-def test_jwt_key_derivation_and_token_claims():
-    from engage.lti.auth import decode_lti_jwt, generate_lti_jwt, get_jwt_signing_key
-
-    key = get_jwt_signing_key()
-    assert isinstance(key, bytes)
-    assert len(key) == 32
-
-    user_id = "test-user-id"
-    grant_id = "test-grant-id"
-    token = generate_lti_jwt(user_id=user_id, launch_grant_id=grant_id)
-    payload = decode_lti_jwt(token)
-
-    assert payload["iss"] == "engage"
-    assert payload["aud"] == "engage-api"
-    assert payload["sub"] == user_id
-    assert payload["launch_grant_id"] == grant_id
-
-
-@pytest.mark.django_db
 @pytest.mark.parametrize("path", ["/admin/login/", "/api/v1/", "/"])
 def test_non_lti_responses_forbid_framing(client, path):
     response = client.get(path)
@@ -473,3 +468,70 @@ def test_lti_login_frames_only_static_and_enabled_registration_origins(
     response = client.get("/lti/login/", args)
     assert response.status_code == 400
     assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.django_db
+def test_continue_view_rejects_correlation_cookie_mismatch(client, registration, deployment):
+    token = "test-token"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("expected-correlation"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = "different-correlation"
+    response = client.get(f"/lti/continue/{token}/")
+    assert response.status_code == 400
+    assert b"Security check failed: correlation cookie mismatch" in response.content
+
+
+@pytest.mark.django_db
+def test_continue_view_atomic_consumption_prevents_token_reuse(
+    client, registration, deployment, monkeypatch
+):
+    from engage.identity.models import LoginProvider
+
+    monkeypatch.setenv("TEST_SECRET_ENV", "oauth-secret")
+    provider = LoginProvider.objects.create(
+        name="Test Provider",
+        kind="openedx",
+        enabled=True,
+        base_url="https://lms.example.test",
+        client_id="oauth-client",
+        client_secret_env="TEST_SECRET_ENV",
+    )
+    registration.login_provider = provider
+    registration.save(update_fields=["login_provider"])
+
+    token = "reuse-token"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("corr"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = "corr"
+
+    first_res = client.get(f"/lti/continue/{token}/")
+    assert first_res.status_code == 302
+    assert "https://lms.example.test/oauth2/authorize" in first_res["Location"]
+
+    second_res = client.get(f"/lti/continue/{token}/")
+    assert second_res.status_code == 400
+    assert b"Launch link is invalid, expired, or already used" in second_res.content
+
+
+@pytest.mark.django_db
+def test_grant_for_context_requires_authenticated_user(client, registration, deployment):
+    from django.contrib.auth.models import AnonymousUser
+    from django.test import RequestFactory
+
+    factory = RequestFactory()
+    anon_req = factory.get("/")
+    anon_req.user = AnonymousUser()
+
+    assert grant_for_context(anon_req, "00000000-0000-0000-0000-000000000000") is None
