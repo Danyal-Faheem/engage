@@ -1,6 +1,5 @@
 python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py shell -c '
 import uuid
-from django.db.models import Q
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, LTIDeployment
 
@@ -11,9 +10,13 @@ deployment_id = "{{ ENGAGE_LTI_DEPLOYMENT_ID }}"
 provider_id = uuid.UUID("{{ ENGAGE_OAUTH_PROVIDER_ID }}")
 oauth_client_id = "{{ ENGAGE_OAUTH_CLIENT_ID }}"
 
-provider = LoginProvider.objects.filter(
-    Q(id=provider_id) | Q(kind="openedx", base_url=issuer, client_id=oauth_client_id)
-).first()
+provider = LoginProvider.objects.filter(id=provider_id).first()
+if provider is None:
+    provider = LoginProvider.objects.filter(
+        kind="openedx",
+        base_url=issuer,
+        client_id=oauth_client_id,
+    ).first()
 
 if provider is None:
     provider = LoginProvider.objects.create(
@@ -27,9 +30,6 @@ if provider is None:
         enabled=True,
     )
 else:
-    if provider.id != provider_id:
-        LoginProvider.objects.filter(pk=provider.pk).update(id=provider_id)
-        provider.id = provider_id
     provider.name = "Open edX"
     provider.kind = "openedx"
     provider.base_url = issuer

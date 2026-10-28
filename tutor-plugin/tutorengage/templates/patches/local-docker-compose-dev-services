@@ -22,7 +22,7 @@ engage:
     DJANGO_DEBUG: "1"
     ENGAGE_ALLOW_INSECURE_DEV: "1"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
-    APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
+    APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1,{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }},localhost:{{ ENGAGE_DEV_PORT }},127.0.0.1:{{ ENGAGE_DEV_PORT }}"
     PYTHONPATH: "/app/service/src"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
   ports:

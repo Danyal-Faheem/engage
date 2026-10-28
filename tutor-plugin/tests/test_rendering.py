@@ -67,6 +67,11 @@ def test_engage_compose_patches_render_app_public_hosts(tutor_config, template):
     hosts = [h.strip() for h in app_public_hosts.split(",")]
     assert "engage" in hosts
     assert "localhost" in hosts
+    if template[0] == "dev":
+        dev_port = config["ENGAGE_DEV_PORT"]
+        assert f"localhost:{dev_port}" in hosts
+        assert f"127.0.0.1:{dev_port}" in hosts
+        assert f"{config['ENGAGE_HOST']}:{dev_port}" in hosts
 
 
 def test_lti_identifiers_are_generated_per_render(tutor_config):
@@ -147,6 +152,7 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
 
     assert "./manage.py lms manage_user engage_service" in rendered
     assert './manage.py lms create_dot_application "Engage"' in rendered
+    assert "--client-type" not in rendered
 
     expected_redirect_uri = (
         f"{expected_scheme}://{config['ENGAGE_HOST']}/auth/callback/"
@@ -177,7 +183,9 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert 'client_secret_env="ENGAGE_OAUTH_OPENEDX_SECRET"' in rendered
     assert 'internal_base_url="http://lms:8000"' in rendered
     assert 'provider.internal_base_url = "http://lms:8000"' in rendered
+    assert "LoginProvider.objects.filter(id=provider_id).first()" in rendered
     assert "LoginProvider.objects.create" in rendered
+    assert "update(id=" not in rendered
     assert '"login_provider": provider' in rendered
     assert "reg.login_provider = provider" in rendered
     assert "provider: {provider.id}" in rendered
