@@ -650,6 +650,17 @@ def test_attach_lti_identity_refuses_adoption_of_user_with_email_or_staff(
     with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
         attach_lti_identity(pending_launch, oauth_user)
 
+    # Deactivated user cannot be adopted
+    inactive_user = User.objects.create_user(email=None, is_active=False)
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject="sub-inactive",
+        user=inactive_user,
+    )
+    pending_launch.subject = "sub-inactive"
+    with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
+        attach_lti_identity(pending_launch, oauth_user)
+
 
 @pytest.mark.django_db
 def test_attach_lti_identity_adopt_refuses_on_registration_conflict(

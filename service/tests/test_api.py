@@ -545,6 +545,90 @@ def test_context_association_api(
 
 
 @pytest.mark.django_db
+def test_associate_context_with_query_param(
+    client: Any, staff_user: User, lti_infra: tuple[LaunchGrant, LTIContext]
+) -> None:
+    grant, context = lti_infra
+    now = timezone.now()
+    org = create_organization(staff_user, slug="query-assoc-org", name="Query Assoc Org")
+    event = create_event(
+        staff_user,
+        org,
+        title="Query Assoc Event",
+        category=Event.Category.MEETING,
+        starts_at=now + timedelta(days=1),
+        ends_at=now + timedelta(days=2),
+    )
+    publish_event(staff_user, event)
+
+    instructor = User.objects.create_user(
+        email="instructor-query@campus.edu", display_name="Professor Query"
+    )
+    instructor_grant = LaunchGrant.objects.create(
+        user=instructor,
+        session_key="browser-session-instructor-query",
+        registration=grant.registration,
+        deployment=grant.deployment,
+        context=context,
+        resource_link_id="res-link-query-1",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        expires_at=now + timedelta(hours=8),
+        elevated_role_expires_at=now + timedelta(hours=8),
+    )
+    headers = auth_header_for_user(instructor, grant=instructor_grant, context=context)
+
+    # Passing context via query param (?context=...) must not 404
+    res_org = client.post(
+        f"/api/v1/organizations/{org.pk}/associate-context/?context={context.pk}",
+        **headers,
+    )
+    assert res_org.status_code == 200
+    assert res_org.json()["context_id"] == str(context.pk)
+
+    res_evt = client.post(
+        f"/api/v1/events/{event.pk}/associate-context/?context={context.pk}",
+        **headers,
+    )
+    assert res_evt.status_code == 200
+    assert res_evt.json()["context_id"] == str(context.pk)
+
+
+@pytest.mark.django_db
+def test_session_auth_csrf_enforcement_and_bootstrap(
+    staff_user: User, learner_user: User
+) -> None:
+    org = create_organization(
+        staff_user,
+        slug="csrf-robotics",
+        name="CSRF Robotics Society",
+        membership_policy=Organization.MembershipPolicy.OPEN,
+    )
+    headers = auth_header_for_user(learner_user)
+    session_key = headers["HTTP_COOKIE"].split("=")[1]
+    csrf_client = APIClient(enforce_csrf_checks=True)
+    csrf_client.cookies[settings.SESSION_COOKIE_NAME] = session_key
+
+    # 1. Unsafe POST without CSRF token is rejected with 403 Forbidden
+    rejected = csrf_client.post(f"/api/v1/organizations/{org.pk}/join/")
+    assert rejected.status_code == 403
+    assert "CSRF" in str(rejected.content)
+
+    # 2. GET /api/v1/auth/me/ sets the csrftoken cookie via ensure_csrf_cookie
+    me_res = csrf_client.get("/api/v1/auth/me/")
+    assert me_res.status_code == 200
+    assert "csrftoken" in csrf_client.cookies
+    csrf_token = csrf_client.cookies["csrftoken"].value
+
+    # 3. Subsequent POST with HTTP_X_CSRFTOKEN succeeds
+    join_res = csrf_client.post(
+        f"/api/v1/organizations/{org.pk}/join/",
+        HTTP_X_CSRFTOKEN=csrf_token,
+    )
+    assert join_res.status_code == 200
+    assert join_res.json()["state"] == "active"
+
+
+@pytest.mark.django_db
 def test_organization_delete_is_rejected_for_every_user(
     client: Any, staff_user: User, learner_user: User
 ) -> None:

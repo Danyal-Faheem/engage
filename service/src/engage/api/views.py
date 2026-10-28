@@ -7,6 +7,8 @@ from typing import Any, cast
 
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -71,6 +73,7 @@ from .serializers import (
 )
 
 
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class AuthMeView(APIView):
     """Return currently authenticated user and active launch context."""
 
@@ -211,7 +214,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         user = cast(User, self.request.user)
         qs = visible_organizations_for(user)
         context_param = self.request.query_params.get("context")
-        if context_param:
+        if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
@@ -423,7 +426,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
-        org = self.get_object()
+        org = get_object_or_404(visible_organizations_for(user), pk=pk)
+        self.check_object_permissions(request, org)
         context_val = (
             request.data.get("context")
             or request.query_params.get("context")
@@ -683,7 +687,7 @@ class EventViewSet(viewsets.ModelViewSet):
         user = cast(User, self.request.user)
         qs = visible_events_for(user).select_related("organization")
         context_param = self.request.query_params.get("context")
-        if context_param:
+        if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
@@ -996,7 +1000,8 @@ class EventViewSet(viewsets.ModelViewSet):
             PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
-        event = self.get_object()
+        event = get_object_or_404(visible_events_for(user).select_related("organization"), pk=pk)
+        self.check_object_permissions(request, event)
         context_val = (
             request.data.get("context")
             or request.query_params.get("context")

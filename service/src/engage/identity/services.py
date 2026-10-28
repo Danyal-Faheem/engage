@@ -135,12 +135,13 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
 
         if not existing_identity:
             try:
-                LTIIdentity.objects.create(
-                    registration=pending.registration,
-                    subject=pending.subject,
-                    user=oauth_user,
-                )
-                return oauth_user
+                with transaction.atomic():
+                    LTIIdentity.objects.create(
+                        registration=pending.registration,
+                        subject=pending.subject,
+                        user=oauth_user,
+                    )
+                    return oauth_user
             except IntegrityError:
                 # Concurrent creation occurred; re-fetch under lock
                 existing_identity = (
@@ -157,7 +158,8 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
 
         # Adoption safety guard: only true unlinked LTI orphans can be adopted
         is_orphan = (
-            old_user.email is None
+            old_user.is_active is True
+            and old_user.email is None
             and not old_user.is_staff
             and not old_user.is_superuser
             and not ProviderAccount.objects.filter(user=old_user).exists()
@@ -243,16 +245,17 @@ def resolve_lti_only_user(pending: PendingLaunch) -> User:
 
         display_name = pending.display_name or "Campus Learner"
         try:
-            user = User.objects.create_user(
-                email=None,
-                display_name=display_name,
-            )
-            LTIIdentity.objects.create(
-                registration=pending.registration,
-                subject=pending.subject,
-                user=user,
-            )
-            return user
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    email=None,
+                    display_name=display_name,
+                )
+                LTIIdentity.objects.create(
+                    registration=pending.registration,
+                    subject=pending.subject,
+                    user=user,
+                )
+                return user
         except IntegrityError as exc:
             retried_user = (
                 LTIIdentity.objects.select_related("user")

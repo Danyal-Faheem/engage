@@ -524,6 +524,26 @@ def test_continue_view_accepts_correlation_query_param_when_cookie_absent(
 
 
 @pytest.mark.django_db
+def test_continue_view_accepts_correlation_query_param_when_stale_cookie_present(
+    client, registration, deployment
+):
+    token = "test-token-param-stale-cookie"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("fresh-query-corr"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    # Stale correlation cookie from an earlier launch
+    client.cookies[CORRELATION_COOKIE] = "stale-expired-correlation-token"
+    response = client.get(f"/lti/continue/{token}/?c=fresh-query-corr")
+    assert response.status_code == 302
+    assert response["Location"] == "/"
+
+
+@pytest.mark.django_db
 def test_launch_view_iframe_target_includes_correlation_param(
     client, monkeypatch, registration, deployment
 ):
@@ -566,6 +586,54 @@ def test_continue_view_deactivated_lti_user_returns_403(client, registration, de
     response = client.get(f"/lti/continue/{token}/")
     assert response.status_code == 403
     assert b"Your user account has been deactivated." in response.content
+
+
+@pytest.mark.django_db
+def test_continue_view_deactivated_session_user_with_login_provider_returns_403(
+    client, registration, deployment, monkeypatch
+):
+    from engage.identity.models import LoginProvider
+
+    monkeypatch.setenv("TEST_SECRET_ENV", "oauth-secret")
+    provider = LoginProvider.objects.create(
+        name="Test Provider",
+        kind="openedx",
+        base_url="https://lms.test",
+        client_id="test-client-id",
+        client_secret_env="TEST_SECRET_ENV",
+        enabled=True,
+    )
+    registration.login_provider = provider
+    registration.save(update_fields=["login_provider"])
+
+    deactivated_user = User.objects.create_user(
+        email="inactive@example.edu",
+        display_name="Deactivated User",
+        is_active=False,
+    )
+    LTIIdentity.objects.create(
+        registration=registration,
+        subject="subject-session-inactive",
+        user=deactivated_user,
+    )
+    token = "token-session-inactive"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("corr-token-session"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-session-inactive",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.force_login(deactivated_user)
+    monkeypatch.setattr(
+        "django.contrib.auth.backends.ModelBackend.user_can_authenticate",
+        lambda self, user: True,
+    )
+    client.cookies[CORRELATION_COOKIE] = "corr-token-session"
+    response = client.get(f"/lti/continue/{token}/")
+    assert response.status_code == 403
+    assert b"Your account has been deactivated." in response.content
 
 
 @pytest.mark.django_db

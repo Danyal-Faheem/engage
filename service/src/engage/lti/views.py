@@ -310,8 +310,11 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         if not pending or not pending.is_valid:
             return _invalid("Launch link is invalid, expired, or already used.")
 
-        raw_cookie = request.COOKIES.get(CORRELATION_COOKIE) or request.GET.get("c")
-        if not raw_cookie or not correlation_matches(raw_cookie, pending.correlation_hash):
+        cookie_val = request.COOKIES.get(CORRELATION_COOKIE)
+        query_val = request.GET.get("c")
+        cookie_ok = bool(cookie_val and correlation_matches(cookie_val, pending.correlation_hash))
+        param_ok = bool(query_val and correlation_matches(query_val, pending.correlation_hash))
+        if not (cookie_ok or param_ok):
             logger.warning(
                 "Correlation check failed on launch continue: token_hash=%s",
                 token_hash[:16],
@@ -329,6 +332,8 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 and getattr(request.user, "is_authenticated", False)
                 and identity.user_id == request.user.pk
             ):
+                if not request.user.is_active:
+                    return _invalid("Your account has been deactivated.", status_code=403)
                 pending.consumed_at = timezone.now()
                 pending.save(update_fields=["consumed_at"])
                 issue_launch_grant(request, pending, request.user)
