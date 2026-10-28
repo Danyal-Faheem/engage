@@ -484,7 +484,88 @@ def test_continue_view_rejects_correlation_cookie_mismatch(client, registration,
     client.cookies[CORRELATION_COOKIE] = "different-correlation"
     response = client.get(f"/lti/continue/{token}/")
     assert response.status_code == 400
-    assert b"Security check failed: correlation cookie mismatch" in response.content
+    assert b"Security check failed: correlation verification failed." in response.content
+
+
+@pytest.mark.django_db
+def test_continue_view_rejects_missing_correlation(client, registration, deployment):
+    token = "test-token-missing"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("expected-correlation"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies.clear()
+    response = client.get(f"/lti/continue/{token}/")
+    assert response.status_code == 400
+    assert b"Security check failed: correlation verification failed." in response.content
+
+
+@pytest.mark.django_db
+def test_continue_view_accepts_correlation_query_param_when_cookie_absent(
+    client, registration, deployment
+):
+    token = "test-token-param"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("query-corr"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies.clear()
+    response = client.get(f"/lti/continue/{token}/?c=query-corr")
+    assert response.status_code == 302
+    assert response["Location"] == "/"
+
+
+@pytest.mark.django_db
+def test_launch_view_iframe_target_includes_correlation_param(
+    client, monkeypatch, registration, deployment
+):
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims["https://purl.imsglobal.org/spec/lti/claim/launch_presentation"] = {
+        "document_target": "iframe"
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert response.status_code == 200
+    assert "lti/launch_landing.html" in [t.name for t in response.templates]
+    continue_url = response.context["continue_url"]
+    assert "?c=" in continue_url
+
+
+@pytest.mark.django_db
+def test_continue_view_deactivated_lti_user_returns_403(client, registration, deployment):
+    user = User.objects.create_user(email=None, display_name="Inactive Learner", is_active=False)
+    LTIIdentity.objects.create(
+        registration=registration,
+        subject="subject-inactive",
+        user=user,
+    )
+    token = "token-inactive"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("corr-token"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-inactive",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = "corr-token"
+    response = client.get(f"/lti/continue/{token}/")
+    assert response.status_code == 403
+    assert b"Your user account has been deactivated." in response.content
 
 
 @pytest.mark.django_db

@@ -33,6 +33,7 @@ class LoginProvider(models.Model):
     kind = models.CharField(max_length=50, choices=PROVIDER_KINDS)
     name = models.CharField(max_length=120)
     base_url = models.URLField(max_length=500)
+    internal_base_url = models.URLField(max_length=500, blank=True)
     client_id = models.CharField(max_length=255)
     client_secret_env = models.CharField(max_length=120)
     enabled = models.BooleanField(default=True)
@@ -61,6 +62,8 @@ class LoginProvider(models.Model):
         super().clean()
         if self.base_url:
             self.base_url = self.base_url.rstrip("/")
+        if self.internal_base_url:
+            self.internal_base_url = self.internal_base_url.rstrip("/")
         if self.client_secret_env:
             env_name = self.client_secret_env.strip()
             if not re.match(r"^[A-Z0-9_]+$", env_name):

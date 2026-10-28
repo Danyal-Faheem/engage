@@ -159,6 +159,59 @@ def test_resolve_provider_user_never_links_by_email(login_provider: LoginProvide
 
 
 @pytest.mark.django_db
+def test_resolve_provider_user_email_case_insensitive_match(login_provider: LoginProvider) -> None:
+    """Verify email collision check is case-insensitive."""
+    User.objects.create_user(
+        email="Alice@Example.EDU",
+        display_name="Alice Senior",
+    )
+    profile = Profile(
+        external_user_id="10101",
+        username="alice2",
+        email="alice@example.edu",
+        name="Alice Junior",
+    )
+    resolved = resolve_provider_user(login_provider, profile)
+    assert resolved.email is None
+    assert resolved.display_name == "Alice Junior"
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_email_race_condition_falls_back_to_none_email(
+    login_provider: LoginProvider,
+) -> None:
+    """Verify that an email collision IntegrityError creates user with email=None."""
+    from django.db import IntegrityError
+
+    profile = Profile(
+        external_user_id="race-user-1",
+        username="racer",
+        email="racer@example.edu",
+        name="Racer",
+    )
+
+    original_create_user = User.objects.create_user
+    attempt = 0
+
+    def mock_create_user(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            raise IntegrityError("duplicate key value violates unique constraint on email")
+        return original_create_user(*args, **kwargs)
+
+    with patch.object(User.objects, "create_user", side_effect=mock_create_user):
+        resolved = resolve_provider_user(login_provider, profile)
+
+    assert resolved.email is None
+    assert resolved.display_name == "Racer"
+    account = ProviderAccount.objects.get(
+        provider=login_provider, external_user_id="race-user-1"
+    )
+    assert account.user == resolved
+
+
+@pytest.mark.django_db
 def test_resolve_provider_user_existing_match_and_update(login_provider: LoginProvider) -> None:
     """Verify existing account updates last_login_at and username."""
     user = User.objects.create_user(email="alice@example.edu", display_name="Alice")
@@ -371,6 +424,43 @@ def test_resolve_lti_only_user(pending_launch: PendingLaunch) -> None:
     # 2. Subsequent launch returns the same user
     user2 = resolve_lti_only_user(pending_launch)
     assert user2 == user
+
+
+@pytest.mark.django_db
+def test_resolve_lti_only_user_inactive_raises_error(pending_launch: PendingLaunch) -> None:
+    """Verify deactivated user raises InactiveUserError."""
+    user = resolve_lti_only_user(pending_launch)
+    user.is_active = False
+    user.save(update_fields=["is_active"])
+
+    with pytest.raises(InactiveUserError, match="User account is inactive."):
+        resolve_lti_only_user(pending_launch)
+
+
+@pytest.mark.django_db
+def test_openedx_oauth_adapter_backend_base_url(login_provider: LoginProvider) -> None:
+    """Verify internal_base_url is used for backend endpoints when present."""
+    login_provider.base_url = "https://lms.public.edu/"
+    login_provider.internal_base_url = "http://lms:8000/"
+    adapter = OpenEdxOAuthAdapter(login_provider)
+
+    assert adapter.base_url == "https://lms.public.edu"
+    assert adapter.backend_base_url == "http://lms:8000"
+    assert adapter.authorize_endpoint == "https://lms.public.edu/oauth2/authorize"
+    assert adapter.token_endpoint == "http://lms:8000/oauth2/access_token"
+    assert adapter.jwks_endpoint == "http://lms:8000/oauth2/jwks.json"
+    assert adapter.user_api_endpoint == "http://lms:8000/api/user/v1/me"
+
+
+@pytest.mark.django_db
+def test_openedx_oauth_adapter_backend_base_url_default(login_provider: LoginProvider) -> None:
+    """Verify base_url is used when internal_base_url is empty."""
+    login_provider.base_url = "https://lms.public.edu/"
+    login_provider.internal_base_url = ""
+    adapter = OpenEdxOAuthAdapter(login_provider)
+
+    assert adapter.backend_base_url == "https://lms.public.edu"
+    assert adapter.token_endpoint == "https://lms.public.edu/oauth2/access_token"
 
 
 # -----------------------------------------------------------------------------

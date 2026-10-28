@@ -21,6 +21,7 @@ if provider is None:
         name="Open edX",
         kind="openedx",
         base_url=issuer,
+        internal_base_url="http://lms:8000",
         client_id=oauth_client_id,
         client_secret_env="ENGAGE_OAUTH_OPENEDX_SECRET",
         enabled=True,
@@ -32,6 +33,7 @@ else:
     provider.name = "Open edX"
     provider.kind = "openedx"
     provider.base_url = issuer
+    provider.internal_base_url = "http://lms:8000"
     provider.client_id = oauth_client_id
     provider.client_secret_env = "ENGAGE_OAUTH_OPENEDX_SECRET"
     provider.enabled = True

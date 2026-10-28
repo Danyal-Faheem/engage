@@ -138,7 +138,17 @@ def test_forwarded_proto_is_trusted_only_behind_our_proxy(env, expected):
 @pytest.mark.parametrize(
     ("env", "expected"),
     [
-        ({}, ["https://engage.example.edu", "https://localhost", "https://127.0.0.1"]),
+        (
+            {},
+            [
+                "http://engage.example.edu",
+                "https://engage.example.edu",
+                "http://localhost",
+                "https://localhost",
+                "http://127.0.0.1",
+                "https://127.0.0.1",
+            ],
+        ),
         (
             {"DJANGO_DEBUG": "1"},
             [
@@ -152,7 +162,7 @@ def test_forwarded_proto_is_trusted_only_behind_our_proxy(env, expected):
         ),
     ],
 )
-def test_generated_csrf_origins_are_https_unless_debug(env, expected):
+def test_generated_csrf_origins_include_http_and_https(env, expected):
     result = _read_setting("CSRF_TRUSTED_ORIGINS", env)
 
     assert result.returncode == 0, result.stderr

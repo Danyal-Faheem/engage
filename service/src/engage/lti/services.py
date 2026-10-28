@@ -15,7 +15,6 @@ from urllib.parse import urlencode, urlsplit
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
@@ -23,9 +22,7 @@ from engage.accounts.models import User
 
 from .models import (
     LaunchGrant,
-    LTIContext,
     LTIDeployment,
-    LTIIdentity,
     LTIRegistration,
     OIDCLoginAttempt,
     PendingLaunch,
@@ -534,28 +531,6 @@ def set_correlation_cookie(response: HttpResponse, request: HttpRequest, value: 
     )
 
 
-def clear_correlation_cookie(
-    response: HttpResponse, request: HttpRequest, raw_cookie: str | None, binding: str
-) -> None:
-    """Remove a single binding from the cookie, deleting the cookie if no bindings remain.
-
-    Args:
-        response: Outgoing HTTP response.
-        request: Incoming HTTP request.
-        raw_cookie: Existing cookie string or None.
-        binding: Binding string to clear.
-    """
-    remaining = remove_correlation_binding(raw_cookie, binding)
-    if remaining:
-        set_correlation_cookie(response, request, remaining)
-    else:
-        response.delete_cookie(
-            CORRELATION_COOKIE,
-            path="/",
-            samesite="None" if request.is_secure() else "Lax",
-        )
-
-
 class DatabaseLaunchSessionService:
     """PyLTI adapter backed by the hashed OIDC attempt instead of Django session data."""
 
@@ -910,154 +885,6 @@ def validate_launch_claims(
         context_type=context_type,
         email=email,
     )
-
-
-def _get_or_create_identity(
-    registration: LTIRegistration, launch: ValidatedLaunch, now: datetime
-) -> LTIIdentity:
-    """Retrieve or create an LTIIdentity mapping for the validated launch.
-
-    A new (registration, subject) always gets a new user. The LMS email is stored
-    on that user only when no other user holds it, and is never written onto an
-    existing user, so a launch cannot take over an account by sharing its email.
-
-    Args:
-        registration: Locked LTIRegistration instance.
-        launch: ValidatedLaunch data.
-        now: Current timestamp.
-
-    Returns:
-        The active LTIIdentity model instance.
-
-    Raises:
-        LTIValidationError: If the associated user account is inactive.
-    """
-    identity = (
-        LTIIdentity.objects.select_for_update()
-        .select_related("user")
-        .filter(registration=registration, subject=launch.subject)
-        .first()
-    )
-    if identity is None:
-        email = launch.email
-        # shortcut: check-then-insert can race a concurrent first launch with the same
-        # email into an IntegrityError; upgrade to a savepoint retry if that is observed.
-        if email and User.objects.filter(email__iexact=email).exists():
-            email = None
-        user = User.objects.create_user(email=email, display_name=launch.display_name)
-        identity = LTIIdentity.objects.create(
-            registration=registration,
-            subject=launch.subject,
-            user=user,
-        )
-    elif not identity.user.is_active:
-        raise LTIValidationError
-    else:
-        identity.last_seen_at = now
-        identity.save(update_fields=["last_seen_at"])
-    return identity
-
-
-def complete_launch(
-    request: HttpRequest,
-    registration: LTIRegistration,
-    attempt_id: uuid.UUID | str,
-    launch: ValidatedLaunch,
-) -> tuple[LaunchGrant, str]:
-    """Consume the OIDC transaction and create one session-bound grant atomically.
-
-    Args:
-        request: Incoming HTTP request.
-        registration: Target LTIRegistration.
-        attempt_id: Primary key of the OIDCLoginAttempt.
-        launch: ValidatedLaunch parameters.
-
-    Returns:
-        Tuple of (new LaunchGrant instance, old session key string).
-
-    Raises:
-        LTIValidationError: If verification fails or attempt is consumed/expired.
-    """
-    request.session.save()
-    old_session_key = request.session.session_key
-    if not old_session_key:
-        raise LTIValidationError
-    now = timezone.now()
-    with transaction.atomic():
-        locked_registration = LTIRegistration.objects.select_for_update().get(pk=registration.pk)
-        if not locked_registration.enabled:
-            raise LTIValidationError
-        attempt = OIDCLoginAttempt.objects.select_for_update().get(pk=attempt_id)
-        if (
-            attempt.registration_id != locked_registration.pk
-            or attempt.consumed_at is not None
-            or attempt.expires_at <= now
-        ):
-            raise LTIValidationError
-        try:
-            deployment = LTIDeployment.objects.get(
-                registration=locked_registration, deployment_id=launch.deployment_id
-            )
-        except LTIDeployment.DoesNotExist as exc:
-            raise LTIValidationError from exc
-        if not correlation_matches(
-            request.COOKIES.get(CORRELATION_COOKIE), attempt.browser_binding_hash
-        ):
-            raise LTIValidationError
-
-        identity = _get_or_create_identity(locked_registration, launch, now)
-        context = None
-        if launch.context_id:
-            context, created = LTIContext.objects.get_or_create(
-                deployment=deployment,
-                context_id=launch.context_id,
-                defaults={
-                    "title": launch.context_title,
-                    "label": launch.context_label,
-                    "context_type": list(launch.context_type),
-                },
-            )
-            if not created:
-                changed = []
-                for field, value in (
-                    ("title", launch.context_title),
-                    ("label", launch.context_label),
-                    ("context_type", list(launch.context_type)),
-                ):
-                    if value and getattr(context, field) != value:
-                        setattr(context, field, value)
-                        changed.append(field)
-                if changed:
-                    context.save(update_fields=[*changed, "updated_at"])
-
-        LaunchGrant.objects.filter(
-            session_key=_digest(old_session_key), revoked_at__isnull=True
-        ).update(revoked_at=now)
-        auth_login(request, identity.user, backend="django.contrib.auth.backends.ModelBackend")
-        request.session.cycle_key()
-        request.session.set_expiry(int(SESSION_TTL.total_seconds()))
-        session_key = request.session.session_key
-        if not session_key:
-            raise LTIValidationError
-        elevated_expiry = (
-            now + ELEVATED_ROLE_TTL
-            if ELEVATED_ROLES.intersection(launch.recognized_roles)
-            else None
-        )
-        grant = LaunchGrant.objects.create(
-            user=identity.user,
-            session_key=_digest(session_key),
-            registration=locked_registration,
-            deployment=deployment,
-            context=context,
-            resource_link_id=launch.resource_link_id,
-            recognized_roles=list(launch.recognized_roles),
-            expires_at=now + SESSION_TTL,
-            elevated_role_expires_at=elevated_expiry,
-        )
-        attempt.consumed_at = now
-        attempt.save(update_fields=["consumed_at"])
-    return grant, old_session_key
 
 
 def issue_launch_grant(

@@ -1,5 +1,5 @@
 ./manage.py lms manage_user engage_service engage-service@{{ LMS_HOST }} --unusable-password
-./manage.py lms create_dot_application "Engage" engage_service --grant-type authorization-code --client-type confidential --redirect-uris "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/" --scopes user_id,profile,email --skip-authorization --client-id {{ ENGAGE_OAUTH_CLIENT_ID }} --client-secret {{ ENGAGE_OAUTH_CLIENT_SECRET }} --update
+./manage.py lms create_dot_application "Engage" engage_service --grant-type authorization-code --client-type confidential --redirect-uris "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/ http://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/" --scopes user_id,profile,email --skip-authorization --client-id {{ ENGAGE_OAUTH_CLIENT_ID }} --client-secret {{ ENGAGE_OAUTH_CLIENT_SECRET }} --update
 
 ./manage.py lms shell -c '
 import base64

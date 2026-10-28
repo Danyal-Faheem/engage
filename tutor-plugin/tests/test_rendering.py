@@ -152,7 +152,14 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
         f"{expected_scheme}://{config['ENGAGE_HOST']}/auth/callback/"
         f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
     )
-    assert f'--redirect-uris "{expected_redirect_uri}"' in rendered
+    expected_dev_redirect_uri = (
+        f"http://{config['ENGAGE_HOST']}:{config['ENGAGE_DEV_PORT']}/auth/callback/"
+        f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
+    )
+    assert (
+        f'--redirect-uris "{expected_redirect_uri} {expected_dev_redirect_uri}"'
+        in rendered
+    )
     assert f"--client-id {config['ENGAGE_OAUTH_CLIENT_ID']}" in rendered
     assert f"--client-secret {config['ENGAGE_OAUTH_CLIENT_SECRET']}" in rendered
 
@@ -168,6 +175,8 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert f'provider_id = uuid.UUID("{config["ENGAGE_OAUTH_PROVIDER_ID"]}")' in rendered
     assert f'oauth_client_id = "{config["ENGAGE_OAUTH_CLIENT_ID"]}"' in rendered
     assert 'client_secret_env="ENGAGE_OAUTH_OPENEDX_SECRET"' in rendered
+    assert 'internal_base_url="http://lms:8000"' in rendered
+    assert 'provider.internal_base_url = "http://lms:8000"' in rendered
     assert "LoginProvider.objects.create" in rendered
     assert '"login_provider": provider' in rendered
     assert "reg.login_provider = provider" in rendered

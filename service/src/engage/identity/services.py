@@ -63,7 +63,7 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
 
     # Create new user; do not steal or link email if already taken by another account
     user_email = profile.email
-    if user_email and User.objects.filter(email=user_email).exists():
+    if user_email and User.objects.filter(email__iexact=user_email).exists():
         user_email = None
 
     display_name = profile.name or profile.username or "Campus Member"
@@ -93,7 +93,16 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
             if not existing_account.user.is_active:
                 raise InactiveUserError("User account is inactive.") from exc
             return existing_account.user
-        raise
+        with transaction.atomic():
+            user = User.objects.create_user(email=None, display_name=display_name)
+            ProviderAccount.objects.create(
+                provider=provider,
+                external_user_id=profile.external_user_id,
+                user=user,
+                username=profile.username,
+                last_login_at=timezone.now(),
+            )
+            return user
 
 
 def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
@@ -216,6 +225,9 @@ def resolve_lti_only_user(pending: PendingLaunch) -> User:
 
     Returns:
         User associated with the LTI identity.
+
+    Raises:
+        InactiveUserError: If the resolved user account is deactivated.
     """
     with transaction.atomic():
         existing_identity = (
@@ -225,6 +237,8 @@ def resolve_lti_only_user(pending: PendingLaunch) -> User:
             .first()
         )
         if existing_identity:
+            if not existing_identity.user.is_active:
+                raise InactiveUserError("User account is inactive.")
             return existing_identity.user
 
         display_name = pending.display_name or "Campus Learner"
@@ -239,9 +253,12 @@ def resolve_lti_only_user(pending: PendingLaunch) -> User:
                 user=user,
             )
             return user
-        except IntegrityError:
-            return (
+        except IntegrityError as exc:
+            retried_user = (
                 LTIIdentity.objects.select_related("user")
                 .get(registration=pending.registration, subject=pending.subject)
                 .user
             )
+            if not retried_user.is_active:
+                raise InactiveUserError("User account is inactive.") from exc
+            return retried_user

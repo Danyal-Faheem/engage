@@ -45,6 +45,13 @@ class OpenEdxOAuthAdapter:
         self.base_url = provider.base_url.rstrip("/")
 
     @property
+    def backend_base_url(self) -> str:
+        """Return the base URL used for server-to-server HTTP requests."""
+        if self.provider.internal_base_url:
+            return self.provider.internal_base_url.rstrip("/")
+        return self.base_url
+
+    @property
     def authorize_endpoint(self) -> str:
         """Return the OAuth2 authorization URL."""
         return f"{self.base_url}/oauth2/authorize"
@@ -52,12 +59,17 @@ class OpenEdxOAuthAdapter:
     @property
     def token_endpoint(self) -> str:
         """Return the OAuth2 token URL."""
-        return f"{self.base_url}/oauth2/access_token"
+        return f"{self.backend_base_url}/oauth2/access_token"
 
     @property
     def jwks_endpoint(self) -> str:
         """Return the platform JWKS URL."""
-        return f"{self.base_url}/oauth2/jwks.json"
+        return f"{self.backend_base_url}/oauth2/jwks.json"
+
+    @property
+    def user_api_endpoint(self) -> str:
+        """Return the Open edX User API endpoint."""
+        return f"{self.backend_base_url}/api/user/v1/me"
 
     def authorize_url(self, state: str, code_challenge: str, redirect_uri: str) -> str:
         """Construct the authorization URL with PKCE S256 parameters.
@@ -250,7 +262,7 @@ class OpenEdxOAuthAdapter:
         Raises:
             OpenEdxOAuthError: If user API request fails.
         """
-        me_url = f"{self.base_url}/api/user/v1/me"
+        me_url = self.user_api_endpoint
         try:
             resp = requests.get(
                 me_url,

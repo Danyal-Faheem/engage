@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
+from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden
 from django.http.response import HttpResponseRedirectBase
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -23,7 +23,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from engage.identity.adapters import get_adapter
 from engage.identity.models import OAuthAttempt
-from engage.identity.services import resolve_lti_only_user
+from engage.identity.services import InactiveUserError, resolve_lti_only_user
 
 from .models import (
     LTIContext,
@@ -86,15 +86,18 @@ class HttpResponseSeeOther(HttpResponseRedirectBase):
     status_code = 303
 
 
-def _invalid(message: str = "Invalid LTI request") -> HttpResponse:
-    """Return a 400 Bad Request HTTP response.
+def _invalid(message: str = "Invalid LTI request", status_code: int = 400) -> HttpResponse:
+    """Return an error HTTP response.
 
     Args:
         message: Error message string.
+        status_code: HTTP status code, defaulting to 400.
 
     Returns:
-        HttpResponseBadRequest with the error message.
+        HttpResponse with the given error message and status code.
     """
+    if status_code == 403:
+        return HttpResponseForbidden(message)
     return HttpResponseBadRequest(message)
 
 
@@ -245,6 +248,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
         if document_target == "window":
             response: HttpResponse = HttpResponseSeeOther(continue_url)
         else:
+            continue_url = f"{continue_url}?c={correlation}"
             response = render(
                 request,
                 "lti/launch_landing.html",
@@ -306,13 +310,13 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         if not pending or not pending.is_valid:
             return _invalid("Launch link is invalid, expired, or already used.")
 
-        raw_cookie = request.COOKIES.get(CORRELATION_COOKIE)
-        if raw_cookie and not correlation_matches(raw_cookie, pending.correlation_hash):
+        raw_cookie = request.COOKIES.get(CORRELATION_COOKIE) or request.GET.get("c")
+        if not raw_cookie or not correlation_matches(raw_cookie, pending.correlation_hash):
             logger.warning(
-                "Correlation cookie mismatch on launch continue: token_hash=%s",
+                "Correlation check failed on launch continue: token_hash=%s",
                 token_hash[:16],
             )
-            return _invalid("Security check failed: correlation cookie mismatch.")
+            return _invalid("Security check failed: correlation verification failed.")
 
         if pending.registration.login_provider:
             identity = LTIIdentity.objects.filter(
@@ -375,7 +379,10 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
             return response
 
         # No login_provider configured: LTI-only fallback
-        user = resolve_lti_only_user(pending)
+        try:
+            user = resolve_lti_only_user(pending)
+        except InactiveUserError:
+            return _invalid("Your user account has been deactivated.", status_code=403)
         pending.consumed_at = timezone.now()
         pending.save(update_fields=["consumed_at"])
         issue_launch_grant(request, pending, user)
