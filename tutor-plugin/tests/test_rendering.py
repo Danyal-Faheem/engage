@@ -169,8 +169,19 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
     assert f"--client-id {config['ENGAGE_OAUTH_CLIENT_ID']}" in rendered
     assert f"--client-secret {config['ENGAGE_OAUTH_CLIENT_SECRET']}" in rendered
 
+    # Verify embedded python script in LMS task is syntactically valid python
+    import ast
+    import re
+
+    lms_python_match = re.search(r"shell -c '([\s\S]+?)'\s*$", rendered)
+    assert lms_python_match is not None
+    ast.parse(lms_python_match.group(1))
+
 
 def test_engage_init_task_renders_login_provider(tutor_config):
+    import ast
+    import re
+
     import tutorengage.plugin
 
     _, env, config = tutor_config
@@ -189,4 +200,9 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert '"login_provider": provider' in rendered
     assert "reg.login_provider = provider" in rendered
     assert "provider: {provider.id}" in rendered
+
+    # Verify embedded python script in engage task is syntactically valid python
+    engage_python_match = re.search(r"shell -c '([\s\S]+?)'\s*$", rendered)
+    assert engage_python_match is not None
+    ast.parse(engage_python_match.group(1))
 

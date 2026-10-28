@@ -428,8 +428,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         org = get_object_or_404(visible_organizations_for(user), pk=pk)
         self.check_object_permissions(request, org)
+        data_context = request.data.get("context") if isinstance(request.data, dict) else None
         context_val = (
-            request.data.get("context")
+            data_context
             or request.query_params.get("context")
             or getattr(request, "lti_context", None)
             or getattr(request, "launch_context", None)
@@ -1002,8 +1003,9 @@ class EventViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         event = get_object_or_404(visible_events_for(user).select_related("organization"), pk=pk)
         self.check_object_permissions(request, event)
+        data_context = request.data.get("context") if isinstance(request.data, dict) else None
         context_val = (
-            request.data.get("context")
+            data_context
             or request.query_params.get("context")
             or getattr(request, "lti_context", None)
             or getattr(request, "launch_context", None)

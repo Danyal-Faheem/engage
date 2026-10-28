@@ -544,6 +544,25 @@ def test_continue_view_accepts_correlation_query_param_when_stale_cookie_present
 
 
 @pytest.mark.django_db
+def test_continue_view_rejects_when_both_stale_cookie_and_wrong_param_present(
+    client, registration, deployment
+):
+    token = "test-token-both-invalid"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("expected-correlation"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = "stale-expired-correlation-token"
+    response = client.get(f"/lti/continue/{token}/?c=wrong-query-corr")
+    assert response.status_code == 400
+    assert b"Security check failed: correlation verification failed." in response.content
+
+
+@pytest.mark.django_db
 def test_launch_view_iframe_target_includes_correlation_param(
     client, monkeypatch, registration, deployment
 ):

@@ -9,6 +9,7 @@ from authlib.integrations.requests_client import OAuth2Session
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db.models import QuerySet
 
 from engage.events.models import Attendance, Event, Registration
 from engage.identity.adapters import get_adapter
@@ -762,3 +763,170 @@ def test_openedx_adapter_jwks_negative_caching(
     assert res2 is None
     # Network hit only once due to 60-second negative caching
     assert call_count == 1
+
+
+@pytest.mark.django_db
+def test_resolve_lti_only_user_concurrent_integrity_error_recovery(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify that IntegrityError in resolve_lti_only_user rolls back savepoint and recovers."""
+    concurrent_user = User.objects.create_user(
+        email=None,
+        display_name="Concurrently Created Learner",
+    )
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=concurrent_user,
+    )
+
+    state = {"first_calls": 0}
+    real_first = QuerySet.first
+
+    def mock_first(self: QuerySet[LTIIdentity]) -> LTIIdentity | None:
+        state["first_calls"] += 1
+        if state["first_calls"] == 1 and self.model == LTIIdentity:
+            return None
+        return real_first(self)
+
+    with patch.object(QuerySet, "first", mock_first):
+        resolved = resolve_lti_only_user(pending_launch)
+
+    assert resolved == concurrent_user
+    # Savepoint rollback must have undone the uncommitted learner user
+    assert not User.objects.filter(display_name=pending_launch.display_name).exists()
+
+
+@pytest.mark.django_db
+def test_resolve_lti_only_user_concurrent_integrity_error_inactive_user(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify that concurrent creation of an inactive user raises InactiveUserError."""
+    inactive_user = User.objects.create_user(
+        email=None,
+        display_name="Deactivated Concurrent User",
+        is_active=False,
+    )
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=inactive_user,
+    )
+
+    state = {"first_calls": 0}
+    real_first = QuerySet.first
+
+    def mock_first(self: QuerySet[LTIIdentity]) -> LTIIdentity | None:
+        state["first_calls"] += 1
+        if state["first_calls"] == 1 and self.model == LTIIdentity:
+            return None
+        return real_first(self)
+
+    with patch.object(QuerySet, "first", mock_first):
+        with pytest.raises(InactiveUserError, match="User account is inactive."):
+            resolve_lti_only_user(pending_launch)
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_concurrent_integrity_error_same_user(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify attach_lti_identity recovers when concurrent worker attached same user."""
+    oauth_user = User.objects.create_user(
+        email="concurrent_oauth@campus.edu",
+        display_name="OAuth User",
+    )
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=oauth_user,
+    )
+
+    state = {"first_calls": 0}
+    real_first = QuerySet.first
+
+    def mock_first(self: QuerySet[LTIIdentity]) -> LTIIdentity | None:
+        state["first_calls"] += 1
+        if state["first_calls"] == 1 and self.model == LTIIdentity:
+            return None
+        return real_first(self)
+
+    with patch.object(QuerySet, "first", mock_first):
+        result = attach_lti_identity(pending_launch, oauth_user)
+
+    assert result == oauth_user
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_concurrent_integrity_error_orphan_adoption(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify attach_lti_identity adopts orphan user when concurrent worker created orphan."""
+    oauth_user = User.objects.create_user(
+        email="adopter@campus.edu",
+        display_name="Adopter User",
+    )
+    orphan_user = User.objects.create_user(
+        email=None,
+        display_name="Orphan To Adopt",
+    )
+    org = Organization.objects.create(name="Orphan Club", slug="orphan-club")
+    Membership.objects.create(organization=org, user=orphan_user, role=Membership.Role.MEMBER)
+
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=orphan_user,
+    )
+
+    state = {"first_calls": 0}
+    real_first = QuerySet.first
+
+    def mock_first(self: QuerySet[LTIIdentity]) -> LTIIdentity | None:
+        state["first_calls"] += 1
+        if state["first_calls"] == 1 and self.model == LTIIdentity:
+            return None
+        return real_first(self)
+
+    with patch.object(QuerySet, "first", mock_first):
+        result = attach_lti_identity(pending_launch, oauth_user)
+
+    assert result == oauth_user
+    orphan_user.refresh_from_db()
+    assert orphan_user.is_active is False
+    assert Membership.objects.filter(organization=org, user=oauth_user).exists()
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_concurrent_integrity_error_inactive_orphan_rejected(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify attach_lti_identity rejects inactive orphan when concurrently created."""
+    oauth_user = User.objects.create_user(
+        email="adopter2@campus.edu",
+        display_name="Adopter User 2",
+    )
+    inactive_orphan = User.objects.create_user(
+        email=None,
+        display_name="Inactive Orphan",
+        is_active=False,
+    )
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=inactive_orphan,
+    )
+
+    state = {"first_calls": 0}
+    real_first = QuerySet.first
+
+    def mock_first(self: QuerySet[LTIIdentity]) -> LTIIdentity | None:
+        state["first_calls"] += 1
+        if state["first_calls"] == 1 and self.model == LTIIdentity:
+            return None
+        return real_first(self)
+
+    with patch.object(QuerySet, "first", mock_first):
+        with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
+            attach_lti_identity(pending_launch, oauth_user)
+

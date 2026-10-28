@@ -592,6 +592,24 @@ def test_associate_context_with_query_param(
     assert res_evt.status_code == 200
     assert res_evt.json()["context_id"] == str(context.pk)
 
+    # Passing non-dict JSON payload with query param context must not crash with 500
+    res_list_body = client.post(
+        f"/api/v1/organizations/{org.pk}/associate-context/?context={context.pk}",
+        data=[],
+        content_type="application/json",
+        **headers,
+    )
+    assert res_list_body.status_code == 200
+
+    # Passing non-dict JSON payload without query param must return 400 ValidationError, not 500
+    res_list_no_param = client.post(
+        f"/api/v1/organizations/{org.pk}/associate-context/",
+        data=[],
+        content_type="application/json",
+        **headers,
+    )
+    assert res_list_no_param.status_code == 400
+
 
 @pytest.mark.django_db
 def test_session_auth_csrf_enforcement_and_bootstrap(
