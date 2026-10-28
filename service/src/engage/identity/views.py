@@ -246,7 +246,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
 
     with transaction.atomic():
         attempt = (
-            OAuthAttempt.objects.select_for_update()
+            OAuthAttempt.objects.select_for_update(of=("self",))
             .select_related("pending_launch", "pending_launch__registration")
             .filter(state_hash=state_hash, provider_id=provider.id)
             .first()

@@ -292,7 +292,7 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
     token_hash = _digest(token)
     with transaction.atomic():
         pending = (
-            PendingLaunch.objects.select_for_update()
+            PendingLaunch.objects.select_for_update(of=("self",))
             .select_related(
                 "registration",
                 "registration__login_provider",
