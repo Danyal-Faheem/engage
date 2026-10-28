@@ -101,6 +101,7 @@ INSTALLED_APPS = [
     "django_filters",
     "drf_spectacular",
     "engage.accounts",
+    "engage.identity",
     "engage.lti",
     "engage.organizations",
     "engage.events",

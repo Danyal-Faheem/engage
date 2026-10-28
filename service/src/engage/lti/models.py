@@ -6,6 +6,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class LTIRegistration(models.Model):
@@ -18,6 +19,13 @@ class LTIRegistration(models.Model):
     auth_token_url = models.URLField(max_length=1000)
     platform_jwks_url = models.URLField(max_length=1000)
     trusted_internal_jwks_url = models.URLField(max_length=1000, blank=True)
+    login_provider = models.ForeignKey(
+        "identity.LoginProvider",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="lti_registrations",
+    )
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -196,3 +204,70 @@ class LaunchGrant(models.Model):
             True if revoked, False otherwise.
         """
         return self.revoked_at is not None
+
+
+class PendingLaunch(models.Model):
+    """Short-lived pending LTI resource launch awaiting navigation or identity completion."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    token_hash = models.CharField(max_length=64, unique=True)
+    correlation_hash = models.CharField(max_length=64)
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.CASCADE, related_name="pending_launches"
+    )
+    deployment = models.ForeignKey(
+        LTIDeployment, on_delete=models.CASCADE, related_name="pending_launches"
+    )
+    subject = models.CharField(max_length=512)
+    context = models.ForeignKey(
+        LTIContext,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="pending_launches",
+    )
+    resource_link_id = models.CharField(max_length=512)
+    recognized_roles = models.JSONField(default=list)
+    display_name = models.CharField(max_length=255, blank=True)
+    email = models.CharField(max_length=255, blank=True, default="")
+    document_target = models.CharField(max_length=50, default="window")
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=("expires_at",), name="lti_pending_expires_idx"),
+        ]
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        """Return string representation of the pending launch."""
+        return f"Pending launch for {self.registration} ({self.subject})"
+
+    @property
+    def is_consumed(self) -> bool:
+        """Check whether this pending launch has been consumed.
+
+        Returns:
+            True if consumed_at is set, False otherwise.
+        """
+        return self.consumed_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        """Check whether this pending launch has expired.
+
+        Returns:
+            True if expires_at is in the past, False otherwise.
+        """
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_valid(self) -> bool:
+        """Check whether this pending launch is active and unconsumed.
+
+        Returns:
+            True if unconsumed and unexpired, False otherwise.
+        """
+        return not self.is_consumed and not self.is_expired

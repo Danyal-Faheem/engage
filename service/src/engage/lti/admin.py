@@ -1,16 +1,25 @@
 """Django admin configuration for LTI models."""
 
 from django.contrib import admin
+from django.http import HttpRequest
 
-from .models import LaunchGrant, LTIContext, LTIDeployment, LTIIdentity, LTIRegistration
+from .models import (
+    LaunchGrant,
+    LTIContext,
+    LTIDeployment,
+    LTIIdentity,
+    LTIRegistration,
+    PendingLaunch,
+)
 
 
 @admin.register(LTIRegistration)
 class LTIRegistrationAdmin(admin.ModelAdmin):
     """Admin configuration for LTIRegistration."""
 
-    list_display = ("issuer", "client_id", "enabled", "updated_at")
-    list_filter = ("enabled",)
+    list_display = ("issuer", "client_id", "login_provider", "enabled", "updated_at")
+    list_filter = ("enabled", "login_provider")
+    list_select_related = ("login_provider",)
     search_fields = ("issuer", "client_id")
 
 
@@ -19,6 +28,7 @@ class LTIDeploymentAdmin(admin.ModelAdmin):
     """Admin configuration for LTIDeployment."""
 
     list_display = ("deployment_id", "registration", "created_at")
+    list_select_related = ("registration",)
     search_fields = ("deployment_id", "registration__issuer", "registration__client_id")
 
 
@@ -27,8 +37,9 @@ class LTIIdentityAdmin(admin.ModelAdmin):
     """Admin configuration for LTIIdentity."""
 
     list_display = ("registration", "user", "created_at", "last_seen_at")
+    list_select_related = ("registration", "user")
     search_fields = ("registration__issuer", "registration__client_id", "user__display_name")
-    readonly_fields = ("subject",)
+    readonly_fields = ("registration", "user", "subject", "created_at", "last_seen_at")
 
 
 @admin.register(LTIContext)
@@ -36,6 +47,7 @@ class LTIContextAdmin(admin.ModelAdmin):
     """Admin configuration for LTIContext."""
 
     list_display = ("title", "label", "context_id", "deployment", "updated_at")
+    list_select_related = ("deployment",)
     search_fields = ("context_id", "title", "label")
 
 
@@ -52,6 +64,50 @@ class LaunchGrantAdmin(admin.ModelAdmin):
         "revoked_at",
     )
     list_filter = ("revoked_at", "registration")
+    list_select_related = ("user", "registration", "deployment")
     search_fields = ("user__display_name", "resource_link_id")
     readonly_fields = ("user", "registration", "deployment", "context")
     exclude = ("session_key",)
+
+
+@admin.register(PendingLaunch)
+class PendingLaunchAdmin(admin.ModelAdmin):
+    """Admin configuration for PendingLaunch."""
+
+    list_display = (
+        "token_hash",
+        "registration",
+        "deployment",
+        "subject",
+        "expires_at",
+        "consumed_at",
+        "created_at",
+    )
+    list_filter = ("registration",)
+    list_select_related = ("registration", "deployment")
+    search_fields = ("token_hash", "subject", "resource_link_id", "display_name", "email")
+    readonly_fields = (
+        "token_hash",
+        "correlation_hash",
+        "registration",
+        "deployment",
+        "subject",
+        "context",
+        "resource_link_id",
+        "recognized_roles",
+        "display_name",
+        "email",
+        "document_target",
+        "expires_at",
+        "consumed_at",
+        "created_at",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Prevent manual creation of ephemeral pending launches in admin."""
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Prevent tampering with ephemeral pending launches in admin."""
+        return False
+

@@ -1,0 +1,45 @@
+"""Django admin configuration for identity and external provider models."""
+
+from django.contrib import admin
+from django.http import HttpRequest
+
+from .models import LoginProvider, ProviderAccount
+
+
+@admin.register(LoginProvider)
+class LoginProviderAdmin(admin.ModelAdmin):
+    """Admin configuration for LoginProvider."""
+
+    list_display = ("name", "kind", "base_url", "client_id", "enabled", "updated_at")
+    list_filter = ("kind", "enabled")
+    search_fields = ("name", "base_url", "client_id")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(ProviderAccount)
+class ProviderAccountAdmin(admin.ModelAdmin):
+    """Admin configuration for ProviderAccount."""
+
+    list_display = (
+        "provider",
+        "user",
+        "external_user_id",
+        "username",
+        "last_login_at",
+        "created_at",
+    )
+    list_filter = ("provider",)
+    list_select_related = ("provider", "user")
+    search_fields = ("external_user_id", "username", "user__display_name", "user__email")
+    readonly_fields = (
+        "provider",
+        "user",
+        "external_user_id",
+        "last_login_at",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Prevent manual creation of provider accounts in admin."""
+        return False
