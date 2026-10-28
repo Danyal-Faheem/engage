@@ -110,4 +110,3 @@ class PendingLaunchAdmin(admin.ModelAdmin):
     def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
         """Prevent tampering with ephemeral pending launches in admin."""
         return False
-

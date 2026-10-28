@@ -7,40 +7,73 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('identity', '0001_initial'),
-        ('lti', '0002_purge_plaintext_session_keys'),
+        ("identity", "0001_initial"),
+        ("lti", "0002_purge_plaintext_session_keys"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='ltiregistration',
-            name='login_provider',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='lti_registrations', to='identity.loginprovider'),
+            model_name="ltiregistration",
+            name="login_provider",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="lti_registrations",
+                to="identity.loginprovider",
+            ),
         ),
         migrations.CreateModel(
-            name='PendingLaunch',
+            name="PendingLaunch",
             fields=[
-                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('token_hash', models.CharField(max_length=64, unique=True)),
-                ('correlation_hash', models.CharField(max_length=64)),
-                ('subject', models.CharField(max_length=512)),
-                ('resource_link_id', models.CharField(max_length=512)),
-                ('recognized_roles', models.JSONField(default=list)),
-                ('display_name', models.CharField(blank=True, max_length=255)),
-                ('email', models.CharField(blank=True, default='', max_length=255)),
-                ('document_target', models.CharField(default='window', max_length=50)),
-                ('expires_at', models.DateTimeField()),
-                ('consumed_at', models.DateTimeField(blank=True, null=True)),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('context', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='pending_launches', to='lti.lticontext')),
-                ('deployment', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='pending_launches', to='lti.ltideployment')),
-                ('registration', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='pending_launches', to='lti.ltiregistration')),
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4, editable=False, primary_key=True, serialize=False
+                    ),
+                ),
+                ("token_hash", models.CharField(max_length=64, unique=True)),
+                ("correlation_hash", models.CharField(max_length=64)),
+                ("subject", models.CharField(max_length=512)),
+                ("resource_link_id", models.CharField(max_length=512)),
+                ("recognized_roles", models.JSONField(default=list)),
+                ("display_name", models.CharField(blank=True, max_length=255)),
+                ("email", models.CharField(blank=True, default="", max_length=255)),
+                ("document_target", models.CharField(default="window", max_length=50)),
+                ("expires_at", models.DateTimeField()),
+                ("consumed_at", models.DateTimeField(blank=True, null=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "context",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="pending_launches",
+                        to="lti.lticontext",
+                    ),
+                ),
+                (
+                    "deployment",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="pending_launches",
+                        to="lti.ltideployment",
+                    ),
+                ),
+                (
+                    "registration",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="pending_launches",
+                        to="lti.ltiregistration",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-created_at',),
-                'indexes': [models.Index(fields=['expires_at'], name='lti_pending_expires_idx')],
+                "ordering": ("-created_at",),
+                "indexes": [models.Index(fields=["expires_at"], name="lti_pending_expires_idx")],
             },
         ),
     ]

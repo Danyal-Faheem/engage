@@ -69,6 +69,8 @@ django_settings_module = "engage.project.settings"
 
 [[tool.mypy.overrides]]
 module = [
+    "authlib",
+    "authlib.*",
     "icalendar",
     "icalendar.*",
     "pylti1p3",

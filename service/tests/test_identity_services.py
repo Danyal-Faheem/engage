@@ -1,0 +1,663 @@
+"""Unit tests for identity services and Open edX OAuth2 adapter."""
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock, patch
+
+import jwt
+import pytest
+from authlib.integrations.requests_client import OAuth2Session
+from cryptography.hazmat.primitives.asymmetric import rsa
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+
+from engage.events.models import Attendance, Event, Registration
+from engage.identity.adapters import get_adapter
+from engage.identity.adapters.base import Profile
+from engage.identity.adapters.openedx import OpenEdxOAuthAdapter, OpenEdxOAuthError
+from engage.identity.models import LoginProvider, ProviderAccount
+from engage.identity.services import (
+    IdentityConflictError,
+    InactiveUserError,
+    attach_lti_identity,
+    resolve_lti_only_user,
+    resolve_provider_user,
+)
+from engage.lti.models import (
+    LaunchGrant,
+    LTIDeployment,
+    LTIIdentity,
+    LTIRegistration,
+    PendingLaunch,
+)
+from engage.organizations.models import Membership, Organization
+
+User = get_user_model()
+
+
+@pytest.fixture
+def login_provider(db: None) -> LoginProvider:
+    """Provide an enabled Open edX login provider."""
+    return LoginProvider.objects.create(
+        kind="openedx",
+        name="Open edX Campus",
+        base_url="https://lms.example.edu",
+        client_id="engage-client-id",
+        client_secret_env="TEST_SECRET_KEY_ENV",
+    )
+
+
+@pytest.fixture
+def lti_registration(db: None, login_provider: LoginProvider) -> LTIRegistration:
+    """Provide an LTI registration linked to the login provider."""
+    return LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-client-id",
+        auth_login_url="https://lms.example.edu/login/",
+        auth_token_url="https://lms.example.edu/token/",
+        platform_jwks_url="https://lms.example.edu/jwks.json",
+        login_provider=login_provider,
+    )
+
+
+@pytest.fixture
+def lti_deployment(db: None, lti_registration: LTIRegistration) -> LTIDeployment:
+    """Provide an LTI deployment."""
+    return LTIDeployment.objects.create(
+        registration=lti_registration,
+        deployment_id="1",
+    )
+
+
+@pytest.fixture
+def pending_launch(
+    db: None, lti_registration: LTIRegistration, lti_deployment: LTIDeployment
+) -> PendingLaunch:
+    """Provide an active PendingLaunch."""
+    now = datetime.now(tz=UTC)
+    return PendingLaunch.objects.create(
+        token_hash="token" * 12 + "1234",
+        correlation_hash="corr" * 16,
+        registration=lti_registration,
+        deployment=lti_deployment,
+        subject="sub-learner-100",
+        resource_link_id="rl-100",
+        recognized_roles=["Learner"],
+        display_name="Alice Learner",
+        email="alice@example.edu",
+        expires_at=now + timedelta(minutes=5),
+    )
+
+
+@pytest.fixture
+def organization(db: None) -> Organization:
+    """Provide a sample organization."""
+    return Organization.objects.create(
+        name="Robotics Club",
+        slug="robotics-club",
+    )
+
+
+@pytest.fixture
+def event(db: None, organization: Organization) -> Event:
+    """Provide a sample event."""
+    creator = User.objects.create_user(email="creator@example.edu")
+    now = datetime.now(tz=UTC)
+    return Event.objects.create(
+        organization=organization,
+        creator=creator,
+        title="Intro Meeting",
+        starts_at=now + timedelta(hours=1),
+        ends_at=now + timedelta(hours=2),
+    )
+
+
+# -----------------------------------------------------------------------------
+# resolve_provider_user tests
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_creates_new_user(login_provider: LoginProvider) -> None:
+    """Verify new user and provider account creation from profile."""
+    profile = Profile(
+        external_user_id="12345",
+        username="alice",
+        email="alice@example.edu",
+        name="Alice Doe",
+    )
+    user = resolve_provider_user(login_provider, profile)
+
+    assert user.email == "alice@example.edu"
+    assert user.display_name == "Alice Doe"
+
+    account = ProviderAccount.objects.get(provider=login_provider, external_user_id="12345")
+    assert account.user == user
+    assert account.username == "alice"
+    assert account.last_login_at is not None
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_never_links_by_email(login_provider: LoginProvider) -> None:
+    """Verify email collision creates a separate user with email=None."""
+    # Existing user with the same email
+    existing = User.objects.create_user(
+        email="shared@example.edu",
+        display_name="Existing User",
+    )
+
+    profile = Profile(
+        external_user_id="99999",
+        username="newuser",
+        email="shared@example.edu",
+        name="New User",
+    )
+    resolved = resolve_provider_user(login_provider, profile)
+
+    assert resolved.pk != existing.pk
+    assert resolved.email is None
+    assert resolved.display_name == "New User"
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_existing_match_and_update(login_provider: LoginProvider) -> None:
+    """Verify existing account updates last_login_at and username."""
+    user = User.objects.create_user(email="alice@example.edu", display_name="Alice")
+    account = ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="12345",
+        user=user,
+        username="alice_old",
+    )
+
+    profile = Profile(
+        external_user_id="12345",
+        username="alice_new",
+        email="alice@example.edu",
+        name="Alice",
+    )
+    resolved = resolve_provider_user(login_provider, profile)
+
+    assert resolved == user
+    account.refresh_from_db()
+    assert account.username == "alice_new"
+    assert account.last_login_at is not None
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_inactive_raises_error(login_provider: LoginProvider) -> None:
+    """Verify inactive user raises InactiveUserError."""
+    user = User.objects.create_user(email="banned@example.edu", is_active=False)
+    ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="banned_id",
+        user=user,
+    )
+
+    profile = Profile(
+        external_user_id="banned_id",
+        username="banned",
+        email="banned@example.edu",
+        name="Banned",
+    )
+    with pytest.raises(InactiveUserError):
+        resolve_provider_user(login_provider, profile)
+
+
+# -----------------------------------------------------------------------------
+# attach_lti_identity tests
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_new(pending_launch: PendingLaunch) -> None:
+    """Verify creating a new LTIIdentity for an OAuth user."""
+    user = User.objects.create_user(email="user@example.edu", display_name="User")
+    attached = attach_lti_identity(pending_launch, user)
+
+    assert attached == user
+    identity = LTIIdentity.objects.get(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+    )
+    assert identity.user == user
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_existing_same_user(pending_launch: PendingLaunch) -> None:
+    """Verify returning the same user when identity is already bound."""
+    user = User.objects.create_user(email="user@example.edu")
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=user,
+    )
+
+    attached = attach_lti_identity(pending_launch, user)
+    assert attached == user
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_adopt_transfers_associations_and_deactivates_orphan(
+    pending_launch: PendingLaunch, organization: Organization, event: Event
+) -> None:
+    """Verify adoption transfers memberships/registrations and deactivates orphan user."""
+    # 1. Create legacy LTI-only user (no ProviderAccount)
+    legacy_user = User.objects.create_user(email=None, display_name="Legacy LTI User")
+    identity = LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=legacy_user,
+    )
+
+    # Legacy user has membership, registration, attendance, and grant
+    Membership.objects.create(
+        organization=organization,
+        user=legacy_user,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    reg = Registration.objects.create(event=event, user=legacy_user)
+    Attendance.objects.create(registration=reg)
+
+    now = datetime.now(tz=UTC)
+    grant = LaunchGrant.objects.create(
+        user=legacy_user,
+        session_key="hash123",
+        registration=pending_launch.registration,
+        deployment=pending_launch.deployment,
+        resource_link_id="rl-100",
+        expires_at=now + timedelta(hours=1),
+    )
+
+    # 2. OAuth user attaches
+    oauth_user = User.objects.create_user(email="oauth@example.edu", display_name="OAuth User")
+    attached = attach_lti_identity(pending_launch, oauth_user)
+
+    assert attached == oauth_user
+
+    # Identity repointed
+    identity.refresh_from_db()
+    assert identity.user == oauth_user
+
+    # Associations transferred
+    assert Membership.objects.get(organization=organization).user == oauth_user
+    assert Registration.objects.get(event=event).user == oauth_user
+    assert Attendance.objects.get(registration=reg).registration.user == oauth_user
+    grant.refresh_from_db()
+    assert grant.user == oauth_user
+
+    # Orphan user deactivated
+    legacy_user.refresh_from_db()
+    assert not legacy_user.is_active
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_adopt_refuses_on_membership_conflict(
+    pending_launch: PendingLaunch, organization: Organization
+) -> None:
+    """Verify adoption refuses when both users belong to the same organization."""
+    legacy_user = User.objects.create_user(email=None)
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=legacy_user,
+    )
+    Membership.objects.create(
+        organization=organization,
+        user=legacy_user,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+
+    oauth_user = User.objects.create_user(email="oauth@example.edu")
+    Membership.objects.create(
+        organization=organization,
+        user=oauth_user,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+
+    with pytest.raises(IdentityConflictError, match="Conflicting organization memberships"):
+        attach_lti_identity(pending_launch, oauth_user)
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_refuses_when_bound_to_different_oauth_user(
+    pending_launch: PendingLaunch, login_provider: LoginProvider
+) -> None:
+    """Verify refusal if identity already belongs to another user with a ProviderAccount."""
+    first_oauth_user = User.objects.create_user(email="user1@example.edu")
+    ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="ext-1",
+        user=first_oauth_user,
+    )
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=first_oauth_user,
+    )
+
+    second_oauth_user = User.objects.create_user(email="user2@example.edu")
+    ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="ext-2",
+        user=second_oauth_user,
+    )
+
+    with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
+        attach_lti_identity(pending_launch, second_oauth_user)
+
+
+# -----------------------------------------------------------------------------
+# resolve_lti_only_user tests
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_resolve_lti_only_user(pending_launch: PendingLaunch) -> None:
+    """Verify launch-only user creation and resolution."""
+    # 1. First launch creates a new launch-only user
+    user = resolve_lti_only_user(pending_launch)
+    assert user.email is None
+    assert user.display_name == pending_launch.display_name
+
+    identity = LTIIdentity.objects.get(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+    )
+    assert identity.user == user
+
+    # 2. Subsequent launch returns the same user
+    user2 = resolve_lti_only_user(pending_launch)
+    assert user2 == user
+
+
+# -----------------------------------------------------------------------------
+# OpenEdxOAuthAdapter tests
+# -----------------------------------------------------------------------------
+
+
+def _generate_rsa_key_pair() -> tuple[rsa.RSAPrivateKey, dict[str, str]]:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    from jwt.algorithms import RSAAlgorithm
+
+    jwk_dict = RSAAlgorithm.to_jwk(public_key, as_dict=True)
+    jwk_dict["kid"] = "test-key-id-1"
+    jwk_dict["use"] = "sig"
+    jwk_dict["alg"] = "RS256"
+    return private_key, jwk_dict
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_authorize_url(login_provider: LoginProvider) -> None:
+    """Verify authorize_url builds the expected Open edX OAuth2 URL."""
+    adapter = get_adapter(login_provider)
+    url = adapter.authorize_url(
+        state="state123",
+        code_challenge="challenge456",
+        redirect_uri="https://engage.example.edu/auth/callback/",
+    )
+
+    assert "https://lms.example.edu/oauth2/authorize" in url
+    assert "client_id=engage-client-id" in url
+    assert "response_type=code" in url
+    assert "code_challenge=challenge456" in url
+    assert "code_challenge_method=S256" in url
+    assert "state=state123" in url
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_exchange_with_verified_jwt(
+    login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify exchange decoding a signed JWT against platform JWKS."""
+    cache.clear()
+    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+
+    private_key, jwk = _generate_rsa_key_pair()
+    jwks_data = {"keys": [jwk]}
+
+    # Mock JWKS endpoint
+    def mock_get(url: str, **kwargs: object) -> MagicMock:
+        if "jwks.json" in url:
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = jwks_data
+            return mock_resp
+        raise ValueError(f"Unexpected GET {url}")
+
+    # Generate test JWT
+    now = datetime.now(tz=UTC)
+    claims = {
+        "iss": "https://lms.example.edu/oauth2",
+        "aud": "engage-client-id",
+        "sub": "edx-user-12345",
+        "user_id": 12345,
+        "preferred_username": "janedoe",
+        "email": "jane@example.edu",
+        "name": "Jane Doe",
+        "administrator": True,  # Must be ignored!
+        "exp": int((now + timedelta(hours=1)).timestamp()),
+    }
+    encoded_jwt = jwt.encode(
+        claims,
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "test-key-id-1"},
+    )
+
+    adapter = OpenEdxOAuthAdapter(login_provider)
+
+    with (
+        patch("requests.get", side_effect=mock_get),
+        patch.object(
+            OAuth2Session,
+            "fetch_token",
+            return_value={"access_token": encoded_jwt, "token_type": "Bearer"},
+        ),
+    ):
+        profile = adapter.exchange(
+            code="test_code",
+            code_verifier="test_verifier",
+            redirect_uri="https://engage.example.edu/auth/callback/",
+        )
+
+    assert profile.external_user_id == "12345"
+    assert profile.username == "janedoe"
+    assert profile.email == "jane@example.edu"
+    assert profile.name == "Jane Doe"
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_exchange_fallback_to_user_api(
+    login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify exchange falling back to user API when JWT verification fails or token is opaque."""
+    cache.clear()
+    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+
+    def mock_get(url: str, **kwargs: object) -> MagicMock:
+        mock_resp = MagicMock()
+        if "jwks.json" in url:
+            mock_resp.status_code = 404
+            return mock_resp
+        if "/api/user/v1/me" in url:
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = {
+                "id": 9876,
+                "username": "api_user",
+                "email": "api@example.edu",
+                "name": "API User",
+            }
+            return mock_resp
+        raise ValueError(f"Unexpected GET {url}")
+
+    adapter = OpenEdxOAuthAdapter(login_provider)
+
+    with (
+        patch("requests.get", side_effect=mock_get),
+        patch.object(
+            OAuth2Session,
+            "fetch_token",
+            return_value={"access_token": "opaque_token_xyz", "token_type": "Bearer"},
+        ),
+    ):
+        profile = adapter.exchange(
+            code="test_code",
+            code_verifier="test_verifier",
+            redirect_uri="https://engage.example.edu/auth/callback/",
+        )
+
+    assert profile.external_user_id == "9876"
+    assert profile.username == "api_user"
+    assert profile.email == "api@example.edu"
+    assert profile.name == "API User"
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_exchange_failure_raises_error(login_provider: LoginProvider) -> None:
+    """Verify failed token exchange raises OpenEdxOAuthError."""
+    adapter = OpenEdxOAuthAdapter(login_provider)
+    with (
+        patch.object(OAuth2Session, "fetch_token", side_effect=Exception("Connection refused")),
+        pytest.raises(OpenEdxOAuthError, match="Failed to exchange authorization code"),
+    ):
+        adapter.exchange(
+            code="invalid_code",
+            code_verifier="verifier",
+            redirect_uri="https://engage.example.edu/auth/callback/",
+        )
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_refuses_adoption_of_user_with_email_or_staff(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify refusal if the existing identity has an email or staff authority."""
+    # User with email
+    user_with_email = User.objects.create_user(email="real_user@example.edu")
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject="sub-email",
+        user=user_with_email,
+    )
+    pending_launch.subject = "sub-email"
+    oauth_user = User.objects.create_user(email="oauth_new@example.edu")
+
+    with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
+        attach_lti_identity(pending_launch, oauth_user)
+
+    # User with staff authority
+    staff_user = User.objects.create_user(email=None, is_staff=True)
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject="sub-staff",
+        user=staff_user,
+    )
+    pending_launch.subject = "sub-staff"
+    with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
+        attach_lti_identity(pending_launch, oauth_user)
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_adopt_refuses_on_registration_conflict(
+    pending_launch: PendingLaunch, event: Event
+) -> None:
+    """Verify adoption refuses when both users are registered for the same event."""
+    legacy_user = User.objects.create_user(email=None)
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=legacy_user,
+    )
+    Registration.objects.create(event=event, user=legacy_user)
+
+    oauth_user = User.objects.create_user(email="oauth@example.edu")
+    Registration.objects.create(event=event, user=oauth_user)
+
+    with pytest.raises(IdentityConflictError, match="Conflicting event registrations"):
+        attach_lti_identity(pending_launch, oauth_user)
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_expired_jwt_rejected(
+    login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify expired JWT is rejected and falls back to user API."""
+    cache.clear()
+    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+
+    private_key, jwk = _generate_rsa_key_pair()
+    jwks_data = {"keys": [jwk]}
+
+    def mock_get(url: str, **kwargs: object) -> MagicMock:
+        mock_resp = MagicMock()
+        if "jwks.json" in url:
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = jwks_data
+            return mock_resp
+        if "/api/user/v1/me" in url:
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = {
+                "id": 555,
+                "username": "expired_jwt_fallback",
+            }
+            return mock_resp
+        raise ValueError(f"Unexpected GET {url}")
+
+    now = datetime.now(tz=UTC)
+    claims = {
+        "iss": "https://lms.example.edu/oauth2",
+        "sub": "edx-user-555",
+        "user_id": 555,
+        "exp": int((now - timedelta(minutes=10)).timestamp()),  # EXPIRED!
+    }
+    expired_jwt = jwt.encode(
+        claims, private_key, algorithm="RS256", headers={"kid": "test-key-id-1"}
+    )
+
+    adapter = OpenEdxOAuthAdapter(login_provider)
+    with (
+        patch("requests.get", side_effect=mock_get),
+        patch.object(
+            OAuth2Session,
+            "fetch_token",
+            return_value={"access_token": expired_jwt, "token_type": "Bearer"},
+        ),
+    ):
+        profile = adapter.exchange(
+            code="test_code",
+            code_verifier="test_verifier",
+            redirect_uri="https://engage.example.edu/auth/callback/",
+        )
+
+    assert profile.external_user_id == "555"
+    assert profile.username == "expired_jwt_fallback"
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_jwks_negative_caching(
+    login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify negative caching stores failed JWKS lookups to avoid hammering."""
+    cache.clear()
+    call_count = 0
+
+    def mock_get(url: str, **kwargs: object) -> MagicMock:
+        nonlocal call_count
+        call_count += 1
+        mock_resp = MagicMock()
+        mock_resp.status_code = 404
+        return mock_resp
+
+    adapter = OpenEdxOAuthAdapter(login_provider)
+    with patch("requests.get", side_effect=mock_get):
+        res1 = adapter._get_jwks()
+        res2 = adapter._get_jwks()
+
+    assert res1 is None
+    assert res2 is None
+    # Network hit only once due to 60-second negative caching
+    assert call_count == 1

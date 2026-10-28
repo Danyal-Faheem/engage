@@ -6,44 +6,66 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('identity', '0001_initial'),
-        ('lti', '0003_ltiregistration_login_provider_pendinglaunch'),
+        ("identity", "0001_initial"),
+        ("lti", "0003_ltiregistration_login_provider_pendinglaunch"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='oauthattempt',
-            name='pending_launch',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='oauth_attempts', to='lti.pendinglaunch'),
+            model_name="oauthattempt",
+            name="pending_launch",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="oauth_attempts",
+                to="lti.pendinglaunch",
+            ),
         ),
         migrations.AddField(
-            model_name='oauthattempt',
-            name='provider',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='oauth_attempts', to='identity.loginprovider'),
+            model_name="oauthattempt",
+            name="provider",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="oauth_attempts",
+                to="identity.loginprovider",
+            ),
         ),
         migrations.AddField(
-            model_name='provideraccount',
-            name='provider',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='accounts', to='identity.loginprovider'),
+            model_name="provideraccount",
+            name="provider",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="accounts",
+                to="identity.loginprovider",
+            ),
         ),
         migrations.AddField(
-            model_name='provideraccount',
-            name='user',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='provider_accounts', to=settings.AUTH_USER_MODEL),
+            model_name="provideraccount",
+            name="user",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="provider_accounts",
+                to=settings.AUTH_USER_MODEL,
+            ),
         ),
         migrations.AddIndex(
-            model_name='oauthattempt',
-            index=models.Index(fields=['expires_at'], name='identity_oauth_attempt_exp_idx'),
+            model_name="oauthattempt",
+            index=models.Index(fields=["expires_at"], name="identity_oauth_attempt_exp_idx"),
         ),
         migrations.AddConstraint(
-            model_name='provideraccount',
-            constraint=models.UniqueConstraint(fields=('provider', 'external_user_id'), name='identity_provider_account_external_id_unique'),
+            model_name="provideraccount",
+            constraint=models.UniqueConstraint(
+                fields=("provider", "external_user_id"),
+                name="identity_provider_account_external_id_unique",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='provideraccount',
-            constraint=models.UniqueConstraint(fields=('provider', 'user'), name='identity_provider_account_user_unique'),
+            model_name="provideraccount",
+            constraint=models.UniqueConstraint(
+                fields=("provider", "user"), name="identity_provider_account_user_unique"
+            ),
         ),
     ]
