@@ -38,6 +38,7 @@ def healthz(request: HttpRequest) -> JsonResponse:
 urlpatterns = [
     path("", home_view, name="home"),
     path("admin/", admin.site.urls),
+    path("auth/", include("engage.identity.urls")),
     path("api/v1/", include("engage.api.urls")),
     path("api/", include("engage.api.urls")),
     path("lti/", include("engage.lti.urls")),

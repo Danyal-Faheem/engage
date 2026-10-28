@@ -251,15 +251,15 @@ SPECTACULAR_SETTINGS = {
 LTI_FRAME_ANCESTORS = _env_list("LTI_FRAME_ANCESTORS", "")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
-LOGIN_URL = "/admin/login/"
+LOGIN_URL = "/login"
 LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/"
 
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = not DEBUG
-SESSION_COOKIE_SAMESITE = "None"
+SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = 8 * 60 * 60
-CSRF_COOKIE_SAMESITE = "None"
+CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = not DEBUG
 # Only trust X-Forwarded-Proto when a proxy we run sets it; otherwise clients can spoof it.
 SECURE_PROXY_SSL_HEADER = (
