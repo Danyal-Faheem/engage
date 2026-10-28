@@ -13,8 +13,8 @@ Status legend: **DONE** (merged on `main`, verified), **NEXT** (the next stage t
 |---|---|---|
 | 0 | Repository housekeeping | DONE |
 | 1 | Stabilise: security, correctness, CI | DONE |
-| 2 | Identity, login and launch (backend) | NEXT |
-| 3 | Frontend rebuild | PLANNED |
+| 2 | Identity, login and launch (backend) | DONE |
+| 3 | Frontend rebuild | NEXT |
 | 4 | Remove server-rendered product UI | PLANNED |
 | 5 | Installable v0.1 | PLANNED |
 | R1 | Course-aware layer (Open edX connector) | ROADMAP |
@@ -153,11 +153,22 @@ and make CI trustworthy (including PostgreSQL).
 
 ---
 
-## Stage 2 — Identity, login and launch (backend) — NEXT
+## Stage 2 — Identity, login and launch (backend) — DONE
 
 **Goal:** a user can (a) log in directly with their Open edX account, and (b) launch from an
 Open edX course into a new tab, ending up as the *same* Engage user, with the course context
 in the URL — without bearer tokens, without iframes, without email linking.
+
+| Step | Result | Commit(s) |
+|---|---|---|
+| 2.1 | Data models, migrations, and admin for `engage.identity` and `lti.PendingLaunch` | `5c1a1db` |
+| 2.2 | Authlib Open edX OAuth2 client adapter & account resolution services | `e1ab772` |
+| 2.3 | Authentication endpoints (`/auth/`), cookie hardening, error template | `a517c14` |
+| 2.4 | Multi-tab session cycling & grant coexistence remediation | `24bb188` |
+| 2.5 | Launch flow rewrite (stateless POST -> continue token -> grant), bearer retirement | `24bb188` |
+| 2.6 | Multi-course context session grants (`grant_for_context`) | `24bb188` |
+| 2.7 | Tutor plugin integration (DOT OAuth app, Engage init, compose patches, render tests) | `2358e1b` |
+| 2.8 | PostgreSQL outer join locking fix & Stage 2 adversarial review remediation | `c089e41`, `383f91d` |
 
 **Out of scope:** frontend changes beyond what is needed to keep the build green (stage 3),
 deleting server-rendered pages (stage 4), Moodle/Canvas providers (R2).
