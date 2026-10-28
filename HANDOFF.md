@@ -41,11 +41,14 @@ plan; this file records where work stands and how to pick it up.
 
 ## Verification at handoff
 
-- `make lint` and `make typecheck` pass with zero warnings or errors.
-- SQLite `make test`: 191 passed, 3 skipped (PostgreSQL-only concurrency tests).
-- PostgreSQL `make test-postgres`: 194 passed, 0 skipped, 0 failed (concurrency and row locking 100% green).
-- Full stack `make qa`: lint + typecheck + test + Biome check + tsc + Vite production bundle passed.
-- Stage 2 adversarial review completed with all Critical, High, and Medium findings remediated and regression-tested.
+- `make lint` and `make typecheck` pass with zero warnings or errors across 70 source files.
+- SQLite `make test`: 201 passed, 3 skipped (PostgreSQL-only concurrency tests).
+- PostgreSQL `make test-postgres`: 204 passed, 0 skipped, 0 failed (concurrency, savepoint collision recovery, and row locking 100% green against PostgreSQL 16.4).
+- Full stack `make qa`: backend Ruff lint + mypy strict typecheck + 201 pytest suite + Biome check (31 files) + tsc --noEmit + Vite production bundle passed.
+- Stage 2 adversarial review and DeepCoder hardening completed across Phase 1 (P0) and Phase 2 (P1) remediations (ACT-01 through ACT-09):
+  - `44b7bd4`: `fix: resolve tutor init task arguments, sequential lookups, and dev port origins`
+  - `599fc1b`: `fix: resolve identity savepoints, inactive user checks, correlation, and csrf`
+  - `dbf7b75`: `fix: harden non-dict api payloads, concurrency savepoints, and init syntax checks`
 
 ## Known state to be aware of
 
