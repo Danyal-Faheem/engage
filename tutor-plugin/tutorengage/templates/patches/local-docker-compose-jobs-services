@@ -6,6 +6,7 @@ engage-job:
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     DATABASE_ADMIN_URL: "postgresql://{{ ENGAGE_DB_ADMIN_USER }}:{{ ENGAGE_DB_ADMIN_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
+    ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
   depends_on:
     engage-postgres:
       condition: service_healthy

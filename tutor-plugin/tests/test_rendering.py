@@ -81,3 +81,95 @@ def test_lti_identifiers_are_generated_per_render(tutor_config):
     first, second = render(), render()
     assert first != second
     assert uuid.UUID(first[1]).version == 4
+
+
+def test_oauth_identifiers_are_generated_per_render(tutor_config):
+    from tutor import config as tutor_config_module
+
+    def render() -> tuple[str, str, str]:
+        config = tutor_config_module.load_defaults()
+        tutor_config_module.update_with_base(config)
+        tutor_config_module.render_full(config)
+        return (
+            config["ENGAGE_OAUTH_CLIENT_ID"],
+            config["ENGAGE_OAUTH_CLIENT_SECRET"],
+            config["ENGAGE_OAUTH_PROVIDER_ID"],
+        )
+
+    first, second = render(), render()
+    assert first != second
+    assert first[0] != second[0]
+    assert first[1] != second[1]
+    assert first[2] != second[2]
+    assert uuid.UUID(first[2]).version == 4
+    assert uuid.UUID(second[2]).version == 4
+
+
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_engage_compose_patches_render_oauth_secret(tutor_config, template, service):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+    assert env_vars["ENGAGE_OAUTH_OPENEDX_SECRET"] == config["ENGAGE_OAUTH_CLIENT_SECRET"]
+
+
+@pytest.mark.parametrize(
+    ("enable_https", "expected_scheme"),
+    [
+        (True, "https"),
+        (False, "http"),
+    ],
+)
+def test_lms_init_task_renders_oauth_application_and_scheme(
+    tutor_config, enable_https, expected_scheme
+):
+    from tutor import config as tutor_config_module
+
+    import tutorengage.plugin
+
+    _, env, _ = tutor_config
+    config = tutor_config_module.load_defaults()
+    tutor_config_module.update_with_base(config)
+    tutor_config_module.update_with_defaults(config)
+    config["ENABLE_HTTPS"] = enable_https
+    tutor_config_module.render_full(config)
+
+    lms_task = tutorengage.plugin.LMS_INIT_PATH.read_text(encoding="utf-8")
+    rendered = env.render_str(config, lms_task)
+
+    assert "./manage.py lms manage_user engage_service" in rendered
+    assert './manage.py lms create_dot_application "Engage"' in rendered
+
+    expected_redirect_uri = (
+        f"{expected_scheme}://{config['ENGAGE_HOST']}/auth/callback/"
+        f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
+    )
+    assert f'--redirect-uris "{expected_redirect_uri}"' in rendered
+    assert f"--client-id {config['ENGAGE_OAUTH_CLIENT_ID']}" in rendered
+    assert f"--client-secret {config['ENGAGE_OAUTH_CLIENT_SECRET']}" in rendered
+
+
+def test_engage_init_task_renders_login_provider(tutor_config):
+    import tutorengage.plugin
+
+    _, env, config = tutor_config
+    engage_task = tutorengage.plugin.ENGAGE_INIT_PATH.read_text(encoding="utf-8")
+    rendered = env.render_str(config, engage_task)
+
+    assert "from engage.identity.models import LoginProvider" in rendered
+    assert f'provider_id = uuid.UUID("{config["ENGAGE_OAUTH_PROVIDER_ID"]}")' in rendered
+    assert f'oauth_client_id = "{config["ENGAGE_OAUTH_CLIENT_ID"]}"' in rendered
+    assert 'client_secret_env="ENGAGE_OAUTH_OPENEDX_SECRET"' in rendered
+    assert "LoginProvider.objects.create" in rendered
+    assert '"login_provider": provider' in rendered
+    assert "reg.login_provider = provider" in rendered
+    assert "provider: {provider.id}" in rendered
+

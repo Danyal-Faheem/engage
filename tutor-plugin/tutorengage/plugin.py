@@ -38,6 +38,9 @@ hooks.Filters.CONFIG_UNIQUE.add_items(
         ("ENGAGE_DB_PASSWORD", "{{ 32|random_string }}"),
         ("ENGAGE_LTI_CLIENT_ID", "{{ 32|random_string }}"),
         ("ENGAGE_LTI_PASSPORT_ID", "{{ 4|uuid }}"),
+        ("ENGAGE_OAUTH_CLIENT_ID", "{{ 32|random_string }}"),
+        ("ENGAGE_OAUTH_CLIENT_SECRET", "{{ 64|random_string }}"),
+        ("ENGAGE_OAUTH_PROVIDER_ID", "{{ 4|uuid }}"),
     ]
 )
 

@@ -1,10 +1,41 @@
 python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py shell -c '
+import uuid
+from django.db.models import Q
+from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, LTIDeployment
 
 issuer = "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ LMS_HOST }}"
 client_id = "{{ ENGAGE_LTI_CLIENT_ID }}"
 passport_id = "{{ ENGAGE_LTI_PASSPORT_ID }}"
 deployment_id = "{{ ENGAGE_LTI_DEPLOYMENT_ID }}"
+provider_id = uuid.UUID("{{ ENGAGE_OAUTH_PROVIDER_ID }}")
+oauth_client_id = "{{ ENGAGE_OAUTH_CLIENT_ID }}"
+
+provider = LoginProvider.objects.filter(
+    Q(id=provider_id) | Q(kind="openedx", base_url=issuer, client_id=oauth_client_id)
+).first()
+
+if provider is None:
+    provider = LoginProvider.objects.create(
+        id=provider_id,
+        name="Open edX",
+        kind="openedx",
+        base_url=issuer,
+        client_id=oauth_client_id,
+        client_secret_env="ENGAGE_OAUTH_OPENEDX_SECRET",
+        enabled=True,
+    )
+else:
+    if provider.id != provider_id:
+        LoginProvider.objects.filter(pk=provider.pk).update(id=provider_id)
+        provider.id = provider_id
+    provider.name = "Open edX"
+    provider.kind = "openedx"
+    provider.base_url = issuer
+    provider.client_id = oauth_client_id
+    provider.client_secret_env = "ENGAGE_OAUTH_OPENEDX_SECRET"
+    provider.enabled = True
+    provider.save()
 
 auth_login_url = f"{issuer}/api/lti_consumer/v1/launch/"
 auth_token_url = f"{issuer}/api/lti_consumer/v1/token/{passport_id}"
@@ -19,6 +50,7 @@ reg, created = LTIRegistration.objects.get_or_create(
         "auth_token_url": auth_token_url,
         "platform_jwks_url": platform_jwks_url,
         "trusted_internal_jwks_url": trusted_internal_jwks_url,
+        "login_provider": provider,
         "enabled": True,
     },
 )
@@ -28,6 +60,7 @@ if not created:
     reg.auth_token_url = auth_token_url
     reg.platform_jwks_url = platform_jwks_url
     reg.trusted_internal_jwks_url = trusted_internal_jwks_url
+    reg.login_provider = provider
     reg.enabled = True
     reg.save()
 
@@ -36,5 +69,5 @@ dep, _ = LTIDeployment.objects.get_or_create(
     deployment_id=deployment_id,
 )
 
-print(f"Engage LTI registration configured: {reg.id} (deployment: {dep.deployment_id})")
+print(f"Engage LTI registration configured: {reg.id} (deployment: {dep.deployment_id}, provider: {provider.id})")
 '
