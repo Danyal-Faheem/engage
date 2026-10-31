@@ -13,6 +13,7 @@ export interface EventCardProps {
   event: CampusEvent;
   onOpenCheckIn: (event: CampusEvent) => void;
   onOpenOfficerRoster: (event: CampusEvent) => void;
+  onClickDetails?: (event: CampusEvent) => void;
 }
 
 /**
@@ -62,8 +63,9 @@ export const EventCard: React.FC<EventCardProps> = ({
   event,
   onOpenCheckIn,
   onOpenOfficerRoster,
+  onClickDetails,
 }) => {
-  const { persona } = useAuth();
+  const { user } = useAuth();
   const [copied, setCopied] = useState(false);
   const rsvpMutation = useRsvpMutation();
   const cancelRsvpMutation = useCancelRsvpMutation();
@@ -71,10 +73,8 @@ export const EventCard: React.FC<EventCardProps> = ({
   const isRegistered = Boolean(event.is_registered);
   const isPending = rsvpMutation.isPending || cancelRsvpMutation.isPending;
 
-  // Determine officer rights for this event
-  const isOfficerOrAdmin =
-    persona.role === "admin" ||
-    (persona.role === "officer" && persona.officer_org_slug === event.organization.slug);
+  // Determine officer/admin management rights for this event
+  const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
 
   const eventDate = new Date(event.starts_at);
   const monthName = eventDate.toLocaleString("en-US", { month: "short" }).toUpperCase();
@@ -102,7 +102,8 @@ export const EventCard: React.FC<EventCardProps> = ({
   return (
     <motion.article
       whileHover={cardHover}
-      className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 flex flex-col justify-between transition-colors"
+      onClick={() => onClickDetails?.(event)}
+      className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 flex flex-col justify-between transition-colors cursor-pointer"
     >
       <div>
         {/* Header: Apple Calendar Date Tile & Host Org */}

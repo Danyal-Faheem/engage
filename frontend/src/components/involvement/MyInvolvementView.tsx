@@ -35,15 +35,15 @@ const PassEmblem: React.FC<{ className?: string }> = ({ className = "w-4 h-4" })
  * 3. Verified Attendance Ledger (chronological event attendance records)
  */
 export const MyInvolvementView: React.FC = () => {
-  const { user, persona } = useAuth();
+  const { user } = useAuth();
   const { data: involvement, isLoading } = useInvolvement();
 
   const memberships = involvement?.memberships ?? [];
   const registrations = involvement?.registrations ?? [];
   const attendances = involvement?.attendances ?? [];
 
-  const displayName = user?.display_name ?? persona.name;
-  const displayEmail = user?.email ?? persona.email;
+  const displayName = user?.display_name || "Campus Community";
+  const displayEmail = user?.email || "";
 
   return (
     <div className="space-y-8">
@@ -84,7 +84,7 @@ export const MyInvolvementView: React.FC = () => {
             <p className="text-xs sm:text-sm text-stone-300 font-normal">{displayEmail}</p>
             <div className="pt-2">
               <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-white/10 text-stone-200 border border-white/15">
-                {persona.title}
+                {user?.is_staff ? "Campus Administrator" : "Student Member"}
               </span>
             </div>
           </div>

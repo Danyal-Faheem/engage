@@ -1,23 +1,46 @@
-import { Check, ChevronDown, Shield, User, Users } from "lucide-react";
+import { ChevronDown, LogOut, Shield, User } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
+import { api } from "../../lib/api";
 import { fluidSpring, microTapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
-import type { DevPersona } from "../../types";
 import { Badge } from "../common/Badge";
 
 /**
- * Interactive Apple-style popover attached to the top-right user pill.
+ * Derives two uppercase initials from a display name or email address.
  *
- * Displays user avatar, name, email, and active campus role badge.
- * Outside LMS iframes, provides an Apple-style segmented picker to switch
- * between Student, Officer, and Admin personas with immediate reactive updates.
+ * @param name - Display name string.
+ * @param email - Campus email address.
+ * @returns 1-2 character uppercase initials.
+ */
+function getInitials(name?: string | null, email?: string | null): string {
+  if (name && name.trim().length > 0) {
+    const parts = name.trim().split(/\s+/);
+    if (parts.length >= 2 && parts[0] && parts[1]) {
+      const first = parts[0][0] ?? "";
+      const second = parts[1][0] ?? "";
+      return `${first}${second}`.toUpperCase();
+    }
+    return name.trim().slice(0, 2).toUpperCase();
+  }
+  if (email && email.length > 0) {
+    return email.slice(0, 2).toUpperCase();
+  }
+  return "U";
+}
+
+/**
+ * User account menu shell popover.
+ *
+ * Displays user avatar, name, email, and staff badge.
+ * Provides a secure CSRF-protected logout trigger to terminate the session.
  */
 export const UserMenu: React.FC = () => {
-  const { user, persona, personas, switchPersona, isEmbedded } = useAuth();
+  const { user, isLoading } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Close on outside click
@@ -52,19 +75,24 @@ export const UserMenu: React.FC = () => {
     };
   }, [isOpen]);
 
-  const roleIcons: Record<DevPersona["role"], React.ReactNode> = {
-    student: <User className="w-3.5 h-3.5" />,
-    officer: <Users className="w-3.5 h-3.5" />,
-    admin: <Shield className="w-3.5 h-3.5" />,
+  const displayName = user?.display_name || "Campus User";
+  const displayEmail = user?.email || "";
+  const initials = getInitials(user?.display_name, user?.email);
+
+  const handleLogout = async () => {
+    try {
+      setIsLoggingOut(true);
+      await api.auth.logout();
+    } catch {
+      // Proceed to login even if logout request fails
+    } finally {
+      window.location.href = "/login";
+    }
   };
 
-  const displayName = user?.display_name ?? persona.name;
-  const displayEmail = user?.email ?? persona.email;
-
-  const handleSelectPersona = (personaId: string) => {
-    switchPersona(personaId);
-    setIsOpen(false);
-  };
+  if (isLoading) {
+    return <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-800 animate-pulse" />;
+  }
 
   return (
     <div className="relative" ref={menuRef}>
@@ -85,16 +113,16 @@ export const UserMenu: React.FC = () => {
       >
         {/* Avatar */}
         <div className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs select-none shadow-xs">
-          {persona.avatar}
+          {initials}
         </div>
 
         {/* Name and Role text (hidden on small screens) */}
         <div className="hidden sm:flex flex-col items-start text-left leading-tight pr-0.5">
-          <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+          <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate max-w-[140px]">
             {displayName}
           </span>
           <span className="text-[11px] text-stone-500 dark:text-stone-400 font-normal">
-            {persona.title}
+            {user?.is_staff ? "Campus Staff" : "Member"}
           </span>
         </div>
 
@@ -118,93 +146,47 @@ export const UserMenu: React.FC = () => {
             className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-white/95 dark:bg-stone-900/95 backdrop-blur-xl border border-stone-200/90 dark:border-stone-800 shadow-xl p-3 z-50 overflow-hidden"
           >
             {/* User Profile Header */}
-            <div className="flex items-center gap-3 p-2 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60">
+            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60">
               <div className="w-10 h-10 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-sm shadow-xs flex-shrink-0">
-                {persona.avatar}
+                {initials}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <p className="text-xs font-bold text-stone-900 dark:text-stone-100 truncate">
                     {displayName}
                   </p>
-                  <Badge
-                    variant={
-                      persona.role === "admin"
-                        ? "admin"
-                        : persona.role === "officer"
-                          ? "officer"
-                          : "default"
-                    }
-                    size="sm"
-                  >
-                    {persona.role}
-                  </Badge>
+                  {user?.is_staff ? (
+                    <Badge variant="admin" size="sm">
+                      <Shield className="w-3 h-3 inline mr-0.5" />
+                      Staff
+                    </Badge>
+                  ) : (
+                    <Badge variant="default" size="sm">
+                      <User className="w-3 h-3 inline mr-0.5" />
+                      Student
+                    </Badge>
+                  )}
                 </div>
-                <p className="text-[11px] text-stone-500 dark:text-stone-400 font-normal truncate mt-0.5">
-                  {displayEmail}
-                </p>
+                {displayEmail && (
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400 font-normal truncate mt-0.5">
+                    {displayEmail}
+                  </p>
+                )}
               </div>
             </div>
 
-            {/* Persona Switcher Section (visible only when not in an LMS iframe) */}
-            {!isEmbedded && (
-              <div className="mt-3 pt-3 border-t border-stone-100 dark:border-stone-800">
-                <div className="px-1.5 pb-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500">
-                    Switch Persona (Dev Mode)
-                  </span>
-                </div>
-
-                <div className="space-y-1">
-                  {personas.map((p) => {
-                    const isSelected = p.id === persona.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => handleSelectPersona(p.id)}
-                        className={cn(
-                          "w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer select-none",
-                          isSelected
-                            ? "bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 font-medium"
-                            : "hover:bg-stone-100 dark:hover:bg-stone-800/80 text-stone-700 dark:text-stone-300",
-                        )}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className={cn(
-                              "p-1 rounded-lg flex-shrink-0",
-                              isSelected
-                                ? "bg-white/20 dark:bg-stone-900/10 text-white dark:text-stone-900"
-                                : "bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400",
-                            )}
-                          >
-                            {roleIcons[p.role]}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold truncate leading-tight">{p.name}</p>
-                            <p
-                              className={cn(
-                                "text-[11px] truncate leading-tight mt-0.5",
-                                isSelected
-                                  ? "text-stone-300 dark:text-stone-600"
-                                  : "text-stone-400 dark:text-stone-500",
-                              )}
-                            >
-                              {p.title}
-                            </p>
-                          </div>
-                        </div>
-
-                        {isSelected && (
-                          <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 flex-shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            {/* Logout Action */}
+            <div className="mt-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={isLoggingOut}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer select-none disabled:opacity-50"
+              >
+                <LogOut className="w-4 h-4 flex-shrink-0" />
+                <span>{isLoggingOut ? "Signing out..." : "Log out"}</span>
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

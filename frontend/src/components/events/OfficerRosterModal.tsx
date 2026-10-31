@@ -115,21 +115,21 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-700 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
-                      {attendee.display_name.charAt(0)}
+                      {(attendee.user.display_name || "U").charAt(0).toUpperCase()}
                     </div>
                     <div>
                       <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-                        {attendee.display_name}
+                        {attendee.user.display_name || "Campus Attendee"}
                       </p>
                       <p className="text-[11px] text-stone-400 font-normal">
-                        Registered {new Date(attendee.created_at).toLocaleDateString()}
+                        Registered {new Date(attendee.registered_at).toLocaleDateString()}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Badge variant={attendee.role === "officer" ? "officer" : "default"} size="sm">
-                      {attendee.role}
+                    <Badge variant={attendee.user.is_staff ? "admin" : "default"} size="sm">
+                      {attendee.user.is_staff ? "Staff" : attendee.status}
                     </Badge>
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200/50 dark:border-emerald-800/50">
                       <UserCheck className="w-3 h-3" />

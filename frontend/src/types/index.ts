@@ -1,9 +1,23 @@
 /**
  * Domain types and interfaces for the Engage frontend application.
  *
- * All types strictly align with the Django REST Framework models and serializers
- * under service/src/engage/api/serializers.py.
+ * Types strictly align with the Django REST Framework models and serializers
+ * under service/src/engage/api/serializers.py and api.gen.ts.
  */
+
+/**
+ * LTI course context attached to an authenticated session.
+ */
+export interface UserContext {
+  /** Context primary identifier. */
+  id: string;
+  /** Human-readable title of the course context. */
+  title: string;
+  /** Short label or course code (e.g. CS101). */
+  label: string;
+  /** ISO timestamp if elevated instructor grant is active, otherwise null. */
+  elevated_until: string | null;
+}
 
 /**
  * Authenticated user profile returned by the auth/me endpoint.
@@ -12,7 +26,7 @@ export interface UserMe {
   /** Unique UUID identifier of the user account. */
   id: string;
   /** Primary campus email address. */
-  email: string;
+  email: string | null;
   /** Public display name or campus nickname. */
   display_name: string;
   /** Whether the user has campus administrator privileges. */
@@ -23,30 +37,20 @@ export interface UserMe {
   context_id?: string | null;
   /** Active LTI Course Title if launched inside LMS iframe. */
   context_title?: string | null;
+  /** List of all active course launch contexts for the current session. */
+  contexts?: UserContext[];
 }
 
 /**
- * Persona definition for standalone dev preview switcher.
+ * External OAuth2 / LMS login provider.
  */
-export interface DevPersona {
-  /** Unique persona identifier key. */
+export interface LoginProvider {
+  /** Provider UUID. */
   id: string;
-  /** User display name. */
+  /** Provider human-friendly name (e.g. "OpenEdX LMS"). */
   name: string;
-  /** Campus email address. */
-  email: string;
-  /** Functional role classification. */
-  role: "student" | "officer" | "admin";
-  /** Whether the persona has admin staff permissions. */
-  is_staff: boolean;
-  /** Descriptive role badge title. */
-  title: string;
-  /** Short tagline explaining role scope. */
-  description: string;
-  /** Optional club slug where user is an officer (if applicable). */
-  officer_org_slug?: string;
-  /** Avatar initials or emoji icon. */
-  avatar: string;
+  /** Provider kind identifier (e.g. "openedx"). */
+  kind: string;
 }
 
 /**
@@ -67,52 +71,17 @@ export type OrganizationCategory =
 export type OrganizationVisibility = "listed" | "unlisted";
 
 /**
+ * Organization lifecycle status.
+ */
+export type OrganizationStatus = "active" | "archived";
+
+/**
  * Organization membership entry policy.
  */
 export type OrganizationMembershipPolicy = "open" | "application" | "invite_only";
 
 /**
- * Organization record matching OrganizationDetailSerializer.
- */
-export interface Organization {
-  /** Unique UUID identifier. */
-  id: string;
-  /** URL-friendly slug identifier. */
-  slug: string;
-  /** Official organization name. */
-  name: string;
-  /** Detailed rich-text description or markdown overview. */
-  description: string;
-  /** Category classification. */
-  category: OrganizationCategory;
-  /** Brief one-line pitch or tagline. */
-  tagline: string;
-  /** CDN URL to square organization badge logo. */
-  logo_url: string;
-  /** CDN URL to wide cover banner image. */
-  cover_image_url?: string;
-  /** Official officer contact email. */
-  contact_email: string;
-  /** External website or social link. */
-  website_url: string;
-  /** Visibility status in directory. */
-  visibility: OrganizationVisibility;
-  /** Membership intake policy. */
-  membership_policy: OrganizationMembershipPolicy;
-  /** Total count of active enrolled members. */
-  member_count: number;
-  /** Whether current authenticated user is an active member. */
-  is_member?: boolean;
-  /** Whether current authenticated user is an officer with edit rights. */
-  is_officer?: boolean;
-  /** ISO 8601 timestamp of creation. */
-  created_at: string;
-  /** ISO 8601 timestamp of last update. */
-  updated_at?: string;
-}
-
-/**
- * Short organization representation nested in event/membership payloads.
+ * Compact summary representation for nested organization references.
  */
 export interface OrganizationShort {
   id: string;
@@ -123,14 +92,70 @@ export interface OrganizationShort {
 }
 
 /**
- * Membership record within an organization.
+ * Organization record matching OrganizationDetailSerializer and OrganizationListSerializer.
+ */
+export interface Organization {
+  /** Unique UUID identifier. */
+  id: string;
+  /** URL-friendly slug identifier. */
+  slug: string;
+  /** Official organization name. */
+  name: string;
+  /** Brief one-line pitch or tagline. */
+  tagline: string;
+  /** Category classification. */
+  category: OrganizationCategory;
+  /** CDN URL to square organization badge logo. */
+  logo_url: string;
+  /** CDN URL to wide cover banner image. */
+  cover_image_url?: string;
+  /** Detailed rich-text description or markdown overview. */
+  description?: string;
+  /** Official officer contact email. */
+  contact_email?: string;
+  /** External website or social link. */
+  website_url?: string;
+  /** Visibility status in directory. */
+  visibility?: OrganizationVisibility;
+  /** Membership intake policy. */
+  membership_policy?: OrganizationMembershipPolicy;
+  /** Lifecycle status. */
+  status?: OrganizationStatus;
+  /** Total count of active enrolled members. */
+  member_count: number;
+  /** Whether current authenticated user is an active member. */
+  is_member?: boolean;
+  /** Whether current authenticated user is an officer with edit rights. */
+  is_officer?: boolean;
+  /** Whether current authenticated user has administrative management privileges. */
+  can_manage?: boolean;
+  /** Current user's membership state in this organization. */
+  membership_status?: string | null;
+  /** ISO 8601 timestamp of creation. */
+  created_at?: string;
+  /** ISO 8601 timestamp of last update. */
+  updated_at?: string;
+}
+
+/**
+ * Membership role classifications.
+ */
+export type MembershipRole = "member" | "officer" | "admin";
+
+/**
+ * Membership state lifecycle.
+ */
+export type MembershipState = "pending" | "active" | "declined" | "left" | "removed";
+
+/**
+ * Membership record within an organization matching MembershipSerializer.
  */
 export interface Membership {
   id: string;
   organization: OrganizationShort;
   user: UserMe;
-  role: "member" | "officer" | "admin";
-  state: "active" | "pending" | "inactive";
+  role: MembershipRole;
+  state: MembershipState;
   officer_title?: string;
   created_at: string;
 }
@@ -142,7 +167,7 @@ export interface PublicMember {
   id: string;
   user_id: string;
   display_name: string;
-  role: "member" | "officer" | "admin";
+  role: MembershipRole;
   officer_title?: string;
   created_at: string;
 }
@@ -169,7 +194,7 @@ export type EventStatus = "draft" | "published" | "cancelled";
 export type EventAudience = "campus" | "members_only" | "public";
 
 /**
- * Campus event matching EventDetailSerializer.
+ * Campus event matching EventDetailSerializer and EventListSerializer.
  */
 export interface CampusEvent {
   /** Unique UUID identifier. */
@@ -198,12 +223,18 @@ export interface CampusEvent {
   capacity: number | null;
   /** Number of active RSVP registrations. */
   active_registrations_count: number;
+  /** Remaining spots for capped events or null for unlimited. */
+  spots_left?: number | null;
+  /** Registration status of current authenticated user. */
+  registration_status?: string | null;
   /** Whether the current authenticated user has an active RSVP. */
   is_registered?: boolean;
+  /** Whether the caller can manage the event (staff or org officer). */
+  can_manage?: boolean;
   /** 4-digit numeric check-in PIN visible only to event officers. */
   checkin_pin?: string;
   /** ISO 8601 creation timestamp. */
-  created_at: string;
+  created_at?: string;
 }
 
 /**
@@ -239,11 +270,19 @@ export interface MyInvolvementData {
 }
 
 /**
- * LTI Bootstrap payload passed via window.__ENGAGE_BOOTSTRAP__ or JSON script.
+ * Paginated list response wrapper from Django REST Framework.
  */
-export interface LtiBootstrapPayload {
-  token?: string;
-  context_id?: string;
-  context_title?: string;
-  user?: UserMe;
+export interface PaginatedResponse<T> {
+  count: number;
+  next?: string | null;
+  previous?: string | null;
+  results: T[];
+}
+
+/**
+ * Calendar feed token response payload.
+ */
+export interface CalendarTokenResponse {
+  token: string;
+  feed_path: string;
 }
