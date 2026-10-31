@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 import uuid
 from typing import Any, cast
 
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
+from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -13,13 +16,14 @@ from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
-from engage.events.models import Attendance, Event, Registration
+from engage.events.calendar import events_calendar
+from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.events.services import (
     _require_event_manager,
     associate_event,
@@ -60,6 +64,7 @@ from engage.organizations.services import (
 
 from .serializers import (
     AttendanceSerializer,
+    CalendarTokenResponseSerializer,
     EventDetailSerializer,
     EventListSerializer,
     EventWriteSerializer,
@@ -192,6 +197,95 @@ class MyInvolvementView(APIView):
                 ).data,
             }
         )
+
+
+class CalendarTokenView(APIView):
+    """Generate and rotate user external calendar subscription feed token."""
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = CalendarTokenResponseSerializer
+
+    def post(self, request: Request) -> Response:
+        """Revoke active tokens and issue a fresh 32-byte feed bearer token.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing raw token and feed path.
+        """
+        user = cast(User, request.user)
+        now = timezone.now()
+        CalendarFeedToken.objects.filter(user=user, revoked_at__isnull=True).update(revoked_at=now)
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        CalendarFeedToken.objects.create(user=user, token_hash=token_hash)
+        return Response(
+            {
+                "token": raw_token,
+                "feed_path": f"/api/v1/me/calendar.ics?token={raw_token}",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class UserCalendarFeedView(APIView):
+    """Serve external iCalendar (.ics) feed for a user's registered events."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request: Request) -> HttpResponse | Response:
+        """Authenticate via bearer token and return user's iCalendar feed.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            HttpResponse with text/calendar content type or 401 error response.
+        """
+        raw_token = request.query_params.get("token")
+        if not raw_token:
+            return Response(
+                {"detail": "Missing calendar feed token."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        feed_token = (
+            CalendarFeedToken.objects.filter(token_hash=token_hash).select_related("user").first()
+        )
+        if feed_token is None or not feed_token.is_active:
+            return Response(
+                {"detail": "Invalid or revoked calendar feed token."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        user = feed_token.user
+        if not user.is_active:
+            return Response(
+                {"detail": "User account is inactive."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        confirmed_registered = Q(
+            status=Event.Status.PUBLISHED,
+            registrations__user=user,
+            registrations__status=Registration.Status.REGISTERED,
+        )
+        cancelled_registered = Q(
+            status=Event.Status.CANCELLED,
+            registrations__user=user,
+        )
+        events = (
+            Event.objects.filter(confirmed_registered | cancelled_registered)
+            .select_related("organization")
+            .distinct()
+            .order_by("starts_at")
+        )
+
+        feed_bytes = events_calendar(events)
+        return HttpResponse(feed_bytes, content_type="text/calendar; charset=utf-8")
 
 
 class OrganizationViewSet(viewsets.ModelViewSet):

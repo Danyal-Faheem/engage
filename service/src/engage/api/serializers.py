@@ -424,3 +424,10 @@ class AttendanceSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = fields
+
+
+class CalendarTokenResponseSerializer(serializers.Serializer):
+    """Response payload for external calendar subscription feed token generation."""
+
+    token = serializers.CharField()
+    feed_path = serializers.CharField()

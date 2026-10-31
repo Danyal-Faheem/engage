@@ -295,3 +295,33 @@ class ContextEvent(models.Model):
     def __str__(self) -> str:
         """Return formatted representation of context and event."""
         return f"{self.context}: {self.event}"
+
+
+class CalendarFeedToken(models.Model):
+    """User-scoped bearer token for subscribing to external iCalendar feeds."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="calendar_feed_tokens",
+    )
+    token_hash = models.CharField(max_length=64, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "id")
+
+    def __str__(self) -> str:
+        """Return formatted representation of the calendar feed token."""
+        return f"CalendarFeedToken for {self.user}"
+
+    @property
+    def is_active(self) -> bool:
+        """Check whether the calendar feed token is active.
+
+        Returns:
+            True if not revoked, False otherwise.
+        """
+        return self.revoked_at is None
