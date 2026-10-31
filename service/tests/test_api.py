@@ -11,13 +11,14 @@ from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_K
 from django.contrib.sessions.backends.db import SessionStore
 from django.db import connection
 from django.db.models import ProtectedError
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.api.exceptions import custom_exception_handler
-from engage.events.models import ContextEvent, Event, Registration
+from engage.events.models import CalendarFeedToken, ContextEvent, Event, Registration
 from engage.events.services import (
     cancel_event,
     cancel_registration,
@@ -402,8 +403,8 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
 
 
 @pytest.mark.django_db
-def test_openapi_schema_generation(client: Any, learner_user: User) -> None:
-    headers = auth_header_for_user(learner_user)
+def test_openapi_schema_generation(client: Any, staff_user: User) -> None:
+    headers = auth_header_for_user(staff_user)
 
     res = client.get("/api/v1/schema/?format=json", **headers)
     assert res.status_code == 200
@@ -612,9 +613,7 @@ def test_associate_context_with_query_param(
 
 
 @pytest.mark.django_db
-def test_session_auth_csrf_enforcement_and_bootstrap(
-    staff_user: User, learner_user: User
-) -> None:
+def test_session_auth_csrf_enforcement_and_bootstrap(staff_user: User, learner_user: User) -> None:
     org = create_organization(
         staff_user,
         slug="csrf-robotics",
@@ -1463,3 +1462,318 @@ def test_event_payloads_carry_per_viewer_flags(
     assert cancelled["registration_status"] == "cancelled"
     assert cancelled["is_registered"] is False
     assert cancelled["spots_left"] == 3
+
+
+@pytest.mark.django_db
+def test_schema_access_permissions_staff_anonymous_and_debug(
+    client: Any, staff_user: User, learner_user: User
+) -> None:
+    """Test schema and documentation endpoint protection under DEBUG True/False."""
+    staff_headers = auth_header_for_user(staff_user)
+    learner_headers = auth_header_for_user(learner_user)
+
+    # 1. Under DEBUG=False (production mode)
+    with override_settings(DEBUG=False):
+        # Anonymous gets 401 or 403
+        anon_res = client.get("/api/v1/schema/")
+        assert anon_res.status_code in (401, 403)
+
+        anon_docs = client.get("/api/v1/docs/")
+        assert anon_docs.status_code in (401, 403)
+
+        # Authenticated non-staff learner gets 403
+        learner_res = client.get("/api/v1/schema/", **learner_headers)
+        assert learner_res.status_code == 403
+
+        learner_docs = client.get("/api/v1/docs/", **learner_headers)
+        assert learner_docs.status_code == 403
+
+        # Authenticated staff gets 200
+        staff_res = client.get("/api/v1/schema/", **staff_headers)
+        assert staff_res.status_code == 200
+
+        staff_docs = client.get("/api/v1/docs/", **staff_headers)
+        assert staff_docs.status_code == 200
+
+    # 2. Under DEBUG=True (development mode)
+    with override_settings(DEBUG=True):
+        # Anonymous gets 200
+        anon_debug = client.get("/api/v1/schema/")
+        assert anon_debug.status_code == 200
+
+        # Learner gets 200
+        learner_debug = client.get("/api/v1/schema/", **learner_headers)
+        assert learner_debug.status_code == 200
+
+
+@pytest.mark.django_db
+def test_organization_slug_lookup_and_filtering(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    """Test organization lookup by slug and ?slug= query filter."""
+    org1 = create_organization(staff_user, slug="robotics-club", name="Robotics Club")
+    create_organization(staff_user, slug="chess-society", name="Chess Society")
+
+    learner_headers = auth_header_for_user(learner_user)
+
+    # Filter by slug
+    res1 = api_client.get("/api/v1/organizations/?slug=robotics-club", **learner_headers)
+    assert res1.status_code == 200
+    data1 = res1.json()
+    assert data1["count"] == 1
+    assert data1["results"][0]["id"] == str(org1.pk)
+    assert data1["results"][0]["slug"] == "robotics-club"
+
+    res2 = api_client.get("/api/v1/organizations/?slug=chess-society", **learner_headers)
+    assert res2.status_code == 200
+    assert res2.json()["count"] == 1
+    assert res2.json()["results"][0]["slug"] == "chess-society"
+
+    res_missing = api_client.get("/api/v1/organizations/?slug=non-existent", **learner_headers)
+    assert res_missing.status_code == 200
+    assert res_missing.json()["count"] == 0
+
+    # Retrieve by slug
+    slug_detail = api_client.get("/api/v1/organizations/robotics-club/", **learner_headers)
+    assert slug_detail.status_code == 200
+    assert slug_detail.json()["id"] == str(org1.pk)
+    assert slug_detail.json()["name"] == "Robotics Club"
+
+    # Retrieve by UUID still works
+    uuid_detail = api_client.get(f"/api/v1/organizations/{org1.pk}/", **learner_headers)
+    assert uuid_detail.status_code == 200
+    assert uuid_detail.json()["slug"] == "robotics-club"
+
+    # Retrieve unknown slug returns 404
+    unknown_detail = api_client.get("/api/v1/organizations/unknown-slug/", **learner_headers)
+    assert unknown_detail.status_code == 404
+
+    # Detail action (members) by slug
+    members_res = api_client.get("/api/v1/organizations/robotics-club/members/", **learner_headers)
+    assert members_res.status_code == 200
+
+    # Detail action (join) by slug
+    join_res = api_client.post("/api/v1/organizations/robotics-club/join/", **learner_headers)
+    assert join_res.status_code == 200
+    assert join_res.json()["organization"]["slug"] == "robotics-club"
+
+    # Detail action (leave) by slug
+    leave_res = api_client.post("/api/v1/organizations/robotics-club/leave/", **learner_headers)
+    assert leave_res.status_code == 200
+
+
+@pytest.mark.django_db
+def test_event_tab_filtering(api_client: APIClient, staff_user: User, learner_user: User) -> None:
+    """Test EventViewSet tab filtering (upcoming, past, mine) and ordering preservation."""
+    org = create_organization(staff_user, slug="event-tabs-club", name="Event Tabs Club")
+    now = timezone.now()
+
+    # Past events
+    past_1 = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Past Event 1 (ended 1h ago)",
+            starts_at=now - timedelta(hours=3),
+            ends_at=now - timedelta(hours=1),
+        ),
+    )
+    past_2 = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Past Event 2 (ended 5h ago)",
+            starts_at=now - timedelta(hours=7),
+            ends_at=now - timedelta(hours=5),
+        ),
+    )
+
+    # Upcoming events
+    upcoming_soon = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Upcoming Soon (starts in 1h)",
+            starts_at=now + timedelta(hours=1),
+            ends_at=now + timedelta(hours=2),
+        ),
+    )
+    upcoming_later = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Upcoming Later (starts in 10h)",
+            starts_at=now + timedelta(hours=10),
+            ends_at=now + timedelta(hours=12),
+        ),
+    )
+
+    # Register learner for past_1 and upcoming_later
+    register_for_event(past_1, learner_user)
+    register_for_event(upcoming_later, learner_user)
+
+    learner_headers = auth_header_for_user(learner_user)
+
+    # 1. tab=upcoming: ends_at >= now, ordered by starts_at asc
+    upcoming_res = api_client.get("/api/v1/events/?tab=upcoming", **learner_headers)
+    assert upcoming_res.status_code == 200
+    upcoming_titles = [e["title"] for e in upcoming_res.json()["results"]]
+    assert upcoming_titles == [upcoming_soon.title, upcoming_later.title]
+
+    # 2. tab=past: ends_at < now, ordered by ends_at desc
+    past_res = api_client.get("/api/v1/events/?tab=past", **learner_headers)
+    assert past_res.status_code == 200
+    past_titles = [e["title"] for e in past_res.json()["results"]]
+    # past_1 ended 1h ago, past_2 ended 5h ago -> past_1 comes first
+    assert past_titles == [past_1.title, past_2.title]
+
+    # Preserving explicit ?ordering= on past tab
+    past_ordered = api_client.get("/api/v1/events/?tab=past&ordering=ends_at", **learner_headers)
+    assert past_ordered.status_code == 200
+    past_ordered_titles = [e["title"] for e in past_ordered.json()["results"]]
+    assert past_ordered_titles == [past_2.title, past_1.title]
+
+    # 3. tab=mine: registered published events, ordered by starts_at asc
+    mine_res = api_client.get("/api/v1/events/?tab=mine", **learner_headers)
+    assert mine_res.status_code == 200
+    mine_titles = [e["title"] for e in mine_res.json()["results"]]
+    assert mine_titles == [past_1.title, upcoming_later.title]
+
+
+@pytest.mark.django_db
+def test_calendar_feed_token_and_ical_export(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    """Test calendar token rotation, revocation, invalid tokens, inactive user, and feed content."""
+    learner_headers = auth_header_for_user(learner_user)
+    org = create_organization(staff_user, slug="cal-org", name="Calendar Club")
+    now = timezone.now()
+
+    # Anonymous cannot request a token
+    anon_post = api_client.post("/api/v1/me/calendar-token/")
+    assert anon_post.status_code in (401, 403)
+
+    # 1. Request token
+    token_res1 = api_client.post("/api/v1/me/calendar-token/", **learner_headers)
+    assert token_res1.status_code == 200
+    token1_data = token_res1.json()
+    token1 = token1_data["token"]
+    assert token1_data["feed_path"] == f"/api/v1/me/calendar.ics?token={token1}"
+
+    # Verify CalendarFeedToken in database
+    db_token1 = CalendarFeedToken.objects.get(user=learner_user, revoked_at__isnull=True)
+    assert db_token1.is_active is True
+
+    # 2. Token rotation revokes previous token
+    token_res2 = api_client.post("/api/v1/me/calendar-token/", **learner_headers)
+    assert token_res2.status_code == 200
+    token2 = token_res2.json()["token"]
+    assert token2 != token1
+
+    db_token1.refresh_from_db()
+    assert db_token1.is_active is False
+    assert db_token1.revoked_at is not None
+
+    db_token2 = CalendarFeedToken.objects.get(user=learner_user, revoked_at__isnull=True)
+    assert db_token2.is_active is True
+
+    # 3. Feed authentication checks
+    # Missing token query param -> 401
+    missing_res = api_client.get("/api/v1/me/calendar.ics")
+    assert missing_res.status_code == 401
+
+    # Invalid / bogus token -> 401
+    invalid_res = api_client.get("/api/v1/me/calendar.ics?token=bogus_token_value")
+    assert invalid_res.status_code == 401
+
+    # Revoked token -> 401
+    revoked_res = api_client.get(f"/api/v1/me/calendar.ics?token={token1}")
+    assert revoked_res.status_code == 401
+
+    # Inactive user -> 401
+    learner_user.is_active = False
+    learner_user.save()
+    inactive_res = api_client.get(f"/api/v1/me/calendar.ics?token={token2}")
+    assert inactive_res.status_code == 401
+
+    learner_user.is_active = True
+    learner_user.save()
+
+    # 4. Feed content validation
+    # Event A: Published, learner registered -> STATUS:CONFIRMED
+    event_a = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Confirmed Tech Talk",
+            starts_at=now + timedelta(days=1),
+            ends_at=now + timedelta(days=1, hours=2),
+        ),
+    )
+    register_for_event(event_a, learner_user)
+
+    # Event B: Published, learner registered, then cancelled -> STATUS:CANCELLED
+    event_b = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Cancelled Workshop",
+            starts_at=now + timedelta(days=2),
+            ends_at=now + timedelta(days=2, hours=2),
+        ),
+    )
+    register_for_event(event_b, learner_user)
+    cancel_event(staff_user, event_b)
+
+    # Event C: Published, learner NOT registered -> should not appear
+    publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Other Event Not Attending",
+            starts_at=now + timedelta(days=3),
+            ends_at=now + timedelta(days=3, hours=2),
+        ),
+    )
+
+    feed_res = api_client.get(f"/api/v1/me/calendar.ics?token={token2}")
+    assert feed_res.status_code == 200
+    assert "text/calendar" in feed_res.headers["Content-Type"]
+    content = feed_res.content.decode("utf-8")
+
+    assert "X-WR-CALNAME:Engage Events" in content
+    assert "SUMMARY:Confirmed Tech Talk" in content
+    assert "STATUS:CONFIRMED" in content
+    assert "SUMMARY:Cancelled Workshop" in content
+    assert "STATUS:CANCELLED" in content
+    assert "SUMMARY:Other Event Not Attending" not in content
+
+
+@pytest.mark.django_db
+def test_spa_catchall_route(client: Any) -> None:
+    """Test SPA negative lookahead catch-all route resolution."""
+    # Arbitrary client-side routes are served by home_view
+    app_res = client.get("/app/dashboard/")
+    assert app_res.status_code == 200
+
+    clubs_res = client.get("/explore/clubs/robotics/")
+    assert clubs_res.status_code == 200
+
+    arbitrary_res = client.get("/some/deep/spa/route")
+    assert arbitrary_res.status_code == 200
+
+    # Reserved routes do not fall into catchall
+    healthz_res = client.get("/healthz")
+    assert healthz_res.status_code == 200
+    assert healthz_res.json() == {"status": "ok"}
+
+    # Non-existent API route gives 404 from API router, not 200 SPA view
+    api_res = client.get("/api/v1/non-existent-api-route/")
+    assert api_res.status_code == 404
