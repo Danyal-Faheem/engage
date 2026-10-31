@@ -13,6 +13,7 @@ from .views import (
     MembershipViewSet,
     MyInvolvementView,
     OrganizationViewSet,
+    SchemaAccessPermission,
     UserCalendarFeedView,
 )
 
@@ -26,8 +27,24 @@ urlpatterns = [
     path("me/involvement/", MyInvolvementView.as_view(), name="my-involvement"),
     path("me/calendar-token/", CalendarTokenView.as_view(), name="calendar-token"),
     path("me/calendar.ics", UserCalendarFeedView.as_view(), name="user-calendar-feed"),
-    path("schema/", SpectacularAPIView.as_view(), name="api-schema"),
-    path("docs/", SpectacularSwaggerView.as_view(url_name="api-schema"), name="api-docs"),
-    path("swagger-ui/", SpectacularSwaggerView.as_view(url_name="api-schema"), name="swagger-ui"),
+    path(
+        "schema/",
+        SpectacularAPIView.as_view(permission_classes=[SchemaAccessPermission]),
+        name="api-schema",
+    ),
+    path(
+        "docs/",
+        SpectacularSwaggerView.as_view(
+            url_name="api-schema", permission_classes=[SchemaAccessPermission]
+        ),
+        name="api-docs",
+    ),
+    path(
+        "swagger-ui/",
+        SpectacularSwaggerView.as_view(
+            url_name="api-schema", permission_classes=[SchemaAccessPermission]
+        ),
+        name="swagger-ui",
+    ),
     path("", include(router.urls)),
 ]

@@ -431,3 +431,11 @@ class CalendarTokenResponseSerializer(serializers.Serializer):
 
     token = serializers.CharField()
     feed_path = serializers.CharField()
+
+
+class MyInvolvementSerializer(serializers.Serializer):
+    """Response payload for current user involvements."""
+
+    memberships = MembershipSerializer(many=True)
+    registrations = RegistrationSerializer(many=True)
+    attendances = AttendanceSerializer(many=True)

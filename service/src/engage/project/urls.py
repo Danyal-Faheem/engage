@@ -2,7 +2,7 @@
 
 from django.contrib import admin
 from django.http import HttpRequest, JsonResponse
-from django.urls import include, path
+from django.urls import include, path, re_path
 from django.views.generic import TemplateView
 
 
@@ -40,9 +40,13 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("auth/", include("engage.identity.urls")),
     path("api/v1/", include("engage.api.urls")),
-    path("api/", include("engage.api.urls")),
     path("lti/", include("engage.lti.urls")),
     path("organizations/", include("engage.organizations.urls")),
     path("events/", include("engage.events.urls")),
     path("healthz", healthz, name="healthz"),
+    re_path(
+        r"^(?!(api|admin|lti|auth|organizations|events|static|healthz)(/|$)).*$",
+        home_view,
+        name="spa-catchall",
+    ),
 ]

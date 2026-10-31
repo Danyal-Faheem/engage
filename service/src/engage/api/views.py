@@ -7,16 +7,18 @@ import secrets
 import uuid
 from typing import Any, cast
 
+from django.conf import settings
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
+from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -69,6 +71,7 @@ from .serializers import (
     EventListSerializer,
     EventWriteSerializer,
     MembershipSerializer,
+    MyInvolvementSerializer,
     OrganizationDetailSerializer,
     OrganizationListSerializer,
     OrganizationWriteSerializer,
@@ -76,6 +79,25 @@ from .serializers import (
     RegistrationSerializer,
     UserMeSerializer,
 )
+
+
+class SchemaAccessPermission(BasePermission):
+    """Grant schema access in DEBUG mode or to authenticated staff users."""
+
+    def has_permission(self, request: Request, view: Any) -> bool:
+        """Check whether caller is allowed to access the OpenAPI schema or documentation.
+
+        Args:
+            request: The incoming HTTP request.
+            view: The view being accessed.
+
+        Returns:
+            True if settings.DEBUG is enabled or user is authenticated staff; False otherwise.
+        """
+        if getattr(settings, "DEBUG", False):
+            return True
+        user = getattr(request, "user", None)
+        return bool(user and user.is_authenticated and user.is_staff)
 
 
 @method_decorator(ensure_csrf_cookie, name="dispatch")
@@ -147,6 +169,7 @@ class MyInvolvementView(APIView):
     """Return current user's memberships, registered events, and attendances."""
 
     permission_classes = [IsAuthenticated]
+    serializer_class = MyInvolvementSerializer
 
     def get(self, request: Request) -> Response:
         """Retrieve all active involvements for the current authenticated user.
@@ -235,6 +258,7 @@ class UserCalendarFeedView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses={(200, "text/calendar"): bytes})
     def get(self, request: Request) -> HttpResponse | Response:
         """Authenticate via bearer token and return user's iCalendar feed.
 
@@ -291,13 +315,30 @@ class UserCalendarFeedView(APIView):
 class OrganizationViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus organizations."""
 
+    queryset = Organization.objects.none()
     permission_classes = [IsAuthenticated]
     # Organizations are archived, never deleted: membership and history rows reference them.
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
-    filterset_fields = ["category", "visibility", "status", "membership_policy"]
+    filterset_fields = ["category", "visibility", "status", "membership_policy", "slug"]
     search_fields = ["name", "description", "tagline", "slug"]
     ordering_fields = ["name", "created_at"]
     ordering = ["name"]
+
+    @staticmethod
+    def _lookup_filter(lookup_val: str | None) -> dict[str, Any]:
+        """Return filter kwargs matching either primary key UUID or slug.
+
+        Args:
+            lookup_val: Raw string from URL kwargs.
+
+        Returns:
+            Dictionary with pk=... or slug=... filter kwargs.
+        """
+        try:
+            uuid.UUID(str(lookup_val))
+            return {"pk": lookup_val}
+        except (ValueError, AttributeError, TypeError):
+            return {"slug": lookup_val}
 
     def get_queryset(self) -> QuerySet[Organization]:
         """Return organizations visible to the caller, annotated for serialization.
@@ -305,6 +346,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         Returns:
             QuerySet of visible Organization instances.
         """
+        if getattr(self, "swagger_fake_view", False):
+            return Organization.objects.none()
         user = cast(User, self.request.user)
         qs = visible_organizations_for(user)
         context_param = self.request.query_params.get("context")
@@ -313,7 +356,27 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
             qs = qs.filter(context_associations__context_id=grant.context_id)
+        slug_param = self.request.query_params.get("slug")
+        if slug_param:
+            qs = qs.filter(slug=slug_param)
         return self._annotate_for_caller(qs)
+
+    def get_object(self) -> Organization:
+        """Retrieve organization by primary key UUID or slug.
+
+        Returns:
+            Matching Organization instance.
+
+        Raises:
+            Http404: If no organization matches the UUID or slug.
+        """
+        queryset = self.filter_queryset(self.get_queryset())
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        lookup_val = self.kwargs.get(lookup_url_kwarg)
+        filter_kwargs = self._lookup_filter(lookup_val)
+        obj = get_object_or_404(queryset, **filter_kwargs)
+        self.check_object_permissions(self.request, obj)
+        return obj
 
     def _annotate_for_caller(self, queryset: QuerySet[Organization]) -> QuerySet[Organization]:
         """Annotate member count and the caller's membership so serializers never query per row.
@@ -491,7 +554,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         # Skip filter backends: `status` here is a membership state, not the organization filter.
-        org = get_object_or_404(self.get_queryset(), pk=pk)
+        filter_kwargs = self._lookup_filter(pk)
+        org = get_object_or_404(self.get_queryset(), **filter_kwargs)
         memberships = Membership.objects.filter(organization=org).select_related("user")
         if can_manage_organization(user, org):
             state = request.query_params.get("status", Membership.State.ACTIVE)
@@ -520,7 +584,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
-        org = get_object_or_404(visible_organizations_for(user), pk=pk)
+        filter_kwargs = self._lookup_filter(pk)
+        org = get_object_or_404(visible_organizations_for(user), **filter_kwargs)
         self.check_object_permissions(request, org)
         data_context = request.data.get("context") if isinstance(request.data, dict) else None
         context_val = (
@@ -694,6 +759,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
     """Inspect and manage individual memberships."""
 
+    queryset = Membership.objects.none()
     permission_classes = [IsAuthenticated]
     serializer_class = MembershipSerializer
 
@@ -703,6 +769,8 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         Returns:
             QuerySet of Membership instances.
         """
+        if getattr(self, "swagger_fake_view", False):
+            return Membership.objects.none()
         user = cast(User, self.request.user)
         if getattr(user, "is_staff", False):
             return Membership.objects.all().select_related("organization", "user")
@@ -765,11 +833,12 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
 class EventViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus events."""
 
+    queryset = Event.objects.none()
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
     filterset_fields = ["category", "audience", "status", "organization"]
     search_fields = ["title", "description", "location"]
-    ordering_fields = ["starts_at", "title"]
+    ordering_fields = ["starts_at", "title", "ends_at"]
     ordering = ["starts_at"]
     throttle_scope = None
 
@@ -779,6 +848,8 @@ class EventViewSet(viewsets.ModelViewSet):
         Returns:
             QuerySet of visible Event instances.
         """
+        if getattr(self, "swagger_fake_view", False):
+            return Event.objects.none()
         user = cast(User, self.request.user)
         qs = visible_events_for(user).select_related("organization")
         context_param = self.request.query_params.get("context")
@@ -787,10 +858,48 @@ class EventViewSet(viewsets.ModelViewSet):
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
             qs = qs.filter(context_associations__context_id=grant.context_id)
+        now = timezone.now()
+        tab = self.request.query_params.get("tab")
+        if tab == "upcoming":
+            qs = qs.filter(ends_at__gte=now).order_by("starts_at")
+        elif tab == "past":
+            qs = qs.filter(ends_at__lt=now).order_by("-ends_at")
+        elif tab == "mine":
+            qs = (
+                qs.filter(
+                    registrations__user=user,
+                    registrations__status=Registration.Status.REGISTERED,
+                )
+                .distinct()
+                .order_by("starts_at")
+            )
         return with_viewer_state(
             with_active_registration_count(qs),
             user,
         )
+
+    def filter_queryset(self, queryset: QuerySet[Any]) -> QuerySet[Any]:
+        """Filter queryset and preserve tab default ordering when ?ordering= is omitted.
+
+        Args:
+            queryset: Input event queryset.
+
+        Returns:
+            Filtered and ordered event queryset.
+        """
+        tab = self.request.query_params.get("tab")
+        has_ordering_param = bool(self.request.query_params.get("ordering"))
+        if not has_ordering_param and tab:
+            original_ordering = self.ordering
+            if tab == "past":
+                self.ordering = ["-ends_at"]
+            elif tab in ("upcoming", "mine"):
+                self.ordering = ["starts_at"]
+            try:
+                return super().filter_queryset(queryset)
+            finally:
+                self.ordering = original_ordering
+        return super().filter_queryset(queryset)
 
     def _reloaded(self, event: Event) -> Event:
         """Reload an event with the list annotations after a write.
