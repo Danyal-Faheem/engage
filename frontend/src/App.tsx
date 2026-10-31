@@ -1,11 +1,19 @@
+/**
+ * Main application router and root provider setup for Engage.
+ */
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { motion } from "motion/react";
-import { useState } from "react";
+import { BrowserRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
+import { ClubProfileView } from "./components/clubs/ClubProfileView";
+import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { NotFoundPage } from "./components/common/NotFoundPage";
+import { EventDetailView } from "./components/events/EventDetailView";
 import { EventsFeed } from "./components/events/EventsFeed";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
-import { Header, type NavTab } from "./components/shell/Header";
-import { fluidSpring } from "./lib/motion";
+import { Header } from "./components/shell/Header";
+import { CourseContext } from "./context/CourseContext";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -16,35 +24,61 @@ const queryClient = new QueryClient({
   },
 });
 
-function EngageApp() {
-  const [activeTab, setActiveTab] = useState<NavTab>("clubs");
+/**
+ * Main application shell layout with sticky Header, responsive container,
+ * and active LTI course context detection from URL.
+ */
+function AppShell() {
+  const location = useLocation();
+  const match = location.pathname.match(/^\/c\/([^/]+)/);
+  const contextId = match?.[1] ? decodeURIComponent(match[1]) : null;
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col antialiased">
-      {/* Top Application Shell Header */}
-      <Header activeTab={activeTab} onTabChange={setActiveTab} />
-
-      {/* Main Content Area: unobstructed bottom */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-16">
-        <motion.div
-          key={activeTab}
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={fluidSpring}
-        >
-          {activeTab === "clubs" && <ClubDirectory />}
-          {activeTab === "events" && <EventsFeed />}
-          {activeTab === "involvement" && <MyInvolvementView />}
-        </motion.div>
-      </main>
-    </div>
+    <CourseContext.Provider value={contextId}>
+      <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col antialiased">
+        <Header />
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-16">
+          <Outlet />
+        </main>
+      </div>
+    </CourseContext.Provider>
   );
 }
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <EngageApp />
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <Routes>
+            {/* Standalone Login Screen */}
+            <Route path="/login" element={<LoginPage />} />
+
+            {/* Application Shell Routes */}
+            <Route element={<AppShell />}>
+              {/* Global Campus Directory & Events */}
+              <Route path="/" element={<ClubDirectory />} />
+              <Route path="/clubs/:slug" element={<ClubProfileView />} />
+              <Route path="/events" element={<EventsFeed />} />
+              <Route path="/events/:id" element={<EventDetailView />} />
+              <Route path="/me" element={<MyInvolvementView />} />
+
+              {/* Course-Context Routes */}
+              <Route path="/c/:contextId">
+                <Route index element={<ClubDirectory />} />
+                <Route path="clubs/:slug" element={<ClubProfileView />} />
+                <Route path="events" element={<EventsFeed />} />
+                <Route path="events/:id" element={<EventDetailView />} />
+                <Route path="me" element={<MyInvolvementView />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Route>
+
+              {/* 404 Catch-All */}
+              <Route path="*" element={<NotFoundPage />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   );
 }

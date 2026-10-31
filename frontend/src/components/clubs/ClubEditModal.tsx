@@ -26,9 +26,9 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
   React.useEffect(() => {
     if (organization) {
       setTagline(organization.tagline);
-      setDescription(organization.description);
-      setContactEmail(organization.contact_email);
-      setWebsiteUrl(organization.website_url);
+      setDescription(organization.description ?? "");
+      setContactEmail(organization.contact_email ?? "");
+      setWebsiteUrl(organization.website_url ?? "");
     }
   }, [organization]);
 

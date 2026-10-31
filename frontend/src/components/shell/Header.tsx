@@ -1,16 +1,14 @@
-import { Calendar, Compass, UserCheck } from "lucide-react";
-import { motion } from "motion/react";
+/**
+ * Main application header shell with navigation links, course context banner, and user menu.
+ */
+
+import { Calendar, Compass, GraduationCap, UserCheck } from "lucide-react";
 import type React from "react";
-import { fluidSpring, microTapScale } from "../../lib/motion";
+import { Link, NavLink } from "react-router-dom";
+import { useCourseContext } from "../../context/CourseContext";
+import { useAuth } from "../../hooks/useAuth";
 import { cn } from "../../lib/utils";
 import { UserMenu } from "./UserMenu";
-
-export type NavTab = "clubs" | "events" | "involvement";
-
-export interface HeaderProps {
-  activeTab: NavTab;
-  onTabChange: (tab: NavTab) => void;
-}
 
 /**
  * Geometric academic crest emblem SVG in solid stone monochrome.
@@ -32,15 +30,31 @@ const AcademicCrest: React.FC<{ className?: string }> = ({ className = "w-5 h-5"
   </svg>
 );
 
-/**
- * Top navigation shell with frosted glass surface, tab navigation,
- * academic crest emblem, and interactive UserMenu popover.
- */
-export const Header: React.FC<HeaderProps> = ({ activeTab, onTabChange }) => {
-  const tabs: { id: NavTab; label: string; icon: React.ReactNode }[] = [
-    { id: "clubs", label: "Clubs Directory", icon: <Compass className="w-4 h-4" /> },
-    { id: "events", label: "Campus Events", icon: <Calendar className="w-4 h-4" /> },
-    { id: "involvement", label: "My Involvement", icon: <UserCheck className="w-4 h-4" /> },
+export const Header: React.FC = () => {
+  const contextId = useCourseContext();
+  const { contexts } = useAuth();
+
+  const matchingContext = contexts.find((c) => c.id === contextId);
+  const contextTitle = matchingContext?.title || matchingContext?.label || "Course Context";
+
+  const homePath = contextId ? `/c/${contextId}` : "/";
+  const eventsPath = contextId ? `/c/${contextId}/events` : "/events";
+  const involvementPath = contextId ? `/c/${contextId}/me` : "/me";
+
+  const navLinks = [
+    { label: "Clubs Directory", path: homePath, end: true, icon: <Compass className="w-4 h-4" /> },
+    {
+      label: "Campus Events",
+      path: eventsPath,
+      end: false,
+      icon: <Calendar className="w-4 h-4" />,
+    },
+    {
+      label: "My Involvement",
+      path: involvementPath,
+      end: false,
+      icon: <UserCheck className="w-4 h-4" />,
+    },
   ];
 
   return (
@@ -48,52 +62,53 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, onTabChange }) => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Brand / Logo */}
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center shadow-xs flex-shrink-0">
-            <AcademicCrest className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-bold text-lg tracking-tight text-stone-900 dark:text-stone-50">
-                Engage
-              </span>
-              <span className="text-xs text-stone-500 dark:text-stone-400 font-medium">
-                Student Life
-              </span>
+          <Link to={homePath} className="flex items-center gap-2.5 select-none">
+            <div className="w-9 h-9 rounded-xl bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center shadow-xs flex-shrink-0">
+              <AcademicCrest className="w-5 h-5" />
             </div>
-          </div>
+            <div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-bold text-lg tracking-tight text-stone-900 dark:text-stone-50">
+                  Engage
+                </span>
+                <span className="text-xs text-stone-500 dark:text-stone-400 font-medium">
+                  Student Life
+                </span>
+              </div>
+            </div>
+          </Link>
+
+          {/* Active Course Context Pill */}
+          {contextId && (
+            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-800 dark:text-amber-200 border border-amber-500/25 text-xs font-semibold ml-2">
+              <GraduationCap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span className="truncate max-w-[180px]">{contextTitle}</span>
+            </div>
+          )}
         </div>
 
         {/* View Tabs */}
         <nav className="flex items-center gap-1 bg-stone-100/80 dark:bg-stone-800/60 p-1 rounded-xl border border-stone-200/50 dark:border-stone-700/50">
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <motion.button
-                key={tab.id}
-                type="button"
-                whileTap={microTapScale}
-                onClick={() => onTabChange(tab.id)}
-                className={cn(
+          {navLinks.map((link) => (
+            <NavLink
+              key={link.path}
+              to={link.path}
+              end={link.end}
+              className={({ isActive }) =>
+                cn(
                   "relative flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
                   isActive
-                    ? "text-stone-900 dark:text-stone-100"
+                    ? "text-stone-900 dark:text-stone-100 bg-white dark:bg-stone-900 shadow-xs border border-stone-200/60 dark:border-stone-700/60"
                     : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200",
-                )}
-              >
-                {isActive && (
-                  <motion.div
-                    layoutId="activeTabPill"
-                    transition={fluidSpring}
-                    className="absolute inset-0 bg-white dark:bg-stone-900 rounded-lg shadow-xs border border-stone-200/60 dark:border-stone-700/60"
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  {tab.icon}
-                  <span className="hidden sm:inline">{tab.label}</span>
-                </span>
-              </motion.button>
-            );
-          })}
+                )
+              }
+            >
+              <span className="relative z-10 flex items-center gap-1.5">
+                {link.icon}
+                <span className="hidden sm:inline">{link.label}</span>
+              </span>
+            </NavLink>
+          ))}
         </nav>
 
         {/* User Menu Popover */}

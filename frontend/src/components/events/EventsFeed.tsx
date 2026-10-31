@@ -1,37 +1,54 @@
+/**
+ * Campus events feed view featuring filter tabs, RSVP states,
+ * attendance PIN check-in keypad modal, and officer roster management.
+ */
+
 import { Calendar, CheckCircle2, History } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useCourseContext } from "../../context/CourseContext";
 import { useEvents } from "../../hooks/useEvents";
 import { fluidSpring, microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
+import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
 import { CheckInModal } from "./CheckInModal";
 import { EventCard } from "./EventCard";
 import { OfficerRosterModal } from "./OfficerRosterModal";
 
-type EventFilterTab = "upcoming" | "past" | "rsvps";
+type EventFilterTab = "upcoming" | "mine" | "past";
 
 const SKELETON_SLOTS = ["ev-sk-1", "ev-sk-2", "ev-sk-3", "ev-sk-4", "ev-sk-5", "ev-sk-6"];
 
-/**
- * Campus events feed view featuring filter tabs, RSVP states,
- * attendance PIN check-in keypad modal, and officer roster management.
- */
 export const EventsFeed: React.FC = () => {
   const [activeTab, setActiveTab] = useState<EventFilterTab>("upcoming");
   const [checkInEvent, setCheckInEvent] = useState<CampusEvent | null>(null);
   const [officerRosterEvent, setOfficerRosterEvent] = useState<CampusEvent | null>(null);
 
-  const { data: events, isLoading } = useEvents(activeTab);
+  const contextId = useCourseContext() ?? undefined;
+  const navigate = useNavigate();
+
+  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useEvents({
+    tab: activeTab,
+    context: contextId,
+  });
+
+  const events = data?.pages.flatMap((page) => page.results) ?? [];
 
   const filterTabs: { id: EventFilterTab; label: string; icon: React.ReactNode }[] = [
     { id: "upcoming", label: "Upcoming Events", icon: <Calendar className="w-3.5 h-3.5" /> },
-    { id: "rsvps", label: "My RSVPs", icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
+    { id: "mine", label: "My RSVPs", icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
     { id: "past", label: "Past Events", icon: <History className="w-3.5 h-3.5" /> },
   ];
+
+  const handleOpenDetails = (event: CampusEvent) => {
+    const path = contextId ? `/c/${contextId}/events/${event.id}` : `/events/${event.id}`;
+    navigate(path);
+  };
 
   return (
     <div className="space-y-6">
@@ -101,35 +118,51 @@ export const EventsFeed: React.FC = () => {
             </div>
           ))}
         </div>
-      ) : events && events.length > 0 ? (
-        <motion.div
-          variants={staggerContainer}
-          initial="hidden"
-          animate="visible"
-          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
-        >
-          {events.map((evt) => (
-            <motion.div key={evt.id} variants={staggerItem}>
-              <EventCard
-                event={evt}
-                onOpenCheckIn={setCheckInEvent}
-                onOpenOfficerRoster={setOfficerRosterEvent}
-              />
-            </motion.div>
-          ))}
-        </motion.div>
+      ) : events.length > 0 ? (
+        <>
+          <motion.div
+            variants={staggerContainer}
+            initial="hidden"
+            animate="visible"
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+          >
+            {events.map((evt) => (
+              <motion.div key={evt.id} variants={staggerItem}>
+                <EventCard
+                  event={evt}
+                  onOpenCheckIn={setCheckInEvent}
+                  onOpenOfficerRoster={setOfficerRosterEvent}
+                  onClickDetails={handleOpenDetails}
+                />
+              </motion.div>
+            ))}
+          </motion.div>
+
+          {hasNextPage && (
+            <div className="flex justify-center pt-4">
+              <Button
+                variant="outline"
+                onClick={() => fetchNextPage()}
+                isLoading={isFetchingNextPage}
+                className="text-xs"
+              >
+                Load more events
+              </Button>
+            </div>
+          )}
+        </>
       ) : (
         <EmptyState
           icon={<Calendar className="w-6 h-6 text-stone-400" />}
           title={
-            activeTab === "rsvps"
+            activeTab === "mine"
               ? "No active RSVPs"
               : activeTab === "past"
                 ? "No past events recorded"
                 : "No upcoming events scheduled"
           }
           description={
-            activeTab === "rsvps"
+            activeTab === "mine"
               ? "Browse the upcoming events directory and RSVP to reserve your spot!"
               : "Check back later for newly announced student club activities and workshops."
           }

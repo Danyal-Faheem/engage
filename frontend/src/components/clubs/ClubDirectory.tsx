@@ -1,17 +1,23 @@
+/**
+ * Club Directory catalog view with infinite pagination and real-time search.
+ */
+
 import { Compass } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useCourseContext } from "../../context/CourseContext";
 import { useOrganizations } from "../../hooks/useOrganizations";
 import { microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { Organization } from "../../types";
+import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
 import { ClubCard } from "./ClubCard";
 import { ClubEditModal } from "./ClubEditModal";
-import { ClubProfileModal } from "./ClubProfileModal";
 
 const CATEGORIES: { id: string; label: string }[] = [
   { id: "all", label: "All Clubs" },
@@ -30,13 +36,23 @@ const SKELETON_SLOTS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
 export const ClubDirectory: React.FC = () => {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
-  const [selectedOrg, setSelectedOrg] = useState<Organization | null>(null);
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
 
-  const { data: organizations, isLoading } = useOrganizations(
-    search,
-    selectedCategory === "all" ? undefined : selectedCategory,
-  );
+  const contextId = useCourseContext() ?? undefined;
+  const navigate = useNavigate();
+
+  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useOrganizations({
+    search: search.trim() || undefined,
+    category: selectedCategory === "all" ? undefined : selectedCategory,
+    context: contextId,
+  });
+
+  const organizations = data?.pages.flatMap((page) => page.results) ?? [];
+
+  const handleOpenDetails = (org: Organization) => {
+    const path = contextId ? `/c/${contextId}/clubs/${org.slug}` : `/clubs/${org.slug}`;
+    navigate(path);
+  };
 
   return (
     <div className="space-y-6">
@@ -86,6 +102,7 @@ export const ClubDirectory: React.FC = () => {
           })}
         </div>
       </div>
+
       {/* Directory Grid */}
       {isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -107,19 +124,34 @@ export const ClubDirectory: React.FC = () => {
             </div>
           ))}
         </div>
-      ) : organizations && organizations.length > 0 ? (
-        <motion.div
-          variants={staggerContainer}
-          initial="hidden"
-          animate="visible"
-          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
-        >
-          {organizations.map((org) => (
-            <motion.div key={org.id} variants={staggerItem}>
-              <ClubCard organization={org} onOpenDetails={setSelectedOrg} />
-            </motion.div>
-          ))}
-        </motion.div>
+      ) : organizations.length > 0 ? (
+        <>
+          <motion.div
+            variants={staggerContainer}
+            initial="hidden"
+            animate="visible"
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+          >
+            {organizations.map((org) => (
+              <motion.div key={org.id} variants={staggerItem}>
+                <ClubCard organization={org} onOpenDetails={handleOpenDetails} />
+              </motion.div>
+            ))}
+          </motion.div>
+
+          {hasNextPage && (
+            <div className="flex justify-center pt-4">
+              <Button
+                variant="outline"
+                onClick={() => fetchNextPage()}
+                isLoading={isFetchingNextPage}
+                className="text-xs"
+              >
+                Load more clubs
+              </Button>
+            </div>
+          )}
+        </>
       ) : (
         <EmptyState
           icon={<Compass className="w-6 h-6 text-stone-400" />}
@@ -131,14 +163,6 @@ export const ClubDirectory: React.FC = () => {
           }
         />
       )}
-
-      {/* Profile Details Modal */}
-      <ClubProfileModal
-        organization={selectedOrg}
-        isOpen={Boolean(selectedOrg)}
-        onClose={() => setSelectedOrg(null)}
-        onOpenEdit={(org) => setEditingOrg(org)}
-      />
 
       {/* Officer Editing Modal */}
       <ClubEditModal
