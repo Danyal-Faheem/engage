@@ -306,12 +306,19 @@ class CalendarFeedToken(models.Model):
         on_delete=models.CASCADE,
         related_name="calendar_feed_tokens",
     )
-    token_hash = models.CharField(max_length=64, db_index=True)
+    token_hash = models.CharField(max_length=64, unique=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=models.Q(revoked_at__isnull=True),
+                name="events_calendarfeedtoken_one_active_per_user",
+            ),
+        ]
 
     def __str__(self) -> str:
         """Return formatted representation of the calendar feed token."""

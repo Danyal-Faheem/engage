@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -23,7 +24,14 @@ from engage.organizations.services import (
     organization_is_visible_to,
 )
 
-from .models import Attendance, CheckInAttempt, ContextEvent, Event, Registration
+from .models import (
+    Attendance,
+    CalendarFeedToken,
+    CheckInAttempt,
+    ContextEvent,
+    Event,
+    Registration,
+)
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
@@ -414,7 +422,7 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         actor: Acting manager user.
         event: Locked Event being cancelled.
     """
-    now = timezone.now()
+    now = event.cancelled_at or timezone.now()
     registrations = (
         Registration.objects.select_for_update()
         .select_related("user")
@@ -866,3 +874,30 @@ def associate_event(
         defaults={"created_by": actor if getattr(actor, "pk", None) else None},
     )
     return association
+
+
+@transaction.atomic
+def rotate_calendar_feed_token(user: User) -> tuple[str, CalendarFeedToken]:
+    """Revoke active calendar tokens and issue a fresh feed token for the user.
+
+    Args:
+        user: Target User for whom the calendar feed token is issued.
+
+    Returns:
+        A tuple containing the raw bearer token string and the new CalendarFeedToken.
+    """
+    now = timezone.now()
+    active_tokens = list(
+        CalendarFeedToken.objects.select_for_update(of=("self",)).filter(
+            user=user,
+            revoked_at__isnull=True,
+        )
+    )
+    for token in active_tokens:
+        token.revoked_at = now
+        token.save(update_fields=["revoked_at"])
+
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    feed_token = CalendarFeedToken.objects.create(user=user, token_hash=token_hash)
+    return raw_token, feed_token

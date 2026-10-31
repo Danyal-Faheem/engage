@@ -10,7 +10,7 @@
     "lint": "biome check src",
     "format": "biome format --write src",
     "typecheck": "tsc --noEmit",
-    "api:types": "uv run --package engage-service python ../service/manage.py spectacular --file schema.yaml && npx openapi-typescript schema.yaml -o src/types/api.gen.ts && rm schema.yaml",
+    "api:types": "DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run --package engage-service python ../service/manage.py spectacular --file schema.yaml && npx openapi-typescript schema.yaml -o src/types/api.gen.ts && rm schema.yaml",
     "test:e2e": "playwright test"
   },
   "dependencies": {

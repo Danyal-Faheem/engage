@@ -1514,6 +1514,8 @@ export interface operations {
          *     * `meeting` - Meeting
          */
         category?: "competition" | "meeting" | "social" | "speaker" | "workshop";
+        /** @description Filter events associated with LTI context */
+        context?: string;
         /** @description Which field to use when ordering the results. */
         ordering?: string;
         organization?: string;
@@ -1527,6 +1529,8 @@ export interface operations {
          *     * `cancelled` - Cancelled
          */
         status?: "cancelled" | "draft" | "published";
+        /** @description Filter events by tab */
+        tab?: "mine" | "past" | "upcoming";
       };
       header?: never;
       path?: never;
@@ -1978,13 +1982,7 @@ export interface operations {
       path?: never;
       cookie?: never;
     };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["CalendarTokenResponse"];
-        "application/x-www-form-urlencoded": components["schemas"]["CalendarTokenResponse"];
-        "multipart/form-data": components["schemas"]["CalendarTokenResponse"];
-      };
-    };
+    requestBody?: never;
     responses: {
       200: {
         headers: {
@@ -1998,7 +1996,10 @@ export interface operations {
   };
   "me_calendar.ics_retrieve": {
     parameters: {
-      query?: never;
+      query: {
+        /** @description User calendar feed token */
+        token: string;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -2182,6 +2183,8 @@ export interface operations {
           | "engineering_tech"
           | "social_community"
           | "sports_wellness";
+        /** @description Filter organizations associated with LTI context */
+        context?: string;
         /**
          * @description * `open` - Open
          *     * `approval` - Approval required

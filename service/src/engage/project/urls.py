@@ -45,7 +45,7 @@ urlpatterns = [
     path("events/", include("engage.events.urls")),
     path("healthz", healthz, name="healthz"),
     re_path(
-        r"^(?!(api|admin|lti|auth|organizations|events|static|healthz)(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|organizations|events|static|healthz|favicon\.ico|robots\.txt)(/|$)).*$",
         home_view,
         name="spa-catchall",
     ),

@@ -8,12 +8,14 @@ import uuid
 from typing import Any, cast
 
 from django.conf import settings
+from django.db import models
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -36,6 +38,7 @@ from engage.events.services import (
     publish_event,
     register_for_event,
     restore_attendance,
+    rotate_calendar_feed_token,
     rotate_checkin_pin,
     self_check_in,
     update_event,
@@ -228,6 +231,10 @@ class CalendarTokenView(APIView):
     permission_classes = [IsAuthenticated]
     serializer_class = CalendarTokenResponseSerializer
 
+    @extend_schema(
+        request=None,
+        responses={status.HTTP_200_OK: CalendarTokenResponseSerializer},
+    )
     def post(self, request: Request) -> Response:
         """Revoke active tokens and issue a fresh 32-byte feed bearer token.
 
@@ -238,11 +245,7 @@ class CalendarTokenView(APIView):
             Response containing raw token and feed path.
         """
         user = cast(User, request.user)
-        now = timezone.now()
-        CalendarFeedToken.objects.filter(user=user, revoked_at__isnull=True).update(revoked_at=now)
-        raw_token = secrets.token_urlsafe(32)
-        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        CalendarFeedToken.objects.create(user=user, token_hash=token_hash)
+        raw_token, _ = rotate_calendar_feed_token(user)
         return Response(
             {
                 "token": raw_token,
@@ -258,7 +261,18 @@ class UserCalendarFeedView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
-    @extend_schema(responses={(200, "text/calendar"): bytes})
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="token",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="User calendar feed token",
+            )
+        ],
+        responses={(200, "text/calendar"): bytes},
+    )
     def get(self, request: Request) -> HttpResponse | Response:
         """Authenticate via bearer token and return user's iCalendar feed.
 
@@ -279,7 +293,11 @@ class UserCalendarFeedView(APIView):
         feed_token = (
             CalendarFeedToken.objects.filter(token_hash=token_hash).select_related("user").first()
         )
-        if feed_token is None or not feed_token.is_active:
+        if (
+            feed_token is None
+            or not feed_token.is_active
+            or not secrets.compare_digest(feed_token.token_hash, token_hash)
+        ):
             return Response(
                 {"detail": "Invalid or revoked calendar feed token."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -300,6 +318,7 @@ class UserCalendarFeedView(APIView):
         cancelled_registered = Q(
             status=Event.Status.CANCELLED,
             registrations__user=user,
+            registrations__cancelled_at=models.F("cancelled_at"),
         )
         events = (
             Event.objects.filter(confirmed_registered | cancelled_registered)
@@ -309,9 +328,24 @@ class UserCalendarFeedView(APIView):
         )
 
         feed_bytes = events_calendar(events)
-        return HttpResponse(feed_bytes, content_type="text/calendar; charset=utf-8")
+        response = HttpResponse(feed_bytes, content_type="text/calendar; charset=utf-8")
+        response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        return response
 
 
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="context",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Filter organizations associated with LTI context",
+            ),
+        ]
+    )
+)
 class OrganizationViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus organizations."""
 
@@ -325,20 +359,20 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     ordering = ["name"]
 
     @staticmethod
-    def _lookup_filter(lookup_val: str | None) -> dict[str, Any]:
-        """Return filter kwargs matching either primary key UUID or slug.
+    def _lookup_filter(lookup_val: str | None) -> Q:
+        """Return Q filter matching either primary key UUID or slug.
 
         Args:
             lookup_val: Raw string from URL kwargs.
 
         Returns:
-            Dictionary with pk=... or slug=... filter kwargs.
+            Q filter object for pk or slug.
         """
         try:
-            uuid.UUID(str(lookup_val))
-            return {"pk": lookup_val}
+            parsed = uuid.UUID(str(lookup_val))
+            return Q(pk=parsed) | Q(slug=lookup_val)
         except (ValueError, AttributeError, TypeError):
-            return {"slug": lookup_val}
+            return Q(slug=lookup_val)
 
     def get_queryset(self) -> QuerySet[Organization]:
         """Return organizations visible to the caller, annotated for serialization.
@@ -356,9 +390,6 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
             qs = qs.filter(context_associations__context_id=grant.context_id)
-        slug_param = self.request.query_params.get("slug")
-        if slug_param:
-            qs = qs.filter(slug=slug_param)
         return self._annotate_for_caller(qs)
 
     def get_object(self) -> Organization:
@@ -373,8 +404,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         queryset = self.filter_queryset(self.get_queryset())
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         lookup_val = self.kwargs.get(lookup_url_kwarg)
-        filter_kwargs = self._lookup_filter(lookup_val)
-        obj = get_object_or_404(queryset, **filter_kwargs)
+        obj = get_object_or_404(queryset, self._lookup_filter(lookup_val))
         self.check_object_permissions(self.request, obj)
         return obj
 
@@ -554,8 +584,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         # Skip filter backends: `status` here is a membership state, not the organization filter.
-        filter_kwargs = self._lookup_filter(pk)
-        org = get_object_or_404(self.get_queryset(), **filter_kwargs)
+        org = get_object_or_404(self.get_queryset(), self._lookup_filter(pk))
+        self.check_object_permissions(self.request, org)
         memberships = Membership.objects.filter(organization=org).select_related("user")
         if can_manage_organization(user, org):
             state = request.query_params.get("status", Membership.State.ACTIVE)
@@ -584,8 +614,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
-        filter_kwargs = self._lookup_filter(pk)
-        org = get_object_or_404(visible_organizations_for(user), **filter_kwargs)
+        org = get_object_or_404(visible_organizations_for(user), self._lookup_filter(pk))
         self.check_object_permissions(request, org)
         data_context = request.data.get("context") if isinstance(request.data, dict) else None
         context_val = (
@@ -830,6 +859,27 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
 
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="tab",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=["upcoming", "past", "mine"],
+                description="Filter events by tab",
+            ),
+            OpenApiParameter(
+                name="context",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Filter events associated with LTI context",
+            ),
+        ]
+    )
+)
 class EventViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus events."""
 
@@ -861,9 +911,9 @@ class EventViewSet(viewsets.ModelViewSet):
         now = timezone.now()
         tab = self.request.query_params.get("tab")
         if tab == "upcoming":
-            qs = qs.filter(ends_at__gte=now).order_by("starts_at")
+            qs = qs.filter(ends_at__gte=now).order_by("starts_at", "id")
         elif tab == "past":
-            qs = qs.filter(ends_at__lt=now).order_by("-ends_at")
+            qs = qs.filter(ends_at__lt=now).order_by("-ends_at", "-id")
         elif tab == "mine":
             qs = (
                 qs.filter(
@@ -871,7 +921,7 @@ class EventViewSet(viewsets.ModelViewSet):
                     registrations__status=Registration.Status.REGISTERED,
                 )
                 .distinct()
-                .order_by("starts_at")
+                .order_by("starts_at", "id")
             )
         return with_viewer_state(
             with_active_registration_count(qs),
@@ -892,9 +942,9 @@ class EventViewSet(viewsets.ModelViewSet):
         if not has_ordering_param and tab:
             original_ordering = self.ordering
             if tab == "past":
-                self.ordering = ["-ends_at"]
+                self.ordering = ["-ends_at", "-id"]
             elif tab in ("upcoming", "mine"):
-                self.ordering = ["starts_at"]
+                self.ordering = ["starts_at", "id"]
             try:
                 return super().filter_queryset(queryset)
             finally:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from datetime import timedelta
@@ -9,7 +10,7 @@ import pytest
 from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.sessions.backends.db import SessionStore
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -26,6 +27,7 @@ from engage.events.services import (
     create_event,
     publish_event,
     register_for_event,
+    rotate_calendar_feed_token,
 )
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX, _digest
@@ -1743,9 +1745,25 @@ def test_calendar_feed_token_and_ical_export(
         ),
     )
 
+    # Event D: Published, learner registered, voluntarily cancelled RSVP, then event cancelled
+    event_d = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Voluntarily Cancelled RSVP Event",
+            starts_at=now + timedelta(days=4),
+            ends_at=now + timedelta(days=4, hours=2),
+        ),
+    )
+    reg_d = register_for_event(event_d, learner_user)
+    cancel_registration(learner_user, reg_d)
+    cancel_event(staff_user, event_d)
+
     feed_res = api_client.get(f"/api/v1/me/calendar.ics?token={token2}")
     assert feed_res.status_code == 200
     assert "text/calendar" in feed_res.headers["Content-Type"]
+    assert feed_res.headers["Cache-Control"] == "private, no-cache, no-store, must-revalidate"
     content = feed_res.content.decode("utf-8")
 
     assert "X-WR-CALNAME:Engage Events" in content
@@ -1754,6 +1772,7 @@ def test_calendar_feed_token_and_ical_export(
     assert "SUMMARY:Cancelled Workshop" in content
     assert "STATUS:CANCELLED" in content
     assert "SUMMARY:Other Event Not Attending" not in content
+    assert "SUMMARY:Voluntarily Cancelled RSVP Event" not in content
 
 
 @pytest.mark.django_db
@@ -1774,6 +1793,113 @@ def test_spa_catchall_route(client: Any) -> None:
     assert healthz_res.status_code == 200
     assert healthz_res.json() == {"status": "ok"}
 
+    # Root static assets do not fall into catchall
+    favicon_res = client.get("/favicon.ico")
+    assert favicon_res.status_code == 404
+
+    robots_res = client.get("/robots.txt")
+    assert robots_res.status_code == 404
+
     # Non-existent API route gives 404 from API router, not 200 SPA view
     api_res = client.get("/api/v1/non-existent-api-route/")
     assert api_res.status_code == 404
+
+
+@pytest.mark.django_db
+def test_rotate_calendar_feed_token_service(learner_user: User) -> None:
+    """Test domain service rotate_calendar_feed_token and database unique constraints."""
+    raw1, token1 = rotate_calendar_feed_token(learner_user)
+    assert token1.is_active is True
+    assert token1.user == learner_user
+    assert token1.revoked_at is None
+    expected_hash1 = hashlib.sha256(raw1.encode("utf-8")).hexdigest()
+    assert token1.token_hash == expected_hash1
+
+    # Attempting to insert a second active token violates the unique constraint
+    with pytest.raises(IntegrityError), transaction.atomic():
+        CalendarFeedToken.objects.create(
+            user=learner_user,
+            token_hash=hashlib.sha256(b"dummy_active_token").hexdigest(),
+        )
+
+    # Rotating token revokes the active token and issues a new one
+    raw2, token2 = rotate_calendar_feed_token(learner_user)
+    assert raw2 != raw1
+    assert token2.is_active is True
+
+    token1.refresh_from_db()
+    assert token1.is_active is False
+    assert token1.revoked_at is not None
+
+    # Verify only one active token remains
+    active_tokens = CalendarFeedToken.objects.filter(user=learner_user, revoked_at__isnull=True)
+    assert active_tokens.count() == 1
+    assert active_tokens.first() == token2
+
+
+@pytest.mark.django_db
+def test_uuid_like_slug_resolution(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    """Test resolving organizations by UUID-like slug as well as primary key."""
+    uuid_slug = str(uuid.uuid4())
+    org = create_organization(
+        staff_user,
+        slug=uuid_slug,
+        name="UUID Slug Organization",
+        description="Organization with a slug formatted as a UUID",
+        visibility=Organization.Visibility.LISTED,
+    )
+    headers = auth_header_for_user(learner_user)
+
+    # 1. Retrieve by slug that parses as UUID
+    res_by_slug = api_client.get(f"/api/v1/organizations/{uuid_slug}/", **headers)
+    assert res_by_slug.status_code == 200
+    assert res_by_slug.json()["slug"] == uuid_slug
+    assert res_by_slug.json()["id"] == str(org.pk)
+
+    # 2. Retrieve by primary key UUID
+    res_by_pk = api_client.get(f"/api/v1/organizations/{org.pk}/", **headers)
+    assert res_by_pk.status_code == 200
+    assert res_by_pk.json()["slug"] == uuid_slug
+    assert res_by_pk.json()["id"] == str(org.pk)
+
+    # 3. Retrieve members by UUID-like slug
+    res_members = api_client.get(f"/api/v1/organizations/{uuid_slug}/members/", **headers)
+    assert res_members.status_code == 200
+
+
+@pytest.mark.django_db
+def test_openapi_schema_parameters(api_client: APIClient, staff_user: User) -> None:
+    """Test OpenAPI schema parameters for events, organizations, and calendar endpoints."""
+    headers = auth_header_for_user(staff_user)
+    schema_res = api_client.get("/api/v1/schema/?format=json", **headers)
+    assert schema_res.status_code == 200
+    schema = schema_res.json()
+
+    # /api/v1/me/calendar-token/ POST schema
+    cal_token_post = schema["paths"]["/api/v1/me/calendar-token/"]["post"]
+    assert "requestBody" not in cal_token_post or cal_token_post["requestBody"] is None
+    assert "200" in cal_token_post["responses"]
+
+    # /api/v1/me/calendar.ics GET schema
+    cal_feed_get = schema["paths"]["/api/v1/me/calendar.ics"]["get"]
+    param_names = [p["name"] for p in cal_feed_get.get("parameters", [])]
+    assert "token" in param_names
+    assert "text/calendar" in cal_feed_get["responses"]["200"]["content"]
+
+    # /api/v1/organizations/ GET parameters include context
+    org_params = {
+        p["name"]: p for p in schema["paths"]["/api/v1/organizations/"]["get"]["parameters"]
+    }
+    assert "context" in org_params
+    assert org_params["context"]["schema"]["type"] == "string"
+    assert org_params["context"]["schema"]["format"] == "uuid"
+
+    # /api/v1/events/ GET parameters include tab and context
+    event_params = {p["name"]: p for p in schema["paths"]["/api/v1/events/"]["get"]["parameters"]}
+    assert "tab" in event_params
+    assert set(event_params["tab"]["schema"]["enum"]) == {"upcoming", "past", "mine"}
+    assert "context" in event_params
+    assert event_params["context"]["schema"]["type"] == "string"
+    assert event_params["context"]["schema"]["format"] == "uuid"
