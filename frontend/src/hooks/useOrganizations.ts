@@ -1,52 +1,101 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+/**
+ * React Query hooks for student organizations and club catalog data.
+ */
+
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { Organization, PublicMember } from "../types";
+import type { Organization, PaginatedResponse, PublicMember } from "../types";
 
 /**
- * Hook for searching and filtering campus organizations.
- *
- * @param search - Optional textual search query for club names or taglines.
- * @param category - Optional category slug (e.g. 'tech', 'academic', 'all').
+ * Filter and search options for the organizations infinite query.
  */
-export function useOrganizations(search?: string, category?: string) {
-  return useQuery<Organization[]>({
-    queryKey: ["organizations", { search, category }],
-    queryFn: () => api.organizations.list(search, category),
+export interface UseOrganizationsOptions {
+  /** Optional search query filtering names and taglines. */
+  search?: string;
+  /** Optional category filter (e.g. 'tech', 'academic'). */
+  category?: string;
+  /** Optional LTI course context identifier. */
+  context?: string;
+}
+
+/**
+ * Infinite query hook for paginated campus organizations.
+ *
+ * @param options - Search and category filter parameters.
+ * @returns TanStack Infinite Query result with paginated organizations.
+ */
+export function useOrganizations(options: UseOrganizationsOptions = {}) {
+  const { search, category, context } = options;
+
+  return useInfiniteQuery<PaginatedResponse<Organization>>({
+    queryKey: ["organizations", { search, category, context }],
+    queryFn: ({ pageParam }) =>
+      api.organizations.list({
+        page: typeof pageParam === "number" ? pageParam : 1,
+        search,
+        category,
+        context,
+      }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => {
+      if (!lastPage.next) return undefined;
+      try {
+        const url = new URL(lastPage.next, window.location.origin);
+        const page = url.searchParams.get("page");
+        return page ? Number(page) : undefined;
+      } catch {
+        const match = lastPage.next.match(/[?&]page=(\d+)/);
+        return match?.[1] ? Number(match[1]) : undefined;
+      }
+    },
+    placeholderData: keepPreviousData,
     staleTime: 1000 * 60,
   });
 }
 
 /**
- * Hook for fetching a single organization's full profile.
+ * Hook for fetching a single organization's detailed profile.
  *
- * @param idOrSlug - Organization UUID or slug.
+ * @param slugOrId - Organization slug or UUID.
+ * @param context - Optional course context ID.
  */
-export function useOrganizationDetail(idOrSlug: string | null) {
+export function useOrganization(slugOrId?: string | null, context?: string) {
   return useQuery<Organization>({
-    queryKey: ["organizations", "detail", idOrSlug],
+    queryKey: ["organizations", "detail", slugOrId, { context }],
     queryFn: () =>
-      idOrSlug
-        ? api.organizations.getDetail(idOrSlug)
-        : Promise.reject(new Error("Organization ID required")),
-    enabled: Boolean(idOrSlug),
+      slugOrId
+        ? api.organizations.getDetail(slugOrId, context)
+        : Promise.reject(new Error("Organization identifier required")),
+    enabled: Boolean(slugOrId),
   });
 }
 
 /**
- * Hook for retrieving the public member roster of an organization.
- *
- * @param idOrSlug - Organization UUID or slug.
+ * Compatibility alias for useOrganization.
  */
-export function useOrganizationMembers(idOrSlug: string | null) {
+export const useOrganizationDetail = useOrganization;
+
+/**
+ * Hook for retrieving members of an organization.
+ *
+ * @param slugOrId - Organization slug or UUID.
+ */
+export function useOrganizationMembers(slugOrId?: string | null) {
   return useQuery<PublicMember[]>({
-    queryKey: ["organizations", "members", idOrSlug],
-    queryFn: () => (idOrSlug ? api.organizations.getMembers(idOrSlug) : Promise.resolve([])),
-    enabled: Boolean(idOrSlug),
+    queryKey: ["organizations", "members", slugOrId],
+    queryFn: () => (slugOrId ? api.organizations.getMembers(slugOrId) : Promise.resolve([])),
+    enabled: Boolean(slugOrId),
   });
 }
 
 /**
- * Mutation hook for joining an organization with optimistic count updates.
+ * Mutation hook for joining an organization.
  */
 export function useJoinOrganization() {
   const queryClient = useQueryClient();
@@ -74,7 +123,7 @@ export function useLeaveOrganization() {
 }
 
 /**
- * Mutation hook for updating organization profile by club officers.
+ * Mutation hook for updating an organization's profile.
  */
 export function useUpdateOrganization() {
   const queryClient = useQueryClient();
@@ -83,6 +132,45 @@ export function useUpdateOrganization() {
       api.organizations.update(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for archiving an organization (campus administrators).
+ */
+export function useArchiveOrganization() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (orgId: string) => api.organizations.archive(orgId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["organizations"] });
+    },
+  });
+}
+
+/**
+ * Parameters for updating member status.
+ */
+export interface UpdateMemberStatusParams {
+  orgId: string;
+  action: "approve" | "decline" | "remove" | "restore" | "appoint_officer" | "remove_officer";
+  userId?: string;
+  membershipId?: string;
+  title?: string;
+}
+
+/**
+ * Mutation hook for managing membership intake and roles.
+ */
+export function useUpdateMemberStatus() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ orgId, action, userId, membershipId, title }: UpdateMemberStatusParams) =>
+      api.organizations.updateMemberStatus(orgId, action, { userId, membershipId, title }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
     },
   });
 }

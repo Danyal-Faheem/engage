@@ -1,93 +1,145 @@
-import type { CampusEvent, MyInvolvementData, Organization, PublicMember, UserMe } from "../types";
-import {
-  DEFAULT_DEV_PERSONA,
-  DEV_PERSONAS,
-  extractLtiBootstrap,
-  generateMockDevJwt,
-  getSavedPersonaId,
-  personaToUser,
-} from "./auth";
-import {
-  INITIAL_EVENTS,
-  INITIAL_INVOLVEMENT,
-  INITIAL_ORGANIZATIONS,
-  MOCK_ROSTERS,
-} from "./mockData";
+/**
+ * Typed API client for Engage REST API and Session Authentication.
+ */
 
-// In-memory reactive state for mock fallback mutations
-const mockOrganizations: Organization[] = JSON.parse(JSON.stringify(INITIAL_ORGANIZATIONS));
-const mockEvents: CampusEvent[] = JSON.parse(JSON.stringify(INITIAL_EVENTS));
-const mockInvolvement: MyInvolvementData = JSON.parse(JSON.stringify(INITIAL_INVOLVEMENT));
-const mockRosters: Record<string, PublicMember[]> = JSON.parse(JSON.stringify(MOCK_ROSTERS));
+import type {
+  CalendarTokenResponse,
+  CampusEvent,
+  LoginProvider,
+  Membership,
+  MyInvolvementData,
+  Organization,
+  PaginatedResponse,
+  PublicMember,
+  Registration,
+  UserMe,
+} from "../types";
 
 /**
- * Returns current bearer token (LTI bootstrap or dev persona simulated token).
+ * Reads the Django CSRF token from the `csrftoken` cookie.
+ *
+ * @returns CSRF token string or null if not found.
  */
-export function getActiveBearerToken(): string {
-  const lti = extractLtiBootstrap();
-  if (lti?.token) {
-    return lti.token;
+export function getCsrfToken(): string | null {
+  if (typeof document === "undefined") {
+    return null;
   }
-  const personaId = getSavedPersonaId();
-  const persona = DEV_PERSONAS.find((p) => p.id === personaId) ?? DEFAULT_DEV_PERSONA;
-  return generateMockDevJwt(persona);
+  const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
 /**
- * Returns the active user representation based on LTI bootstrap or persona.
+ * Standard API error class with status code, error code, and field validation errors.
  */
-export function getActiveUser(): UserMe {
-  const lti = extractLtiBootstrap();
-  if (lti?.user) {
-    return lti.user;
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code?: string,
+    public fields?: Record<string, string[]>,
+    message?: string,
+  ) {
+    super(message || `API Error ${status}`);
+    this.name = "ApiError";
   }
-  const personaId = getSavedPersonaId();
-  const persona = DEV_PERSONAS.find((p) => p.id === personaId) ?? DEFAULT_DEV_PERSONA;
-  return personaToUser(persona);
 }
 
 /**
- * Helper to compute whether current user has officer rights for a club.
+ * Perform a typed HTTP request against the backend with automatic CSRF token injection,
+ * credentials same-origin, error parsing, and 401 login redirection.
+ *
+ * @param path - URL path (e.g. "/api/v1/auth/me/").
+ * @param init - Standard RequestInit options.
+ * @returns Parsed JSON response.
+ * @throws ApiError if status is not 2xx.
  */
-function isUserOfficerFor(user: UserMe, orgSlug: string): boolean {
-  if (user.is_staff) return true;
-  const personaId = getSavedPersonaId();
-  const persona = DEV_PERSONAS.find((p) => p.id === personaId);
-  return persona?.officer_org_slug === orgSlug;
-}
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const headers = new Headers(init.headers);
 
-/**
- * Base fetch wrapper that includes Authorization headers and falls back
- * smoothly to local mock data if the backend server is unreachable.
- */
-async function fetchWithFallback<T>(
-  endpoint: string,
-  options: RequestInit = {},
-  fallbackResolver: () => T,
-): Promise<T> {
-  const token = getActiveBearerToken();
-  const headers = new Headers(options.headers || {});
-  if (!headers.has("Authorization") && token) {
-    headers.set("Authorization", `Bearer ${token}`);
+  // Add CSRF token for state-changing HTTP methods
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrfToken = getCsrfToken();
+    if (csrfToken && !headers.has("X-CSRFToken")) {
+      headers.set("X-CSRFToken", csrfToken);
+    }
   }
-  if (!headers.has("Content-Type") && options.body) {
+
+  // Format request body and Content-Type header
+  let body = init.body;
+  if (
+    body &&
+    typeof body === "object" &&
+    !(body instanceof FormData) &&
+    !(body instanceof Blob) &&
+    !(body instanceof URLSearchParams)
+  ) {
+    body = JSON.stringify(body);
+    if (!headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+  } else if (body && typeof body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  try {
-    const res = await fetch(`/api${endpoint}`, {
-      ...options,
-      headers,
-    });
-    if (res.ok) {
-      return (await res.json()) as T;
-    }
-    // If backend returns error or 404, fall back to mock data in dev
-    return fallbackResolver();
-  } catch {
-    // Network failure (Django service not running locally) -> graceful mock fallback
-    return fallbackResolver();
+  if (!headers.has("Accept")) {
+    headers.set("Accept", "application/json");
   }
+
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...init,
+    method,
+    headers,
+    body,
+  });
+
+  if (!response.ok) {
+    if (response.status === 401 && typeof window !== "undefined") {
+      const next = encodeURIComponent(window.location.pathname + window.location.search);
+      window.location.href = `/login?next=${next}`;
+    }
+
+    let errorData: Record<string, unknown> | null = null;
+    try {
+      errorData = (await response.json()) as Record<string, unknown>;
+    } catch {
+      // Body not JSON
+    }
+
+    let code: string | undefined;
+    let detail: string | undefined;
+    let fields: Record<string, string[]> | undefined;
+
+    if (errorData && typeof errorData === "object") {
+      if (typeof errorData.code === "string") code = errorData.code;
+      else if (typeof errorData.error === "string") code = errorData.error;
+
+      if (typeof errorData.detail === "string") detail = errorData.detail;
+      else if (typeof errorData.message === "string") detail = errorData.message;
+
+      const restFields: Record<string, string[]> = {};
+      for (const [key, val] of Object.entries(errorData)) {
+        if (!["code", "error", "detail", "message"].includes(key)) {
+          if (Array.isArray(val)) {
+            restFields[key] = val.map(String);
+          } else if (typeof val === "string") {
+            restFields[key] = [val];
+          }
+        }
+      }
+      if (Object.keys(restFields).length > 0) {
+        fields = restFields;
+      }
+    }
+
+    throw new ApiError(response.status, code, fields, detail || `API Error ${response.status}`);
+  }
+
+  if (response.status === 204) {
+    return undefined as unknown as T;
+  }
+
+  return (await response.json()) as T;
 }
 
 /**
@@ -95,218 +147,207 @@ async function fetchWithFallback<T>(
  */
 export const api = {
   /**
-   * User authentication & profile APIs.
+   * User authentication and external login provider endpoints.
    */
   auth: {
     getMe: async (): Promise<UserMe> => {
-      return fetchWithFallback<UserMe>("/auth/me/", {}, () => getActiveUser());
+      return request<UserMe>("/api/v1/auth/me/");
+    },
+    getProviders: async (): Promise<LoginProvider[]> => {
+      return request<LoginProvider[]>("/auth/providers/");
+    },
+    logout: async (): Promise<{ detail: string }> => {
+      return request<{ detail: string }>("/auth/logout/", { method: "POST" });
     },
   },
 
   /**
-   * Organization and Student Club directory APIs.
+   * Organization and Student Club directory endpoints.
    */
   organizations: {
-    list: async (search?: string, category?: string): Promise<Organization[]> => {
+    list: async (params?: {
+      page?: number;
+      search?: string;
+      category?: string;
+      context?: string;
+    }): Promise<PaginatedResponse<Organization>> => {
       const query = new URLSearchParams();
-      if (search) query.set("search", search);
-      if (category && category !== "all") query.set("category", category);
-      const queryString = query.toString() ? `?${query.toString()}` : "";
-
-      return fetchWithFallback<Organization[]>(`/organizations/${queryString}`, {}, () => {
-        const user = getActiveUser();
-        return mockOrganizations
-          .filter((org) => {
-            const matchesSearch =
-              !search ||
-              org.name.toLowerCase().includes(search.toLowerCase()) ||
-              org.tagline.toLowerCase().includes(search.toLowerCase()) ||
-              org.description.toLowerCase().includes(search.toLowerCase());
-            const matchesCategory = !category || category === "all" || org.category === category;
-            return matchesSearch && matchesCategory;
-          })
-          .map((org) => ({
-            ...org,
-            is_officer: isUserOfficerFor(user, org.slug),
-          }));
-      });
+      if (params?.page) query.set("page", String(params.page));
+      if (params?.search) query.set("search", params.search);
+      if (params?.category && params.category !== "all") query.set("category", params.category);
+      if (params?.context) query.set("context", params.context);
+      const qs = query.toString() ? `?${query.toString()}` : "";
+      return request<PaginatedResponse<Organization>>(`/api/v1/organizations/${qs}`);
     },
 
-    getDetail: async (idOrSlug: string): Promise<Organization> => {
-      return fetchWithFallback<Organization>(`/organizations/${idOrSlug}/`, {}, () => {
-        const user = getActiveUser();
-        const fallbackOrg = INITIAL_ORGANIZATIONS[0] as Organization;
-        const org =
-          mockOrganizations.find((o) => o.id === idOrSlug || o.slug === idOrSlug) ?? fallbackOrg;
-        return {
-          ...org,
-          is_officer: isUserOfficerFor(user, org.slug),
-        };
-      });
-    },
-
-    update: async (id: string, data: Partial<Organization>): Promise<Organization> => {
-      return fetchWithFallback<Organization>(
-        `/organizations/${id}/`,
-        {
-          method: "PATCH",
-          body: JSON.stringify(data),
-        },
-        () => {
-          const index = mockOrganizations.findIndex((o) => o.id === id || o.slug === id);
-          const existing = mockOrganizations[index];
-          if (index !== -1 && existing) {
-            const updated = { ...existing, ...data, updated_at: new Date().toISOString() };
-            mockOrganizations[index] = updated;
-            return updated;
-          }
-          throw new Error("Organization not found");
-        },
-      );
-    },
-
-    join: async (id: string): Promise<{ success: boolean; member_count: number }> => {
-      return fetchWithFallback(`/organizations/${id}/join/`, { method: "POST" }, () => {
-        const org = mockOrganizations.find((o) => o.id === id || o.slug === id);
-        if (org) {
-          org.is_member = true;
-          org.member_count += 1;
-          return { success: true, member_count: org.member_count };
-        }
-        return { success: true, member_count: 1 };
-      });
-    },
-
-    leave: async (id: string): Promise<{ success: boolean; member_count: number }> => {
-      return fetchWithFallback(`/organizations/${id}/leave/`, { method: "POST" }, () => {
-        const org = mockOrganizations.find((o) => o.id === id || o.slug === id);
-        if (org) {
-          org.is_member = false;
-          org.member_count = Math.max(0, org.member_count - 1);
-          return { success: true, member_count: org.member_count };
-        }
-        return { success: true, member_count: 0 };
-      });
+    getDetail: async (idOrSlug: string, context?: string): Promise<Organization> => {
+      const query = new URLSearchParams();
+      if (context) query.set("context", context);
+      const qs = query.toString() ? `?${query.toString()}` : "";
+      return request<Organization>(`/api/v1/organizations/${idOrSlug}/${qs}`);
     },
 
     getMembers: async (idOrSlug: string): Promise<PublicMember[]> => {
-      return fetchWithFallback<PublicMember[]>(`/organizations/${idOrSlug}/members/`, {}, () => {
-        const org = mockOrganizations.find((o) => o.id === idOrSlug || o.slug === idOrSlug);
-        const slug = org?.slug ?? idOrSlug;
-        return mockRosters[slug] ?? [];
+      return request<PublicMember[]>(`/api/v1/organizations/${idOrSlug}/members/`);
+    },
+
+    join: async (idOrSlug: string): Promise<Membership> => {
+      return request<Membership>(`/api/v1/organizations/${idOrSlug}/join/`, { method: "POST" });
+    },
+
+    leave: async (idOrSlug: string): Promise<Membership> => {
+      return request<Membership>(`/api/v1/organizations/${idOrSlug}/leave/`, { method: "POST" });
+    },
+
+    update: async (idOrSlug: string, data: Partial<Organization>): Promise<Organization> => {
+      return request<Organization>(`/api/v1/organizations/${idOrSlug}/`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+      });
+    },
+
+    archive: async (idOrSlug: string): Promise<Organization> => {
+      return request<Organization>(`/api/v1/organizations/${idOrSlug}/archive/`, {
+        method: "POST",
+      });
+    },
+
+    updateMemberStatus: async (
+      idOrSlug: string,
+      action: "approve" | "decline" | "remove" | "restore" | "appoint_officer" | "remove_officer",
+      payload: { userId?: string; membershipId?: string; title?: string },
+    ): Promise<Membership> => {
+      const actionMap: Record<string, string> = {
+        approve: "approve-membership",
+        decline: "decline-membership",
+        remove: "remove-member",
+        restore: "restore-membership",
+        appoint_officer: "appoint-officer",
+        remove_officer: "remove-officer",
+      };
+      const pathSuffix = actionMap[action] ?? action;
+      return request<Membership>(`/api/v1/organizations/${idOrSlug}/${pathSuffix}/`, {
+        method: "POST",
+        body: JSON.stringify({
+          user_id: payload.userId,
+          membership_id: payload.membershipId,
+          title: payload.title,
+        }),
       });
     },
   },
 
   /**
-   * Campus Events and Attendee APIs.
+   * Campus Events and Attendee endpoints.
    */
   events: {
-    list: async (filterTab?: "upcoming" | "past" | "rsvps"): Promise<CampusEvent[]> => {
-      return fetchWithFallback<CampusEvent[]>("/events/", {}, () => {
-        const now = Date.now();
-        return mockEvents
-          .filter((evt) => {
-            const evtTime = new Date(evt.starts_at).getTime();
-            if (filterTab === "past") {
-              return evtTime < now;
-            }
-            if (filterTab === "rsvps") {
-              return evt.is_registered;
-            }
-            // default 'upcoming'
-            return evtTime >= now;
-          })
-          .sort((a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime());
-      });
+    list: async (params?: {
+      page?: number;
+      tab?: "upcoming" | "mine" | "past";
+      category?: string;
+      audience?: string;
+      context?: string;
+    }): Promise<PaginatedResponse<CampusEvent>> => {
+      const query = new URLSearchParams();
+      if (params?.page) query.set("page", String(params.page));
+      if (params?.tab) query.set("tab", params.tab);
+      if (params?.category && params.category !== "all") query.set("category", params.category);
+      if (params?.audience && params.audience !== "all") query.set("audience", params.audience);
+      if (params?.context) query.set("context", params.context);
+      const qs = query.toString() ? `?${query.toString()}` : "";
+      return request<PaginatedResponse<CampusEvent>>(`/api/v1/events/${qs}`);
     },
 
-    rsvp: async (eventId: string): Promise<{ is_registered: boolean; count: number }> => {
-      return fetchWithFallback(`/events/${eventId}/rsvp/`, { method: "POST" }, () => {
-        const evt = mockEvents.find((e) => e.id === eventId);
-        if (evt) {
-          evt.is_registered = true;
-          evt.active_registrations_count += 1;
-          return { is_registered: true, count: evt.active_registrations_count };
-        }
-        return { is_registered: true, count: 1 };
-      });
+    getDetail: async (id: string, context?: string): Promise<CampusEvent> => {
+      const query = new URLSearchParams();
+      if (context) query.set("context", context);
+      const qs = query.toString() ? `?${query.toString()}` : "";
+      return request<CampusEvent>(`/api/v1/events/${id}/${qs}`);
     },
 
-    cancelRsvp: async (eventId: string): Promise<{ is_registered: boolean; count: number }> => {
-      return fetchWithFallback(`/events/${eventId}/cancel-rsvp/`, { method: "POST" }, () => {
-        const evt = mockEvents.find((e) => e.id === eventId);
-        if (evt) {
-          evt.is_registered = false;
-          evt.active_registrations_count = Math.max(0, evt.active_registrations_count - 1);
-          return { is_registered: false, count: evt.active_registrations_count };
-        }
-        return { is_registered: false, count: 0 };
-      });
+    getRegistrations: async (id: string): Promise<Registration[]> => {
+      return request<Registration[]>(`/api/v1/events/${id}/registrations/`);
+    },
+
+    rsvp: async (id: string): Promise<Registration> => {
+      return request<Registration>(`/api/v1/events/${id}/rsvp/`, { method: "POST" });
+    },
+
+    cancelRsvp: async (id: string): Promise<Registration> => {
+      return request<Registration>(`/api/v1/events/${id}/cancel-rsvp/`, { method: "POST" });
     },
 
     selfCheckIn: async (
-      eventId: string,
+      id: string,
       pin: string,
-    ): Promise<{ success: boolean; message: string }> => {
-      return fetchWithFallback(
-        `/events/${eventId}/self-check-in/`,
+    ): Promise<{ message: string; attendance?: unknown }> => {
+      return request<{ message: string; attendance?: unknown }>(
+        `/api/v1/events/${id}/self-check-in/`,
         {
           method: "POST",
           body: JSON.stringify({ pin }),
         },
-        () => {
-          const evt = mockEvents.find((e) => e.id === eventId);
-          if (!evt) throw new Error("Event not found");
-          if (evt.checkin_pin !== pin) {
-            throw new Error("Invalid check-in PIN code. Please check with an officer.");
-          }
-          // Mark attendance in involvement
-          return {
-            success: true,
-            message: `Check-in verified! Welcome to ${evt.title}.`,
-          };
-        },
       );
     },
 
-    getRegistrations: async (eventId: string): Promise<PublicMember[]> => {
-      return fetchWithFallback<PublicMember[]>(`/events/${eventId}/registrations/`, {}, () => {
-        return [
-          {
-            id: "reg-01",
-            user_id: "persona-student-001",
-            display_name: "Jane Doe",
-            role: "member",
-            created_at: new Date(Date.now() - 3600 * 1000).toISOString(),
-          },
-          {
-            id: "reg-02",
-            user_id: "user-liam",
-            display_name: "Liam O'Connor",
-            role: "member",
-            created_at: new Date(Date.now() - 7200 * 1000).toISOString(),
-          },
-          {
-            id: "reg-03",
-            user_id: "user-sophia",
-            display_name: "Sophia Taylor",
-            role: "officer",
-            created_at: new Date(Date.now() - 10800 * 1000).toISOString(),
-          },
-        ];
+    managerCheckIn: async (
+      id: string,
+      payload: { pin?: string; registration_id?: string; user_id?: string },
+    ): Promise<unknown> => {
+      return request<unknown>(`/api/v1/events/${id}/check-in/`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+
+    rotatePin: async (id: string): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/rotate-pin/`, { method: "POST" });
+    },
+
+    publish: async (id: string): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/publish/`, { method: "POST" });
+    },
+
+    cancel: async (id: string): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/cancel/`, { method: "POST" });
+    },
+
+    voidAttendance: async (
+      id: string,
+      payload: { registration_id?: string; user_id?: string },
+    ): Promise<unknown> => {
+      return request<unknown>(`/api/v1/events/${id}/void-attendance/`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+
+    restoreAttendance: async (
+      id: string,
+      payload: { registration_id?: string; user_id?: string },
+    ): Promise<unknown> => {
+      return request<unknown>(`/api/v1/events/${id}/restore-attendance/`, {
+        method: "POST",
+        body: JSON.stringify(payload),
       });
     },
   },
 
   /**
-   * Personal involvement portfolio APIs.
+   * Personal involvement portfolio endpoints.
    */
   involvement: {
     get: async (): Promise<MyInvolvementData> => {
-      return fetchWithFallback<MyInvolvementData>("/me/involvement/", {}, () => {
-        return mockInvolvement;
-      });
+      return request<MyInvolvementData>("/api/v1/me/involvement/");
+    },
+  },
+
+  /**
+   * External calendar feed token endpoints.
+   */
+  calendar: {
+    rotateToken: async (): Promise<CalendarTokenResponse> => {
+      return request<CalendarTokenResponse>("/api/v1/me/calendar-token/", { method: "POST" });
     },
   },
 };

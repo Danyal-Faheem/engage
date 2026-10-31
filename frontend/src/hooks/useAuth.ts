@@ -1,70 +1,38 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+/**
+ * Authentication and current session identity hook.
+ */
+
+import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import {
-  DEFAULT_DEV_PERSONA,
-  DEV_PERSONAS,
-  getSavedPersonaId,
-  isEmbeddedInIframe,
-  savePersonaId,
-} from "../lib/auth";
-import type { DevPersona, UserMe } from "../types";
-
-type Listener = () => void;
-const personaListeners = new Set<Listener>();
-
-function notifyPersonaChange() {
-  for (const listener of personaListeners) {
-    listener();
-  }
-}
+import { isEmbeddedInIframe } from "../lib/auth";
+import type { UserContext, UserMe } from "../types";
 
 /**
- * Authentication and Persona state hook.
+ * Hook to retrieve currently authenticated user profile and active launch contexts.
  *
- * Provides current user context, LTI embed detection, and dev persona switching
- * with automatic React Query cache invalidation across all views.
+ * @returns User profile, launch contexts, embed status, and loading/error states.
  */
 export function useAuth() {
-  const queryClient = useQueryClient();
-  const [activePersonaId, setActivePersonaId] = useState<string>(getSavedPersonaId);
-  const embedded = isEmbeddedInIframe();
-
-  useEffect(() => {
-    const handleUpdate = () => {
-      setActivePersonaId(getSavedPersonaId());
-    };
-    personaListeners.add(handleUpdate);
-    return () => {
-      personaListeners.delete(handleUpdate);
-    };
-  }, []);
-
-  const userQuery = useQuery<UserMe>({
-    queryKey: ["auth", "me", activePersonaId],
+  const query = useQuery<UserMe>({
+    queryKey: ["auth", "me"],
     queryFn: () => api.auth.getMe(),
     staleTime: 1000 * 60 * 5,
+    retry: false,
   });
 
-  const activePersona: DevPersona =
-    DEV_PERSONAS.find((p) => p.id === activePersonaId) ?? DEFAULT_DEV_PERSONA;
-
-  const switchPersona = useCallback(
-    (personaId: string) => {
-      savePersonaId(personaId);
-      setActivePersonaId(personaId);
-      notifyPersonaChange();
-      queryClient.invalidateQueries();
-    },
-    [queryClient],
-  );
+  const contexts: UserContext[] = query.data?.contexts ?? [];
+  const activeContextId = query.data?.context_id ?? null;
+  const activeContextTitle = query.data?.context_title ?? null;
 
   return {
-    user: userQuery.data,
-    persona: activePersona,
-    personas: DEV_PERSONAS,
-    isEmbedded: embedded,
-    isLoading: userQuery.isLoading,
-    switchPersona,
+    user: query.data,
+    contexts,
+    activeContextId,
+    activeContextTitle,
+    isEmbedded: isEmbeddedInIframe(),
+    isLoading: query.isLoading,
+    isError: query.isError,
+    error: query.error,
+    refetch: query.refetch,
   };
 }

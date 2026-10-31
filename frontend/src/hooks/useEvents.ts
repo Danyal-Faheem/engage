@@ -1,22 +1,100 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+/**
+ * React Query hooks for campus events, RSVPs, attendance PINs, and registrations.
+ */
+
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { CampusEvent, PublicMember } from "../types";
+import type { CampusEvent, PaginatedResponse, Registration } from "../types";
 
 /**
- * Hook for querying events filtered by tab (upcoming, past, my rsvps).
+ * Filter parameters for querying events.
  */
-export function useEvents(filterTab: "upcoming" | "past" | "rsvps") {
-  return useQuery<CampusEvent[]>({
-    queryKey: ["events", { filterTab }],
-    queryFn: () => api.events.list(filterTab),
+export interface UseEventsOptions {
+  /** Tab filter: upcoming, mine (user's RSVPs), or past. */
+  tab?: "upcoming" | "mine" | "past";
+  /** Event category slug. */
+  category?: string;
+  /** Audience filter (e.g. 'campus', 'members_only', 'public'). */
+  audience?: string;
+  /** Optional LTI course context identifier. */
+  context?: string;
+}
+
+/**
+ * Infinite query hook for paginated campus events.
+ *
+ * @param options - Event query options.
+ */
+export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "past" = {}) {
+  const normalizedOptions: UseEventsOptions =
+    typeof options === "string" ? { tab: options } : options;
+  const { tab = "upcoming", category, audience, context } = normalizedOptions;
+
+  return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
+    queryKey: ["events", { tab, category, audience, context }],
+    queryFn: ({ pageParam }) =>
+      api.events.list({
+        page: typeof pageParam === "number" ? pageParam : 1,
+        tab,
+        category,
+        audience,
+        context,
+      }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => {
+      if (!lastPage.next) return undefined;
+      try {
+        const url = new URL(lastPage.next, window.location.origin);
+        const page = url.searchParams.get("page");
+        return page ? Number(page) : undefined;
+      } catch {
+        const match = lastPage.next.match(/[?&]page=(\d+)/);
+        return match?.[1] ? Number(match[1]) : undefined;
+      }
+    },
+    placeholderData: keepPreviousData,
     staleTime: 1000 * 30,
+  });
+}
+
+/**
+ * Hook to retrieve a single event by ID.
+ *
+ * @param id - Event UUID.
+ * @param context - Optional course context ID.
+ */
+export function useEvent(id?: string | null, context?: string) {
+  return useQuery<CampusEvent>({
+    queryKey: ["events", "detail", id, { context }],
+    queryFn: () =>
+      id ? api.events.getDetail(id, context) : Promise.reject(new Error("Event ID required")),
+    enabled: Boolean(id),
+  });
+}
+
+/**
+ * Hook for retrieving registered attendees for an event (officers/admins only).
+ *
+ * @param eventId - Event UUID.
+ */
+export function useEventRegistrations(eventId?: string | null) {
+  return useQuery<Registration[]>({
+    queryKey: ["events", "registrations", eventId],
+    queryFn: () => (eventId ? api.events.getRegistrations(eventId) : Promise.resolve([])),
+    enabled: Boolean(eventId),
   });
 }
 
 /**
  * Mutation hook for event RSVP registration.
  */
-export function useRsvpMutation() {
+export function useRsvpEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.rsvp(eventId),
@@ -28,9 +106,14 @@ export function useRsvpMutation() {
 }
 
 /**
+ * Compatibility alias for useRsvpEvent.
+ */
+export const useRsvpMutation = useRsvpEvent;
+
+/**
  * Mutation hook for canceling event RSVP registration.
  */
-export function useCancelRsvpMutation() {
+export function useCancelRsvpEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.cancelRsvp(eventId),
@@ -42,9 +125,14 @@ export function useCancelRsvpMutation() {
 }
 
 /**
- * Mutation hook for self-check-in with PIN code.
+ * Compatibility alias for useCancelRsvpEvent.
  */
-export function useSelfCheckInMutation() {
+export const useCancelRsvpMutation = useCancelRsvpEvent;
+
+/**
+ * Mutation hook for self-check-in with 4-digit PIN code.
+ */
+export function useCheckInEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ eventId, pin }: { eventId: string; pin: string }) =>
@@ -57,12 +145,108 @@ export function useSelfCheckInMutation() {
 }
 
 /**
- * Hook for retrieving registered attendees for an event (officers/admins only).
+ * Compatibility alias for useCheckInEvent.
  */
-export function useEventRegistrations(eventId: string | null) {
-  return useQuery<PublicMember[]>({
-    queryKey: ["events", "registrations", eventId],
-    queryFn: () => (eventId ? api.events.getRegistrations(eventId) : Promise.resolve([])),
-    enabled: Boolean(eventId),
+export const useSelfCheckInMutation = useCheckInEvent;
+
+/**
+ * Mutation hook for manager check-in / attendee override.
+ */
+export function useManagerCheckIn() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      eventId,
+      pin,
+      registrationId,
+      userId,
+    }: {
+      eventId: string;
+      pin?: string;
+      registrationId?: string;
+      userId?: string;
+    }) =>
+      api.events.managerCheckIn(eventId, {
+        pin,
+        registration_id: registrationId,
+        user_id: userId,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for rotating the event self-check-in PIN.
+ */
+export function useRotatePin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (eventId: string) => api.events.rotatePin(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for publishing a draft event.
+ */
+export function usePublishEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (eventId: string) => api.events.publish(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for cancelling an event.
+ */
+export function useCancelEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (eventId: string) => api.events.cancel(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for voiding or restoring attendee attendance.
+ */
+export function useUpdateAttendance() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      eventId,
+      action,
+      registrationId,
+      userId,
+    }: {
+      eventId: string;
+      action: "void" | "restore";
+      registrationId?: string;
+      userId?: string;
+    }) =>
+      action === "void"
+        ? api.events.voidAttendance(eventId, {
+            registration_id: registrationId,
+            user_id: userId,
+          })
+        : api.events.restoreAttendance(eventId, {
+            registration_id: registrationId,
+            user_id: userId,
+          }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
+    },
   });
 }
