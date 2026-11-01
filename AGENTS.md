@@ -22,7 +22,8 @@ Run from the repository root:
 - `make frontend-typecheck` — run frontend `tsc --noEmit` strict type check.
 - `make frontend-build` — compile production Vite bundle.
 - `make frontend-qa` — run frontend lint, typecheck, and build.
-- `make qa` — full stack verification (`lint` + `typecheck` + `test` + `frontend-qa`).
+- `make frontend-api-types` — regenerate `frontend/src/types/api.gen.ts` from the live Django schema (no server); `make frontend-api-check` fails when it is stale (also run by `make qa` and CI).
+- `make qa` — full stack verification (`lint` + `typecheck` + `test` + `frontend-api-check` + `frontend-qa`).
 
 CI also checks the lockfile with `uv lock --check`, validates migrations with `migrate`, `migrate --check` and `makemigrations --check --dry-run` (all via `uv run --package engage-service python service/manage.py`), and runs `uv run ruff check .`.
 
