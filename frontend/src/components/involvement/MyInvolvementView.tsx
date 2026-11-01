@@ -1,10 +1,25 @@
-import { CheckCircle2, Clock, Compass, MapPin, ShieldCheck } from "lucide-react";
+import {
+  AlertCircle,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
+  Compass,
+  Copy,
+  ExternalLink,
+  MapPin,
+  RotateCw,
+  ShieldCheck,
+} from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
+import { useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
+import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { cardHover, staggerContainer, staggerItem } from "../../lib/motion";
 import { Badge } from "../common/Badge";
+import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
 
@@ -31,12 +46,71 @@ const PassEmblem: React.FC<{ className?: string }> = ({ className = "w-4 h-4" })
 /**
  * Student personal involvement portfolio view featuring:
  * 1. Student Involvement Pass (Apple Wallet / ID card aesthetic)
- * 2. Active Memberships (compact list with officer badges)
- * 3. Verified Attendance Ledger (chronological event attendance records)
+ * 2. Calendar Subscription card with token rotation and iCal feed URL
+ * 3. Active Memberships (compact list with officer badges)
+ * 4. Verified Attendance Ledger (chronological event attendance records)
  */
 export const MyInvolvementView: React.FC = () => {
   const { user } = useAuth();
-  const { data: involvement, isLoading } = useInvolvement();
+  const { data: involvement, isLoading, isError, error, refetch } = useInvolvement();
+
+  const [calendarToken, setCalendarToken] = useState<string | null>(null);
+  const [copiedCalendar, setCopiedCalendar] = useState(false);
+  const rotateCalendarTokenMutation = useRotateCalendarToken();
+
+  const handleGetCalendarToken = () => {
+    rotateCalendarTokenMutation.mutate(undefined, {
+      onSuccess: (res) => {
+        setCalendarToken(res.token);
+      },
+    });
+  };
+
+  const handleCopyCalendarUrl = (url: string) => {
+    navigator.clipboard.writeText(url);
+    setCopiedCalendar(true);
+    setTimeout(() => setCopiedCalendar(false), 2000);
+  };
+
+  if (isError) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+            My Campus Involvement
+          </h1>
+          <p className="text-sm text-stone-500 dark:text-stone-400 mt-1">
+            Your official record of student organization memberships and verified event attendances.
+          </p>
+        </div>
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="rounded-2xl p-6 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-center space-y-3"
+        >
+          <div className="flex flex-col items-center gap-2">
+            <AlertCircle className="w-8 h-8 text-rose-600 dark:text-rose-400" />
+            <h2 className="text-sm font-semibold text-rose-900 dark:text-rose-200">
+              Failed to load your involvement records
+            </h2>
+            <p className="text-xs text-rose-700/80 dark:text-rose-300/80 max-w-sm">
+              {error
+                ? (error as Error).message
+                : "An unexpected error occurred while retrieving your portfolio."}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetch()}
+            className="text-xs border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+          >
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const memberships = involvement?.memberships ?? [];
   const registrations = involvement?.registrations ?? [];
@@ -44,6 +118,10 @@ export const MyInvolvementView: React.FC = () => {
 
   const displayName = user?.display_name || "Campus Community";
   const displayEmail = user?.email || "";
+
+  const calendarFeedUrl = calendarToken
+    ? `webcal://${window.location.host}/api/v1/me/calendar.ics?token=${calendarToken}`
+    : null;
 
   return (
     <div className="space-y-8">
@@ -65,7 +143,7 @@ export const MyInvolvementView: React.FC = () => {
 
           {/* Header row: Campus Emblem & Pass Type */}
           <div className="flex items-center justify-between pb-6 border-b border-white/10">
-            <div className="flex items-center gap-2 text-stone-400">
+            <div className="flex items-center gap-2 text-stone-300">
               <PassEmblem className="w-4 h-4 text-stone-300" />
               <span className="text-[11px] font-semibold uppercase tracking-widest text-stone-300">
                 Engage Student Life
@@ -93,30 +171,122 @@ export const MyInvolvementView: React.FC = () => {
           <div className="grid grid-cols-3 gap-4 pt-6 border-t border-white/10">
             <div>
               <p className="text-xl sm:text-2xl font-extrabold text-white">{memberships.length}</p>
-              <p className="text-xs text-stone-400 font-medium mt-0.5">Enrolled Clubs</p>
+              <p className="text-xs text-stone-300 font-medium mt-0.5">Enrolled Clubs</p>
             </div>
             <div>
               <p className="text-xl sm:text-2xl font-extrabold text-white">
                 {registrations.length}
               </p>
-              <p className="text-xs text-stone-400 font-medium mt-0.5">Event RSVPs</p>
+              <p className="text-xs text-stone-300 font-medium mt-0.5">Event RSVPs</p>
             </div>
             <div>
               <p className="text-xl sm:text-2xl font-extrabold text-white">{attendances.length}</p>
-              <p className="text-xs text-stone-400 font-medium mt-0.5">Verified Attendances</p>
+              <p className="text-xs text-stone-300 font-medium mt-0.5">Verified Attendances</p>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. Active Memberships */}
+      {/* 2. Calendar Subscription UI */}
+      <section aria-label="Calendar Subscription" className="space-y-4">
+        <div className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-6 sm:p-7 shadow-sm space-y-4">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 flex-shrink-0">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 tracking-tight">
+                  Personal Calendar Feed
+                </h2>
+                <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                  Sync all your RSVP'd campus events automatically into Apple Calendar, Google
+                  Calendar, or Outlook.
+                </p>
+              </div>
+            </div>
+
+            {!calendarFeedUrl && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleGetCalendarToken}
+                isLoading={rotateCalendarTokenMutation.isPending}
+                className="text-xs gap-1.5 self-start sm:self-auto"
+                aria-label="Subscribe to Calendar feed"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Subscribe to Calendar</span>
+              </Button>
+            )}
+          </div>
+
+          {calendarFeedUrl && (
+            <div className="space-y-3 pt-2 border-t border-stone-100 dark:border-stone-800/80">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="flex-1 font-mono text-xs bg-stone-100/80 dark:bg-stone-800/80 p-2.5 rounded-xl border border-stone-200/80 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 truncate select-all">
+                  {calendarFeedUrl}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCopyCalendarUrl(calendarFeedUrl)}
+                    className="text-xs gap-1.5 bg-white dark:bg-stone-900 flex-1 sm:flex-initial"
+                    aria-label="Copy calendar feed URL"
+                  >
+                    {copiedCalendar ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy URL</span>
+                      </>
+                    )}
+                  </Button>
+                  <a
+                    href={calendarFeedUrl}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 dark:bg-stone-100 text-stone-50 dark:text-stone-900 text-xs font-semibold hover:opacity-90 transition-opacity flex-1 sm:flex-initial"
+                    aria-label="Open in Calendar app"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Feed</span>
+                  </a>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleGetCalendarToken}
+                    isLoading={rotateCalendarTokenMutation.isPending}
+                    className="text-xs gap-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
+                    aria-label="Rotate calendar subscription token"
+                    title="Generate new feed token if compromised"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Rotate Token</span>
+                  </Button>
+                </div>
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                This private feed URL includes a secure access token. Click{" "}
+                <strong>Rotate Token</strong> if you ever need to revoke access or generate a fresh
+                URL.
+              </p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 3. Active Memberships */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-stone-900 dark:text-stone-100 tracking-tight flex items-center gap-2">
-            <Compass className="w-4 h-4 text-stone-400" />
+            <Compass className="w-4 h-4 text-stone-500 dark:text-stone-400" />
             <span>Active Memberships</span>
           </h2>
-          <span className="text-xs text-stone-400 font-medium">
+          <span className="text-xs text-stone-500 dark:text-stone-400 font-medium">
             {memberships.length} {memberships.length === 1 ? "organization" : "organizations"}
           </span>
         </div>
@@ -152,7 +322,7 @@ export const MyInvolvementView: React.FC = () => {
                     <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100 truncate">
                       {membership.organization.name}
                     </h3>
-                    <p className="text-xs text-stone-400 mt-0.5 font-normal">
+                    <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 font-normal">
                       Member since {new Date(membership.created_at).toLocaleDateString()}
                     </p>
                   </div>
@@ -174,21 +344,21 @@ export const MyInvolvementView: React.FC = () => {
           </motion.div>
         ) : (
           <EmptyState
-            icon={<Compass className="w-6 h-6 text-stone-400" />}
+            icon={<Compass className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
             title="No club memberships yet"
             description="Explore the Clubs Directory to join student organizations that match your interests."
           />
         )}
       </section>
 
-      {/* 3. Verified Attendance Ledger */}
+      {/* 4. Verified Attendance Ledger */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-stone-900 dark:text-stone-100 tracking-tight flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <span>Verified Attendance Ledger</span>
           </h2>
-          <span className="text-xs text-stone-400 font-medium">
+          <span className="text-xs text-stone-500 dark:text-stone-400 font-medium">
             {attendances.length} {attendances.length === 1 ? "record" : "records"}
           </span>
         </div>
@@ -216,15 +386,15 @@ export const MyInvolvementView: React.FC = () => {
                     </h3>
                     <div className="flex items-center gap-3 text-xs text-stone-500 dark:text-stone-400 mt-1 flex-wrap">
                       <span className="flex items-center gap-1">
-                        <MapPin className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                        <MapPin className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 flex-shrink-0" />
                         <span className="truncate">{att.registration.event.location}</span>
                       </span>
                       <span className="flex items-center gap-1 font-normal">
-                        <Clock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+                        <Clock className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 flex-shrink-0" />
                         <span>Checked in {new Date(att.checked_in_at).toLocaleDateString()}</span>
                       </span>
                       {att.registration.event.organization?.name && (
-                        <span className="text-stone-400">
+                        <span className="text-stone-500 dark:text-stone-400">
                           · {att.registration.event.organization.name}
                         </span>
                       )}
@@ -238,7 +408,7 @@ export const MyInvolvementView: React.FC = () => {
                     <span>Verified via PIN</span>
                   </span>
                   {att.checked_in_by && (
-                    <span className="text-[11px] text-stone-400 hidden md:inline font-normal">
+                    <span className="text-[11px] text-stone-500 dark:text-stone-400 hidden md:inline font-normal">
                       by {att.checked_in_by.display_name}
                     </span>
                   )}
@@ -248,7 +418,7 @@ export const MyInvolvementView: React.FC = () => {
           </div>
         ) : (
           <EmptyState
-            icon={<ShieldCheck className="w-6 h-6 text-stone-400" />}
+            icon={<ShieldCheck className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
             title="No verified attendances yet"
             description="Attend campus events and check in with the 4-digit PIN to record your verified attendance here."
           />
