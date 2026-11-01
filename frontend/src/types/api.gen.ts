@@ -1663,9 +1663,10 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        "application/json": components["schemas"]["EventDetail"];
-        "application/x-www-form-urlencoded": components["schemas"]["EventDetail"];
-        "multipart/form-data": components["schemas"]["EventDetail"];
+        "application/json": {
+          /** Format: uuid */
+          context: string;
+        };
       };
     };
     responses: {
@@ -1674,7 +1675,9 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["EventDetail"];
+          "application/json": {
+            [key: string]: unknown;
+          };
         };
       };
     };
@@ -2424,9 +2427,10 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        "application/json": components["schemas"]["OrganizationDetail"];
-        "application/x-www-form-urlencoded": components["schemas"]["OrganizationDetail"];
-        "multipart/form-data": components["schemas"]["OrganizationDetail"];
+        "application/json": {
+          /** Format: uuid */
+          context: string;
+        };
       };
     };
     responses: {
@@ -2435,7 +2439,9 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["OrganizationDetail"];
+          "application/json": {
+            [key: string]: unknown;
+          };
         };
       };
     };
