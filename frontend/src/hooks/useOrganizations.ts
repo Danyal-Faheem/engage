@@ -132,6 +132,7 @@ export function useUpdateOrganization() {
       api.organizations.update(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
     },
   });
 }

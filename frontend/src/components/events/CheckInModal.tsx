@@ -54,8 +54,8 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
     checkInMutation.mutate(
       { eventId: event.id, pin: pinToSubmit },
       {
-        onSuccess: (data) => {
-          setSuccessMsg(data.message);
+        onSuccess: () => {
+          setSuccessMsg("Successfully checked in! Attendance recorded.");
           setTimeout(() => {
             onClose();
           }, 1800);

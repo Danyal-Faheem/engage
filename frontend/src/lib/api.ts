@@ -3,6 +3,7 @@
  */
 
 import type {
+  Attendance,
   CalendarTokenResponse,
   CampusEvent,
   LoginProvider,
@@ -95,8 +96,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
   if (!response.ok) {
     if (response.status === 401 && typeof window !== "undefined") {
-      const next = encodeURIComponent(window.location.pathname + window.location.search);
-      window.location.href = `/login?next=${next}`;
+      const isAuthCheck = path === "/api/v1/auth/me/" || path.startsWith("/auth/");
+      const isLoginPage = window.location.pathname === "/login";
+      if (!isLoginPage && !isAuthCheck) {
+        const next = encodeURIComponent(window.location.pathname + window.location.search);
+        window.location.href = `/login?next=${next}`;
+      }
     }
 
     let errorData: Record<string, unknown> | null = null;
@@ -277,17 +282,11 @@ export const api = {
       return request<Registration>(`/api/v1/events/${id}/cancel-rsvp/`, { method: "POST" });
     },
 
-    selfCheckIn: async (
-      id: string,
-      pin: string,
-    ): Promise<{ message: string; attendance?: unknown }> => {
-      return request<{ message: string; attendance?: unknown }>(
-        `/api/v1/events/${id}/self-check-in/`,
-        {
-          method: "POST",
-          body: JSON.stringify({ pin }),
-        },
-      );
+    selfCheckIn: async (id: string, pin: string): Promise<Attendance> => {
+      return request<Attendance>(`/api/v1/events/${id}/self-check-in/`, {
+        method: "POST",
+        body: JSON.stringify({ pin }),
+      });
     },
 
     managerCheckIn: async (

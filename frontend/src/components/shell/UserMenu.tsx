@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, LogOut, Shield, User } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
@@ -38,6 +39,7 @@ function getInitials(name?: string | null, email?: string | null): string {
  * Provides a secure CSRF-protected logout trigger to terminate the session.
  */
 export const UserMenu: React.FC = () => {
+  const queryClient = useQueryClient();
   const { user, isLoading } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -86,6 +88,7 @@ export const UserMenu: React.FC = () => {
     } catch {
       // Proceed to login even if logout request fails
     } finally {
+      queryClient.clear();
       window.location.href = "/login";
     }
   };

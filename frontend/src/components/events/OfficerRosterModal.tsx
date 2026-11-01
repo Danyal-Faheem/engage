@@ -1,4 +1,4 @@
-import { Check, Copy, KeyRound, ShieldCheck, UserCheck, Users } from "lucide-react";
+import { Check, Copy, KeyRound, ShieldCheck, Users } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import { useEventRegistrations } from "../../hooks/useEvents";
@@ -128,13 +128,17 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Badge variant={attendee.user.is_staff ? "admin" : "default"} size="sm">
-                      {attendee.user.is_staff ? "Staff" : attendee.status}
+                    {attendee.user.is_staff && (
+                      <Badge variant="admin" size="sm">
+                        Staff
+                      </Badge>
+                    )}
+                    <Badge
+                      variant={attendee.status === "registered" ? "success" : "default"}
+                      size="sm"
+                    >
+                      {attendee.status === "registered" ? "RSVP'd" : attendee.status}
                     </Badge>
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200/50 dark:border-emerald-800/50">
-                      <UserCheck className="w-3 h-3" />
-                      <span>Verified</span>
-                    </span>
                   </div>
                 </div>
               ))}

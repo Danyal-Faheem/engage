@@ -7,7 +7,7 @@ import { Calendar, CheckCircle2, History } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useEvents } from "../../hooks/useEvents";
 import { fluidSpring, microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
@@ -25,7 +25,20 @@ type EventFilterTab = "upcoming" | "mine" | "past";
 const SKELETON_SLOTS = ["ev-sk-1", "ev-sk-2", "ev-sk-3", "ev-sk-4", "ev-sk-5", "ev-sk-6"];
 
 export const EventsFeed: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<EventFilterTab>("upcoming");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get("tab");
+  const activeTab: EventFilterTab = rawTab === "mine" || rawTab === "past" ? rawTab : "upcoming";
+
+  const handleTabChange = (tab: EventFilterTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (tab === "upcoming") {
+      nextParams.delete("tab");
+    } else {
+      nextParams.set("tab", tab);
+    }
+    setSearchParams(nextParams);
+  };
+
   const [checkInEvent, setCheckInEvent] = useState<CampusEvent | null>(null);
   const [officerRosterEvent, setOfficerRosterEvent] = useState<CampusEvent | null>(null);
 
@@ -72,7 +85,7 @@ export const EventsFeed: React.FC = () => {
                 key={tab.id}
                 type="button"
                 whileTap={microTapScale}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleTabChange(tab.id)}
                 className={cn(
                   "relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
                   isSelected
