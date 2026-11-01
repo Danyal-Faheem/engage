@@ -1,0 +1,259 @@
+"""Operational health and readiness doctor command."""
+
+from __future__ import annotations
+
+import os
+import sys
+import urllib.error
+import urllib.request
+from typing import Any
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandParser
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+
+from engage.identity.models import LoginProvider
+from engage.lti.models import LTIRegistration
+
+_INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
+    {
+        "",
+        "CHANGE_ME",
+        "CHANGE_ME_generate_a_long_random_value",
+        "local-development-only",
+        "dev-only-insecure-secret-key-change-me",
+    }
+)
+
+
+class Command(BaseCommand):
+    """Run operational health and readiness diagnostics for Engage."""
+
+    help = "Run operational readiness and configuration diagnostics."
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize diagnostic counters."""
+        super().__init__(*args, **kwargs)
+        self.ok_count: int = 0
+        self.warn_count: int = 0
+        self.fail_count: int = 0
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        """Register CLI options for strict mode and network probe bypass.
+
+        Args:
+            parser: Command line argument parser.
+        """
+        parser.add_argument(
+            "--strict",
+            action="store_true",
+            default=False,
+            help="Exit with code 1 if any warning or failure is found.",
+        )
+        parser.add_argument(
+            "--skip-network",
+            action="store_true",
+            default=False,
+            help="Skip external HTTP reachability probes.",
+        )
+
+    def _ok(self, message: str) -> None:
+        """Record and log a successful diagnostic check.
+
+        Args:
+            message: Informational description of the passing check.
+        """
+        self.ok_count += 1
+        self.stdout.write(f"{self.style.SUCCESS('[OK]  ')} {message}")
+
+    def _warn(self, message: str) -> None:
+        """Record and log a diagnostic warning.
+
+        Args:
+            message: Warning description of suboptimal configuration.
+        """
+        self.warn_count += 1
+        self.stdout.write(f"{self.style.WARNING('[WARN]')} {message}")
+
+    def _fail(self, message: str) -> None:
+        """Record and log a fatal diagnostic check failure.
+
+        Args:
+            message: Failure description of invalid or missing configuration.
+        """
+        self.fail_count += 1
+        self.stdout.write(f"{self.style.ERROR('[FAIL]')} {message}")
+
+    def check_secret_key(self) -> None:
+        """Validate SECRET_KEY configuration and entropy."""
+        secret_key: str = getattr(settings, "SECRET_KEY", "")
+        debug: bool = getattr(settings, "DEBUG", False)
+        is_insecure = (
+            not secret_key
+            or secret_key in _INSECURE_SECRET_KEYS
+            or secret_key.upper().startswith("CHANGE_ME")
+        )
+
+        if debug:
+            if is_insecure:
+                self._warn(
+                    "SECRET_KEY uses an insecure dev key with DEBUG=True; "
+                    "use a strong secret in production."
+                )
+            else:
+                self._ok("SECRET_KEY is configured.")
+        else:
+            if is_insecure:
+                self._fail(
+                    "SECRET_KEY is insecure or unset while DEBUG=False; "
+                    "a secure secret must be configured."
+                )
+            else:
+                self._ok("SECRET_KEY is configured securely.")
+
+    def _is_postgres_superuser(self) -> bool:
+        """Check if the current PostgreSQL database user has superuser privileges.
+
+        Returns:
+            True if current_user has rolsuper, False otherwise.
+        """
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user;")
+            row = cursor.fetchone()
+            return bool(row and row[0])
+
+    def check_database(self) -> None:
+        """Validate database connectivity and role privileges."""
+        try:
+            connection.ensure_connection()
+        except Exception as exc:
+            self._fail(f"Database connectivity failed: {exc}")
+            return
+
+        if connection.vendor == "postgresql":
+            try:
+                if self._is_postgres_superuser():
+                    self._warn(
+                        "Database connected as superuser; use a least-privilege "
+                        "application role in production."
+                    )
+                else:
+                    self._ok("Database connected with least-privilege role.")
+            except Exception as exc:
+                self._warn(f"Could not verify PostgreSQL superuser status: {exc}")
+        else:
+            self._ok(f"Database connected ({connection.vendor}).")
+
+    def check_migrations(self) -> None:
+        """Verify that all database migrations are applied."""
+        try:
+            executor = MigrationExecutor(connection)
+            leaf_nodes = executor.loader.graph.leaf_nodes()
+            plan = executor.migration_plan(leaf_nodes)
+            if plan:
+                unapplied = [
+                    f"{migration.app_label}.{migration.name}"
+                    for migration, _backwards in plan
+                ]
+                self._fail(
+                    f"Unapplied database migrations detected ({len(unapplied)}): "
+                    f"{', '.join(unapplied)}"
+                )
+            else:
+                self._ok("All database migrations are applied.")
+        except Exception as exc:
+            self._fail(f"Migration check failed: {exc}")
+
+    def _probe_reachability(self, url: str, label: str) -> None:
+        """Probe an external HTTP(S) endpoint with a short timeout.
+
+        Args:
+            url: Target URL to probe.
+            label: Descriptive label for the endpoint.
+        """
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Engage-Doctor/1.0"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=3.0):
+                pass
+            self._ok(f"{label} reachable ({url}).")
+        except urllib.error.HTTPError:
+            self._ok(f"{label} reachable ({url}).")
+        except Exception as exc:
+            self._warn(f"{label} unreachable at {url} ({exc}).")
+
+    def check_login_providers_and_lti(self, skip_network: bool) -> None:
+        """Validate LoginProvider secret env vars and LTI registration reachability.
+
+        Args:
+            skip_network: Whether to bypass network reachability probes.
+        """
+        for provider in LoginProvider.objects.filter(enabled=True):
+            env_name = provider.client_secret_env
+            secret_value = os.environ.get(env_name, "").strip() if env_name else ""
+            if not env_name or not secret_value:
+                self._fail(
+                    f"LoginProvider '{provider.name}' ({provider.pk}): "
+                    f"missing or empty environment secret '{env_name}'."
+                )
+            else:
+                self._ok(
+                    f"LoginProvider '{provider.name}': secret found in environment '{env_name}'."
+                )
+
+            if not skip_network and provider.base_url:
+                self._probe_reachability(
+                    provider.base_url,
+                    label=f"LoginProvider '{provider.name}' endpoint",
+                )
+
+        for reg in LTIRegistration.objects.filter(enabled=True):
+            if not skip_network:
+                jwks_url = reg.trusted_internal_jwks_url or reg.platform_jwks_url
+                if jwks_url:
+                    self._probe_reachability(
+                        jwks_url,
+                        label=f"LTIRegistration '{reg}' JWKS endpoint",
+                    )
+
+    def check_proxy_ssl(self) -> None:
+        """Verify reverse proxy SSL header configuration."""
+        header = getattr(settings, "SECURE_PROXY_SSL_HEADER", None)
+        if header is None:
+            self._warn(
+                "SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); "
+                "reverse proxy deployments must set ENGAGE_TRUST_PROXY=1."
+            )
+        else:
+            self._ok("SECURE_PROXY_SSL_HEADER is configured.")
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        """Execute doctor diagnostic suite and evaluate exit conditions.
+
+        Args:
+            *args: Positional command arguments.
+            **options: Named options passed via CLI flags.
+        """
+        strict: bool = bool(options.get("strict", False))
+        skip_network: bool = bool(options.get("skip_network", False))
+
+        self.stdout.write("Running Engage operational doctor diagnostics...")
+        self.check_secret_key()
+        self.check_database()
+        self.check_migrations()
+        self.check_login_providers_and_lti(skip_network=skip_network)
+        self.check_proxy_ssl()
+
+        self.stdout.write(
+            f"\nDoctor diagnostics complete: "
+            f"{self.ok_count} passed, {self.warn_count} warnings, {self.fail_count} failures."
+        )
+
+        if self.fail_count > 0:
+            sys.exit(1)
+        if strict and self.warn_count > 0:
+            sys.exit(1)
