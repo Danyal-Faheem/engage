@@ -47,12 +47,9 @@ class Command(BaseCommand):
         checkin_cutoff = now - timedelta(hours=24)
         consumed_cutoff = now - timedelta(hours=1)
 
-        pending_qs = (
-            PendingLaunch.objects.filter(
-                Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
-            )
-            .exclude(oauth_attempts__expires_at__gt=now, oauth_attempts__consumed_at__isnull=True)
-        )
+        pending_qs = PendingLaunch.objects.filter(
+            Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
+        ).exclude(oauth_attempts__expires_at__gt=now, oauth_attempts__consumed_at__isnull=True)
         oidc_qs = OIDCLoginAttempt.objects.filter(
             Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
         )

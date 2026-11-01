@@ -42,15 +42,12 @@ def template_demo_course_archive(archive_path: str, base_url: str) -> bytes:
             for member in src_tar.getmembers():
                 norm_name = member.name.lstrip("./")
                 if member.isfile() and (
-                    norm_name == "vertical/vertical1.xml"
-                    or norm_name.endswith("/vertical1.xml")
+                    norm_name == "vertical/vertical1.xml" or norm_name.endswith("/vertical1.xml")
                 ):
                     file_obj = src_tar.extractfile(member)
                     if file_obj is not None:
                         content = file_obj.read().decode("utf-8")
-                        content = content.replace(
-                            "http://engage.local.openedx.io:8010", base_url
-                        )
+                        content = content.replace("http://engage.local.openedx.io:8010", base_url)
                         data = content.encode("utf-8")
                         tarinfo = copy.copy(member)
                         tarinfo.size = len(data)
@@ -259,7 +256,5 @@ for username in ["admin", "student"]:
 
     fmt.echo_info("Engage demo course successfully imported and published!")
     fmt.echo_info("Course Key: course-v1:Engage+ENG101+Demo")
-    courseware_url = (
-        "http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
-    )
+    courseware_url = "http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
     fmt.echo_info(f"Courseware URL: {courseware_url}")

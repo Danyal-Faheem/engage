@@ -94,9 +94,7 @@ def test_doctor_clean_skip_network_passes(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(
         settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
     )
-    monkeypatch.setattr(
-        settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https")
-    )
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
 
     out = io.StringIO()
     call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
@@ -185,9 +183,7 @@ def test_doctor_strict_exits_on_warning(monkeypatch: pytest.MonkeyPatch) -> None
 
     out = io.StringIO()
     with pytest.raises(SystemExit) as exc_info:
-        call_command(
-            "engage_doctor", skip_network=True, strict=True, no_color=True, stdout=out
-        )
+        call_command("engage_doctor", skip_network=True, strict=True, no_color=True, stdout=out)
     assert exc_info.value.code == 1
     assert "[WARN] SECURE_PROXY_SSL_HEADER is None" in out.getvalue()
 
@@ -202,9 +198,7 @@ def test_doctor_proxy_warning_when_trust_proxy_off(
     call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
     assert "[WARN] SECURE_PROXY_SSL_HEADER is None" in out.getvalue()
 
-    monkeypatch.setattr(
-        settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https")
-    )
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
     out = io.StringIO()
     call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
     assert "[OK]   SECURE_PROXY_SSL_HEADER is configured." in out.getvalue()
@@ -344,12 +338,8 @@ def test_doctor_staticfiles_check_debug_false(
 ) -> None:
     """Test staticfiles check verifies STATIC_ROOT and staticfiles.json when DEBUG=False."""
     monkeypatch.setattr(settings, "DEBUG", False)
-    monkeypatch.setattr(
-        settings, "SECRET_KEY", "a-secure-secret-key-for-static-testing-12345"
-    )
-    monkeypatch.setattr(
-        settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https")
-    )
+    monkeypatch.setattr(settings, "SECRET_KEY", "a-secure-secret-key-for-static-testing-12345")
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
 
     non_existent = tmp_path / "does_not_exist"
     monkeypatch.setattr(settings, "STATIC_ROOT", non_existent)

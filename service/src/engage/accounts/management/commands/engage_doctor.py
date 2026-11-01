@@ -153,8 +153,7 @@ class Command(BaseCommand):
             plan = executor.migration_plan(leaf_nodes)
             if plan:
                 unapplied = [
-                    f"{migration.app_label}.{migration.name}"
-                    for migration, _backwards in plan
+                    f"{migration.app_label}.{migration.name}" for migration, _backwards in plan
                 ]
                 self._fail(
                     f"Unapplied database migrations detected ({len(unapplied)}): "

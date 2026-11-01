@@ -2,11 +2,16 @@ import json
 import os
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
 from django.conf import settings
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from verify_version_sync import extract_versions, verify_versions  # noqa: E402
 
 
 def test_static_root_is_relative_to_the_configured_base_dir() -> None:
@@ -183,34 +188,39 @@ def test_version_synchronization_across_packages() -> None:
     """Assert all workspace packages and modules declare identical version strings.
 
     Validates that root pyproject.toml, service/pyproject.toml, tutor-plugin/pyproject.toml,
-    and tutorengage.__version__ are identical.
+    frontend/package.json, and tutorengage.__version__ are identical.
     """
     repo_root = Path(__file__).resolve().parents[2]
+    versions = extract_versions(repo_root)
 
-    root_config = tomllib.loads(
-        (repo_root / "pyproject.toml").read_text(encoding="utf-8")
-    )
-    service_config = tomllib.loads(
-        (repo_root / "service" / "pyproject.toml").read_text(encoding="utf-8")
-    )
-    tutor_config = tomllib.loads(
-        (repo_root / "tutor-plugin" / "pyproject.toml").read_text(encoding="utf-8")
-    )
+    assert "pyproject.toml" in versions
+    assert "service/pyproject.toml" in versions
+    assert "tutor-plugin/pyproject.toml" in versions
+    assert "frontend/package.json" in versions
+    assert "tutor-plugin/tutorengage/__init__.py" in versions
 
-    tutor_plugin_path = str(repo_root / "tutor-plugin")
-    if tutor_plugin_path not in sys.path:
-        sys.path.insert(0, tutor_plugin_path)
+    errors = verify_versions(repo_root)
+    assert not errors, f"Version synchronization errors: {errors}"
 
-    import tutorengage
 
-    root_version: str = str(root_config["project"]["version"])
-    service_version: str = str(service_config["project"]["version"])
-    tutor_version: str = str(tutor_config["project"]["version"])
-    module_version: str = str(tutorengage.__version__)
+def test_version_synchronization_tag_verification() -> None:
+    """Verify tag verification logic for valid, mismatched, and malformed tags."""
+    repo_root = Path(__file__).resolve().parents[2]
+    versions = extract_versions(repo_root)
+    current_version = versions["pyproject.toml"]
 
-    assert (
-        root_version == service_version == tutor_version == module_version
-    ), (
-        f"Version mismatch: root={root_version!r}, service={service_version!r}, "
-        f"tutor={tutor_version!r}, module={module_version!r}"
-    )
+    # Valid tag (e.g. v0.1.0)
+    valid_tag = f"v{current_version}"
+    assert verify_versions(repo_root, tag=valid_tag) == []
+
+    # Mismatched tag (v9.9.9)
+    mismatched_tag = "v9.9.9"
+    mismatch_errors = verify_versions(repo_root, tag=mismatched_tag)
+    assert len(mismatch_errors) > 0
+    assert any("9.9.9" in err for err in mismatch_errors)
+
+    # Malformed tag (not-a-valid-tag)
+    malformed_tag = "not-a-valid-tag"
+    malformed_errors = verify_versions(repo_root, tag=malformed_tag)
+    assert len(malformed_errors) > 0
+    assert any("not-a-valid-tag" in err for err in malformed_errors)
