@@ -127,9 +127,10 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "engage.project.urls"
-_TEMPLATE_DIRS: list[Path] = [PACKAGE_DIR / "templates"]
+_TEMPLATE_DIRS: list[Path] = []
 if _FRONTEND_DIST.exists():
     _TEMPLATE_DIRS.append(_FRONTEND_DIST)
+_TEMPLATE_DIRS.append(PACKAGE_DIR / "templates")
 
 TEMPLATES = [
     {
@@ -202,7 +203,9 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STATICFILES_DIRS: list[Path] = [PACKAGE_DIR / "static"]
+STATICFILES_DIRS: list[Path] = []
+if (PACKAGE_DIR / "static").exists():
+    STATICFILES_DIRS.append(PACKAGE_DIR / "static")
 if _FRONTEND_DIST.exists():
     STATICFILES_DIRS.append(_FRONTEND_DIST)
 STATIC_STORAGE_BACKEND = _env("STATIC_STORAGE_BACKEND", "whitenoise").lower()

@@ -346,6 +346,7 @@ class UserCalendarFeedView(APIView):
         ]
     )
 )
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class OrganizationViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus organizations."""
 
@@ -898,6 +899,7 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         ]
     )
 )
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class EventViewSet(viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus events."""
 

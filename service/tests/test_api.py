@@ -1788,6 +1788,16 @@ def test_spa_catchall_route(client: Any) -> None:
     arbitrary_res = client.get("/some/deep/spa/route")
     assert arbitrary_res.status_code == 200
 
+    # Events and organizations routes are served by home_view (SPA catchall)
+    events_res = client.get("/events/")
+    assert events_res.status_code == 200
+
+    event_detail_res = client.get("/events/11111111-2222-3333-4444-555555555555/")
+    assert event_detail_res.status_code == 200
+
+    orgs_res = client.get("/organizations/")
+    assert orgs_res.status_code == 200
+
     # Reserved routes do not fall into catchall
     healthz_res = client.get("/healthz")
     assert healthz_res.status_code == 200
@@ -1954,4 +1964,3 @@ def test_unauthenticated_api_access(api_client: APIClient, staff_user: User) -> 
         format="json",
     )
     assert post_res.status_code == 403
-

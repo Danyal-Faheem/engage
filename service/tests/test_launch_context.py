@@ -124,15 +124,27 @@ def test_association_requires_csrf_and_elevated_launch(client, launch_context):
     grant.session_key = _digest(session.session_key)
     grant.save(update_fields=("session_key",))
 
-    assert csrf_client.post("/organizations/robotics/associate/").status_code == 403
-    detail = csrf_client.get("/organizations/robotics/")
+    associate_url = f"/api/v1/organizations/{organization.slug}/associate-context/"
+    payload = {"context": str(launch_context.pk)}
+
+    assert (
+        csrf_client.post(
+            associate_url,
+            data=payload,
+            content_type="application/json",
+        ).status_code
+        == 403
+    )
+    org_list = csrf_client.get("/api/v1/organizations/")
+    assert org_list.status_code == 200
     token = csrf_client.cookies["csrftoken"].value
     response = csrf_client.post(
-        "/organizations/robotics/associate/",
+        associate_url,
+        data=payload,
+        content_type="application/json",
         HTTP_X_CSRFTOKEN=token,
     )
-    assert detail.status_code == 200
-    assert response.status_code == 302
+    assert response.status_code in {200, 201}
     assert ContextOrganization.objects.filter(
         context=launch_context, organization=organization
     ).exists()
@@ -141,7 +153,9 @@ def test_association_requires_csrf_and_elevated_launch(client, launch_context):
     grant.save(update_fields=("elevated_role_expires_at",))
     assert (
         csrf_client.post(
-            "/organizations/robotics/associate/",
+            associate_url,
+            data=payload,
+            content_type="application/json",
             HTTP_X_CSRFTOKEN=token,
         ).status_code
         == 403

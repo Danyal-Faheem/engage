@@ -9,10 +9,10 @@ check:
 typecheck:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run mypy service/src
 
-test: collectstatic
+test:
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest service/tests tutor-plugin/tests
 
-test-postgres: collectstatic
+test-postgres:
 	DATABASE_URL="$${DATABASE_URL:?set DATABASE_URL to a postgresql:// URL}" DJANGO_DEBUG=1 DJANGO_SECRET_KEY=test-only-secret-key uv run pytest service/tests tutor-plugin/tests
 
 collectstatic:
