@@ -96,8 +96,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   });
 
   if (!response.ok) {
+    const isAuthCheck =
+      path === "/api/v1/auth/me/" || path.startsWith("/api/v1/auth/") || path.startsWith("/auth/");
+
     if (
       response.status === 401 &&
+      !isAuthCheck &&
       typeof window !== "undefined" &&
       !window.location.pathname.startsWith("/login")
     ) {
@@ -245,6 +249,7 @@ export const api = {
           user_id: payload.userId,
           membership_id: payload.membershipId,
           title: payload.title,
+          ...(action === "appoint_officer" ? { officer_title: payload.title } : {}),
         }),
       });
     },

@@ -132,7 +132,7 @@ export const LoginPage: React.FC = () => {
 
         {/* Security & Footer Notice */}
         <div className="pt-4 border-t border-stone-100 dark:border-stone-800 text-center">
-          <p className="text-[11px] text-stone-400 dark:text-stone-500">
+          <p className="text-[11px] text-stone-500 dark:text-stone-400">
             Protected by university single sign-on & PKCE OAuth2 authentication.
           </p>
         </div>

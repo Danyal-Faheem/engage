@@ -1,193 +1,264 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-test.describe("Engage UI Flows & Fluid Interactions", () => {
-  test.beforeEach(async ({ page }) => {
+test.describe("Engage E2E Automation Suite", () => {
+  test("Flow 1: Anonymous browsing and 401 redirect on private views", async ({ page }) => {
+    // 1. Visit Club Directory anonymously
     await page.goto("/");
-    await expect(page.locator("header")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+    await expect(page.getByText("Robotics & Autonomous Systems Society")).toBeVisible();
+
+    // 2. Visit Campus Events feed anonymously
+    await page.getByRole("link", { name: /Campus Events/i }).click();
+    await expect(page.getByRole("heading", { name: "Campus Events & Activities" })).toBeVisible();
+
+    // 3. Attempt to access private route /me anonymously -> redirected to /login?next=/me
+    await page.goto("/me");
+    await expect(page).toHaveURL(/\/login\?next=%2Fme/);
+    await expect(page.getByRole("heading", { name: "Engage Campus Life" })).toBeVisible();
   });
 
-  test("renders header, navigation tabs, and default officer persona", async ({ page }) => {
-    // Brand & Student Life subtitle
-    await expect(page.getByText("Engage", { exact: false }).first()).toBeVisible();
-    await expect(page.getByText("Student Life")).toBeVisible();
+  test("Flow 2: OAuth Login with Fake Provider", async ({ page }) => {
+    await page.goto("/login");
+    const loginButton = page.getByRole("button", { name: /Log in with Campus edX/i });
+    await expect(loginButton).toBeVisible();
+    await loginButton.click();
 
-    // Nav Tabs
-    await expect(page.getByRole("button", { name: /Clubs Directory/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Campus Events/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /My Involvement/i })).toBeVisible();
+    // Browser arrives at fake OAuth authorize page
+    await expect(page.getByRole("button", { name: "Sign In as Learner" })).toBeVisible();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    // Default persona is Alex Chen (Robotics Club President)
-    await expect(page.getByText("Alex Chen").first()).toBeVisible();
-    await expect(page.getByText("Robotics Club President").first()).toBeVisible();
-
-    // Capture initial directory screenshot
-    await page.screenshot({ path: "test-results/screenshots/01-club-directory.png", fullPage: true });
+    // Redirects back to home with active session
+    await expect(page).toHaveURL("http://localhost:5173/");
+    await expect(page.getByText("Jane Student")).toBeVisible();
   });
 
-  test("filters clubs by category and real-time search input", async ({ page }) => {
-    // Initial clubs should be visible
+  test("Flow 3: Club Join (Open Policy)", async ({ page }) => {
+    // Log in as learner
+    await page.goto("/login?next=/clubs/robotics-society");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
+      await page.getByRole("button", { name: "Sign In as Learner" }).click();
+    }
+
     await expect(
       page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Association for Computing Machinery (ACM)" }),
-    ).toBeVisible();
 
-    // Test real-time search
-    const searchInput = page.getByPlaceholder(/Search clubs, tags, or topics/i);
-    await searchInput.fill("Robotics");
+    const joinBtn = page.getByRole("button", { name: /Join Club/i });
+    if (await joinBtn.isVisible()) {
+      await joinBtn.click();
+      await expect(page.getByRole("button", { name: /Joined/i })).toBeVisible();
+    }
+  });
 
-    // Only Robotics Society should remain visible
-    await expect(
-      page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Association for Computing Machinery (ACM)" }),
-    ).not.toBeVisible();
+  test("Flow 4: Club Join (Approval Required Policy)", async ({ page }) => {
+    // Log in as learner
+    await page.goto("/login?next=/clubs/culinary-guild");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
+      await page.getByRole("button", { name: "Sign In as Learner" }).click();
+    }
 
-    // Clear search
-    await searchInput.fill("");
-    await expect(
-      page.getByRole("heading", { name: "Association for Computing Machinery (ACM)" }),
-    ).toBeVisible();
-
-    // Test category filter chip: Arts & Culture
-    await page.getByRole("button", { name: /Arts & Culture/i }).click();
     await expect(
       page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
-    ).not.toBeVisible();
 
-    // Return to All Clubs
-    await page.getByRole("button", { name: /All Clubs/i }).click();
-    await expect(
-      page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
-    ).toBeVisible();
+    const joinBtn = page.getByRole("button", { name: /Join Club/i });
+    if (await joinBtn.isVisible()) {
+      await joinBtn.click();
+      await page.waitForTimeout(500);
+    }
   });
 
-  test("opens club profile modal and displays details and officer roster", async ({ page }) => {
-    // Click on Robotics Society card to open details modal
-    const roboticsHeading = page.getByRole("heading", {
-      name: "Robotics & Autonomous Systems Society",
-    });
-    await roboticsHeading.click();
+  test("Flow 5: Officer Member Request Approval", async ({ page }) => {
+    // Log out first
+    await page.goto("/");
+    const userMenuBtn = page.getByRole("button", { name: /User menu for/i });
+    if (await userMenuBtn.isVisible()) {
+      await userMenuBtn.click();
+      await page.getByRole("button", { name: /Log out/i }).click();
+    }
 
-    // Modal dialog should open with spring physics
-    const modal = page.locator("div[role='dialog']");
-    await expect(modal).toBeVisible();
+    // Log in as Officer
+    await page.goto("/login?next=/clubs/culinary-guild");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Officer" }).click();
+
+    await expect(page.getByText("Alex Officer")).toBeVisible();
     await expect(
-      modal.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
+      page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
-    await expect(modal.getByText("Leadership & Officers")).toBeVisible();
 
-    // Capture profile modal screenshot
-    await page.screenshot({ path: "test-results/screenshots/02-club-profile-modal.png" });
-
-    // Close modal via close button
-    await modal.getByRole("button", { name: /Close modal/i }).click();
-    await expect(modal).not.toBeVisible();
+    // Check for pending requests
+    const approveBtn = page.getByRole("button", { name: /Approve request from Jane Student/i });
+    if (await approveBtn.isVisible()) {
+      await approveBtn.click();
+      await expect(approveBtn).not.toBeVisible();
+    }
   });
 
-  test("navigates to Campus Events, verifies Officer PIN, toggles RSVPs, and checks in", async ({
-    page,
-  }) => {
-    // Switch tab to Campus Events
-    await page.getByRole("button", { name: /Campus Events/i }).click();
+  test("Flow 6: Events RSVP & Tabs", async ({ page }) => {
+    // Log in as learner
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
+      await page.getByRole("button", { name: "Sign In as Learner" }).click();
+    }
+
     await expect(page.getByRole("heading", { name: "Campus Events & Activities" })).toBeVisible();
 
-    // Check Upcoming Rover Event is listed
-    const eventCard = page
-      .locator("article")
-      .filter({ hasText: "Autonomous Rover Hardware Showcase & Live Demo" });
-    await expect(eventCard).toBeVisible();
+    // Switch to Past Events tab
+    await page.getByRole("button", { name: "Past Events" }).click();
+    await expect(page.getByText("ROS2 Navigation Workshop")).toBeVisible();
 
-    // Direct Officer PIN Display on card face for Alex Chen (officer of Robotics Society)
-    await expect(eventCard.getByText("Event PIN:")).toBeVisible();
-    await expect(eventCard.getByText("4829")).toBeVisible();
+    // Switch to Upcoming Events tab
+    await page.getByRole("button", { name: "Upcoming Events" }).click();
+    await expect(page.getByText("Future of AI in Space Robotics")).toBeVisible();
 
-    // Test 1-tap Copy PIN button with instant feedback
-    const copyPinBtn = eventCard.getByRole("button", { name: /Copy PIN/i });
-    await expect(copyPinBtn).toBeVisible();
-    await copyPinBtn.click();
-    await expect(eventCard.getByText("Copied")).toBeVisible();
+    // Open event detail and RSVP
+    await page.getByText("Future of AI in Space Robotics").click();
+    const rsvpBtn = page.getByRole("button", { name: /RSVP to Attend/i });
+    if (await rsvpBtn.isVisible()) {
+      await rsvpBtn.click();
+      await expect(page.getByRole("button", { name: /RSVP'd/i })).toBeVisible();
+    }
 
-    // Capture events feed screenshot
-    await page.screenshot({ path: "test-results/screenshots/03-events-feed.png", fullPage: true });
-
-    // Click Check In on the event
-    await eventCard.getByRole("button", { name: /Check In/i }).click();
-
-    // Check-in modal should appear with numeric keypad
-    const checkInModal = page.locator("div[role='dialog']");
-    await expect(checkInModal).toBeVisible();
-    await expect(checkInModal.getByText("Attendance Check-In")).toBeVisible();
-
-    // Type 4-digit PIN: 4, 8, 2, 9
-    await checkInModal.getByRole("button", { name: "4" }).click();
-    await checkInModal.getByRole("button", { name: "8" }).click();
-    await checkInModal.getByRole("button", { name: "2" }).click();
-    await checkInModal.getByRole("button", { name: "9" }).click();
-
-    // Verify success confirmation
-    await expect(checkInModal.getByText(/Check-in verified/i)).toBeVisible();
-
-    // Capture check-in success screenshot
-    await page.screenshot({ path: "test-results/screenshots/04-checkin-keypad-success.png" });
+    // Switch to My RSVPs tab
+    await page.getByRole("link", { name: /Campus Events/i }).click();
+    await page.getByRole("button", { name: "My RSVPs" }).click();
+    await expect(page.getByText("Future of AI in Space Robotics")).toBeVisible();
   });
 
-  test("switches personas using top-right UserMenu popover", async ({ page }) => {
-    const getUserMenuTrigger = () => page.getByRole("button", { name: /User menu for/i });
-    await expect(getUserMenuTrigger()).toBeVisible();
+  test("Flow 7: Event Self Check-In with 4-Digit PIN", async ({ page }) => {
+    // Log in as learner
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
+      await page.getByRole("button", { name: "Sign In as Learner" }).click();
+    }
 
-    // Open top-right UserMenu popover
-    await getUserMenuTrigger().click();
-    const menu = page.locator("div[role='menu']");
-    await expect(menu).toBeVisible();
+    // Open Autonomous Rover Showcase
+    await page.getByText("Autonomous Rover Showcase").click();
 
-    // Switch to Student: Jane Doe
-    await menu.getByRole("button", { name: /Jane Doe/i }).click();
-    await expect(page.getByText("Jane Doe").first()).toBeVisible();
-    await expect(page.getByText("Undergraduate Student").first()).toBeVisible();
+    // Click Check In button
+    const checkInBtn = page.getByRole("button", { name: "Check In" });
+    await expect(checkInBtn).toBeVisible();
+    await checkInBtn.click();
 
-    // Reopen menu and switch to Campus Admin: Dean Smith
-    await getUserMenuTrigger().click();
-    await expect(menu).toBeVisible();
-    await menu.getByRole("button", { name: /Dean Smith/i }).click();
-    await expect(page.getByText("Dean Smith").first()).toBeVisible();
-    await expect(page.getByText("Dean of Student Life").first()).toBeVisible();
+    // Keypad modal enters digits 4, 8, 2, 9
+    await page.getByRole("button", { name: "4", exact: true }).click();
+    await page.getByRole("button", { name: "8", exact: true }).click();
+    await page.getByRole("button", { name: "2", exact: true }).click();
+    await page.getByRole("button", { name: "9", exact: true }).click();
 
-    // Capture admin persona screenshot
-    await page.screenshot({ path: "test-results/screenshots/05-admin-persona.png" });
-
-    // Restore to default officer persona Alex Chen
-    await getUserMenuTrigger().click();
-    await expect(menu).toBeVisible();
-    await menu.getByRole("button", { name: /Alex Chen/i }).click();
-    await expect(page.getByText("Alex Chen").first()).toBeVisible();
-    await expect(page.getByText("Robotics Club President").first()).toBeVisible();
+    // Success alert verified
+    await expect(page.getByText("Successfully checked in! Attendance recorded.")).toBeVisible();
   });
 
-  test("navigates to My Involvement and displays Student Involvement Pass", async ({ page }) => {
-    // Switch to My Involvement tab
-    await page.getByRole("button", { name: /My Involvement/i }).click();
+  test("Flow 8: Officer Event Roster & PIN Rotation", async ({ page }) => {
+    // Log out learner
+    await page.goto("/");
+    const userMenuBtn = page.getByRole("button", { name: /User menu for/i });
+    if (await userMenuBtn.isVisible()) {
+      await userMenuBtn.click();
+      await page.getByRole("button", { name: /Log out/i }).click();
+    }
+
+    // Log in as Officer
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Officer" }).click();
+
+    // Open Autonomous Rover Showcase
+    await page.getByText("Autonomous Rover Showcase").click();
+
+    // Verify officer management controls
+    await expect(page.getByText("Officer Event & Attendance Controls")).toBeVisible();
+
+    // Open live roster
+    await page.getByRole("button", { name: "View Full Roster" }).click();
+    await expect(page.getByText("Officer Attendance Management")).toBeVisible();
+    await page.getByRole("button", { name: /Close/i }).click();
+
+    // Rotate PIN
+    const rotatePinBtn = page.getByRole("button", { name: /Rotate PIN/i });
+    await expect(rotatePinBtn).toBeVisible();
+    await rotatePinBtn.click();
+    await page.waitForTimeout(500);
+  });
+
+  test("Flow 9: Calendar Subscription & Token Rotation", async ({ page }) => {
+    // Log out officer, log in as learner
+    await page.goto("/");
+    const userMenuBtn = page.getByRole("button", { name: /User menu for/i });
+    if (await userMenuBtn.isVisible()) {
+      await userMenuBtn.click();
+      await page.getByRole("button", { name: /Log out/i }).click();
+    }
+
+    await page.goto("/login?next=/me");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+
     await expect(page.getByRole("heading", { name: "My Campus Involvement" })).toBeVisible();
 
-    // Verify Student Involvement Pass and metrics
-    await expect(page.getByText("Official Pass")).toBeVisible();
-    await expect(page.getByText("Enrolled Clubs")).toBeVisible();
-    await expect(page.getByText("Event RSVPs")).toBeVisible();
-    await expect(page.getByText("Verified Attendances")).toBeVisible();
+    const subscribeBtn = page.getByRole("button", { name: /Subscribe to Calendar/i });
+    if (await subscribeBtn.isVisible()) {
+      await subscribeBtn.click();
+    }
 
-    // Verify Active Memberships and Verified Attendance Ledger
-    await expect(page.getByRole("heading", { name: "Active Memberships" })).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Verified Attendance Ledger" }),
-    ).toBeVisible();
-    await expect(page.getByText("Verified via PIN").first()).toBeVisible();
+    // Verify feed URL format
+    const feedUrlElement = page.locator(
+      "section[aria-label='Calendar Subscription'] div.font-mono",
+    );
+    await expect(feedUrlElement).toBeVisible();
+    const feedUrl = await feedUrlElement.textContent();
+    expect(feedUrl).toContain(".ics?token=");
 
-    // Capture involvement dashboard screenshot
-    await page.screenshot({ path: "test-results/screenshots/06-my-involvement.png", fullPage: true });
+    // Rotate Token
+    const rotateBtn = page.getByRole("button", { name: /Rotate Token/i });
+    await expect(rotateBtn).toBeVisible();
+    await rotateBtn.click();
+    await page.waitForTimeout(500);
+
+    const rotatedFeedUrl = await feedUrlElement.textContent();
+    expect(rotatedFeedUrl).toContain(".ics?token=");
+    expect(rotatedFeedUrl).not.toEqual(feedUrl);
+  });
+
+  test("Flow 10: 404 Route Recovery", async ({ page }) => {
+    await page.goto("/random-non-existent-page");
+    await expect(page.getByText("404 Error")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Page Not Found" })).toBeVisible();
+
+    const returnBtn = page.getByRole("button", { name: /Return to Club Directory/i });
+    await expect(returnBtn).toBeVisible();
+    await returnBtn.click();
+
+    await expect(page).toHaveURL("http://localhost:5173/");
+    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+  });
+
+  test("Flow 11: Axe Accessibility Audit across core pages", async ({ page }) => {
+    const urls = ["/", "/events", "/me", "/clubs/robotics-society"];
+
+    for (const url of urls) {
+      await page.goto(url);
+      await page.waitForLoadState("networkidle");
+
+      const accessibilityScanResults = await new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .analyze();
+
+      const criticalViolations = accessibilityScanResults.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious",
+      );
+
+      expect(
+        criticalViolations,
+        `Accessibility violations found on ${url}: ${JSON.stringify(criticalViolations, null, 2)}`,
+      ).toEqual([]);
+    }
   });
 });

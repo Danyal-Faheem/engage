@@ -108,7 +108,7 @@ INSTALLED_APPS = [
     "engage.api",
 ]
 
-ENABLE_FAKE_OAUTH = _env_bool("ENGAGE_TEST_FAKE_OAUTH", False)
+ENABLE_FAKE_OAUTH = _env_bool("ENGAGE_TEST_FAKE_OAUTH", DEBUG)
 if ENABLE_FAKE_OAUTH:
     if not DEBUG:
         raise ImproperlyConfigured("ENGAGE_TEST_FAKE_OAUTH requires DJANGO_DEBUG=1")

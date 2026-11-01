@@ -67,9 +67,15 @@ export const MyInvolvementView: React.FC = () => {
   };
 
   const handleCopyCalendarUrl = (url: string) => {
-    navigator.clipboard.writeText(url);
-    setCopiedCalendar(true);
-    setTimeout(() => setCopiedCalendar(false), 2000);
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(url)
+        .then(() => {
+          setCopiedCalendar(true);
+          setTimeout(() => setCopiedCalendar(false), 2000);
+        })
+        .catch(() => {});
+    }
   };
 
   if (isError) {
@@ -119,9 +125,15 @@ export const MyInvolvementView: React.FC = () => {
   const displayName = user?.display_name || "Campus Community";
   const displayEmail = user?.email || "";
 
-  const calendarFeedUrl = calendarToken
-    ? `webcal://${window.location.host}/api/v1/me/calendar.ics?token=${calendarToken}`
-    : null;
+  const calendarPath = calendarToken ? `/api/v1/me/calendar.ics?token=${calendarToken}` : null;
+  const webcalUrl =
+    calendarPath && typeof window !== "undefined"
+      ? `webcal://${window.location.host}${calendarPath}`
+      : null;
+  const httpsCalendarUrl =
+    calendarPath && typeof window !== "undefined"
+      ? `${window.location.origin}${calendarPath}`
+      : null;
 
   return (
     <div className="space-y-8">
@@ -206,7 +218,7 @@ export const MyInvolvementView: React.FC = () => {
               </div>
             </div>
 
-            {!calendarFeedUrl && (
+            {!calendarToken && (
               <Button
                 variant="outline"
                 size="sm"
@@ -221,19 +233,19 @@ export const MyInvolvementView: React.FC = () => {
             )}
           </div>
 
-          {calendarFeedUrl && (
+          {httpsCalendarUrl && webcalUrl && (
             <div className="space-y-3 pt-2 border-t border-stone-100 dark:border-stone-800/80">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <div className="flex-1 font-mono text-xs bg-stone-100/80 dark:bg-stone-800/80 p-2.5 rounded-xl border border-stone-200/80 dark:border-stone-700/80 text-stone-700 dark:text-stone-300 truncate select-all">
-                  {calendarFeedUrl}
+                  {httpsCalendarUrl}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => handleCopyCalendarUrl(calendarFeedUrl)}
+                    onClick={() => handleCopyCalendarUrl(httpsCalendarUrl)}
                     className="text-xs gap-1.5 bg-white dark:bg-stone-900 flex-1 sm:flex-initial"
-                    aria-label="Copy calendar feed URL"
+                    aria-label="Copy HTTPS calendar feed URL"
                   >
                     {copiedCalendar ? (
                       <>
@@ -248,7 +260,7 @@ export const MyInvolvementView: React.FC = () => {
                     )}
                   </Button>
                   <a
-                    href={calendarFeedUrl}
+                    href={webcalUrl}
                     className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 dark:bg-stone-100 text-stone-50 dark:text-stone-900 text-xs font-semibold hover:opacity-90 transition-opacity flex-1 sm:flex-initial"
                     aria-label="Open in Calendar app"
                   >

@@ -13,6 +13,7 @@ export interface ModalProps {
   children: React.ReactNode;
   maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl";
   className?: string;
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -30,10 +31,15 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   maxWidth = "md",
   className,
+  initialFocusRef,
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previousActiveElementRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const initialFocusRefHolder = useRef(initialFocusRef);
+  initialFocusRefHolder.current = initialFocusRef;
 
   useEffect(() => {
     if (isOpen) {
@@ -44,9 +50,11 @@ export const Modal: React.FC<ModalProps> = ({
       const originalOverflow = document.body.style.overflow;
       document.body.style.overflow = "hidden";
 
-      // Set initial focus to close button or first focusable element
+      // Set initial focus to initialFocusRef if provided, otherwise close button or first focusable element
       const timer = requestAnimationFrame(() => {
-        if (closeButtonRef.current) {
+        if (initialFocusRefHolder.current?.current) {
+          initialFocusRefHolder.current.current.focus();
+        } else if (closeButtonRef.current) {
           closeButtonRef.current.focus();
         } else if (modalRef.current) {
           const firstFocusable = modalRef.current.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
@@ -56,7 +64,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       const handleKeyDown = (e: KeyboardEvent) => {
         if (e.key === "Escape") {
-          onClose();
+          onCloseRef.current();
           return;
         }
 
@@ -107,7 +115,7 @@ export const Modal: React.FC<ModalProps> = ({
         }
       };
     }
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   const maxWidthStyles = {
     sm: "max-w-sm",

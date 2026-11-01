@@ -107,18 +107,13 @@ export const EventCard: React.FC<EventCardProps> = ({
   return (
     <motion.article
       whileHover={cardHover}
-      onClick={() => onClickDetails?.(event)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          if (e.target === e.currentTarget) {
-            e.preventDefault();
-            onClickDetails?.(event);
-          }
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) {
+          return;
         }
+        onClickDetails?.(event);
       }}
-      tabIndex={0}
-      role="button"
-      className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-stone-100"
+      className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 flex flex-col justify-between transition-colors cursor-pointer"
     >
       <div>
         {/* Header: Apple Calendar Date Tile & Host Org */}
@@ -150,8 +145,17 @@ export const EventCard: React.FC<EventCardProps> = ({
         </div>
 
         {/* Title & Description */}
-        <h3 className="text-base font-bold text-stone-900 dark:text-stone-100 tracking-tight line-clamp-2 group-hover:text-stone-600 dark:group-hover:text-stone-300 transition-colors">
-          {event.title}
+        <h3 className="text-base font-bold text-stone-900 dark:text-stone-100 tracking-tight line-clamp-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClickDetails?.(event);
+            }}
+            className="text-left font-bold text-stone-900 dark:text-stone-100 group-hover:text-stone-600 dark:group-hover:text-stone-300 transition-colors focus-visible:outline-none focus-visible:underline"
+          >
+            {event.title}
+          </button>
         </h3>
         <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 line-clamp-2 leading-relaxed">
           {event.description}

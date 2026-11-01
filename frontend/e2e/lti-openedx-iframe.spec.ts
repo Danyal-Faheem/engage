@@ -109,7 +109,7 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
     await expect(devSwitcher).not.toBeVisible();
 
     // 5. Test navigation within the Open edX iframe
-    const eventsTab = iframeElement.getByRole("button", { name: /Campus Events/i });
+    const eventsTab = iframeElement.getByRole("link", { name: /Campus Events/i });
     await expect(eventsTab).toBeVisible();
     await eventsTab.click();
 

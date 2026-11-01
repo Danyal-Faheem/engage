@@ -3,6 +3,7 @@
  */
 
 import {
+  AlertCircle,
   Ban,
   Calendar,
   Check,
@@ -414,12 +415,24 @@ export const EventDetailView: React.FC = () => {
       {/* Cancel Event Confirmation Modal */}
       <Modal
         isOpen={isCancelModalOpen}
-        onClose={() => setIsCancelModalOpen(false)}
+        onClose={() => {
+          cancelMutation.reset();
+          setIsCancelModalOpen(false);
+        }}
         title="Cancel Campus Event"
         subtitle={event.title}
         maxWidth="sm"
       >
         <div className="space-y-4">
+          {cancelMutation.isError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+              <span>{cancelMutation.error.message}</span>
+            </div>
+          )}
           <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
             Are you sure you want to cancel <strong>{event.title}</strong>? All registered attendees
             will see the event marked as cancelled.
@@ -428,7 +441,10 @@ export const EventDetailView: React.FC = () => {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsCancelModalOpen(false)}
+              onClick={() => {
+                cancelMutation.reset();
+                setIsCancelModalOpen(false);
+              }}
               className="text-xs"
             >
               Keep Event

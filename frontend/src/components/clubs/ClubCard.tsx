@@ -1,4 +1,4 @@
-import { Check, Plus } from "lucide-react";
+import { Check, Clock, Plus } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { Link } from "react-router-dom";
@@ -24,11 +24,9 @@ const CATEGORY_NAMES: Record<string, string> = {
   social: "Social",
 };
 
-const MotionLink = motion.create(Link);
-
 /**
- * Club catalog card featuring semantic Link navigation, single elevation,
- * crisp borders, refined typography, and tactile 1-click membership control.
+ * Club catalog card featuring semantic Link navigation with stretched overlay,
+ * single elevation, crisp borders, refined typography, and decoupled membership controls.
  */
 export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails }) => {
   const contextId = useCourseContext() ?? undefined;
@@ -36,6 +34,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
   const leaveMutation = useLeaveOrganization();
 
   const isMember = Boolean(organization.is_member);
+  const isPendingApproval = organization.membership_status === "pending";
   const isPending = joinMutation.isPending || leaveMutation.isPending;
 
   const targetPath = contextId
@@ -45,6 +44,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
   const handleToggleMembership = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (isPendingApproval) return;
     if (isMember) {
       leaveMutation.mutate(organization.id);
     } else {
@@ -57,12 +57,9 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
     organization.category.charAt(0).toUpperCase() + organization.category.slice(1);
 
   return (
-    <MotionLink
-      to={targetPath}
+    <motion.div
       whileHover={cardHover}
-      onClick={() => onOpenDetails?.(organization)}
-      className="group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 cursor-pointer overflow-hidden transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-stone-100"
-      aria-label={`${organization.name} - ${organization.tagline || categoryLabel}`}
+      className="group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 overflow-hidden transition-colors"
     >
       <div>
         {/* Top Row: Club Emblem & Officer Badge only */}
@@ -83,9 +80,17 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
           )}
         </div>
 
-        {/* Club Title and 1-Line Tagline */}
+        {/* Club Title and 1-Line Tagline with Stretched Navigation Overlay */}
         <h3 className="text-base font-bold text-stone-900 dark:text-stone-100 tracking-tight line-clamp-1 group-hover:text-stone-600 dark:group-hover:text-stone-300 transition-colors">
-          {organization.name}
+          <Link
+            to={targetPath}
+            onClick={() => onOpenDetails?.(organization)}
+            className="focus-visible:outline-none focus-visible:underline"
+            aria-label={`${organization.name} - ${organization.tagline || categoryLabel}`}
+          >
+            <span className="absolute inset-0 z-0" aria-hidden="true" />
+            {organization.name}
+          </Link>
         </h3>
         <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 line-clamp-1 leading-relaxed">
           {organization.tagline}
@@ -97,21 +102,33 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
         </p>
       </div>
 
-      {/* Footer: Tactile Join / Joined Action */}
-      <div className="mt-5 pt-4 border-t border-stone-100 dark:border-stone-800/80 flex items-center justify-end">
+      {/* Footer: Tactile Join / Joined Action above stretched overlay */}
+      <div className="mt-5 pt-4 border-t border-stone-100 dark:border-stone-800/80 flex items-center justify-end relative z-10">
         <motion.div whileTap={microTapScale}>
           <Button
             size="sm"
-            variant={isMember ? "secondary" : "primary"}
+            variant={isMember ? "secondary" : isPendingApproval ? "outline" : "primary"}
             isLoading={isPending}
+            disabled={isPendingApproval}
             onClick={handleToggleMembership}
             className="text-xs px-3.5 py-1.5 rounded-lg"
-            aria-label={isMember ? `Leave ${organization.name}` : `Join ${organization.name}`}
+            aria-label={
+              isMember
+                ? `Leave ${organization.name}`
+                : isPendingApproval
+                  ? `Membership request pending for ${organization.name}`
+                  : `Join ${organization.name}`
+            }
           >
             {isMember ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Joined</span>
+              </>
+            ) : isPendingApproval ? (
+              <>
+                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Pending</span>
               </>
             ) : (
               <>
@@ -122,6 +139,6 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
           </Button>
         </motion.div>
       </div>
-    </MotionLink>
+    </motion.div>
   );
 };

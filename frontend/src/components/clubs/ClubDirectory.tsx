@@ -6,12 +6,10 @@ import { AlertCircle, Compass } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useOrganizations } from "../../hooks/useOrganizations";
 import { microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
 import { cn } from "../../lib/utils";
-import type { Organization } from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
@@ -45,7 +43,6 @@ export const ClubDirectory: React.FC = () => {
   }, [search]);
 
   const contextId = useCourseContext() ?? undefined;
-  const navigate = useNavigate();
 
   const {
     data,
@@ -63,11 +60,6 @@ export const ClubDirectory: React.FC = () => {
   });
 
   const organizations = data?.pages.flatMap((page) => page.results) ?? [];
-
-  const handleOpenDetails = (org: Organization) => {
-    const path = contextId ? `/c/${contextId}/clubs/${org.slug}` : `/clubs/${org.slug}`;
-    navigate(path);
-  };
 
   return (
     <div className="space-y-6">
@@ -178,7 +170,7 @@ export const ClubDirectory: React.FC = () => {
           >
             {organizations.map((org) => (
               <motion.div key={org.id} variants={staggerItem}>
-                <ClubCard organization={org} onOpenDetails={handleOpenDetails} />
+                <ClubCard organization={org} />
               </motion.div>
             ))}
           </motion.div>

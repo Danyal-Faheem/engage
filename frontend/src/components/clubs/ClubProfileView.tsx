@@ -3,8 +3,10 @@
  */
 
 import {
+  AlertCircle,
   Archive,
   Check,
+  Clock,
   Edit3,
   ExternalLink,
   Globe,
@@ -87,9 +89,9 @@ export const ClubProfileView: React.FC = () => {
     "pending",
   );
 
-  // Fetch removed members if manager and viewing removed tab
+  // Fetch removed members query when canManage is true so the counter reflects the real count
   const { data: removedMembers, isLoading: isLoadingRemoved } = useOrganizationMembers(
-    canManage && rosterTab === "removed" ? slug : null,
+    canManage ? slug : null,
     "removed",
   );
 
@@ -99,10 +101,11 @@ export const ClubProfileView: React.FC = () => {
   const updateMemberStatusMutation = useUpdateMemberStatus();
 
   const isMember = Boolean(organization?.is_member);
+  const isPendingApproval = organization?.membership_status === "pending";
   const isPending = joinMutation.isPending || leaveMutation.isPending;
 
   const handleToggleMembership = () => {
-    if (!organization) return;
+    if (!organization || isPendingApproval) return;
     if (isMember) {
       leaveMutation.mutate(organization.id);
     } else {
@@ -232,8 +235,9 @@ export const ClubProfileView: React.FC = () => {
 
               <Button
                 size="sm"
-                variant={isMember ? "secondary" : "primary"}
+                variant={isMember ? "secondary" : isPendingApproval ? "outline" : "primary"}
                 isLoading={isPending}
+                disabled={isPendingApproval}
                 onClick={handleToggleMembership}
                 className="gap-1.5 text-xs"
               >
@@ -241,6 +245,11 @@ export const ClubProfileView: React.FC = () => {
                   <>
                     <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     <span>Joined</span>
+                  </>
+                ) : isPendingApproval ? (
+                  <>
+                    <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>Request Pending</span>
                   </>
                 ) : (
                   <>
@@ -579,12 +588,24 @@ export const ClubProfileView: React.FC = () => {
       {/* Archive Club Confirmation Modal */}
       <Modal
         isOpen={isArchiveModalOpen}
-        onClose={() => setIsArchiveModalOpen(false)}
+        onClose={() => {
+          archiveMutation.reset();
+          setIsArchiveModalOpen(false);
+        }}
         title="Archive Organization"
         subtitle={organization.name}
         maxWidth="sm"
       >
         <div className="space-y-4">
+          {archiveMutation.isError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+              <span>{archiveMutation.error.message}</span>
+            </div>
+          )}
           <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
             Are you sure you want to archive <strong>{organization.name}</strong>? Archiving hides
             the club from the campus directory and prevents students from joining or creating
@@ -594,7 +615,10 @@ export const ClubProfileView: React.FC = () => {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsArchiveModalOpen(false)}
+              onClick={() => {
+                archiveMutation.reset();
+                setIsArchiveModalOpen(false);
+              }}
               className="text-xs"
             >
               Cancel
