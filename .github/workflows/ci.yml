@@ -27,6 +27,7 @@ jobs:
       - run: uv run --package engage-service python service/manage.py migrate --noinput
       - run: uv run --package engage-service python service/manage.py migrate --check
       - run: uv run --package engage-service python service/manage.py makemigrations --check --dry-run
+      - run: make collectstatic
       - run: uv run pytest
       - run: uv run ruff check .
 
