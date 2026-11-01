@@ -1,4 +1,4 @@
-python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py shell -c '
+python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_doctor && python service/manage.py shell -c '
 import uuid
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, LTIDeployment
@@ -36,7 +36,6 @@ else:
     provider.internal_base_url = "http://lms:8000"
     provider.client_id = oauth_client_id
     provider.client_secret_env = "ENGAGE_OAUTH_OPENEDX_SECRET"
-    provider.enabled = True
     provider.save()
 
 auth_login_url = f"{issuer}/api/lti_consumer/v1/launch/"
@@ -63,7 +62,6 @@ if not created:
     reg.platform_jwks_url = platform_jwks_url
     reg.trusted_internal_jwks_url = trusted_internal_jwks_url
     reg.login_provider = provider
-    reg.enabled = True
     reg.save()
 
 dep, _ = LTIDeployment.objects.get_or_create(

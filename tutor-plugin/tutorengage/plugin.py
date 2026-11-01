@@ -18,7 +18,7 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
     [
         ("ENGAGE_VERSION", __version__),
         ("ENGAGE_DOCKER_IMAGE", "ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}"),
-        ("ENGAGE_BASE_IMAGE", "ghcr.io/danyal-faheem/engage:latest"),
+        ("ENGAGE_BASE_IMAGE", "ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}"),
         ("ENGAGE_POSTGRES_IMAGE", "postgres:16.4-bookworm"),
         ("ENGAGE_HOST", "engage.{{ LMS_HOST }}"),
         ("ENGAGE_DB_NAME", "engage"),
@@ -74,9 +74,7 @@ hooks.Filters.IMAGES_PULL.add_item(("engage", "{{ ENGAGE_DOCKER_IMAGE }}"))
 hooks.Filters.IMAGES_PUSH.add_item(("engage", "{{ ENGAGE_DOCKER_IMAGE }}"))
 
 hooks.Filters.ENV_TEMPLATE_ROOTS.add_item(str(TEMPLATES))
-hooks.Filters.ENV_TEMPLATE_TARGETS.add_items(
-    [("engage/build", "plugins"), ("engage/apps", "plugins")]
-)
+hooks.Filters.ENV_TEMPLATE_TARGETS.add_item(("engage/build", "plugins"))
 
 for patch_path in sorted(Path(PATCHES).iterdir()):
     if patch_path.is_file():

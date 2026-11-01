@@ -198,7 +198,32 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert "reg.login_provider = provider" in rendered
     assert "provider: {provider.id}" in rendered
 
+    # Operator intent preservation: do not overwrite enabled on existing records
+    assert "reg.enabled = True" not in rendered
+    assert "provider.enabled = True" not in rendered
+    assert '"enabled": True' in rendered
+    assert "enabled=True" in rendered
+
+    # Operations integration
+    assert "python service/manage.py engage_purge_expired" in rendered
+    assert "python service/manage.py engage_doctor" in rendered
+
     # Verify embedded python script in engage task is syntactically valid python
     engage_python_match = re.search(r"shell -c '([\s\S]+?)'\s*$", rendered)
     assert engage_python_match is not None
     ast.parse(engage_python_match.group(1))
+
+
+def test_engage_base_image_defaults_to_versioned_tag(tutor_config):
+    from tutorengage import __version__
+
+    _, _, config = tutor_config
+    assert config["ENGAGE_BASE_IMAGE"] == f"ghcr.io/danyal-faheem/engage:{__version__}"
+
+
+def test_engage_apps_not_in_env_template_targets(tutor_config):
+    from tutor import hooks
+
+    targets = list(hooks.Filters.ENV_TEMPLATE_TARGETS.iterate())
+    assert ("engage/apps", "plugins") not in targets
+    assert ("engage/build", "plugins") in targets
