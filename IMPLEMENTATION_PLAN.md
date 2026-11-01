@@ -415,7 +415,7 @@ scheme for both `ENABLE_HTTPS` values.
 
 ---
 
-## Stage 3 — Frontend rebuild — PLANNED
+## Stage 3 — Frontend rebuild — DONE
 
 **Goal:** the React app works against the real API with real identities, has routes, has the
 officer screens needed to retire the server pages, and meets the impeccable and Apple Fluid
