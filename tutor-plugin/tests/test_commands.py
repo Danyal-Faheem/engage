@@ -43,11 +43,33 @@ def test_template_demo_course_archive():
             m for m in tar.getmembers() if m.name.endswith("vertical/vertical1.xml")
         ]
         assert len(vertical_members) == 1
-        xml_file = tar.extractfile(vertical_members[0])
+        member = vertical_members[0]
+        assert "size" not in (member.pax_headers or {})
+        xml_file = tar.extractfile(member)
         assert xml_file is not None
         xml_content = xml_file.read().decode("utf-8")
         assert custom_url in xml_content
         assert "http://engage.local.openedx.io:8010" not in xml_content
+
+
+def test_template_demo_course_archive_pax_header_cleanup(tmp_path):
+    test_tar = tmp_path / "test_course.tar.gz"
+    content = b'<vertical url_name="v1">http://engage.local.openedx.io:8010</vertical>'
+    with tarfile.open(test_tar, mode="w:gz") as tar:
+        ti = tarfile.TarInfo("vertical/vertical1.xml")
+        ti.size = len(content)
+        ti.pax_headers = {"size": str(len(content)), "custom_header": "preserve_me"}
+        tar.addfile(ti, io.BytesIO(content))
+
+    repacked = template_demo_course_archive(str(test_tar), "https://new.engage.edu")
+    with tarfile.open(fileobj=io.BytesIO(repacked), mode="r:gz") as tar:
+        member = tar.getmember("vertical/vertical1.xml")
+        assert member.size == len(b'<vertical url_name="v1">https://new.engage.edu</vertical>')
+        assert "size" not in (member.pax_headers or {})
+        assert member.pax_headers.get("custom_header") == "preserve_me"
+        extracted = tar.extractfile(member)
+        assert extracted is not None
+        assert extracted.read() == b'<vertical url_name="v1">https://new.engage.edu</vertical>'
 
 
 def test_import_demo_course_success(monkeypatch):
@@ -114,6 +136,101 @@ def test_import_demo_course_cms_failure_aborts(monkeypatch):
     )
     assert result.exit_code != 0
     assert "Course import failed" in result.output
+
+
+def test_import_demo_course_lms_failure_aborts(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.side_effect = [0, 1]
+
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code != 0
+    assert "Course enrollment failed" in result.output
+    assert mock_runner.docker_compose.call_count == 2
+
+
+def test_import_demo_course_runner_not_running_aborts(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = False
+
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code != 0
+    assert "The Open edX platform is not running" in result.output
+    mock_runner.docker_compose.assert_not_called()
+
+
+def test_import_demo_course_missing_archive_aborts(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+    monkeypatch.setattr("os.path.exists", lambda path: False)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code != 0
+    assert "Course archive not found" in result.output
+    mock_runner.docker_compose.assert_not_called()
 
 
 def test_import_demo_course_warns_insecure_http(monkeypatch):

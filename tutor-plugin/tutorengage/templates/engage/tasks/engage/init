@@ -1,4 +1,4 @@
-python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_doctor && python service/manage.py shell -c '
+python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py shell -c '
 import uuid
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, LTIDeployment
@@ -30,10 +30,12 @@ if provider is None:
         enabled=True,
     )
 else:
-    provider.name = "Open edX"
+    if not provider.name:
+        provider.name = "Open edX"
     provider.kind = "openedx"
     provider.base_url = issuer
-    provider.internal_base_url = "http://lms:8000"
+    if not provider.internal_base_url:
+        provider.internal_base_url = "http://lms:8000"
     provider.client_id = oauth_client_id
     provider.client_secret_env = "ENGAGE_OAUTH_OPENEDX_SECRET"
     provider.save()
@@ -43,20 +45,24 @@ auth_token_url = f"{issuer}/api/lti_consumer/v1/token/{passport_id}"
 platform_jwks_url = f"{issuer}/api/lti_consumer/v1/public_keysets/{passport_id}"
 trusted_internal_jwks_url = f"http://lms:8000/api/lti_consumer/v1/public_keysets/{passport_id}"
 
-reg, created = LTIRegistration.objects.get_or_create(
-    issuer=issuer,
-    client_id=client_id,
-    defaults={
-        "auth_login_url": auth_login_url,
-        "auth_token_url": auth_token_url,
-        "platform_jwks_url": platform_jwks_url,
-        "trusted_internal_jwks_url": trusted_internal_jwks_url,
-        "login_provider": provider,
-        "enabled": True,
-    },
-)
+reg = LTIRegistration.objects.filter(client_id=client_id).first()
+if reg is None and provider is not None:
+    reg = LTIRegistration.objects.filter(login_provider=provider).first()
 
-if not created:
+if reg is None:
+    reg = LTIRegistration.objects.create(
+        issuer=issuer,
+        client_id=client_id,
+        auth_login_url=auth_login_url,
+        auth_token_url=auth_token_url,
+        platform_jwks_url=platform_jwks_url,
+        trusted_internal_jwks_url=trusted_internal_jwks_url,
+        login_provider=provider,
+        enabled=True,
+    )
+else:
+    reg.issuer = issuer
+    reg.client_id = client_id
     reg.auth_login_url = auth_login_url
     reg.auth_token_url = auth_token_url
     reg.platform_jwks_url = platform_jwks_url
@@ -70,4 +76,4 @@ dep, _ = LTIDeployment.objects.get_or_create(
 )
 
 print(f"Engage LTI registration configured: {reg.id} (deployment: {dep.deployment_id}, provider: {provider.id})")
-'
+' && python service/manage.py engage_doctor

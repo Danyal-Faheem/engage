@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import base64
 import copy
 import importlib.resources
 import io
 import os
+import shlex
 import tarfile
-from typing import Literal
+import threading
+from typing import TYPE_CHECKING, Literal
 
 import click
 from tutor import config as tutor_config
@@ -17,12 +18,16 @@ from tutor.commands.context import Context
 from tutor.commands.dev import DevContext
 from tutor.commands.local import LocalContext
 
+if TYPE_CHECKING:
+    from tutor.commands.compose import ComposeTaskRunner
+
 
 def template_demo_course_archive(archive_path: str, base_url: str) -> bytes:
     """Unpack demo course archive in memory, replace target base URL, and repack.
 
     Replaces any hard-coded default Engage URLs in vertical/vertical1.xml
-    with the target dynamic base_url.
+    with the target dynamic base_url. Decouples PAX headers and removes stale
+    size headers to avoid archive corruptions.
 
     Args:
         archive_path: Path to the demo course tar.gz archive.
@@ -49,6 +54,9 @@ def template_demo_course_archive(archive_path: str, base_url: str) -> bytes:
                         data = content.encode("utf-8")
                         tarinfo = copy.copy(member)
                         tarinfo.size = len(data)
+                        if tarinfo.pax_headers:
+                            tarinfo.pax_headers = dict(tarinfo.pax_headers)
+                            tarinfo.pax_headers.pop("size", None)
                         dst_tar.addfile(tarinfo, io.BytesIO(data))
                         continue
                 if member.isfile():
@@ -59,6 +67,52 @@ def template_demo_course_archive(archive_path: str, base_url: str) -> bytes:
                     dst_tar.addfile(member)
 
     return output_buffer.getvalue()
+
+
+def _stream_tar_to_docker_compose(
+    runner: ComposeTaskRunner,
+    tar_data: bytes,
+    *args: str,
+) -> int:
+    """Stream tar binary data via standard input to docker-compose exec.
+
+    Feeds the tar archive bytes through an operating system pipe connected to
+    standard input (file descriptor 0) without inlining base64 strings into the
+    shell command.
+
+    Args:
+        runner: Tutor task runner.
+        tar_data: Binary tar archive bytes to stream.
+        args: Command arguments to pass to runner.docker_compose.
+
+    Returns:
+        Exit code returned by runner.docker_compose.
+    """
+    try:
+        saved_stdin_fd = os.dup(0)
+    except (OSError, ValueError):
+        return runner.docker_compose(*args)
+
+    r_fd, w_fd = os.pipe()
+
+    def _feeder() -> None:
+        try:
+            with os.fdopen(w_fd, "wb") as f:
+                f.write(tar_data)
+        except OSError:
+            pass
+
+    feeder_thread = threading.Thread(target=_feeder, daemon=True)
+    feeder_thread.start()
+
+    try:
+        os.dup2(r_fd, 0)
+        os.close(r_fd)
+        return runner.docker_compose(*args)
+    finally:
+        os.dup2(saved_stdin_fd, 0)
+        os.close(saved_stdin_fd)
+        feeder_thread.join(timeout=2.0)
 
 
 @click.group(name="engage", help="Commands for the Engage campus platform.")
@@ -126,37 +180,57 @@ def import_demo_course(context: Context, environment: Literal["dev", "local"]) -
 
     fmt.echo_info("Templating demo course archive for target environment...")
     repacked_tar = template_demo_course_archive(str(tar_path), base_url)
-    b64_tar = base64.b64encode(repacked_tar).decode("ascii")
 
     fmt.echo_info("Extracting and importing demo course into modulestore...")
+    safe_passport_id = shlex.quote(passport_id)
+    safe_base_url = shlex.quote(base_url)
+
     import_script = f"""
-    rm -rf /tmp/engage_course_import && \\
-    mkdir -p /tmp/engage_course_import/course_dir && \\
-    echo "{b64_tar}" | base64 -d | tar -xzf - -C /tmp/engage_course_import/course_dir && \\
-    ./manage.py cms import /tmp/engage_course_import course_dir && \\
-    ./manage.py cms shell -c '
+set -e
+IMPORT_DIR=$(mktemp -d)
+trap 'rm -rf "$IMPORT_DIR"' EXIT
+mkdir -p "$IMPORT_DIR/course_dir"
+tar -xzf - -C "$IMPORT_DIR/course_dir"
+./manage.py cms import "$IMPORT_DIR" course_dir
+ENGAGE_PASSPORT_ID={safe_passport_id} ENGAGE_BASE_URL={safe_base_url} ./manage.py cms shell -c '
+import os
 from opaque_keys.edx.locator import CourseLocator
 from xmodule.modulestore.django import modulestore
 from django.contrib.auth import get_user_model
 
+passport_id = os.environ["ENGAGE_PASSPORT_ID"]
+base_url = os.environ["ENGAGE_BASE_URL"]
+
 store = modulestore()
 course_key = CourseLocator(org="Engage", course="ENG101", run="Demo")
 course = store.get_course(course_key)
-if course:
-    User = get_user_model()
-    admin_user = User.objects.filter(is_staff=True).first()
-    user_id = admin_user.id if admin_user else 4
-    for block in store.get_items(course_key, qualifiers={{"category": "lti_consumer"}}):
-        block.lti_1p3_passport_id = "{passport_id}"
-        block.lti_1p3_launch_url = "{base_url}/lti/launch/"
-        block.lti_1p3_oidc_url = "{base_url}/lti/login/"
-        store.update_item(block, user_id)
-        store.publish(block.location, user_id)
-' && \\
-    rm -rf /tmp/engage_course_import
-    """
+if course is None:
+    raise RuntimeError("Course not found in modulestore after cms import")
 
-    res = runner.docker_compose("exec", "-T", "cms", "sh", "-c", import_script)
+User = get_user_model()
+admin_user = User.objects.filter(is_staff=True).first() or User.objects.first()
+if not admin_user:
+    raise RuntimeError("No user found in Open edX database")
+user_id = admin_user.id
+
+for block in store.get_items(course_key, qualifiers={{"category": "lti_consumer"}}):
+    block.lti_1p3_passport_id = passport_id
+    block.lti_1p3_launch_url = base_url + "/lti/launch/"
+    block.lti_1p3_oidc_url = base_url + "/lti/login/"
+    store.update_item(block, user_id)
+    store.publish(block.location, user_id)
+'
+"""
+    res = _stream_tar_to_docker_compose(
+        runner,
+        repacked_tar,
+        "exec",
+        "-T",
+        "cms",
+        "sh",
+        "-c",
+        import_script.strip(),
+    )
     if res != 0:
         fmt.echo_error(f"Course import failed with exit code {res}.")
         raise click.Abort()

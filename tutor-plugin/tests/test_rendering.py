@@ -194,22 +194,27 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert "LoginProvider.objects.filter(id=provider_id).first()" in rendered
     assert "LoginProvider.objects.create" in rendered
     assert "update(id=" not in rendered
-    assert '"login_provider": provider' in rendered
+    assert "login_provider=provider" in rendered
     assert "reg.login_provider = provider" in rendered
     assert "provider: {provider.id}" in rendered
 
     # Operator intent preservation: do not overwrite enabled on existing records
     assert "reg.enabled = True" not in rendered
     assert "provider.enabled = True" not in rendered
-    assert '"enabled": True' in rendered
     assert "enabled=True" in rendered
 
     # Operations integration
     assert "python service/manage.py engage_purge_expired" in rendered
     assert "python service/manage.py engage_doctor" in rendered
 
+    # Verify execution order: engage_doctor runs AFTER shell configuration
+    purge_idx = rendered.index("python service/manage.py engage_purge_expired")
+    shell_idx = rendered.index("python service/manage.py shell -c")
+    doctor_idx = rendered.index("python service/manage.py engage_doctor")
+    assert purge_idx < shell_idx < doctor_idx
+
     # Verify embedded python script in engage task is syntactically valid python
-    engage_python_match = re.search(r"shell -c '([\s\S]+?)'\s*$", rendered)
+    engage_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
     assert engage_python_match is not None
     ast.parse(engage_python_match.group(1))
 
