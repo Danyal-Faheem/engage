@@ -1,5 +1,6 @@
 """URL routing configuration for the Engage service."""
 
+from django.conf import settings
 from django.contrib import admin
 from django.http import HttpRequest, JsonResponse
 from django.urls import include, path, re_path
@@ -44,9 +45,18 @@ urlpatterns = [
     path("organizations/", include("engage.organizations.urls")),
     path("events/", include("engage.events.urls")),
     path("healthz", healthz, name="healthz"),
+]
+
+if getattr(settings, "ENABLE_FAKE_OAUTH", False):
+    urlpatterns.insert(
+        0,
+        path("fake_oauth/", include("engage.fake_oauth.urls", namespace="fake_oauth")),
+    )
+
+urlpatterns.append(
     re_path(
-        r"^(?!(api|admin|lti|auth|organizations|events|static|healthz|favicon\.ico|robots\.txt)(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|fake_oauth|organizations|events|static|healthz|favicon\.ico|robots\.txt)(/|$)).*$",
         home_view,
         name="spa-catchall",
-    ),
-]
+    )
+)
