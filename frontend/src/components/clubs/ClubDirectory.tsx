@@ -8,20 +8,23 @@ import type React from "react";
 import { useEffect, useState } from "react";
 import { useCourseContext } from "../../context/CourseContext";
 import { useOrganizations } from "../../hooks/useOrganizations";
+import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
 import { microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
 import { cn } from "../../lib/utils";
+import type { OrganizationCategory } from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
 import { ClubCard } from "./ClubCard";
 
-const CATEGORIES: { id: string; label: string }[] = [
+/** Category pills: every backend category, in backend order, plus "All". */
+const CATEGORIES: { id: "all" | OrganizationCategory; label: string }[] = [
   { id: "all", label: "All Clubs" },
-  { id: "tech", label: "Technology" },
-  { id: "academic", label: "Academic" },
-  { id: "arts", label: "Arts & Culture" },
-  { id: "sports", label: "Sports & Rec" },
+  ...(Object.keys(ORGANIZATION_CATEGORY_LABELS) as OrganizationCategory[]).map((id) => ({
+    id,
+    label: ORGANIZATION_CATEGORY_LABELS[id],
+  })),
 ];
 
 const SKELETON_SLOTS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
@@ -33,7 +36,7 @@ const SKELETON_SLOTS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
 export const ClubDirectory: React.FC = () => {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("all");
+  const [selectedCategory, setSelectedCategory] = useState<"all" | OrganizationCategory>("all");
 
   useEffect(() => {
     const timer = setTimeout(() => {

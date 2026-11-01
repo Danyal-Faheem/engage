@@ -31,6 +31,7 @@ import {
   useOrganizationMembers,
   useUpdateMemberStatus,
 } from "../../hooks/useOrganizations";
+import { organizationCategoryLabel } from "../../lib/labels";
 import type { Organization, PublicMember } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -79,9 +80,7 @@ export const ClubProfileView: React.FC = () => {
   const isStaff = Boolean(user?.is_staff);
   const isOfficer = Boolean(organization?.is_officer || organization?.can_manage || isStaff);
   const canManage = Boolean(organization?.can_manage || isOfficer);
-  const isApprovalRequired =
-    organization?.membership_policy === "approval_required" ||
-    organization?.membership_policy === "approval";
+  const isApprovalRequired = organization?.membership_policy === "approval";
 
   // Fetch pending members if manager and membership policy requires approval
   const { data: pendingMembers, isLoading: isLoadingPending } = useOrganizationMembers(
@@ -168,7 +167,7 @@ export const ClubProfileView: React.FC = () => {
     );
   }
 
-  const officers = members?.filter((m) => m.role === "officer" || m.role === "admin") ?? [];
+  const officers = members?.filter((m) => m.role === "officer") ?? [];
   const regularMembers = members?.filter((m) => m.role === "member") ?? [];
 
   return (
@@ -267,7 +266,9 @@ export const ClubProfileView: React.FC = () => {
               <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
                 {organization.name}
               </h1>
-              <Badge variant={organization.category}>{organization.category}</Badge>
+              <Badge variant={organization.category}>
+                {organizationCategoryLabel(organization.category)}
+              </Badge>
               {isOfficer && <Badge variant="officer">Officer Access</Badge>}
               {organization.status === "archived" && <Badge variant="danger">Archived</Badge>}
             </div>

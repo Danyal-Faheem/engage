@@ -31,6 +31,7 @@ import {
   useRotatePin,
   useRsvpEvent,
 } from "../../hooks/useEvents";
+import { eventCategoryLabel } from "../../lib/labels";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -215,7 +216,7 @@ export const EventDetailView: React.FC = () => {
           </Link>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <Badge variant={event.category}>{event.category}</Badge>
+            <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
             {isOfficerOrAdmin && <Badge variant="officer">Officer Access</Badge>}
             {event.status === "draft" && <Badge variant="default">Draft</Badge>}
             {event.status === "cancelled" && <Badge variant="danger">Cancelled</Badge>}

@@ -10,7 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { Organization, PaginatedResponse, PublicMember } from "../types";
+import type { Organization, OrganizationCategory, PaginatedResponse, PublicMember } from "../types";
 
 /**
  * Filter and search options for the organizations infinite query.
@@ -18,8 +18,8 @@ import type { Organization, PaginatedResponse, PublicMember } from "../types";
 export interface UseOrganizationsOptions {
   /** Optional search query filtering names and taglines. */
   search?: string;
-  /** Optional category filter (e.g. 'tech', 'academic'). */
-  category?: string;
+  /** Optional backend category filter (e.g. 'engineering_tech', 'academic'). */
+  category?: OrganizationCategory;
   /** Optional LTI course context identifier. */
   context?: string;
 }

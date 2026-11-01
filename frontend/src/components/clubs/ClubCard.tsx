@@ -4,6 +4,7 @@ import type React from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useJoinOrganization, useLeaveOrganization } from "../../hooks/useOrganizations";
+import { organizationCategoryLabel } from "../../lib/labels";
 import { cardHover, microTapScale } from "../../lib/motion";
 import type { Organization } from "../../types";
 import { Badge } from "../common/Badge";
@@ -13,16 +14,6 @@ export interface ClubCardProps {
   organization: Organization;
   onOpenDetails?: (org: Organization) => void;
 }
-
-const CATEGORY_NAMES: Record<string, string> = {
-  tech: "Technology",
-  academic: "Academic",
-  arts: "Arts & Culture",
-  sports: "Sports & Rec",
-  cultural: "Cultural",
-  service: "Community Service",
-  social: "Social",
-};
 
 /**
  * Club catalog card featuring semantic Link navigation with stretched overlay,
@@ -52,9 +43,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
     }
   };
 
-  const categoryLabel =
-    CATEGORY_NAMES[organization.category] ??
-    organization.category.charAt(0).toUpperCase() + organization.category.slice(1);
+  const categoryLabel = organizationCategoryLabel(organization.category);
 
   return (
     <motion.div

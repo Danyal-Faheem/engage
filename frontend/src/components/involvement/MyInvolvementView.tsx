@@ -341,7 +341,7 @@ export const MyInvolvementView: React.FC = () => {
                 </div>
 
                 <div className="flex-shrink-0">
-                  {membership.role === "officer" || membership.role === "admin" ? (
+                  {membership.role === "officer" ? (
                     <Badge variant="officer" size="sm">
                       {membership.officer_title || "Officer"}
                     </Badge>

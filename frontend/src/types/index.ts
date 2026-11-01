@@ -2,8 +2,11 @@
  * Domain types and interfaces for the Engage frontend application.
  *
  * Types strictly align with the Django REST Framework models and serializers
- * under service/src/engage/api/serializers.py and api.gen.ts.
+ * under service/src/engage/api/serializers.py and api.gen.ts. Choice values are aliases of the
+ * generated schema enums, so a backend change to a choice fails `tsc` instead of drifting.
  */
+
+import type { components } from "./api.gen";
 
 /**
  * LTI course context attached to an authenticated session.
@@ -54,37 +57,24 @@ export interface LoginProvider {
 }
 
 /**
- * Organization category classifications.
+ * Organization category classifications (backend Organization.Category).
  */
-export type OrganizationCategory =
-  | "academic"
-  | "cultural"
-  | "sports"
-  | "arts"
-  | "tech"
-  | "service"
-  | "social";
+export type OrganizationCategory = components["schemas"]["OrganizationCategoryEnum"];
 
 /**
  * Organization visibility policy.
  */
-export type OrganizationVisibility = "listed" | "unlisted";
+export type OrganizationVisibility = components["schemas"]["VisibilityEnum"];
 
 /**
  * Organization lifecycle status.
  */
-export type OrganizationStatus = "active" | "archived";
+export type OrganizationStatus = components["schemas"]["OrganizationStatusEnum"];
 
 /**
- * Organization membership entry policy.
+ * Organization membership entry policy (backend Organization.MembershipPolicy).
  */
-export type OrganizationMembershipPolicy =
-  | "open"
-  | "approval"
-  | "approval_required"
-  | "closed"
-  | "application"
-  | "invite_only";
+export type OrganizationMembershipPolicy = components["schemas"]["MembershipPolicyEnum"];
 
 /**
  * Compact summary representation for nested organization references.
@@ -146,12 +136,12 @@ export interface Organization {
 /**
  * Membership role classifications.
  */
-export type MembershipRole = "member" | "officer" | "admin";
+export type MembershipRole = components["schemas"]["RoleEnum"];
 
 /**
  * Membership state lifecycle.
  */
-export type MembershipState = "pending" | "active" | "declined" | "left" | "removed";
+export type MembershipState = components["schemas"]["StateEnum"];
 
 /**
  * Membership record within an organization matching MembershipSerializer.
@@ -182,25 +172,19 @@ export interface PublicMember {
 }
 
 /**
- * Campus event category classifications.
+ * Campus event category classifications (backend Event.Category).
  */
-export type EventCategory =
-  | "workshop"
-  | "social"
-  | "meeting"
-  | "speaker"
-  | "competition"
-  | "service";
+export type EventCategory = components["schemas"]["EventCategoryEnum"];
 
 /**
  * Event publication status.
  */
-export type EventStatus = "draft" | "published" | "cancelled";
+export type EventStatus = components["schemas"]["EventStatusEnum"];
 
 /**
- * Event audience restriction level.
+ * Event audience restriction level (backend Event.Audience).
  */
-export type EventAudience = "campus" | "members_only" | "public";
+export type EventAudience = components["schemas"]["AudienceEnum"];
 
 /**
  * Campus event matching EventDetailSerializer and EventListSerializer.
@@ -253,7 +237,7 @@ export interface Registration {
   id: string;
   event: CampusEvent;
   user: UserMe;
-  status: "registered" | "waitlisted" | "cancelled";
+  status: components["schemas"]["RegistrationStatusEnum"];
   registered_at: string;
 }
 

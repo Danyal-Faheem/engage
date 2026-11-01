@@ -4,6 +4,7 @@ import type React from "react";
 import { useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
+import { eventCategoryLabel } from "../../lib/labels";
 import { cardHover, microTapScale } from "../../lib/motion";
 import type { CampusEvent } from "../../types";
 import { Badge } from "../common/Badge";
@@ -141,7 +142,7 @@ export const EventCard: React.FC<EventCardProps> = ({
             </div>
           </div>
 
-          <Badge variant={event.category}>{event.category}</Badge>
+          <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
         </div>
 
         {/* Title & Description */}

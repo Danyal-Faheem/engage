@@ -6,10 +6,13 @@ import type {
   Attendance,
   CalendarTokenResponse,
   CampusEvent,
+  EventAudience,
+  EventCategory,
   LoginProvider,
   Membership,
   MyInvolvementData,
   Organization,
+  OrganizationCategory,
   PaginatedResponse,
   PublicMember,
   Registration,
@@ -185,14 +188,14 @@ export const api = {
     list: async (params?: {
       page?: number;
       search?: string;
-      category?: string;
+      category?: OrganizationCategory;
       context?: string;
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<Organization>> => {
       const query = new URLSearchParams();
       if (params?.page) query.set("page", String(params.page));
       if (params?.search) query.set("search", params.search);
-      if (params?.category && params.category !== "all") query.set("category", params.category);
+      if (params?.category) query.set("category", params.category);
       if (params?.context) query.set("context", params.context);
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<PaginatedResponse<Organization>>(`/api/v1/organizations/${qs}`, {
@@ -268,16 +271,16 @@ export const api = {
     list: async (params?: {
       page?: number;
       tab?: "upcoming" | "mine" | "past";
-      category?: string;
-      audience?: string;
+      category?: EventCategory;
+      audience?: EventAudience;
       context?: string;
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<CampusEvent>> => {
       const query = new URLSearchParams();
       if (params?.page) query.set("page", String(params.page));
       if (params?.tab) query.set("tab", params.tab);
-      if (params?.category && params.category !== "all") query.set("category", params.category);
-      if (params?.audience && params.audience !== "all") query.set("audience", params.audience);
+      if (params?.category) query.set("category", params.category);
+      if (params?.audience) query.set("audience", params.audience);
       if (params?.context) query.set("context", params.context);
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<PaginatedResponse<CampusEvent>>(`/api/v1/events/${qs}`, {

@@ -5,6 +5,7 @@ import {
   useLeaveOrganization,
   useOrganizationMembers,
 } from "../../hooks/useOrganizations";
+import { organizationCategoryLabel } from "../../lib/labels";
 import type { Organization } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -48,7 +49,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
     }
   };
 
-  const officers = members?.filter((m) => m.role === "officer" || m.role === "admin") ?? [];
+  const officers = members?.filter((m) => m.role === "officer") ?? [];
   const regularMembers = members?.filter((m) => m.role === "member") ?? [];
 
   return (
@@ -118,7 +119,9 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
             <h2 className="text-xl font-bold text-stone-900 dark:text-stone-100 tracking-tight">
               {organization.name}
             </h2>
-            <Badge variant={organization.category}>{organization.category}</Badge>
+            <Badge variant={organization.category}>
+              {organizationCategoryLabel(organization.category)}
+            </Badge>
             {isOfficer && <Badge variant="officer">Officer Access</Badge>}
           </div>
           <p className="text-sm font-medium text-stone-600 dark:text-stone-300">

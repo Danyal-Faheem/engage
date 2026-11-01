@@ -10,7 +10,14 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { Attendance, CampusEvent, PaginatedResponse, Registration } from "../types";
+import type {
+  Attendance,
+  CampusEvent,
+  EventAudience,
+  EventCategory,
+  PaginatedResponse,
+  Registration,
+} from "../types";
 
 /**
  * Filter parameters for querying events.
@@ -18,10 +25,10 @@ import type { Attendance, CampusEvent, PaginatedResponse, Registration } from ".
 export interface UseEventsOptions {
   /** Tab filter: upcoming, mine (user's RSVPs), or past. */
   tab?: "upcoming" | "mine" | "past";
-  /** Event category slug. */
-  category?: string;
-  /** Audience filter (e.g. 'campus', 'members_only', 'public'). */
-  audience?: string;
+  /** Backend event category filter (e.g. 'workshop'). */
+  category?: EventCategory;
+  /** Backend audience filter ('campus' or 'member'). */
+  audience?: EventAudience;
   /** Optional LTI course context identifier. */
   context?: string;
 }
