@@ -41,14 +41,15 @@ API_TYPES_OUT ?= frontend/src/types/api.gen.ts
 frontend-api-types:
 	tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
 	DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only uv run --package engage-service python service/manage.py spectacular --file "$$tmp/schema.yaml" && \
-	(cd frontend && node_modules/.bin/openapi-typescript "$$tmp/schema.yaml" | node_modules/.bin/biome format --stdin-file-path=src/types/api.gen.ts) > "$$tmp/api.gen.ts" && \
+	frontend/node_modules/.bin/openapi-typescript "$$tmp/schema.yaml" -o "$$tmp/raw.ts" && \
+	(cd frontend && node_modules/.bin/biome format --stdin-file-path=src/types/api.gen.ts < "$$tmp/raw.ts") > "$$tmp/api.gen.ts" && \
 	cp "$$tmp/api.gen.ts" "$(API_TYPES_OUT)"
 
 # Fails when the committed API types differ from a fresh render of the live schema.
 frontend-api-check:
 	out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
 	$(MAKE) --no-print-directory frontend-api-types API_TYPES_OUT="$$out/api.gen.ts" && \
-	diff -u frontend/src/types/api.gen.ts "$$out/api.gen.ts" || { echo "frontend/src/types/api.gen.ts is stale: run 'make frontend-api-types' and commit the result." >&2; exit 1; }
+	{ diff -u frontend/src/types/api.gen.ts "$$out/api.gen.ts" || { echo "frontend/src/types/api.gen.ts is stale: run 'make frontend-api-types' and commit the result." >&2; exit 1; }; }
 
 frontend-build:
 	cd frontend && npm run build
