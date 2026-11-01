@@ -12,8 +12,15 @@ const projectRoot = path.resolve(__dirname, "../..");
  */
 export default async function globalSetup() {
   console.log("Preparing test database and seeding demo data...");
+  const e2eBaseDir = process.env.ENGAGE_E2E_BASE_DIR;
+  if (!e2eBaseDir) {
+    throw new Error("ENGAGE_E2E_BASE_DIR is unset; run e2e through playwright.config.ts");
+  }
+  // Blank DATABASE_URL so a developer's exported Postgres URL can never receive --flush.
   const env = {
     ...process.env,
+    DATABASE_URL: "",
+    ENGAGE_BASE_DIR: e2eBaseDir,
     DJANGO_DEBUG: "1",
     DJANGO_SECRET_KEY: "ci-test-key",
     ENGAGE_ALLOW_INSECURE_DEV: "1",

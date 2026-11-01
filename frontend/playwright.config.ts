@@ -1,6 +1,14 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 const backendPort = process.env.ENGAGE_BACKEND_PORT || "8002";
+// Throwaway SQLite data dir for the e2e backend. global-setup runs `engage_seed_demo --flush`
+// against it, so it must never resolve to service/db.sqlite3 or a developer's DATABASE_URL.
+const e2eBaseDir =
+  process.env.ENGAGE_E2E_BASE_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), "engage-e2e-"));
+process.env.ENGAGE_E2E_BASE_DIR = e2eBaseDir;
 
 /**
  * Playwright E2E configuration for Engage frontend.
@@ -27,7 +35,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `APP_PUBLIC_HOSTS=localhost,127.0.0.1,localhost:5173,127.0.0.1:5173 CSRF_TRUSTED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:${backendPort},http://127.0.0.1:${backendPort} DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-test-key ENGAGE_ALLOW_INSECURE_DEV=1 ENGAGE_TEST_FAKE_OAUTH=1 uv run --package engage-service python service/manage.py runserver 127.0.0.1:${backendPort}`,
+      command: `DATABASE_URL= ENGAGE_BASE_DIR=${e2eBaseDir} APP_PUBLIC_HOSTS=localhost,127.0.0.1,localhost:5173,127.0.0.1:5173 CSRF_TRUSTED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:${backendPort},http://127.0.0.1:${backendPort} DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-test-key ENGAGE_ALLOW_INSECURE_DEV=1 ENGAGE_TEST_FAKE_OAUTH=1 uv run --package engage-service python service/manage.py runserver 127.0.0.1:${backendPort}`,
       url: `http://127.0.0.1:${backendPort}/healthz`,
       cwd: "..",
       reuseExistingServer: !process.env.CI,
