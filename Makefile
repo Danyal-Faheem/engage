@@ -58,7 +58,7 @@ frontend-qa: frontend-lint frontend-typecheck frontend-build
 frontend-e2e:
 	cd frontend && npx playwright test
 
-qa: lint typecheck test frontend-qa
+qa: lint typecheck test frontend-api-check frontend-qa
 
 build: frontend-build
 	mkdir -p service/src/engage/static/assets service/src/engage/templates
