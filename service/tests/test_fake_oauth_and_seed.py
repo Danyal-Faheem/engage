@@ -7,12 +7,19 @@ import uuid
 import pytest
 from django.core.management import call_command
 from django.test import Client, override_settings
+from django.urls import include, path
 
 from engage.accounts.models import User
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
 from engage.organizations.models import Membership, Organization
+
+# The fake provider is opt-in and its routes are fixed at URLconf import time, so these
+# tests mount it on their own URLconf instead of depending on ENGAGE_TEST_FAKE_OAUTH.
+urlpatterns = [
+    path("fake_oauth/", include("engage.fake_oauth.urls", namespace="fake_oauth")),
+]
 
 
 @pytest.mark.django_db
@@ -69,7 +76,7 @@ def test_engage_seed_demo_command_idempotence() -> None:
 
 
 @pytest.mark.django_db
-@override_settings(DEBUG=True, ENABLE_FAKE_OAUTH=True)
+@override_settings(DEBUG=True, ROOT_URLCONF=__name__)
 def test_fake_oauth_views(client: Client) -> None:
     """Test fake oauth authorize, token, jwks, and user_me endpoints."""
     # 1. Authorize with user param -> 302 redirect
