@@ -3,7 +3,7 @@
  * attendance PIN check-in keypad modal, and officer roster management.
  */
 
-import { Calendar, CheckCircle2, History } from "lucide-react";
+import { AlertCircle, Calendar, CheckCircle2, History } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
@@ -45,7 +45,16 @@ export const EventsFeed: React.FC = () => {
   const contextId = useCourseContext() ?? undefined;
   const navigate = useNavigate();
 
-  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useEvents({
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useEvents({
     tab: activeTab,
     context: contextId,
   });
@@ -111,7 +120,33 @@ export const EventsFeed: React.FC = () => {
       </div>
 
       {/* Events Grid */}
-      {isLoading ? (
+      {isError ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="rounded-2xl p-6 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-center space-y-3"
+        >
+          <div className="flex flex-col items-center gap-2">
+            <AlertCircle className="w-8 h-8 text-rose-600 dark:text-rose-400" />
+            <h2 className="text-sm font-semibold text-rose-900 dark:text-rose-200">
+              Failed to load campus events
+            </h2>
+            <p className="text-xs text-rose-700/80 dark:text-rose-300/80 max-w-sm">
+              {error
+                ? (error as Error).message
+                : "An unexpected error occurred while loading campus events."}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetch()}
+            className="text-xs border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+          >
+            Retry
+          </Button>
+        </div>
+      ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {SKELETON_SLOTS.map((slotKey) => (
             <div
@@ -166,7 +201,7 @@ export const EventsFeed: React.FC = () => {
         </>
       ) : (
         <EmptyState
-          icon={<Calendar className="w-6 h-6 text-stone-400" />}
+          icon={<Calendar className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
           title={
             activeTab === "mine"
               ? "No active RSVPs"

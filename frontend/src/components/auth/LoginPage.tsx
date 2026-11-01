@@ -34,21 +34,31 @@ const AcademicCrest: React.FC<{ className?: string }> = ({ className = "w-6 h-6"
 
 /**
  * Sanitizes redirect destination path to prevent open redirect vulnerabilities.
+ * Ensures path starts with single '/', does not start with '//', does not contain backslashes,
+ * and does not start with '/login'.
  *
  * @param raw - Raw destination string from query parameter.
- * @returns Safe relative path starting with single forward slash.
+ * @returns Safe relative path starting with single forward slash, or "/" if invalid.
  */
-export function getSafeNextPath(raw: string | null): string {
-  if (!raw?.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || raw === "/login") {
+export function sanitizeNextPath(raw: string | null): string {
+  if (
+    !raw?.startsWith("/") ||
+    raw.startsWith("//") ||
+    raw.includes("\\") ||
+    raw.startsWith("/login")
+  ) {
     return "/";
   }
   return raw;
 }
 
+/** Compatibility alias for sanitizeNextPath. */
+export const getSafeNextPath = sanitizeNextPath;
+
 export const LoginPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const next = getSafeNextPath(searchParams.get("next"));
+  const next = sanitizeNextPath(searchParams.get("next"));
 
   const { user, isLoading: isAuthLoading } = useAuth();
 

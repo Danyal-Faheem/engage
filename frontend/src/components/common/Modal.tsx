@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { modalDialogVariants, modalOverlayVariants } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 
@@ -15,9 +15,12 @@ export interface ModalProps {
   className?: string;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /**
  * Apple fluid modal dialog with frosted backdrop, keyboard trap dismissal,
- * and critically damped spring entry/exit animations.
+ * focus restoration, and critically damped spring entry/exit animations.
  */
 export const Modal: React.FC<ModalProps> = ({
   isOpen,
@@ -28,20 +31,82 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidth = "md",
   className,
 }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previousActiveElementRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = originalOverflow;
-    };
+    if (isOpen) {
+      // Save previously focused element before modal opened
+      previousActiveElementRef.current = document.activeElement as HTMLElement | null;
+
+      // Lock body scroll
+      const originalOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+
+      // Set initial focus to close button or first focusable element
+      const timer = requestAnimationFrame(() => {
+        if (closeButtonRef.current) {
+          closeButtonRef.current.focus();
+        } else if (modalRef.current) {
+          const firstFocusable = modalRef.current.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+          firstFocusable?.focus();
+        }
+      });
+
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          onClose();
+          return;
+        }
+
+        if (e.key === "Tab") {
+          if (!modalRef.current) return;
+          const focusables = Array.from(
+            modalRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+          ).filter((el) => el.offsetParent !== null || el.offsetWidth > 0 || el.offsetHeight > 0);
+
+          if (focusables.length === 0) {
+            e.preventDefault();
+            return;
+          }
+
+          const firstElement = focusables[0];
+          const lastElement = focusables[focusables.length - 1];
+
+          if (e.shiftKey) {
+            if (
+              document.activeElement === firstElement ||
+              !modalRef.current.contains(document.activeElement)
+            ) {
+              e.preventDefault();
+              lastElement?.focus();
+            }
+          } else {
+            if (
+              document.activeElement === lastElement ||
+              !modalRef.current.contains(document.activeElement)
+            ) {
+              e.preventDefault();
+              firstElement?.focus();
+            }
+          }
+        }
+      };
+
+      window.addEventListener("keydown", handleKeyDown);
+
+      return () => {
+        cancelAnimationFrame(timer);
+        window.removeEventListener("keydown", handleKeyDown);
+        document.body.style.overflow = originalOverflow;
+        // Restore focus to previous active element
+        if (previousActiveElementRef.current) {
+          previousActiveElementRef.current.focus();
+          previousActiveElementRef.current = null;
+        }
+      };
+    }
   }, [isOpen, onClose]);
 
   const maxWidthStyles = {
@@ -68,8 +133,10 @@ export const Modal: React.FC<ModalProps> = ({
 
           {/* Modal Content Window */}
           <motion.div
+            ref={modalRef}
             role="dialog"
             aria-modal="true"
+            aria-labelledby={title ? "modal-title" : undefined}
             variants={modalDialogVariants}
             initial="hidden"
             animate="visible"
@@ -85,7 +152,10 @@ export const Modal: React.FC<ModalProps> = ({
               <div className="flex items-center justify-between px-6 pt-5 pb-3 border-b border-stone-100 dark:border-stone-800/80">
                 <div>
                   {title && (
-                    <h3 className="text-lg font-semibold text-stone-900 dark:text-stone-100 tracking-tight">
+                    <h3
+                      id="modal-title"
+                      className="text-lg font-semibold text-stone-900 dark:text-stone-100 tracking-tight"
+                    >
                       {title}
                     </h3>
                   )}
@@ -94,10 +164,11 @@ export const Modal: React.FC<ModalProps> = ({
                   )}
                 </div>
                 <button
+                  ref={closeButtonRef}
                   type="button"
                   onClick={onClose}
                   aria-label="Close modal"
-                  className="p-1.5 rounded-full text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                  className="p-1.5 rounded-full text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -105,6 +176,7 @@ export const Modal: React.FC<ModalProps> = ({
             )}
             {!title && !subtitle && (
               <button
+                ref={closeButtonRef}
                 type="button"
                 onClick={onClose}
                 aria-label="Close modal"

@@ -3,7 +3,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import { isEmbeddedInIframe } from "../lib/auth";
 import type { UserContext, UserMe } from "../types";
 
@@ -13,9 +13,18 @@ import type { UserContext, UserMe } from "../types";
  * @returns User profile, launch contexts, embed status, and loading/error states.
  */
 export function useAuth() {
-  const query = useQuery<UserMe>({
+  const query = useQuery<UserMe | null>({
     queryKey: ["auth", "me"],
-    queryFn: () => api.auth.getMe(),
+    queryFn: async () => {
+      try {
+        return await api.auth.getMe();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          return null;
+        }
+        throw err;
+      }
+    },
     staleTime: 1000 * 60 * 5,
     retry: false,
   });
@@ -25,7 +34,7 @@ export function useAuth() {
   const activeContextTitle = query.data?.context_title ?? null;
 
   return {
-    user: query.data,
+    user: query.data ?? null,
     contexts,
     activeContextId,
     activeContextTitle,

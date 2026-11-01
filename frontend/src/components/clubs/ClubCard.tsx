@@ -1,6 +1,8 @@
 import { Check, Plus } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
+import { Link } from "react-router-dom";
+import { useCourseContext } from "../../context/CourseContext";
 import { useJoinOrganization, useLeaveOrganization } from "../../hooks/useOrganizations";
 import { cardHover, microTapScale } from "../../lib/motion";
 import type { Organization } from "../../types";
@@ -9,7 +11,7 @@ import { Button } from "../common/Button";
 
 export interface ClubCardProps {
   organization: Organization;
-  onOpenDetails: (org: Organization) => void;
+  onOpenDetails?: (org: Organization) => void;
 }
 
 const CATEGORY_NAMES: Record<string, string> = {
@@ -22,18 +24,26 @@ const CATEGORY_NAMES: Record<string, string> = {
   social: "Social",
 };
 
+const MotionLink = motion.create(Link);
+
 /**
- * Club catalog card featuring single elevation, crisp borders,
- * refined typography, and tactile 1-click membership control.
+ * Club catalog card featuring semantic Link navigation, single elevation,
+ * crisp borders, refined typography, and tactile 1-click membership control.
  */
 export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails }) => {
+  const contextId = useCourseContext() ?? undefined;
   const joinMutation = useJoinOrganization();
   const leaveMutation = useLeaveOrganization();
 
   const isMember = Boolean(organization.is_member);
   const isPending = joinMutation.isPending || leaveMutation.isPending;
 
+  const targetPath = contextId
+    ? `/c/${contextId}/clubs/${organization.slug}`
+    : `/clubs/${organization.slug}`;
+
   const handleToggleMembership = (e: React.MouseEvent) => {
+    e.preventDefault();
     e.stopPropagation();
     if (isMember) {
       leaveMutation.mutate(organization.id);
@@ -47,10 +57,12 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
     organization.category.charAt(0).toUpperCase() + organization.category.slice(1);
 
   return (
-    <motion.div
+    <MotionLink
+      to={targetPath}
       whileHover={cardHover}
-      onClick={() => onOpenDetails(organization)}
-      className="group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 cursor-pointer overflow-hidden transition-colors"
+      onClick={() => onOpenDetails?.(organization)}
+      className="group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 cursor-pointer overflow-hidden transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-stone-100"
+      aria-label={`${organization.name} - ${organization.tagline || categoryLabel}`}
     >
       <div>
         {/* Top Row: Club Emblem & Officer Badge only */}
@@ -80,7 +92,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
         </p>
 
         {/* Inline Metadata */}
-        <p className="text-xs text-stone-400 dark:text-stone-500 mt-2 font-medium">
+        <p className="text-xs text-stone-500 dark:text-stone-400 mt-2 font-medium">
           {categoryLabel} · {organization.member_count} members
         </p>
       </div>
@@ -94,6 +106,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
             isLoading={isPending}
             onClick={handleToggleMembership}
             className="text-xs px-3.5 py-1.5 rounded-lg"
+            aria-label={isMember ? `Leave ${organization.name}` : `Join ${organization.name}`}
           >
             {isMember ? (
               <>
@@ -109,6 +122,6 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
           </Button>
         </motion.div>
       </div>
-    </motion.div>
+    </MotionLink>
   );
 };

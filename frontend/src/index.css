@@ -3,8 +3,8 @@
 @layer base {
   :root {
     --font-sans:
-      -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Plus Jakarta Sans",
-      "Inter", -system-ui, sans-serif;
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui,
+      sans-serif;
     --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
   }
 

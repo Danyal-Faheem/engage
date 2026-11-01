@@ -2,10 +2,10 @@
  * Club Directory catalog view with infinite pagination and real-time search.
  */
 
-import { Compass } from "lucide-react";
+import { AlertCircle, Compass } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useOrganizations } from "../../hooks/useOrganizations";
@@ -17,7 +17,6 @@ import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
 import { ClubCard } from "./ClubCard";
-import { ClubEditModal } from "./ClubEditModal";
 
 const CATEGORIES: { id: string; label: string }[] = [
   { id: "all", label: "All Clubs" },
@@ -31,18 +30,34 @@ const SKELETON_SLOTS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
 
 /**
  * Club Directory view featuring instant real-time search, category pill filter chips,
- * Apple fluid grid layouts, and profile modal orchestration.
+ * and Apple fluid grid layouts.
  */
 export const ClubDirectory: React.FC = () => {
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
-  const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const contextId = useCourseContext() ?? undefined;
   const navigate = useNavigate();
 
-  const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useOrganizations({
-    search: search.trim() || undefined,
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useOrganizations({
+    search: debouncedSearch.trim() || undefined,
     category: selectedCategory === "all" ? undefined : selectedCategory,
     context: contextId,
   });
@@ -75,7 +90,10 @@ export const ClubDirectory: React.FC = () => {
             placeholder="Search clubs, tags, or topics..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            onClear={() => setSearch("")}
+            onClear={() => {
+              setSearch("");
+              setDebouncedSearch("");
+            }}
           />
         </div>
 
@@ -104,7 +122,33 @@ export const ClubDirectory: React.FC = () => {
       </div>
 
       {/* Directory Grid */}
-      {isLoading ? (
+      {isError ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="rounded-2xl p-6 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-center space-y-3"
+        >
+          <div className="flex flex-col items-center gap-2">
+            <AlertCircle className="w-8 h-8 text-rose-600 dark:text-rose-400" />
+            <h2 className="text-sm font-semibold text-rose-900 dark:text-rose-200">
+              Failed to load student clubs
+            </h2>
+            <p className="text-xs text-rose-700/80 dark:text-rose-300/80 max-w-sm">
+              {error instanceof Error
+                ? error.message
+                : "An unexpected network error occurred while loading the directory."}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetch()}
+            className="text-xs border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+          >
+            Retry
+          </Button>
+        </div>
+      ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {SKELETON_SLOTS.map((slotKey) => (
             <div
@@ -154,7 +198,7 @@ export const ClubDirectory: React.FC = () => {
         </>
       ) : (
         <EmptyState
-          icon={<Compass className="w-6 h-6 text-stone-400" />}
+          icon={<Compass className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
           title="No clubs found"
           description={
             search
@@ -163,13 +207,6 @@ export const ClubDirectory: React.FC = () => {
           }
         />
       )}
-
-      {/* Officer Editing Modal */}
-      <ClubEditModal
-        organization={editingOrg}
-        isOpen={Boolean(editingOrg)}
-        onClose={() => setEditingOrg(null)}
-      />
     </div>
   );
 };

@@ -3,6 +3,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MotionConfig } from "motion/react";
 import { BrowserRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
@@ -48,37 +49,39 @@ function AppShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <Routes>
-            {/* Standalone Login Screen */}
-            <Route path="/login" element={<LoginPage />} />
+      <MotionConfig reducedMotion="user">
+        <QueryClientProvider client={queryClient}>
+          <BrowserRouter>
+            <Routes>
+              {/* Standalone Login Screen */}
+              <Route path="/login" element={<LoginPage />} />
 
-            {/* Application Shell Routes */}
-            <Route element={<AppShell />}>
-              {/* Global Campus Directory & Events */}
-              <Route path="/" element={<ClubDirectory />} />
-              <Route path="/clubs/:slug" element={<ClubProfileView />} />
-              <Route path="/events" element={<EventsFeed />} />
-              <Route path="/events/:id" element={<EventDetailView />} />
-              <Route path="/me" element={<MyInvolvementView />} />
+              {/* Application Shell Routes */}
+              <Route element={<AppShell />}>
+                {/* Global Campus Directory & Events */}
+                <Route path="/" element={<ClubDirectory />} />
+                <Route path="/clubs/:slug" element={<ClubProfileView />} />
+                <Route path="/events" element={<EventsFeed />} />
+                <Route path="/events/:id" element={<EventDetailView />} />
+                <Route path="/me" element={<MyInvolvementView />} />
 
-              {/* Course-Context Routes */}
-              <Route path="/c/:contextId">
-                <Route index element={<ClubDirectory />} />
-                <Route path="clubs/:slug" element={<ClubProfileView />} />
-                <Route path="events" element={<EventsFeed />} />
-                <Route path="events/:id" element={<EventDetailView />} />
-                <Route path="me" element={<MyInvolvementView />} />
+                {/* Course-Context Routes */}
+                <Route path="/c/:contextId">
+                  <Route index element={<ClubDirectory />} />
+                  <Route path="clubs/:slug" element={<ClubProfileView />} />
+                  <Route path="events" element={<EventsFeed />} />
+                  <Route path="events/:id" element={<EventDetailView />} />
+                  <Route path="me" element={<MyInvolvementView />} />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Route>
+
+                {/* 404 Catch-All */}
                 <Route path="*" element={<NotFoundPage />} />
               </Route>
-
-              {/* 404 Catch-All */}
-              <Route path="*" element={<NotFoundPage />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
-      </QueryClientProvider>
+            </Routes>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

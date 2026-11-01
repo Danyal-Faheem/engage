@@ -50,6 +50,7 @@ function formatHumanEventSchedule(startsAt: string, endsAt: string): string {
   const endTimeStr = end.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
+    timeZoneName: "short",
   });
 
   return `${dayPrefix} · ${startTimeStr} – ${endTimeStr}`;
@@ -84,9 +85,13 @@ export const EventCard: React.FC<EventCardProps> = ({
   const handleCopyPin = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (event.checkin_pin) {
-      navigator.clipboard.writeText(event.checkin_pin);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      navigator.clipboard
+        .writeText(event.checkin_pin)
+        .then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        })
+        .catch(() => {});
     }
   };
 
@@ -103,7 +108,17 @@ export const EventCard: React.FC<EventCardProps> = ({
     <motion.article
       whileHover={cardHover}
       onClick={() => onClickDetails?.(event)}
-      className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 flex flex-col justify-between transition-colors cursor-pointer"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          if (e.target === e.currentTarget) {
+            e.preventDefault();
+            onClickDetails?.(event);
+          }
+        }
+      }}
+      tabIndex={0}
+      role="button"
+      className="group rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-stone-100"
     >
       <div>
         {/* Header: Apple Calendar Date Tile & Host Org */}
@@ -177,7 +192,10 @@ export const EventCard: React.FC<EventCardProps> = ({
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => onOpenOfficerRoster(event)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenOfficerRoster(event);
+                }}
                 className="text-xs h-7 px-2 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800"
               >
                 <Users className="w-3.5 h-3.5" />
@@ -190,15 +208,15 @@ export const EventCard: React.FC<EventCardProps> = ({
         {/* Event Logistics Metadata */}
         <div className="mt-4 space-y-1.5 text-xs text-stone-500 dark:text-stone-400">
           <div className="flex items-center gap-2">
-            <Clock className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+            <Clock className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 flex-shrink-0" />
             <span>{humanSchedule}</span>
           </div>
           <div className="flex items-center gap-2">
-            <MapPin className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+            <MapPin className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 flex-shrink-0" />
             <span className="line-clamp-1">{event.location}</span>
           </div>
           <div className="flex items-center gap-2">
-            <Users className="w-3.5 h-3.5 text-stone-400 flex-shrink-0" />
+            <Users className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 flex-shrink-0" />
             <span>
               <strong className="text-stone-700 dark:text-stone-300">
                 {event.active_registrations_count}
@@ -216,8 +234,12 @@ export const EventCard: React.FC<EventCardProps> = ({
           <Button
             size="sm"
             variant="outline"
-            onClick={() => onOpenCheckIn(event)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenCheckIn(event);
+            }}
             className="text-xs px-3 py-1.5 rounded-lg gap-1.5"
+            aria-label={`Open check-in keypad for ${event.title}`}
           >
             <KeyRound className="w-3.5 h-3.5 text-amber-500" />
             <span>Check In</span>
@@ -232,6 +254,9 @@ export const EventCard: React.FC<EventCardProps> = ({
             isLoading={isPending}
             onClick={handleToggleRsvp}
             className="text-xs px-3.5 py-1.5 rounded-lg"
+            aria-label={
+              isRegistered ? `Cancel RSVP for ${event.title}` : `RSVP to attend ${event.title}`
+            }
           >
             {isRegistered ? (
               <>

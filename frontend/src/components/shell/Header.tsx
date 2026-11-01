@@ -94,6 +94,7 @@ export const Header: React.FC = () => {
               key={link.path}
               to={link.path}
               end={link.end}
+              aria-label={link.label}
               className={({ isActive }) =>
                 cn(
                   "relative flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",

@@ -1,13 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, LogOut, Shield, User } from "lucide-react";
+import { ChevronDown, LogIn, LogOut, Shield, User } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import { fluidSpring, microTapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import { Badge } from "../common/Badge";
+import { Button } from "../common/Button";
 
 /**
  * Derives two uppercase initials from a display name or email address.
@@ -95,6 +97,21 @@ export const UserMenu: React.FC = () => {
 
   if (isLoading) {
     return <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-800 animate-pulse" />;
+  }
+
+  if (!user) {
+    return (
+      <Link to="/login">
+        <Button
+          variant="outline"
+          size="sm"
+          className="text-xs font-semibold rounded-full px-3.5 py-1.5 gap-1.5 border-stone-200/90 dark:border-stone-800"
+        >
+          <LogIn className="w-3.5 h-3.5" />
+          <span>Sign In</span>
+        </Button>
+      </Link>
+    );
   }
 
   return (
