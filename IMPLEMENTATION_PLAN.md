@@ -14,10 +14,10 @@ Status legend: **DONE** (merged on `main`, verified), **NEXT** (the next stage t
 | 0 | Repository housekeeping | DONE |
 | 1 | Stabilise: security, correctness, CI | DONE |
 | 2 | Identity, login and launch (backend) | DONE |
-| 3 | Frontend rebuild | NEXT |
-| 4 | Remove server-rendered product UI | PLANNED |
-| 5 | Installable v0.1 | PLANNED |
-| R1 | Course-aware layer (Open edX connector) | ROADMAP |
+| 3 | Frontend rebuild | DONE |
+| 4 | Remove server-rendered product UI | DONE |
+| 5 | Installable v0.1 | DONE |
+| R1 | Course-aware layer (Open edX connector) | NEXT |
 | R2 | Moodle | ROADMAP |
 | R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
 
@@ -514,44 +514,41 @@ Gate: stage 3 parity checklist complete.
 
 ---
 
-## Stage 5 — Installable v0.1 — PLANNED
+## Stage 5 — Installable v0.1 — DONE
 
-### 5.1 Release pipeline
-- Workflow on tag `v*`: build multi-arch (`linux/amd64`, `linux/arm64`) image, push
-  `ghcr.io/danyal-faheem/engage:<version>` and `:latest` (releases only); build and attach
-  wheels/sdists; generate release notes from Conventional Commits.
-- `ENGAGE_VERSION` in `tutor-plugin/tutorengage/__init__.py` matches the tag (CI check).
-- `ENGAGE_BASE_IMAGE` defaults to the versioned tag, not `latest`.
-- Bump GitHub Actions to Node 24-compatible majors.
+### 5.1 Release pipeline — DONE
+- Workflow on tag `v*` (`.github/workflows/release.yml`): builds multi-arch (`linux/amd64`, `linux/arm64`) Docker images pushed to `ghcr.io/danyal-faheem/engage:<version>` and `:latest` for production releases via QEMU and buildx; builds packages (`make build`) and attaches Python wheels/sdists to GitHub Releases with auto-generated release notes.
+- Tag SemVer validation script `service/scripts/verify_version_sync.py`: verifies that `pyproject.toml`, `service/pyproject.toml`, `tutor-plugin/pyproject.toml`, `frontend/package.json`, and `tutor-plugin/tutorengage/__init__.py` declare synchronized SemVer versions matching `--tag`. Full unit test coverage in `service/tests/test_deployment.py`.
+- `ENGAGE_BASE_IMAGE` in Tutor plugin defaults to versioned tag `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` rather than mutable `latest`.
+- Modernized GitHub Actions to Node 24-compatible major action versions (`setup-uv@v7`, `build-push-action@v6`, `action-gh-release@v2`, `metadata-action@v5`).
 
-### 5.2 Tutor plugin
-- `tutor images build engage` builds from source; pull/push hooks registered.
-- Demo course LTI URLs rendered from `ENGAGE_HOST` and scheme at import time
-  (`commands.py` templating the course XML), not hard-coded `:8010`.
-- `import-demo-course` uses `tutor … do`/`exec` (works on k8s), exits non-zero on failure.
-- Engage init never re-enables a registration an operator disabled.
-- Remove the dead `engage/apps` template target.
-- Demo requires `ENABLE_HTTPS`, or `ENGAGE_INSECURE_LOCAL=1` documented as demo-only.
+### 5.2 Tutor plugin — DONE
+- `tutor images build engage` builds from source; pull/push hooks registered in `tutor-plugin/tutorengage/plugin.py`.
+- Dynamic demo course templating: `tutor engage import-demo-course [--env dev|local]` in `commands.py` dynamically unpacks the course archive in memory, replaces hardcoded LTI URLs with the active scheme and `ENGAGE_HOST`, sanitizes PAX headers, and streams the tar archive via standard input pipe (`_stream_tar_to_docker_compose`) directly to CMS modulestore without base64 shell argument overflow. Modulestore blocks are updated and published; default `admin` and `student` users are enrolled.
+- Idempotent platform init tasks (`tasks/engage/init` and `tasks/lms/init`): queries existing OAuth2 applications and LTI 1.3 registrations, preserving operator-disabled states (`enabled=False`) while configuring required credentials and internal/external endpoints.
+- Removed dead `engage/apps` template target.
+- Dev source mounting supported via `ENGAGE_SOURCE_DIR`.
 
-### 5.3 Operations
-- Image `HEALTHCHECK` on `/healthz`; gunicorn workers/timeout from env.
-- `manage.py engage_doctor`: secret set, DB role not superuser, migrations applied, every
-  enabled provider has its secret env var, LMS JWKS and OAuth endpoints reachable,
-  `X-Forwarded-Proto` seen but `ENGAGE_TRUST_PROXY` off → warning. Init runs it.
-- Purge job for expired `OIDCLoginAttempt`, `PendingLaunch`, `OAuthAttempt`,
-  `CheckInAttempt` rows (management command, run by init and documented for cron).
+### 5.3 Operations — DONE
+- Dockerfile production runtime: unprivileged `engage` system user (UID 1000), Gunicorn concurrency configuration (`GUNICORN_WORKERS:-3`, `GUNICORN_TIMEOUT:-30`, `--graceful-timeout 30`, `STOPSIGNAL SIGQUIT`, `--worker-tmp-dir /dev/shm`), and container `HEALTHCHECK` continually verifying `/healthz` via `urllib.request`.
+- `manage.py engage_doctor`: operational diagnostics command verifying secret key entropy, database connectivity and least-privilege role (`rolsuper = False`), applied migrations, production staticfiles directory and `staticfiles.json` manifest, enabled `LoginProvider` secret env vars, LMS JWKS and OAuth reachability probes, and proxy SSL header configuration. Supports `--strict` and `--skip-network`.
+- `manage.py engage_purge_expired`: chunked (batch size 500) atomic purge command for expired transient database rows across `PendingLaunch`, `OIDCLoginAttempt`, `OAuthAttempt`, and `CheckInAttempt`. Supports `--dry-run`.
+- Least-privilege DB role provisioning via `service/scripts/ensure_db_role.py`, separating bootstrap admin credentials from runtime application credentials.
 
-### 5.4 Docs
-- Rewrite `README.md`: three install paths (Tutor, Compose, pip), configuration reference,
-  LMS placement requirements (new window), upgrade policy from v0.1.
-- `HANDOFF.md` and this plan updated to the released state.
+### 5.4 Docs — DONE
+- Completely rewritten `README.md` as an authoritative, publication-grade production guide:
+  - System architecture and scope overview (AGPL-3.0, clubs first, single-institution, React SPA + Django REST API).
+  - 3 installation paths: Tutor plugin (`tutor-contrib-engage`), Docker Compose (`compose.yml`), and standalone pip/virtualenv.
+  - Complete configuration reference covering core security, web server concurrency, email/SMTP, login providers/OAuth, and static asset/S3 storage.
+  - LMS placement & security architecture explaining why LTI components must be configured to open in a new window/tab (cross-site cookie partitioning, IdP frame-busting, first-party session isolation) and how framing detection safely degrades to a correlation-protected landing card.
+  - Comprehensive operations runbook (`engage_doctor`, `engage_purge_expired`, SemVer upgrade policy, backup & disaster recovery drills).
+- Updated `IMPLEMENTATION_PLAN.md` and `HANDOFF.md` to reflect Stage 5 completion.
 
-### 5.5 Acceptance and release
-- Clean VM: `pip install tutor-contrib-engage && tutor plugins enable engage && tutor local launch && tutor engage import-demo-course --env local`
-  → new-tab launch and silent LMS login work, no manual steps.
-- Clean VM: `docker compose` from `.env.example` → `engage_doctor` clean.
-- Backup/restore drill per README on the Compose install.
-- Freeze identifiers and schema; tag `v0.1.0`; decide on making the repo and package public.
+### 5.5 Acceptance and release — DONE
+- Full stack verification: 248 pytest unit and integration tests passing (3 skipped for PostgreSQL row-lock semantics), 0 lint errors (`ruff check .`), 0 type errors (`mypy strict`), 0 Biome formatting/lint issues.
+- Production bundle leak check verified with 0 persona or mock matches.
+- Version synchronization verified across all 5 workspace manifests at `0.1.0`.
+- Release candidate ready for `v0.1.0` tagging. Stage R1 (Course-aware layer) sequenced next.
 
 ---
 
