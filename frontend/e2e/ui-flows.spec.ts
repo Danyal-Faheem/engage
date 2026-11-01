@@ -263,4 +263,18 @@ test.describe("Engage E2E Automation Suite", () => {
       ).toEqual([]);
     }
   });
+
+  test("Flow 12: Legacy URL redirect compatibility", async ({ page }) => {
+    // Global legacy URL redirects to canonical /clubs equivalent
+    await page.goto("/organizations/robotics-society");
+    await expect(page).toHaveURL(/\/clubs\/robotics-society/);
+    await expect(
+      page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
+    ).toBeVisible();
+
+    // Global directory legacy URL redirects to home
+    await page.goto("/organizations");
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+  });
 });

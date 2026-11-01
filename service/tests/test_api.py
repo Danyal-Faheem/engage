@@ -1802,17 +1802,27 @@ def test_spa_catchall_route(client: Any) -> None:
     healthz_res = client.get("/healthz")
     assert healthz_res.status_code == 200
     assert healthz_res.json() == {"status": "ok"}
+    assert client.get("/healthz/").status_code == 200
 
-    # Root static assets do not fall into catchall
+    # Root static assets and files with extensions do not fall into catchall
     favicon_res = client.get("/favicon.ico")
     assert favicon_res.status_code == 404
 
     robots_res = client.get("/robots.txt")
     assert robots_res.status_code == 404
 
+    assert client.get("/missing.svg").status_code == 404
+    assert client.get("/some/asset.png").status_code == 404
+
     # Non-existent API route gives 404 from API router, not 200 SPA view
     api_res = client.get("/api/v1/non-existent-api-route/")
     assert api_res.status_code == 404
+
+    # POST to SPA catch-all route gives 405 Method Not Allowed
+    assert client.post("/events/").status_code == 405
+
+    # Home view sets csrf cookie
+    assert client.get("/").cookies["csrftoken"].value
 
 
 @pytest.mark.django_db

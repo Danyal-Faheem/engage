@@ -617,6 +617,16 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             PublicMemberSerializer(roster, many=True, context={"request": request}).data
         )
 
+    @extend_schema(
+        request={
+            "application/json": {
+                "type": "object",
+                "properties": {"context": {"type": "string", "format": "uuid"}},
+                "required": ["context"],
+            }
+        },
+        responses={200: OpenApiTypes.OBJECT},
+    )
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:
         """Associate the organization with an active LTI course context.
@@ -1282,6 +1292,16 @@ class EventViewSet(viewsets.ModelViewSet):
             EventDetailSerializer(self._reloaded(rotated), context={"request": request}).data
         )
 
+    @extend_schema(
+        request={
+            "application/json": {
+                "type": "object",
+                "properties": {"context": {"type": "string", "format": "uuid"}},
+                "required": ["context"],
+            }
+        },
+        responses={200: OpenApiTypes.OBJECT},
+    )
     @action(detail=True, methods=["post"], url_path="associate-context")
     def associate_context(self, request: Request, pk: str | None = None) -> Response:
         """Associate the event with an active LTI course context.

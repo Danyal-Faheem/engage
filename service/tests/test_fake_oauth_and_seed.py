@@ -115,23 +115,17 @@ def test_fake_oauth_views(client: Client) -> None:
     assert jwks_res.json() == {"keys": []}
 
     # 6. User API /me endpoint with Bearer tokens
-    learner_me = client.get(
-        "/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer learner"
-    )
+    learner_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer learner")
     assert learner_me.status_code == 200
     assert learner_me.json()["username"] == "learner"
     assert learner_me.json()["name"] == "Jane Student"
 
-    officer_me = client.get(
-        "/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer officer"
-    )
+    officer_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer officer")
     assert officer_me.status_code == 200
     assert officer_me.json()["username"] == "officer"
     assert officer_me.json()["name"] == "Alex Officer"
 
-    admin_me = client.get(
-        "/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer admin"
-    )
+    admin_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer admin")
     assert admin_me.status_code == 200
     assert admin_me.json()["username"] == "admin"
     assert admin_me.json()["name"] == "Dean Smith"

@@ -206,9 +206,7 @@ def test_resolve_provider_user_email_race_condition_falls_back_to_none_email(
 
     assert resolved.email is None
     assert resolved.display_name == "Racer"
-    account = ProviderAccount.objects.get(
-        provider=login_provider, external_user_id="race-user-1"
-    )
+    account = ProviderAccount.objects.get(provider=login_provider, external_user_id="race-user-1")
     assert account.user == resolved
 
 
@@ -929,4 +927,3 @@ def test_attach_lti_identity_concurrent_integrity_error_inactive_orphan_rejected
     with patch.object(QuerySet, "first", mock_first):
         with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
             attach_lti_identity(pending_launch, oauth_user)
-

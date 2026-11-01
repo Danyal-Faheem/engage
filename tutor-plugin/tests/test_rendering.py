@@ -162,10 +162,7 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
         f"http://{config['ENGAGE_HOST']}:{config['ENGAGE_DEV_PORT']}/auth/callback/"
         f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
     )
-    assert (
-        f'--redirect-uris "{expected_redirect_uri} {expected_dev_redirect_uri}"'
-        in rendered
-    )
+    assert f'--redirect-uris "{expected_redirect_uri} {expected_dev_redirect_uri}"' in rendered
     assert f"--client-id {config['ENGAGE_OAUTH_CLIENT_ID']}" in rendered
     assert f"--client-secret {config['ENGAGE_OAUTH_CLIENT_SECRET']}" in rendered
 
@@ -205,4 +202,3 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     engage_python_match = re.search(r"shell -c '([\s\S]+?)'\s*$", rendered)
     assert engage_python_match is not None
     ast.parse(engage_python_match.group(1))
-

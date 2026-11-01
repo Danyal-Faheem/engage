@@ -17,3 +17,4 @@ services:
       - "127.0.0.1:${ENGAGE_PORT:-8000}:8000"
     volumes:
       - ./service:/app/service
+      - ./frontend/dist:/app/frontend/dist

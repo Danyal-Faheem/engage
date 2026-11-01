@@ -37,7 +37,7 @@ urlpatterns = [
     path("auth/", include("engage.identity.urls")),
     path("api/v1/", include("engage.api.urls")),
     path("lti/", include("engage.lti.urls")),
-    path("healthz", healthz, name="healthz"),
+    re_path(r"^healthz/?$", healthz, name="healthz"),
 ]
 
 if getattr(settings, "ENABLE_FAKE_OAUTH", False):
@@ -48,7 +48,7 @@ if getattr(settings, "ENABLE_FAKE_OAUTH", False):
 
 urlpatterns.append(
     re_path(
-        r"^(?!(api|admin|lti|auth|fake_oauth|static|healthz|favicon\.ico|robots\.txt)(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|fake_oauth|static|healthz)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
         home_view,
         name="spa-catchall",
     )

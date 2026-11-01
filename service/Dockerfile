@@ -34,7 +34,8 @@ COPY tutor-plugin/pyproject.toml tutor-plugin/pyproject.toml
 RUN uv sync --locked --package engage-service --no-dev --no-install-workspace
 
 COPY service service
-COPY --from=frontend-builder /app/frontend/dist/assets /app/service/src/engage/static/assets
+COPY --from=frontend-builder /app/frontend/dist/ /app/service/src/engage/static/
+RUN rm -f /app/service/src/engage/static/index.html
 COPY --from=frontend-builder /app/frontend/dist/index.html /app/service/src/engage/templates/index.html
 
 RUN uv sync --locked --package engage-service --no-dev --no-editable \

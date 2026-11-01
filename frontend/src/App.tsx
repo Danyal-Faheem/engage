@@ -4,7 +4,15 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
-import { BrowserRouter, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import {
+  BrowserRouter,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useParams,
+} from "react-router-dom";
 import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
 import { ClubProfileView } from "./components/clubs/ClubProfileView";
@@ -24,6 +32,17 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+/**
+ * Redirects legacy /organizations paths to canonical /clubs equivalents.
+ */
+function LegacyOrgRedirect() {
+  const { slug, contextId } = useParams<{ slug: string; contextId?: string }>();
+  if (!slug) {
+    return <Navigate to={contextId ? `/c/${contextId}` : "/"} replace />;
+  }
+  return <Navigate to={contextId ? `/c/${contextId}/clubs/${slug}` : `/clubs/${slug}`} replace />;
+}
 
 /**
  * Main application shell layout with sticky Header, responsive container,
@@ -61,6 +80,8 @@ export default function App() {
                 {/* Global Campus Directory & Events */}
                 <Route path="/" element={<ClubDirectory />} />
                 <Route path="/clubs/:slug" element={<ClubProfileView />} />
+                <Route path="/organizations" element={<Navigate to="/" replace />} />
+                <Route path="/organizations/:slug" element={<LegacyOrgRedirect />} />
                 <Route path="/events" element={<EventsFeed />} />
                 <Route path="/events/:id" element={<EventDetailView />} />
                 <Route path="/me" element={<MyInvolvementView />} />
@@ -69,6 +90,8 @@ export default function App() {
                 <Route path="/c/:contextId">
                   <Route index element={<ClubDirectory />} />
                   <Route path="clubs/:slug" element={<ClubProfileView />} />
+                  <Route path="organizations" element={<Navigate to="" replace />} />
+                  <Route path="organizations/:slug" element={<LegacyOrgRedirect />} />
                   <Route path="events" element={<EventsFeed />} />
                   <Route path="events/:id" element={<EventDetailView />} />
                   <Route path="me" element={<MyInvolvementView />} />

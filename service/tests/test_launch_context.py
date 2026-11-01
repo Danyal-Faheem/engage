@@ -107,22 +107,15 @@ def test_launch_grant_loader_rejects_null_context_and_missing_elevation(client, 
 
 
 @pytest.mark.django_db
-def test_association_requires_csrf_and_elevated_launch(client, launch_context):
+def test_association_requires_csrf_and_elevated_launch(launch_context):
     organization = Organization.objects.create(
         slug="robotics",
         name="Robotics Club",
         visibility=Organization.Visibility.LISTED,
     )
     user = User.objects.create_user(email="instructor@example.edu")
-    grant = _grant_for(client, user, launch_context)
     csrf_client = Client(enforce_csrf_checks=True)
-    csrf_client.cookies.update(client.cookies)
-    csrf_client.force_login(user)
-    session = csrf_client.session
-    session[SESSION_GRANT_KEY] = str(grant.pk)
-    session.save()
-    grant.session_key = _digest(session.session_key)
-    grant.save(update_fields=("session_key",))
+    grant = _grant_for(csrf_client, user, launch_context)
 
     associate_url = f"/api/v1/organizations/{organization.slug}/associate-context/"
     payload = {"context": str(launch_context.pk)}

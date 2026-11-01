@@ -372,9 +372,7 @@ def normalize_target(request: HttpRequest, target: str) -> str:
     return request.build_absolute_uri(target)
 
 
-def create_oidc_transaction(
-    registration: LTIRegistration, expected_target: str
-) -> OIDCTransaction:
+def create_oidc_transaction(registration: LTIRegistration, expected_target: str) -> OIDCTransaction:
     """Create a persistent OIDC login attempt with cryptographic secrets.
 
     Args:
@@ -911,9 +909,9 @@ def issue_launch_grant(
 
     if getattr(request.user, "is_authenticated", False) and request.user.pk != user.pk:
         if old_digest:
-            LaunchGrant.objects.filter(
-                session_key=old_digest, revoked_at__isnull=True
-            ).update(revoked_at=timezone.now())
+            LaunchGrant.objects.filter(session_key=old_digest, revoked_at__isnull=True).update(
+                revoked_at=timezone.now()
+            )
         auth_logout(request)
         old_key = None
         old_digest = None
