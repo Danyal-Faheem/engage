@@ -71,15 +71,15 @@ def test_production_settings_require_postgres_database(database_url: str | None)
     assert "DATABASE_URL" in result.stderr
 
 
-def _read_setting(name: str, env: dict[str, str | None]) -> subprocess.CompletedProcess[str]:
-    """Import engage settings in a fresh interpreter and print one setting as JSON.
+def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.CompletedProcess[str]:
+    """Run Python code in a fresh interpreter with the engage settings environment.
 
     Args:
-        name: Settings attribute to print.
+        code: Python source passed to `python -c`.
         env: Environment overrides; a None value removes the variable.
 
     Returns:
-        The completed subprocess, with the JSON value on stdout when it succeeds.
+        The completed subprocess.
     """
     environment = os.environ.copy()
     environment.update(
@@ -91,14 +91,18 @@ def _read_setting(name: str, env: dict[str, str | None]) -> subprocess.Completed
             "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
         }
     )
-    for key in ("ENGAGE_ALLOW_INSECURE_DEV", "ENGAGE_TRUST_PROXY", "CSRF_TRUSTED_ORIGINS"):
+    for key in (
+        "ENGAGE_ALLOW_INSECURE_DEV",
+        "ENGAGE_TRUST_PROXY",
+        "ENGAGE_TEST_FAKE_OAUTH",
+        "CSRF_TRUSTED_ORIGINS",
+    ):
         environment.pop(key, None)
     for key, value in env.items():
         if value is None:
             environment.pop(key, None)
         else:
             environment[key] = value
-    code = f"import json, engage.project.settings as s; print(json.dumps(s.{name}))"
     return subprocess.run(
         [sys.executable, "-c", code],
         cwd=Path(__file__).parents[2],
@@ -107,6 +111,58 @@ def _read_setting(name: str, env: dict[str, str | None]) -> subprocess.Completed
         text=True,
         check=False,
     )
+
+
+def _read_setting(name: str, env: dict[str, str | None]) -> subprocess.CompletedProcess[str]:
+    """Import engage settings in a fresh interpreter and print one setting as JSON.
+
+    Args:
+        name: Settings attribute to print.
+        env: Environment overrides; a None value removes the variable.
+
+    Returns:
+        The completed subprocess, with the JSON value on stdout when it succeeds.
+    """
+    code = f"import json, engage.project.settings as s; print(json.dumps(s.{name}))"
+    return _run_with_settings(code, env)
+
+
+_FAKE_OAUTH_ROUTE_PROBE = """
+import os
+import django
+os.environ["DJANGO_SETTINGS_MODULE"] = "engage.project.settings"
+django.setup()
+from django.urls import Resolver404, resolve
+try:
+    resolve("/fake_oauth/oauth2/access_token")
+    print("routed")
+except Resolver404:
+    print("not routed")
+"""
+
+
+@pytest.mark.parametrize(
+    ("env", "enabled"),
+    [
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_OAUTH": None}, False),
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_OAUTH": "1"}, True),
+    ],
+)
+def test_fake_oauth_is_opt_in_even_in_debug(env: dict[str, str | None], enabled: bool) -> None:
+    apps = _read_setting("INSTALLED_APPS", env)
+    assert apps.returncode == 0, apps.stderr
+    assert ("engage.fake_oauth" in json.loads(apps.stdout)) is enabled
+
+    routed = _run_with_settings(_FAKE_OAUTH_ROUTE_PROBE, env)
+    assert routed.returncode == 0, routed.stderr
+    assert routed.stdout.strip() == ("routed" if enabled else "not routed")
+
+
+def test_fake_oauth_is_refused_without_debug() -> None:
+    result = _read_setting("INSTALLED_APPS", {"DJANGO_DEBUG": "0", "ENGAGE_TEST_FAKE_OAUTH": "1"})
+
+    assert result.returncode != 0
+    assert "ENGAGE_TEST_FAKE_OAUTH requires DJANGO_DEBUG=1" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -153,14 +209,7 @@ def test_forwarded_proto_is_trusted_only_behind_our_proxy(
     [
         (
             {},
-            [
-                "http://engage.example.edu",
-                "https://engage.example.edu",
-                "http://localhost",
-                "https://localhost",
-                "http://127.0.0.1",
-                "https://127.0.0.1",
-            ],
+            ["https://engage.example.edu", "https://localhost", "https://127.0.0.1"],
         ),
         (
             {"DJANGO_DEBUG": "1"},
@@ -175,7 +224,7 @@ def test_forwarded_proto_is_trusted_only_behind_our_proxy(
         ),
     ],
 )
-def test_generated_csrf_origins_include_http_and_https(
+def test_generated_csrf_origins_are_https_unless_debug(
     env: dict[str, str | None], expected: list[str]
 ) -> None:
     result = _read_setting("CSRF_TRUSTED_ORIGINS", env)

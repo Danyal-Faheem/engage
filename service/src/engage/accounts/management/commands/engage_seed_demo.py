@@ -8,7 +8,8 @@ from argparse import ArgumentParser
 from datetime import timedelta
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
@@ -45,7 +46,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        """Execute the seeding process."""
+        """Execute the seeding process.
+
+        Raises:
+            CommandError: If DJANGO_DEBUG is off; demo data must never be seeded or flushed
+                in a production database.
+        """
+        if not settings.DEBUG:
+            raise CommandError("engage_seed_demo only runs when DJANGO_DEBUG is enabled")
+
         base_url: str = options["base_url"].rstrip("/")
         backend_url: str = options["backend_url"].rstrip("/")
         flush: bool = options["flush"]
@@ -230,12 +239,11 @@ class Command(BaseCommand):
                     "description": "Live demonstration of student-built autonomous rovers.",
                 },
             )
-            reg1, _ = Registration.objects.update_or_create(
+            Registration.objects.update_or_create(
                 event=event1,
                 user=learner,
                 defaults={"status": Registration.Status.REGISTERED},
             )
-            Attendance.objects.filter(registration=reg1).delete()
 
             # Event 2: Upcoming
             event2, _ = Event.objects.update_or_create(
@@ -257,7 +265,6 @@ class Command(BaseCommand):
                     ),
                 },
             )
-            Registration.objects.filter(event=event2, user=learner).delete()
 
             # Event 3: Past event
             event3, _ = Event.objects.update_or_create(
