@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt
-from engage.lti.models import OIDCLoginAttempt, PendingLaunch
+from engage.lti.models import LaunchGrant, OIDCLoginAttempt, PendingLaunch
 
 BATCH_SIZE: int = 500
 
@@ -59,12 +59,17 @@ class Command(BaseCommand):
         checkin_qs = CheckInAttempt.objects.filter(
             Q(window_start__lte=checkin_cutoff) | Q(event__ends_at__lte=now)
         )
+        launch_grant_qs = LaunchGrant.objects.filter(
+            Q(expires_at__lte=now)
+            | (Q(revoked_at__isnull=False) & Q(revoked_at__lte=consumed_cutoff))
+        )
 
         models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
             ("PendingLaunch", PendingLaunch, pending_qs),
             ("OIDCLoginAttempt", OIDCLoginAttempt, oidc_qs),
             ("OAuthAttempt", OAuthAttempt, oauth_qs),
             ("CheckInAttempt", CheckInAttempt, checkin_qs),
+            ("LaunchGrant", LaunchGrant, launch_grant_qs),
         ]
 
         total_count = 0

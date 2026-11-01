@@ -224,3 +224,37 @@ def test_version_synchronization_tag_verification() -> None:
     malformed_errors = verify_versions(repo_root, tag=malformed_tag)
     assert len(malformed_errors) > 0
     assert any("not-a-valid-tag" in err for err in malformed_errors)
+
+
+def test_s3_static_storage_configuration() -> None:
+    """Verify S3 static storage configuration variables when backend is s3."""
+    env = {
+        "STATIC_STORAGE_BACKEND": "s3",
+        "AWS_STORAGE_BUCKET_NAME": "my-bucket",
+        "AWS_S3_REGION_NAME": "us-east-1",
+        "AWS_S3_ENDPOINT_URL": "https://s3.custom.endpoint",
+    }
+    res_bucket = _read_setting("AWS_STORAGE_BUCKET_NAME", env)
+    assert res_bucket.returncode == 0, res_bucket.stderr
+    assert json.loads(res_bucket.stdout) == "my-bucket"
+
+    res_region = _read_setting("AWS_S3_REGION_NAME", env)
+    assert res_region.returncode == 0, res_region.stderr
+    assert json.loads(res_region.stdout) == "us-east-1"
+
+    res_endpoint = _read_setting("AWS_S3_ENDPOINT_URL", env)
+    assert res_endpoint.returncode == 0, res_endpoint.stderr
+    assert json.loads(res_endpoint.stdout) == "https://s3.custom.endpoint"
+
+
+def test_email_backend_configuration() -> None:
+    """Verify EMAIL_BACKEND defaults to SMTP and is configurable via ENGAGE_EMAIL_BACKEND."""
+    res_default = _read_setting("EMAIL_BACKEND", {})
+    assert res_default.returncode == 0, res_default.stderr
+    assert json.loads(res_default.stdout) == "django.core.mail.backends.smtp.EmailBackend"
+
+    res_custom = _read_setting(
+        "EMAIL_BACKEND", {"ENGAGE_EMAIL_BACKEND": "django.core.mail.backends.locmem.EmailBackend"}
+    )
+    assert res_custom.returncode == 0, res_custom.stderr
+    assert json.loads(res_custom.stdout) == "django.core.mail.backends.locmem.EmailBackend"

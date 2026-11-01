@@ -211,6 +211,9 @@ if _FRONTEND_DIST.exists():
 STATIC_STORAGE_BACKEND = _env("STATIC_STORAGE_BACKEND", "whitenoise").lower()
 if STATIC_STORAGE_BACKEND == "s3":
     staticfiles_backend = "storages.backends.s3.S3Storage"
+    AWS_STORAGE_BUCKET_NAME = _env("AWS_STORAGE_BUCKET_NAME")
+    AWS_S3_REGION_NAME = _env("AWS_S3_REGION_NAME")
+    AWS_S3_ENDPOINT_URL = _env("AWS_S3_ENDPOINT_URL") or None
 elif STATIC_STORAGE_BACKEND == "reverse_proxy":
     staticfiles_backend = "django.contrib.staticfiles.storage.ManifestStaticFilesStorage"
 else:
@@ -272,6 +275,10 @@ SECURE_PROXY_SSL_HEADER = (
     ("HTTP_X_FORWARDED_PROTO", "https") if _env_bool("ENGAGE_TRUST_PROXY") else None
 )
 
+EMAIL_BACKEND = _env(
+    "ENGAGE_EMAIL_BACKEND",
+    "django.core.mail.backends.smtp.EmailBackend",
+)
 EMAIL_TIMEOUT = int(_env("EMAIL_TIMEOUT", "5"))
 EMAIL_HOST = _env("EMAIL_HOST", "localhost")
 EMAIL_PORT = int(_env("EMAIL_PORT", "25"))

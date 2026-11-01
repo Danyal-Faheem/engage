@@ -17,7 +17,13 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.events.models import CheckInAttempt, Event
 from engage.identity.models import LoginProvider, OAuthAttempt
-from engage.lti.models import LTIDeployment, LTIRegistration, OIDCLoginAttempt, PendingLaunch
+from engage.lti.models import (
+    LaunchGrant,
+    LTIDeployment,
+    LTIRegistration,
+    OIDCLoginAttempt,
+    PendingLaunch,
+)
 from engage.organizations.models import Organization
 
 
@@ -220,6 +226,21 @@ def test_doctor_secret_key_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
     assert "[WARN] SECRET_KEY uses an insecure dev key with DEBUG=True" in out.getvalue()
 
+    # Secret key shorter than 32 characters in production warns and fails strict mode
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(settings, "SECRET_KEY", "short-key-under-32-chars")
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert "[WARN] SECRET_KEY is shorter than 32 characters" in out.getvalue()
+
+    out_strict = io.StringIO()
+    with pytest.raises(SystemExit) as exc_info:
+        call_command(
+            "engage_doctor", skip_network=True, strict=True, no_color=True, stdout=out_strict
+        )
+    assert exc_info.value.code == 1
+    assert "[WARN] SECRET_KEY is shorter than 32 characters" in out_strict.getvalue()
+
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("status_code", [404, 500])
@@ -283,6 +304,36 @@ def test_doctor_network_probe_provider_allowed_status_passes(
     output = out.getvalue()
     assert "[OK]   LoginProvider 'Test Open edX' endpoint reachable" in output
     assert f"[status {status_code}]" in output
+
+
+@pytest.mark.django_db
+def test_doctor_login_provider_probes_internal_base_url_when_set(
+    test_login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test doctor reachability probe targets internal_base_url if configured."""
+    monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
+    test_login_provider.internal_base_url = "http://lms.internal:8000"
+    test_login_provider.save()
+
+    probed_urls: list[str] = []
+
+    def mock_open(self: Any, req: Any, *args: Any, **kwargs: Any) -> Any:
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        probed_urls.append(url)
+        mock_resp = MagicMock()
+        mock_resp.getcode.return_value = 200
+        mock_resp.status = 200
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = None
+        return mock_resp
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+
+    out = io.StringIO()
+    call_command("engage_doctor", no_color=True, stdout=out)
+    assert "http://lms.internal:8000" in probed_urls
+    assert test_login_provider.base_url not in probed_urls
 
 
 @pytest.mark.django_db
@@ -522,6 +573,42 @@ def test_purge_expired_all_models(
         window_start=None,
     )
 
+    # 5. LaunchGrant
+    lg_expired = LaunchGrant.objects.create(
+        user=test_user,
+        session_key="sess-exp",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        resource_link_id="res-lg-exp",
+        expires_at=past,
+    )
+    lg_revoked = LaunchGrant.objects.create(
+        user=test_user,
+        session_key="sess-rev",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        resource_link_id="res-lg-rev",
+        expires_at=future,
+        revoked_at=past,
+    )
+    lg_active = LaunchGrant.objects.create(
+        user=test_user,
+        session_key="sess-act",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        resource_link_id="res-lg-act",
+        expires_at=future,
+    )
+    lg_recently_revoked = LaunchGrant.objects.create(
+        user=test_user,
+        session_key="sess-recent-rev",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        resource_link_id="res-lg-recent",
+        expires_at=future,
+        revoked_at=now - timedelta(minutes=10),
+    )
+
     out = io.StringIO()
     call_command("engage_purge_expired", stdout=out)
     output = out.getvalue()
@@ -530,7 +617,8 @@ def test_purge_expired_all_models(
     assert "OIDCLoginAttempt: 2 row(s) purged." in output
     assert "OAuthAttempt: 2 row(s) purged." in output
     assert "CheckInAttempt: 2 row(s) purged." in output
-    assert "Total: 8 row(s) purged." in output
+    assert "LaunchGrant: 2 row(s) purged." in output
+    assert "Total: 10 row(s) purged." in output
 
     # Verify preserved records
     assert PendingLaunch.objects.filter(pk=p_active.pk).exists()
@@ -538,6 +626,8 @@ def test_purge_expired_all_models(
     assert OAuthAttempt.objects.filter(pk=oa_active.pk).exists()
     assert CheckInAttempt.objects.filter(pk=c_recent_window.pk).exists()
     assert CheckInAttempt.objects.filter(pk=c_null_window_future_event.pk).exists()
+    assert LaunchGrant.objects.filter(pk=lg_active.pk).exists()
+    assert LaunchGrant.objects.filter(pk=lg_recently_revoked.pk).exists()
 
     # Verify purged records are deleted
     assert not PendingLaunch.objects.filter(pk__in=[p_expired.pk, p_consumed.pk]).exists()
@@ -546,6 +636,7 @@ def test_purge_expired_all_models(
     assert not CheckInAttempt.objects.filter(
         pk__in=[c_old_window.pk, c_null_window_past_event.pk]
     ).exists()
+    assert not LaunchGrant.objects.filter(pk__in=[lg_expired.pk, lg_revoked.pk]).exists()
 
 
 @pytest.mark.django_db
@@ -631,11 +722,12 @@ def test_purge_expired_preserves_pending_launch_with_active_oauth(
 
 @pytest.mark.django_db
 def test_purge_expired_consumed_grace_period(
+    test_user: User,
     test_lti_registration: LTIRegistration,
     test_lti_deployment: LTIDeployment,
     test_login_provider: LoginProvider,
 ) -> None:
-    """Test consumed records within 1-hour grace period are preserved."""
+    """Test consumed and recently revoked records within 1-hour grace period are preserved."""
     now = timezone.now()
     future = now + timedelta(hours=2)
 
@@ -666,12 +758,22 @@ def test_purge_expired_consumed_grace_period(
         expires_at=future,
         consumed_at=now - timedelta(minutes=10),
     )
+    lg_recent = LaunchGrant.objects.create(
+        user=test_user,
+        session_key="sess-recent-rev",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        resource_link_id="res-lg-recent",
+        expires_at=future,
+        revoked_at=now - timedelta(minutes=10),
+    )
 
     call_command("engage_purge_expired", stdout=io.StringIO())
 
     assert PendingLaunch.objects.filter(pk=p_recent.pk).exists()
     assert OIDCLoginAttempt.objects.filter(pk=o_recent.pk).exists()
     assert OAuthAttempt.objects.filter(pk=oa_recent.pk).exists()
+    assert LaunchGrant.objects.filter(pk=lg_recent.pk).exists()
 
 
 @pytest.mark.django_db

@@ -100,6 +100,10 @@ def test_import_demo_course_success(monkeypatch):
         obj=Context("/tmp"),
     )
     assert result.exit_code == 0
+    assert (
+        "Courseware URL: https://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
+        in result.output
+    )
     assert mock_runner.docker_compose.call_count == 2
     cms_call = mock_runner.docker_compose.call_args_list[0]
     assert cms_call.args[2] == "cms"
@@ -263,6 +267,44 @@ def test_import_demo_course_warns_insecure_http(monkeypatch):
     )
     assert result.exit_code == 0
     assert "Modern browsers require HTTPS" in result.output
+    assert (
+        "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
+        in result.output
+    )
+
+
+def test_import_demo_course_dynamic_lms_host(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "LMS_HOST": "courses.institution.edu",
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.LocalContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "local"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code == 0
+    assert (
+        "Courseware URL: https://courses.institution.edu/courses/course-v1:Engage+ENG101+Demo/courseware/"
+        in result.output
+    )
 
 
 def test_engage_plugin_registers_cli_and_init_tasks():

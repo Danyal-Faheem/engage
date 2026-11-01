@@ -256,5 +256,6 @@ for username in ["admin", "student"]:
 
     fmt.echo_info("Engage demo course successfully imported and published!")
     fmt.echo_info("Course Key: course-v1:Engage+ENG101+Demo")
-    courseware_url = "http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
+    lms_host = str(config.get("LMS_HOST", "local.openedx.io:8000"))
+    courseware_url = f"{scheme}://{lms_host}/courses/course-v1:Engage+ENG101+Demo/courseware/"
     fmt.echo_info(f"Courseware URL: {courseware_url}")

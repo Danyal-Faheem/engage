@@ -96,7 +96,7 @@ class Command(BaseCommand):
         )
 
         if debug:
-            if is_insecure:
+            if is_insecure or len(secret_key) < 32:
                 self._warn(
                     "SECRET_KEY uses an insecure dev key with DEBUG=True; "
                     "use a strong secret in production."
@@ -108,6 +108,11 @@ class Command(BaseCommand):
                 self._fail(
                     "SECRET_KEY is insecure or unset while DEBUG=False; "
                     "a secure secret must be configured."
+                )
+            elif len(secret_key) < 32:
+                self._warn(
+                    "SECRET_KEY is shorter than 32 characters; "
+                    "use a high-entropy secret in production."
                 )
             else:
                 self._ok("SECRET_KEY is configured securely.")
@@ -206,10 +211,7 @@ class Command(BaseCommand):
         except urllib.error.HTTPError as exc:
             code = exc.code
             if is_jwks:
-                if code == 200:
-                    self._ok(f"{label} reachable ({url}) [status {code}].")
-                else:
-                    self._warn(f"{label} returned HTTP {code} at {url}.")
+                self._warn(f"{label} returned HTTP {code} at {url}.")
             else:
                 if (200 <= code < 400) or code in {401, 403, 405}:
                     self._ok(f"{label} reachable ({url}) [status {code}].")
@@ -243,9 +245,10 @@ class Command(BaseCommand):
                     f"LoginProvider '{provider.name}': secret found in environment '{env_name}'."
                 )
 
-            if not skip_network and provider.base_url:
+            probe_url = provider.internal_base_url or provider.base_url
+            if not skip_network and probe_url:
                 self._probe_reachability(
-                    provider.base_url,
+                    probe_url,
                     label=f"LoginProvider '{provider.name}' endpoint",
                     is_jwks=False,
                 )

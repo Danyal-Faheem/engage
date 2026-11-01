@@ -201,8 +201,8 @@ python service/manage.py migrate --noinput
 # 6. Collect static assets
 python service/manage.py collectstatic --noinput
 
-# 7. Run diagnostic doctor
-python service/manage.py engage_doctor --strict
+# 7. Run diagnostic doctor (unconfigured LMS warning is expected until LMS integration is configured)
+python service/manage.py engage_doctor
 
 # 8. Launch Gunicorn WSGI server
 gunicorn \
@@ -259,17 +259,11 @@ All settings are driven via environment variables.
 
 ### Authentication & Login Providers
 
-Login providers configured via the Django admin or initialization scripts read their client secrets dynamically from environment variables matching `LoginProvider.client_secret_env`.
+Login providers configured via the Django admin or initialization scripts read their client secrets dynamically from environment variables matching `LoginProvider.client_secret_env`. Open edX OAuth2 is the supported LMS login provider in v0.1.
 
 | Variable | Type | Description |
 |---|---|---|
 | `ENGAGE_OAUTH_OPENEDX_SECRET` | String | OAuth 2.0 client secret for Open edX LMS single sign-on. |
-| `ENGAGE_GOOGLE_CLIENT_ID` | String | Google OAuth 2.0 Client ID for campus Google Workspace login. |
-| `ENGAGE_GOOGLE_CLIENT_SECRET` | String | Google OAuth 2.0 Client Secret. |
-| `ENGAGE_MICROSOFT_CLIENT_ID` | String | Microsoft Entra ID (Azure AD) Application Client ID. |
-| `ENGAGE_MICROSOFT_CLIENT_SECRET` | String | Microsoft Entra ID Application Client Secret. |
-| `ENGAGE_GITHUB_CLIENT_ID` | String | GitHub OAuth Application Client ID. |
-| `ENGAGE_GITHUB_CLIENT_SECRET` | String | GitHub OAuth Application Client Secret. |
 
 ### Storage & Static Assets
 
@@ -304,8 +298,8 @@ This is an architectural requirement enforced by browser security standards, not
                                       │
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 2. IDENTITY PROVIDER FRAME-BUSTING (X-Frame-Options: DENY)                  │
-│ Engage authenticates users via OAuth2 against Open edX, Google, Microsoft,  │
-│ or GitHub. All compliant Identity Providers emit `X-Frame-Options: DENY`    │
+│ Engage authenticates users via OAuth2 against Open edX. All compliant       │
+│ Identity Providers emit `X-Frame-Options: DENY`                             │
 │ and `Content-Security-Policy: frame-ancestors 'none'`. Browsers refuse to   │
 │ render IdP login prompts inside iframes, rendering a blank or broken screen.│
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -325,7 +319,7 @@ This is an architectural requirement enforced by browser security standards, not
    Modern browser privacy safeguards—including **Chrome Privacy Sandbox (CHIPS)**, **Apple Safari Intelligent Tracking Prevention (ITP)**, and **Firefox Enhanced Tracking Protection (ETP)**—treat third-party iframes as potential tracking vectors. Cookies set inside an iframe without complex partitioning headers are stripped on subsequent requests. Because Engage relies on secure, HTTP-only session cookies (`SameSite=Lax`), embedding the application in an LMS iframe causes intermittent or total session loss.
 
 2. **IdP Anti-Clickjacking Protections (Frame-Busting)**:
-   When an unauthenticated user accesses Engage, the platform redirects them to the paired OAuth 2.0 identity provider (e.g., the Open edX LMS `/oauth2/authorize/` endpoint, Google, or Microsoft Entra ID). Every modern Identity Provider emits `X-Frame-Options: DENY` (or `SAMEORIGIN`) and CSP `frame-ancestors 'none'` to protect user credentials against clickjacking. Browsers will refuse to load the login page inside an iframe, producing an unusable blank frame.
+   When an unauthenticated user accesses Engage, the platform redirects them to the paired OAuth 2.0 identity provider (e.g., the Open edX LMS `/oauth2/authorize/` endpoint). Every modern Identity Provider emits `X-Frame-Options: DENY` (or `SAMEORIGIN`) and CSP `frame-ancestors 'none'` to protect user credentials against clickjacking. Browsers will refuse to load the login page inside an iframe, producing an unusable blank frame.
 
 3. **Responsive UI & Mobile Usability**:
    Engage features rich, full-screen campus dashboards, interactive modals, gesture-driven drawer navigation, and accessible data tables. Confining the interface to an embedded courseware iframe produces severe letterboxing, double scrollbars, broken viewport units (`100vh`), and unusable mobile experiences.
@@ -460,7 +454,7 @@ docker compose exec -T postgres pg_restore \
   -d engage \
   --clean \
   --if-exists \
-  < engage_backup.dump
+  - < engage_backup.dump
 
 # 3. Re-run init to ensure roles and migrations are aligned
 docker compose run --rm engage-init
