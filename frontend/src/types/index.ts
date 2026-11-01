@@ -78,7 +78,13 @@ export type OrganizationStatus = "active" | "archived";
 /**
  * Organization membership entry policy.
  */
-export type OrganizationMembershipPolicy = "open" | "application" | "invite_only";
+export type OrganizationMembershipPolicy =
+  | "open"
+  | "approval"
+  | "approval_required"
+  | "closed"
+  | "application"
+  | "invite_only";
 
 /**
  * Compact summary representation for nested organization references.
@@ -165,11 +171,14 @@ export interface Membership {
  */
 export interface PublicMember {
   id: string;
-  user_id: string;
-  display_name: string;
+  user_id?: string;
+  display_name?: string;
   role: MembershipRole;
   officer_title?: string;
   created_at: string;
+  state?: MembershipState;
+  user?: UserMe;
+  organization?: OrganizationShort;
 }
 
 /**

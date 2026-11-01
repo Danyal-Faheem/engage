@@ -35,12 +35,13 @@ export function useOrganizations(options: UseOrganizationsOptions = {}) {
 
   return useInfiniteQuery<PaginatedResponse<Organization>>({
     queryKey: ["organizations", { search, category, context }],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api.organizations.list({
         page: typeof pageParam === "number" ? pageParam : 1,
         search,
         category,
         context,
+        signal,
       }),
     initialPageParam: 1,
     getNextPageParam: (lastPage) => {
@@ -85,11 +86,13 @@ export const useOrganizationDetail = useOrganization;
  * Hook for retrieving members of an organization.
  *
  * @param slugOrId - Organization slug or UUID.
+ * @param status - Optional membership status filter (e.g. 'active', 'pending', 'removed').
  */
-export function useOrganizationMembers(slugOrId?: string | null) {
+export function useOrganizationMembers(slugOrId?: string | null, status?: string) {
   return useQuery<PublicMember[]>({
-    queryKey: ["organizations", "members", slugOrId],
-    queryFn: () => (slugOrId ? api.organizations.getMembers(slugOrId) : Promise.resolve([])),
+    queryKey: ["organizations", "members", slugOrId, { status }],
+    queryFn: () =>
+      slugOrId ? api.organizations.getMembers(slugOrId, status) : Promise.resolve([]),
     enabled: Boolean(slugOrId),
   });
 }

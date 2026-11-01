@@ -1211,9 +1211,14 @@ class EventViewSet(viewsets.ModelViewSet):
         Raises:
             NotFound: If no attendance exists for the registration.
         """
-        registration_id = request.data.get("registration_id")
+        registration_id = request.data.get("registration_id") or request.data.get("registrationId")
+        attendance_id = request.data.get("attendance_id") or request.data.get("attendanceId")
         attendance = None
-        if registration_id:
+        if attendance_id:
+            attendance = Attendance.objects.filter(
+                pk=str(attendance_id), registration__event=event
+            ).first()
+        elif registration_id:
             attendance = Attendance.objects.filter(
                 registration_id=str(registration_id), registration__event=event
             ).first()

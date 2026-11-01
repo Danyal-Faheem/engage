@@ -3,6 +3,7 @@
  */
 
 import {
+  Ban,
   Calendar,
   Check,
   CheckCircle2,
@@ -11,6 +12,7 @@ import {
   KeyRound,
   MapPin,
   MoveLeft,
+  Radio,
   RotateCw,
   Share2,
   Users,
@@ -20,16 +22,24 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
-import { useCancelRsvpEvent, useEvent, useRotatePin, useRsvpEvent } from "../../hooks/useEvents";
+import {
+  useCancelEvent,
+  useCancelRsvpEvent,
+  useEvent,
+  usePublishEvent,
+  useRotatePin,
+  useRsvpEvent,
+} from "../../hooks/useEvents";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
+import { Modal } from "../common/Modal";
 import { Skeleton } from "../common/Skeleton";
 import { CheckInModal } from "./CheckInModal";
 import { OfficerRosterModal } from "./OfficerRosterModal";
 
 /**
- * Formats ISO timestamps into human-readable event schedules.
+ * Formats ISO timestamps into human-readable event schedules with explicit timezone.
  */
 function formatHumanEventSchedule(startsAt: string, endsAt: string): string {
   const start = new Date(startsAt);
@@ -50,6 +60,7 @@ function formatHumanEventSchedule(startsAt: string, endsAt: string): string {
   const endTime = end.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
+    timeZoneName: "short",
   });
 
   return `${dayStr} • ${startTime} – ${endTime}`;
@@ -64,12 +75,15 @@ export const EventDetailView: React.FC = () => {
   const [copiedShare, setCopiedShare] = useState(false);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [isRosterOpen, setIsRosterOpen] = useState(false);
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
 
   const { data: event, isLoading, isError } = useEvent(id, contextId);
 
   const rsvpMutation = useRsvpEvent();
   const cancelRsvpMutation = useCancelRsvpEvent();
   const rotatePinMutation = useRotatePin();
+  const publishMutation = usePublishEvent();
+  const cancelMutation = useCancelEvent();
 
   const isRegistered = Boolean(event?.is_registered);
   const isOfficerOrAdmin = Boolean(user?.is_staff || event?.can_manage);
@@ -88,16 +102,24 @@ export const EventDetailView: React.FC = () => {
 
   const handleCopyPin = () => {
     if (event?.checkin_pin) {
-      navigator.clipboard.writeText(event.checkin_pin);
-      setCopiedPin(true);
-      setTimeout(() => setCopiedPin(false), 2000);
+      navigator.clipboard
+        .writeText(event.checkin_pin)
+        .then(() => {
+          setCopiedPin(true);
+          setTimeout(() => setCopiedPin(false), 2000);
+        })
+        .catch(() => {});
     }
   };
 
   const handleCopyShare = () => {
-    navigator.clipboard.writeText(window.location.href);
-    setCopiedShare(true);
-    setTimeout(() => setCopiedShare(false), 2000);
+    navigator.clipboard
+      .writeText(window.location.href)
+      .then(() => {
+        setCopiedShare(true);
+        setTimeout(() => setCopiedShare(false), 2000);
+      })
+      .catch(() => {});
   };
 
   const handleRotatePin = () => {
@@ -122,7 +144,7 @@ export const EventDetailView: React.FC = () => {
     return (
       <div className="max-w-md mx-auto pt-12">
         <EmptyState
-          icon={<Calendar className="w-8 h-8 text-stone-400" />}
+          icon={<Calendar className="w-8 h-8 text-stone-500 dark:text-stone-400" />}
           title="Event not found"
           description="The event you are looking for does not exist or may have been cancelled."
           action={
@@ -152,7 +174,13 @@ export const EventDetailView: React.FC = () => {
           <span>Back to Events</span>
         </Link>
 
-        <Button variant="outline" size="sm" onClick={handleCopyShare} className="text-xs gap-1.5">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleCopyShare}
+          className="text-xs gap-1.5"
+          aria-label="Share event link"
+        >
           <Share2 className="w-3.5 h-3.5" />
           <span>{copiedShare ? "Link Copied!" : "Share Event"}</span>
         </Button>
@@ -185,9 +213,11 @@ export const EventDetailView: React.FC = () => {
             </div>
           </Link>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <Badge variant={event.category}>{event.category}</Badge>
             {isOfficerOrAdmin && <Badge variant="officer">Officer Access</Badge>}
+            {event.status === "draft" && <Badge variant="default">Draft</Badge>}
+            {event.status === "cancelled" && <Badge variant="danger">Cancelled</Badge>}
           </div>
         </div>
 
@@ -235,7 +265,7 @@ export const EventDetailView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {isRegistered && (
+            {isRegistered && event.status === "published" && (
               <Button
                 variant="outline"
                 size="sm"
@@ -247,22 +277,24 @@ export const EventDetailView: React.FC = () => {
               </Button>
             )}
 
-            <Button
-              size="sm"
-              variant={isRegistered ? "secondary" : "primary"}
-              isLoading={isPending}
-              onClick={handleToggleRsvp}
-              className="gap-1.5 text-xs"
-            >
-              {isRegistered ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>RSVP'd</span>
-                </>
-              ) : (
-                <span>RSVP to Attend</span>
-              )}
-            </Button>
+            {event.status === "published" && (
+              <Button
+                size="sm"
+                variant={isRegistered ? "secondary" : "primary"}
+                isLoading={isPending}
+                onClick={handleToggleRsvp}
+                className="gap-1.5 text-xs"
+              >
+                {isRegistered ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>RSVP'd</span>
+                  </>
+                ) : (
+                  <span>RSVP to Attend</span>
+                )}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -273,64 +305,94 @@ export const EventDetailView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-amber-700 dark:text-amber-300" />
                 <h3 className="text-xs font-bold text-amber-900 dark:text-amber-100 uppercase tracking-wider">
-                  Officer Attendance Controls
+                  Officer Event & Attendance Controls
                 </h3>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setIsRosterOpen(true)}
-                className="text-xs bg-white dark:bg-stone-900"
-              >
-                <Users className="w-3.5 h-3.5 mr-1" />
-                View Full Roster
-              </Button>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {event.status === "draft" && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    isLoading={publishMutation.isPending}
+                    onClick={() => publishMutation.mutate(event.id)}
+                    className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                    aria-label="Publish Event"
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>Publish Event</span>
+                  </Button>
+                )}
+
+                {event.status === "published" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsCancelModalOpen(true)}
+                    className="gap-1.5 text-xs text-rose-600 dark:text-rose-400 border-rose-300 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/40 bg-white dark:bg-stone-900"
+                    aria-label="Cancel Event"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>Cancel Event</span>
+                  </Button>
+                )}
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsRosterOpen(true)}
+                  className="text-xs bg-white dark:bg-stone-900"
+                  aria-label="View Full Roster"
+                >
+                  <Users className="w-3.5 h-3.5 mr-1" />
+                  View Full Roster
+                </Button>
+              </div>
             </div>
 
-            {event.checkin_pin ? (
-              <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-white dark:bg-stone-900 border border-amber-500/30">
-                <div>
-                  <p className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
-                    Self Check-In PIN Code
-                  </p>
-                  <p className="text-xl font-mono font-extrabold text-stone-900 dark:text-stone-100 tracking-widest mt-0.5">
-                    {event.checkin_pin}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
+            {/* Check-In PIN Card */}
+            <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-white dark:bg-stone-900 border border-amber-500/30">
+              <div>
+                <p className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
+                  Self Check-In PIN Code
+                </p>
+                <p className="text-xl font-mono font-extrabold text-stone-900 dark:text-stone-100 tracking-widest mt-0.5">
+                  {event.checkin_pin || "----"}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {event.checkin_pin && (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={handleCopyPin}
                     className="text-xs gap-1"
+                    aria-label="Copy PIN code"
                   >
                     <Copy className="w-3 h-3" />
                     <span>{copiedPin ? "Copied" : "Copy"}</span>
                   </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleRotatePin}
-                    isLoading={rotatePinMutation.isPending}
-                    className="text-xs gap-1"
-                    title="Generate new PIN code"
-                  >
-                    <RotateCw className="w-3 h-3" />
-                    <span>Rotate</span>
-                  </Button>
-                </div>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRotatePin}
+                  isLoading={rotatePinMutation.isPending}
+                  className="text-xs gap-1"
+                  aria-label={event.checkin_pin ? "Rotate PIN code" : "Generate PIN code"}
+                  title={event.checkin_pin ? "Generate new PIN code" : "Generate PIN code"}
+                >
+                  <RotateCw className="w-3 h-3" />
+                  <span>{event.checkin_pin ? "Rotate PIN" : "Generate PIN"}</span>
+                </Button>
               </div>
-            ) : (
-              <p className="text-xs text-amber-800 dark:text-amber-200">
-                Self check-in PIN code is not currently active for this event.
-              </p>
-            )}
+            </div>
           </div>
         )}
 
         {/* Description */}
         <div className="pt-6 border-t border-stone-100 dark:border-stone-800 space-y-2">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-stone-400 dark:text-stone-500">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
             About This Event
           </h2>
           <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed whitespace-pre-line">
@@ -348,6 +410,45 @@ export const EventDetailView: React.FC = () => {
         isOpen={isRosterOpen}
         onClose={() => setIsRosterOpen(false)}
       />
+
+      {/* Cancel Event Confirmation Modal */}
+      <Modal
+        isOpen={isCancelModalOpen}
+        onClose={() => setIsCancelModalOpen(false)}
+        title="Cancel Campus Event"
+        subtitle={event.title}
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+            Are you sure you want to cancel <strong>{event.title}</strong>? All registered attendees
+            will see the event marked as cancelled.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setIsCancelModalOpen(false)}
+              className="text-xs"
+            >
+              Keep Event
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              isLoading={cancelMutation.isPending}
+              onClick={() => {
+                cancelMutation.mutate(event.id, {
+                  onSuccess: () => setIsCancelModalOpen(false),
+                });
+              }}
+              className="text-xs bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              Yes, Cancel Event
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

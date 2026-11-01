@@ -10,7 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { CampusEvent, PaginatedResponse, Registration } from "../types";
+import type { Attendance, CampusEvent, PaginatedResponse, Registration } from "../types";
 
 /**
  * Filter parameters for querying events.
@@ -38,13 +38,14 @@ export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "pas
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
     queryKey: ["events", { tab, category, audience, context }],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api.events.list({
         page: typeof pageParam === "number" ? pageParam : 1,
         tab,
         category,
         audience,
         context,
+        signal,
       }),
     initialPageParam: 1,
     getNextPageParam: (lastPage) => {
@@ -87,6 +88,19 @@ export function useEventRegistrations(eventId?: string | null) {
   return useQuery<Registration[]>({
     queryKey: ["events", "registrations", eventId],
     queryFn: () => (eventId ? api.events.getRegistrations(eventId) : Promise.resolve([])),
+    enabled: Boolean(eventId),
+  });
+}
+
+/**
+ * Hook for retrieving verified attendance records for an event (officers/admins only).
+ *
+ * @param eventId - Event UUID.
+ */
+export function useEventAttendances(eventId?: string | null) {
+  return useQuery<Attendance[]>({
+    queryKey: ["events", "attendances", eventId],
+    queryFn: () => (eventId ? api.events.getAttendances(eventId) : Promise.resolve([])),
     enabled: Boolean(eventId),
   });
 }
@@ -229,20 +243,24 @@ export function useUpdateAttendance() {
       action,
       registrationId,
       userId,
+      attendanceId,
     }: {
       eventId: string;
       action: "void" | "restore";
       registrationId?: string;
       userId?: string;
+      attendanceId?: string;
     }) =>
       action === "void"
         ? api.events.voidAttendance(eventId, {
             registration_id: registrationId,
             user_id: userId,
+            attendance_id: attendanceId,
           })
         : api.events.restoreAttendance(eventId, {
             registration_id: registrationId,
             user_id: userId,
+            attendance_id: attendanceId,
           }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });

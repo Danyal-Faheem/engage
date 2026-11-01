@@ -178,41 +178,49 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {officers.map((officer) => (
-                <div
-                  key={officer.id}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200/60 dark:border-stone-700/60"
-                >
-                  <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
-                    {officer.display_name.charAt(0)}
+              {officers.map((officer) => {
+                const name = officer.display_name || officer.user?.display_name || "Officer";
+                return (
+                  <div
+                    key={officer.id}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200/60 dark:border-stone-700/60"
+                  >
+                    <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
+                      {name.charAt(0)}
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+                        {name}
+                      </p>
+                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                        {officer.officer_title || "Club Officer"}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-                      {officer.display_name}
-                    </p>
-                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                      {officer.officer_title || "Club Officer"}
-                    </p>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
 
-              {regularMembers.slice(0, 4).map((member) => (
-                <div
-                  key={member.id}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-200/50 dark:border-stone-800"
-                >
-                  <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-xs">
-                    {member.display_name.charAt(0)}
+              {regularMembers.slice(0, 4).map((member) => {
+                const name = member.display_name || member.user?.display_name || "Member";
+                return (
+                  <div
+                    key={member.id}
+                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-200/50 dark:border-stone-800"
+                  >
+                    <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-xs">
+                      {name.charAt(0)}
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-stone-800 dark:text-stone-200">
+                        {name}
+                      </p>
+                      <p className="text-[10px] text-stone-500 dark:text-stone-400">
+                        Active Member
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-xs font-medium text-stone-800 dark:text-stone-200">
-                      {member.display_name}
-                    </p>
-                    <p className="text-[10px] text-stone-400">Active Member</p>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

@@ -88,6 +88,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
   const response = await fetch(path, {
     credentials: "same-origin",
+    signal: init.signal,
     ...init,
     method,
     headers,
@@ -95,13 +96,14 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   });
 
   if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined") {
-      const isAuthCheck = path === "/api/v1/auth/me/" || path.startsWith("/auth/");
-      const isLoginPage = window.location.pathname === "/login";
-      if (!isLoginPage && !isAuthCheck) {
-        const next = encodeURIComponent(window.location.pathname + window.location.search);
-        window.location.href = `/login?next=${next}`;
-      }
+    if (
+      response.status === 401 &&
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/login")
+    ) {
+      const currentPath = window.location.pathname + window.location.search;
+      const next = encodeURIComponent(currentPath);
+      window.location.href = `/login?next=${next}`;
     }
 
     let errorData: Record<string, unknown> | null = null;
@@ -175,6 +177,7 @@ export const api = {
       search?: string;
       category?: string;
       context?: string;
+      signal?: AbortSignal;
     }): Promise<PaginatedResponse<Organization>> => {
       const query = new URLSearchParams();
       if (params?.page) query.set("page", String(params.page));
@@ -182,7 +185,9 @@ export const api = {
       if (params?.category && params.category !== "all") query.set("category", params.category);
       if (params?.context) query.set("context", params.context);
       const qs = query.toString() ? `?${query.toString()}` : "";
-      return request<PaginatedResponse<Organization>>(`/api/v1/organizations/${qs}`);
+      return request<PaginatedResponse<Organization>>(`/api/v1/organizations/${qs}`, {
+        signal: params?.signal,
+      });
     },
 
     getDetail: async (idOrSlug: string, context?: string): Promise<Organization> => {
@@ -192,8 +197,11 @@ export const api = {
       return request<Organization>(`/api/v1/organizations/${idOrSlug}/${qs}`);
     },
 
-    getMembers: async (idOrSlug: string): Promise<PublicMember[]> => {
-      return request<PublicMember[]>(`/api/v1/organizations/${idOrSlug}/members/`);
+    getMembers: async (idOrSlug: string, status?: string): Promise<PublicMember[]> => {
+      const query = new URLSearchParams();
+      if (status) query.set("status", status);
+      const qs = query.toString() ? `?${query.toString()}` : "";
+      return request<PublicMember[]>(`/api/v1/organizations/${idOrSlug}/members/${qs}`);
     },
 
     join: async (idOrSlug: string): Promise<Membership> => {
@@ -252,6 +260,7 @@ export const api = {
       category?: string;
       audience?: string;
       context?: string;
+      signal?: AbortSignal;
     }): Promise<PaginatedResponse<CampusEvent>> => {
       const query = new URLSearchParams();
       if (params?.page) query.set("page", String(params.page));
@@ -260,7 +269,9 @@ export const api = {
       if (params?.audience && params.audience !== "all") query.set("audience", params.audience);
       if (params?.context) query.set("context", params.context);
       const qs = query.toString() ? `?${query.toString()}` : "";
-      return request<PaginatedResponse<CampusEvent>>(`/api/v1/events/${qs}`);
+      return request<PaginatedResponse<CampusEvent>>(`/api/v1/events/${qs}`, {
+        signal: params?.signal,
+      });
     },
 
     getDetail: async (id: string, context?: string): Promise<CampusEvent> => {
@@ -272,6 +283,10 @@ export const api = {
 
     getRegistrations: async (id: string): Promise<Registration[]> => {
       return request<Registration[]>(`/api/v1/events/${id}/registrations/`);
+    },
+
+    getAttendances: async (id: string): Promise<Attendance[]> => {
+      return request<Attendance[]>(`/api/v1/events/${id}/attendances/`);
     },
 
     rsvp: async (id: string): Promise<Registration> => {
@@ -313,21 +328,43 @@ export const api = {
 
     voidAttendance: async (
       id: string,
-      payload: { registration_id?: string; user_id?: string },
+      payload: {
+        registration_id?: string;
+        registrationId?: string;
+        user_id?: string;
+        userId?: string;
+        attendance_id?: string;
+        attendanceId?: string;
+      },
     ): Promise<unknown> => {
       return request<unknown>(`/api/v1/events/${id}/void-attendance/`, {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          registration_id: payload.registration_id ?? payload.registrationId,
+          user_id: payload.user_id ?? payload.userId,
+          attendance_id: payload.attendance_id ?? payload.attendanceId,
+        }),
       });
     },
 
     restoreAttendance: async (
       id: string,
-      payload: { registration_id?: string; user_id?: string },
+      payload: {
+        registration_id?: string;
+        registrationId?: string;
+        user_id?: string;
+        userId?: string;
+        attendance_id?: string;
+        attendanceId?: string;
+      },
     ): Promise<unknown> => {
       return request<unknown>(`/api/v1/events/${id}/restore-attendance/`, {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          registration_id: payload.registration_id ?? payload.registrationId,
+          user_id: payload.user_id ?? payload.userId,
+          attendance_id: payload.attendance_id ?? payload.attendanceId,
+        }),
       });
     },
   },

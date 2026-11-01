@@ -1,8 +1,22 @@
-import { Check, Copy, KeyRound, ShieldCheck, Users } from "lucide-react";
+import {
+  Ban,
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  RotateCcw,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
 import type React from "react";
 import { useState } from "react";
-import { useEventRegistrations } from "../../hooks/useEvents";
-import type { CampusEvent } from "../../types";
+import {
+  useEventAttendances,
+  useEventRegistrations,
+  useManagerCheckIn,
+  useUpdateAttendance,
+} from "../../hooks/useEvents";
+import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
@@ -16,7 +30,7 @@ export interface OfficerRosterModalProps {
 
 /**
  * Officer tools modal for managing event registrations, viewing live attendee check-ins,
- * and displaying the attendee self-check-in PIN code.
+ * manually checking in attendees, voiding/restoring attendance, and displaying the self-check-in PIN.
  */
 export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   event,
@@ -24,17 +38,78 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
-  const { data: attendees, isLoading } = useEventRegistrations(event?.id ?? null);
+  const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
+
+  const { data: attendees, isLoading: isLoadingAttendees } = useEventRegistrations(
+    event?.id ?? null,
+  );
+  const { data: attendances, isLoading: isLoadingAttendances } = useEventAttendances(
+    event?.id ?? null,
+  );
+
+  const managerCheckInMutation = useManagerCheckIn();
+  const updateAttendanceMutation = useUpdateAttendance();
 
   if (!event) return null;
 
   const handleCopyPin = () => {
     if (event.checkin_pin) {
-      navigator.clipboard.writeText(event.checkin_pin);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      navigator.clipboard
+        .writeText(event.checkin_pin)
+        .then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        })
+        .catch(() => {});
     }
   };
+
+  // Build lookup index from registration ID and user ID to Attendance record
+  const attendanceMap = new Map<string, Attendance>();
+  for (const att of attendances ?? []) {
+    if (att.registration?.id) {
+      attendanceMap.set(att.registration.id, att);
+    }
+    if (att.registration?.user?.id) {
+      attendanceMap.set(att.registration.user.id, att);
+    }
+  }
+
+  const handleManualCheckIn = (attendee: Registration) => {
+    setActionInProgressId(attendee.id);
+    managerCheckInMutation.mutate(
+      {
+        eventId: event.id,
+        userId: attendee.user.id,
+        registrationId: attendee.id,
+      },
+      {
+        onSettled: () => setActionInProgressId(null),
+      },
+    );
+  };
+
+  const handleUpdateAttendance = (
+    attendee: Registration,
+    attendanceId: string,
+    action: "void" | "restore",
+  ) => {
+    setActionInProgressId(attendee.id);
+    updateAttendanceMutation.mutate(
+      {
+        eventId: event.id,
+        attendanceId,
+        registrationId: attendee.id,
+        userId: attendee.user.id,
+        action,
+      },
+      {
+        onSettled: () => setActionInProgressId(null),
+      },
+    );
+  };
+
+  const isLoading = isLoadingAttendees || isLoadingAttendances;
 
   return (
     <Modal
@@ -54,7 +129,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                 Self-Check-In PIN
               </h4>
             </div>
-            <p className="text-xs text-stone-600 dark:text-stone-400 max-w-sm">
+            <p className="text-xs text-stone-600 dark:text-stone-300 max-w-sm">
               Display this 4-digit code on the projector or whiteboard so attendees can self
               check-in.
             </p>
@@ -64,30 +139,33 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
             <div className="px-4 py-2 rounded-xl bg-white dark:bg-stone-900 border border-amber-300 dark:border-amber-700/60 shadow-xs font-mono font-extrabold text-2xl tracking-widest text-stone-900 dark:text-stone-100">
               {event.checkin_pin || "----"}
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleCopyPin}
-              className="gap-1.5 text-xs bg-white dark:bg-stone-900 border-amber-500/40"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy</span>
-                </>
-              )}
-            </Button>
+            {event.checkin_pin && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleCopyPin}
+                className="gap-1.5 text-xs bg-white dark:bg-stone-900 border-amber-500/40"
+                aria-label="Copy self-check-in PIN"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </Button>
+            )}
           </div>
         </div>
 
         {/* Attendee Roster List */}
         <div>
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <h4 className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5" />
               <span>
@@ -108,43 +186,105 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
             </div>
           ) : attendees && attendees.length > 0 ? (
             <div className="divide-y divide-stone-100 dark:divide-stone-800/80 rounded-xl border border-stone-200/90 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-900/50 overflow-hidden">
-              {attendees.map((attendee) => (
-                <div
-                  key={attendee.id}
-                  className="p-3.5 flex items-center justify-between gap-3 hover:bg-stone-100/50 dark:hover:bg-stone-800/40 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-700 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
-                      {(attendee.user.display_name || "U").charAt(0).toUpperCase()}
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-                        {attendee.user.display_name || "Campus Attendee"}
-                      </p>
-                      <p className="text-[11px] text-stone-400 font-normal">
-                        Registered {new Date(attendee.registered_at).toLocaleDateString()}
-                      </p>
-                    </div>
-                  </div>
+              {attendees.map((attendee) => {
+                const attendance =
+                  attendanceMap.get(attendee.id) ?? attendanceMap.get(attendee.user.id);
+                const isCheckedIn = Boolean(attendance && !attendance.is_voided);
+                const isVoided = Boolean(attendance?.is_voided);
+                const isPending =
+                  (managerCheckInMutation.isPending || updateAttendanceMutation.isPending) &&
+                  actionInProgressId === attendee.id;
+                const attendeeName = attendee.user.display_name || "Campus Attendee";
 
-                  <div className="flex items-center gap-2">
-                    {attendee.user.is_staff && (
-                      <Badge variant="admin" size="sm">
-                        Staff
-                      </Badge>
-                    )}
-                    <Badge
-                      variant={attendee.status === "registered" ? "success" : "default"}
-                      size="sm"
-                    >
-                      {attendee.status === "registered" ? "RSVP'd" : attendee.status}
-                    </Badge>
+                return (
+                  <div
+                    key={attendee.id}
+                    className="p-3.5 flex items-center justify-between gap-3 flex-wrap hover:bg-stone-100/50 dark:hover:bg-stone-800/40 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-700 dark:text-stone-200 flex items-center justify-center font-bold text-xs flex-shrink-0">
+                        {attendeeName.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
+                            {attendeeName}
+                          </p>
+                          {attendee.user.is_staff && (
+                            <Badge variant="admin" size="sm">
+                              Staff
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400 font-normal">
+                          Registered {new Date(attendee.registered_at).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {/* Attendance status indicators & actions */}
+                      {!attendance && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          isLoading={isPending}
+                          onClick={() => handleManualCheckIn(attendee)}
+                          className="text-xs h-7 gap-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 bg-white dark:bg-stone-900"
+                          aria-label={`Check in ${attendeeName}`}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Check In</span>
+                        </Button>
+                      )}
+
+                      {isCheckedIn && attendance && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200/60 dark:border-emerald-800/60">
+                            <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            <span>Checked In</span>
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            isLoading={isPending}
+                            onClick={() => handleUpdateAttendance(attendee, attendance.id, "void")}
+                            className="text-[11px] h-7 px-2 text-stone-500 hover:text-rose-600 dark:text-stone-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
+                            aria-label={`Void attendance for ${attendeeName}`}
+                          >
+                            <Ban className="w-3 h-3 mr-0.5" />
+                            <span>Void</span>
+                          </Button>
+                        </div>
+                      )}
+
+                      {isVoided && attendance && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-500 dark:text-stone-400 bg-stone-100 dark:bg-stone-800 px-2 py-0.5 rounded-full border border-stone-200 dark:border-stone-700">
+                            <span>Voided</span>
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            isLoading={isPending}
+                            onClick={() =>
+                              handleUpdateAttendance(attendee, attendance.id, "restore")
+                            }
+                            className="text-[11px] h-7 px-2 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded bg-white dark:bg-stone-900"
+                            aria-label={`Restore attendance for ${attendeeName}`}
+                          >
+                            <RotateCcw className="w-3 h-3 mr-0.5" />
+                            <span>Restore</span>
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
-            <p className="text-xs text-stone-400 text-center py-6">
+            <p className="text-xs text-stone-500 dark:text-stone-400 text-center py-6">
               No registered attendees yet for this event.
             </p>
           )}
