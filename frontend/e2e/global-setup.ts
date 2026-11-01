@@ -26,9 +26,13 @@ export default async function globalSetup() {
     stdio: "inherit",
   });
 
-  execSync("uv run --package engage-service python service/manage.py engage_seed_demo --flush", {
-    cwd: projectRoot,
-    env,
-    stdio: "inherit",
-  });
+  const backendUrl = process.env.ENGAGE_FRONTEND_URL || "http://localhost:5173";
+  execSync(
+    `uv run --package engage-service python service/manage.py engage_seed_demo --flush --backend-url ${backendUrl}`,
+    {
+      cwd: projectRoot,
+      env,
+      stdio: "inherit",
+    },
+  );
 }

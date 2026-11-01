@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -111,7 +111,9 @@ def with_active_registration_count(queryset: QuerySet[Event]) -> QuerySet[Event]
     return queryset.annotate(active_reg_count=Coalesce(Subquery(active), 0))
 
 
-def with_viewer_state(queryset: QuerySet[Event], user: User) -> QuerySet[Event]:
+def with_viewer_state(
+    queryset: QuerySet[Event], user: User | AnonymousUser | object
+) -> QuerySet[Event]:
     """Annotate events with the viewer's own registration status and officer role.
 
     Args:
@@ -121,6 +123,11 @@ def with_viewer_state(queryset: QuerySet[Event], user: User) -> QuerySet[Event]:
     Returns:
         Queryset whose events carry ``viewer_registration_status`` and ``viewer_is_officer``.
     """
+    if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
+        return queryset.annotate(
+            viewer_registration_status=models.Value(None, output_field=models.CharField(null=True)),
+            viewer_is_officer=models.Value(False, output_field=models.BooleanField()),
+        )
     own_status = Registration.objects.filter(event=OuterRef("pk"), user=user).values("status")[:1]
     officer = Membership.objects.filter(
         organization=OuterRef("organization"),
@@ -144,14 +151,26 @@ def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
     Returns:
         True if the user has permission to view the event, False otherwise.
     """
-    if not getattr(user, "is_authenticated", False):
-        return False
-    if event.status != Event.Status.PUBLISHED:
-        return False
     if event.organization.status != Organization.Status.ACTIVE:
         return False
     if not organization_is_visible_to(user, event.organization):
         return False
+    if event.status != Event.Status.PUBLISHED:
+        if not getattr(user, "is_authenticated", False):
+            return False
+        if _is_staff(user) or can_manage_organization(user, event.organization):
+            return True
+        return (
+            event.status == Event.Status.CANCELLED
+            and isinstance(user, User)
+            and Registration.objects.filter(
+                event=event,
+                user=user,
+                status=Registration.Status.CANCELLED,
+            ).exists()
+        )
+    if not getattr(user, "is_authenticated", False):
+        return event.audience == Event.Audience.CAMPUS
     if _is_staff(user) or event.audience == Event.Audience.CAMPUS:
         return True
     if not isinstance(user, User):

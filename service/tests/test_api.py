@@ -1903,3 +1903,55 @@ def test_openapi_schema_parameters(api_client: APIClient, staff_user: User) -> N
     assert "context" in event_params
     assert event_params["context"]["schema"]["type"] == "string"
     assert event_params["context"]["schema"]["format"] == "uuid"
+
+
+@pytest.mark.django_db
+def test_unauthenticated_api_access(api_client: APIClient, staff_user: User) -> None:
+    """Verify unauthenticated access permissions across organizations and events."""
+    org = create_organization(
+        staff_user,
+        slug="unauth-club",
+        name="Unauthenticated Club",
+        visibility=Organization.Visibility.LISTED,
+    )
+    now = timezone.now()
+    publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Unauthenticated Event",
+            starts_at=now + timedelta(days=1),
+            ends_at=now + timedelta(days=1, hours=2),
+            audience=Event.Audience.CAMPUS,
+        ),
+    )
+
+    # 1. GET /api/v1/organizations/ returns 200 with active listed organizations
+    orgs_res = api_client.get("/api/v1/organizations/")
+    assert orgs_res.status_code == 200
+    org_item = next(item for item in orgs_res.json()["results"] if item["slug"] == "unauth-club")
+    assert org_item["is_member"] is False
+    assert org_item["can_manage"] is False
+
+    # 2. GET /api/v1/events/ returns 200 with campus published events
+    events_res = api_client.get("/api/v1/events/")
+    assert events_res.status_code == 200
+    event_item = next(
+        item for item in events_res.json()["results"] if item["title"] == "Unauthenticated Event"
+    )
+    assert event_item["is_registered"] is False
+    assert event_item["can_manage"] is False
+
+    # 3. GET /api/v1/me/involvement/ and /api/v1/auth/me/ return 403 without credentials
+    assert api_client.get("/api/v1/me/involvement/").status_code == 403
+    assert api_client.get("/api/v1/auth/me/").status_code == 403
+
+    # 4. POST /api/v1/organizations/ returns 403 without credentials
+    post_res = api_client.post(
+        "/api/v1/organizations/",
+        {"name": "New Club", "slug": "new-club"},
+        format="json",
+    )
+    assert post_res.status_code == 403
+

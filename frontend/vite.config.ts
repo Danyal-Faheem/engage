@@ -3,6 +3,9 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+const BACKEND_PORT = process.env.ENGAGE_BACKEND_PORT || "8002";
+const backendTarget = `http://127.0.0.1:${BACKEND_PORT}`;
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
   base: mode === "production" ? "/static/" : "/",
@@ -16,16 +19,16 @@ export default defineConfig(({ mode }) => ({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
+        target: backendTarget,
+        changeOrigin: false,
       },
       "/auth": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
+        target: backendTarget,
+        changeOrigin: false,
       },
       "/fake_oauth": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
+        target: backendTarget,
+        changeOrigin: false,
       },
     },
   },

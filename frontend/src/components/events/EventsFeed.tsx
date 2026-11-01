@@ -99,7 +99,7 @@ export const EventsFeed: React.FC = () => {
                   "relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
                   isSelected
                     ? "text-stone-900 dark:text-stone-100"
-                    : "text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200",
+                    : "text-stone-600 hover:text-stone-900 dark:text-stone-300 dark:hover:text-stone-100",
                 )}
               >
                 {isSelected && (

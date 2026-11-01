@@ -85,7 +85,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
 
-    await expect(page.getByText("Alex Officer")).toBeVisible();
+    await expect(page.getByRole("button", { name: "User menu for Alex Officer" })).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
@@ -217,7 +217,9 @@ test.describe("Engage E2E Automation Suite", () => {
     expect(feedUrl).toContain(".ics?token=");
 
     // Rotate Token
-    const rotateBtn = page.getByRole("button", { name: /Rotate Token/i });
+    const rotateBtn = page.getByRole("button", {
+      name: "Rotate calendar subscription token",
+    });
     await expect(rotateBtn).toBeVisible();
     await rotateBtn.click();
     await page.waitForTimeout(500);

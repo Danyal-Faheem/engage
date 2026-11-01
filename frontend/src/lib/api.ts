@@ -99,8 +99,21 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     const isAuthCheck =
       path === "/api/v1/auth/me/" || path.startsWith("/api/v1/auth/") || path.startsWith("/auth/");
 
+    let errorData: Record<string, unknown> | null = null;
+    try {
+      errorData = (await response.json()) as Record<string, unknown>;
+    } catch {
+      // Body not JSON
+    }
+
+    const isUnauthenticated =
+      response.status === 401 ||
+      (response.status === 403 &&
+        (errorData?.detail === "Authentication credentials were not provided." ||
+          errorData?.code === "not_authenticated"));
+
     if (
-      response.status === 401 &&
+      isUnauthenticated &&
       !isAuthCheck &&
       typeof window !== "undefined" &&
       !window.location.pathname.startsWith("/login")
@@ -108,13 +121,6 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       const currentPath = window.location.pathname + window.location.search;
       const next = encodeURIComponent(currentPath);
       window.location.href = `/login?next=${next}`;
-    }
-
-    let errorData: Record<string, unknown> | null = null;
-    try {
-      errorData = (await response.json()) as Record<string, unknown>;
-    } catch {
-      // Body not JSON
     }
 
     let code: string | undefined;

@@ -358,6 +358,16 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     ordering_fields = ["name", "created_at"]
     ordering = ["name"]
 
+    def get_permissions(self) -> list[BasePermission]:
+        """Allow unauthenticated read-only access to clubs, details, and public rosters.
+
+        Returns:
+            List containing permission instances for the current action.
+        """
+        if self.action in ("list", "retrieve", "members"):
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
     @staticmethod
     def _lookup_filter(lookup_val: str | None) -> Q:
         """Return Q filter matching either primary key UUID or slug.
@@ -417,7 +427,15 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         Returns:
             Queryset annotated with active_member_count, my_state and my_role.
         """
-        user = cast(User, self.request.user)
+        user = getattr(self.request, "user", None)
+        if not user or not user.is_authenticated or not isinstance(user, User):
+            return queryset.annotate(
+                active_member_count=Count(
+                    "memberships", filter=Q(memberships__state=Membership.State.ACTIVE)
+                ),
+                my_state=models.Value(None, output_field=models.CharField(null=True)),
+                my_role=models.Value(None, output_field=models.CharField(null=True)),
+            )
         mine = Membership.objects.filter(organization=OuterRef("pk"), user_id=user.pk)
         return queryset.annotate(
             active_member_count=Count(
@@ -892,6 +910,16 @@ class EventViewSet(viewsets.ModelViewSet):
     ordering = ["starts_at"]
     throttle_scope = None
 
+    def get_permissions(self) -> list[BasePermission]:
+        """Allow unauthenticated read-only access to event lists and details.
+
+        Returns:
+            List containing permission instances for the current action.
+        """
+        if self.action in ("list", "retrieve"):
+            return [AllowAny()]
+        return [IsAuthenticated()]
+
     def get_queryset(self) -> QuerySet[Event]:
         """Return visible events annotated with active registration counts.
 
@@ -915,6 +943,8 @@ class EventViewSet(viewsets.ModelViewSet):
         elif tab == "past":
             qs = qs.filter(ends_at__lt=now).order_by("-ends_at", "-id")
         elif tab == "mine":
+            if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
+                return Event.objects.none()
             qs = (
                 qs.filter(
                     registrations__user=user,
@@ -922,6 +952,13 @@ class EventViewSet(viewsets.ModelViewSet):
                 )
                 .distinct()
                 .order_by("starts_at", "id")
+            )
+        if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
+            return with_active_registration_count(qs).annotate(
+                viewer_registration_status=models.Value(
+                    None, output_field=models.CharField(null=True)
+                ),
+                viewer_is_officer=models.Value(False, output_field=models.BooleanField()),
             )
         return with_viewer_state(
             with_active_registration_count(qs),

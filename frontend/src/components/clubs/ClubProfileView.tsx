@@ -431,7 +431,7 @@ export const ClubProfileView: React.FC = () => {
                         <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
                           {officerName}
                         </p>
-                        <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
                           {officer.officer_title || "Officer"}
                         </p>
                       </div>
