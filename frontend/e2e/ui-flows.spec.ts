@@ -277,4 +277,31 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
   });
+
+  test("Flow 13: Club category pills send backend category values", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+
+    const pills = [
+      { label: "Academic", value: "academic" },
+      { label: "Engineering & Tech", value: "engineering_tech" },
+      { label: "Arts & Media", value: "arts_media" },
+      { label: "Sports & Wellness", value: "sports_wellness" },
+      { label: "Social & Community", value: "social_community" },
+    ];
+    for (const { label, value } of pills) {
+      // Wait for the request itself: a negative error check passes before the response lands.
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes("/api/v1/organizations/") && res.url().includes(`category=${value}`),
+        ),
+        page.getByRole("button", { name: label, exact: true }).click(),
+      ]);
+      expect(response.status(), `category=${value}`).toBe(200);
+      await expect(page.getByRole("heading", { name: "Failed to load student clubs" })).toHaveCount(
+        0,
+      );
+    }
+  });
 });
