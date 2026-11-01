@@ -498,7 +498,7 @@ Interface bars. Components are kept and refactored; the data layer is replaced.
 
 ---
 
-## Stage 4 — Remove server-rendered product UI — PLANNED
+## Stage 4 — Remove server-rendered product UI — DONE
 
 Gate: stage 3 parity checklist complete.
 
