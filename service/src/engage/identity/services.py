@@ -32,9 +32,11 @@ class InactiveUserError(IdentityError):
 def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
     """Resolve or create an Engage User from an external OAuth2 profile.
 
-    Existing provider accounts are looked up by (provider, external_user_id). New users
-    are created with their profile details; existing users are never matched by email.
-    Handles concurrent creations gracefully under database race conditions.
+    Accounts are looked up only by (provider, external_user_id). Usernames and emails never
+    match an existing user, and an existing account's external_user_id is never rewritten,
+    so a reused email or username cannot reach another person's account. New users are
+    created with their profile details. Handles concurrent creations gracefully under
+    database race conditions.
 
     Args:
         provider: The LoginProvider that authenticated the user.
@@ -51,30 +53,14 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
         .filter(provider=provider, external_user_id=profile.external_user_id)
         .first()
     )
-    if not account and profile.username:
-        account = (
-            ProviderAccount.objects.select_related("user")
-            .filter(provider=provider, username=profile.username)
-            .first()
-        )
-    if not account and profile.email:
-        user_by_email = User.objects.filter(email__iexact=profile.email).first()
-        if user_by_email:
-            account = (
-                ProviderAccount.objects.select_related("user")
-                .filter(provider=provider, user=user_by_email)
-                .first()
-            )
     if account:
         user = account.user
         if not user.is_active:
             raise InactiveUserError("User account is inactive.")
         if profile.username and account.username != profile.username:
             account.username = profile.username
-        if account.external_user_id != profile.external_user_id:
-            account.external_user_id = profile.external_user_id
         account.last_login_at = timezone.now()
-        account.save(update_fields=["username", "external_user_id", "last_login_at"])
+        account.save(update_fields=["username", "last_login_at"])
         return user
 
     # Create new user; do not steal or link email if already taken by another account

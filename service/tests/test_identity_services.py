@@ -255,6 +255,92 @@ def test_resolve_provider_user_inactive_raises_error(login_provider: LoginProvid
         resolve_provider_user(login_provider, profile)
 
 
+@pytest.mark.django_db
+def test_resolve_provider_user_reused_email_never_reaches_existing_account(
+    login_provider: LoginProvider,
+) -> None:
+    """Verify a new external id claiming an existing user's email gets a separate user."""
+    victim = User.objects.create_user(email="victim@example.edu", display_name="Victim")
+    victim_account = ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="5",
+        user=victim,
+        username="victim",
+    )
+
+    profile = Profile(
+        external_user_id="7",
+        username="attacker",
+        email="victim@example.edu",
+        name="Attacker",
+    )
+    resolved = resolve_provider_user(login_provider, profile)
+
+    assert resolved.pk != victim.pk
+    assert resolved.email is None
+    victim_account.refresh_from_db()
+    assert victim_account.user == victim
+    assert victim_account.external_user_id == "5"
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_reused_username_never_reaches_existing_account(
+    login_provider: LoginProvider,
+) -> None:
+    """Verify a new external id reusing an existing account's username gets a separate user."""
+    victim = User.objects.create_user(email="victim@example.edu", display_name="Victim")
+    victim_account = ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="5",
+        user=victim,
+        username="victim",
+    )
+
+    profile = Profile(
+        external_user_id="7",
+        username="victim",
+        email="attacker@example.edu",
+        name="Attacker",
+    )
+    resolved = resolve_provider_user(login_provider, profile)
+
+    assert resolved.pk != victim.pk
+    assert resolved.email == "attacker@example.edu"
+    victim_account.refresh_from_db()
+    assert victim_account.user == victim
+    assert victim_account.external_user_id == "5"
+
+
+@pytest.mark.django_db
+def test_resolve_provider_user_returning_id_keeps_user_and_linkage(
+    login_provider: LoginProvider,
+) -> None:
+    """Verify a returning external id refreshes the username only, never email or linkage."""
+    user = User.objects.create_user(email="old@example.edu", display_name="Old Name")
+    account = ProviderAccount.objects.create(
+        provider=login_provider,
+        external_user_id="5",
+        user=user,
+        username="old_name",
+    )
+
+    profile = Profile(
+        external_user_id="5",
+        username="new_name",
+        email="new@example.edu",
+        name="New Name",
+    )
+    resolved = resolve_provider_user(login_provider, profile)
+
+    assert resolved == user
+    user.refresh_from_db()
+    assert user.email == "old@example.edu"
+    account.refresh_from_db()
+    assert account.external_user_id == "5"
+    assert account.username == "new_name"
+    assert account.last_login_at is not None
+
+
 # -----------------------------------------------------------------------------
 # attach_lti_identity tests
 # -----------------------------------------------------------------------------
