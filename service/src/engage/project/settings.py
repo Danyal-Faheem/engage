@@ -81,7 +81,7 @@ _raw_hosts = _env_list("APP_PUBLIC_HOSTS", "localhost,127.0.0.1")
 ALLOWED_HOSTS = list(dict.fromkeys(_raw_hosts + ["localhost", "127.0.0.1"]))
 CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS", "")
 if not CSRF_TRUSTED_ORIGINS and ALLOWED_HOSTS:
-    _schemes = ("http", "https")
+    _schemes = ("http", "https") if DEBUG else ("https",)
     _generated_origins: list[str] = []
     for _host in ALLOWED_HOSTS:
         _h = _host.strip()
