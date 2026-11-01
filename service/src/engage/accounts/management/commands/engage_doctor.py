@@ -165,12 +165,34 @@ class Command(BaseCommand):
         except Exception as exc:
             self._fail(f"Migration check failed: {exc}")
 
-    def _probe_reachability(self, url: str, label: str) -> None:
+    def check_staticfiles(self) -> None:
+        """Validate staticfiles directory and manifest in production."""
+        debug: bool = getattr(settings, "DEBUG", False)
+        if debug:
+            self._ok("Static files manifest check skipped (DEBUG=True).")
+            return
+
+        static_root = getattr(settings, "STATIC_ROOT", None)
+        if not static_root or not os.path.isdir(str(static_root)):
+            self._fail(f"STATIC_ROOT directory does not exist: {static_root}")
+            return
+
+        manifest_path = os.path.join(str(static_root), "staticfiles.json")
+        if not os.path.isfile(manifest_path):
+            self._fail(
+                f"Staticfiles manifest missing at {manifest_path}; "
+                "run 'collectstatic' before running in production."
+            )
+        else:
+            self._ok(f"Static files manifest found at {manifest_path}.")
+
+    def _probe_reachability(self, url: str, label: str, *, is_jwks: bool = False) -> None:
         """Probe an external HTTP(S) endpoint with a short timeout.
 
         Args:
             url: Target URL to probe.
             label: Descriptive label for the endpoint.
+            is_jwks: Whether this probe is for a JWKS endpoint requiring HTTP 200.
         """
         try:
             req = urllib.request.Request(
@@ -178,11 +200,22 @@ class Command(BaseCommand):
                 headers={"User-Agent": "Engage-Doctor/1.0"},
                 method="GET",
             )
-            with urllib.request.urlopen(req, timeout=3.0):
-                pass
-            self._ok(f"{label} reachable ({url}).")
-        except urllib.error.HTTPError:
-            self._ok(f"{label} reachable ({url}).")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=3.0) as resp:
+                status_code: int = getattr(resp, "status", None) or resp.getcode()
+            self._ok(f"{label} reachable ({url}) [status {status_code}].")
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            if is_jwks:
+                if code == 200:
+                    self._ok(f"{label} reachable ({url}) [status {code}].")
+                else:
+                    self._warn(f"{label} returned HTTP {code} at {url}.")
+            else:
+                if (200 <= code < 400) or code in {401, 403, 405}:
+                    self._ok(f"{label} reachable ({url}) [status {code}].")
+                else:
+                    self._warn(f"{label} returned HTTP {code} at {url}.")
         except Exception as exc:
             self._warn(f"{label} unreachable at {url} ({exc}).")
 
@@ -192,7 +225,13 @@ class Command(BaseCommand):
         Args:
             skip_network: Whether to bypass network reachability probes.
         """
-        for provider in LoginProvider.objects.filter(enabled=True):
+        providers = list(LoginProvider.objects.filter(enabled=True))
+        registrations = list(LTIRegistration.objects.filter(enabled=True))
+
+        if not providers and not registrations:
+            self._warn("No enabled login providers or LTI tools are configured.")
+
+        for provider in providers:
             env_name = provider.client_secret_env
             secret_value = os.environ.get(env_name, "").strip() if env_name else ""
             if not env_name or not secret_value:
@@ -209,15 +248,17 @@ class Command(BaseCommand):
                 self._probe_reachability(
                     provider.base_url,
                     label=f"LoginProvider '{provider.name}' endpoint",
+                    is_jwks=False,
                 )
 
-        for reg in LTIRegistration.objects.filter(enabled=True):
+        for reg in registrations:
             if not skip_network:
                 jwks_url = reg.trusted_internal_jwks_url or reg.platform_jwks_url
                 if jwks_url:
                     self._probe_reachability(
                         jwks_url,
                         label=f"LTIRegistration '{reg}' JWKS endpoint",
+                        is_jwks=True,
                     )
 
     def check_proxy_ssl(self) -> None:
@@ -245,6 +286,7 @@ class Command(BaseCommand):
         self.check_secret_key()
         self.check_database()
         self.check_migrations()
+        self.check_staticfiles()
         self.check_login_providers_and_lti(skip_network=skip_network)
         self.check_proxy_ssl()
 

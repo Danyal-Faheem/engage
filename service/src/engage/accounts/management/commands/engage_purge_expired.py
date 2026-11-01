@@ -7,12 +7,14 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt
 from engage.lti.models import OIDCLoginAttempt, PendingLaunch
+
+BATCH_SIZE: int = 500
 
 
 class Command(BaseCommand):
@@ -43,39 +45,51 @@ class Command(BaseCommand):
         dry_run: bool = bool(options.get("dry_run", False))
         now = timezone.now()
         checkin_cutoff = now - timedelta(hours=24)
+        consumed_cutoff = now - timedelta(hours=1)
 
-        pending_qs = PendingLaunch.objects.filter(
-            Q(expires_at__lte=now) | Q(consumed_at__isnull=False)
+        pending_qs = (
+            PendingLaunch.objects.filter(
+                Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
+            )
+            .exclude(oauth_attempts__expires_at__gt=now, oauth_attempts__consumed_at__isnull=True)
         )
         oidc_qs = OIDCLoginAttempt.objects.filter(
-            Q(expires_at__lte=now) | Q(consumed_at__isnull=False)
+            Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
         )
         oauth_qs = OAuthAttempt.objects.filter(
-            Q(expires_at__lte=now) | Q(consumed_at__isnull=False)
+            Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
         )
         checkin_qs = CheckInAttempt.objects.filter(
-            Q(window_start__lte=checkin_cutoff)
-            | (Q(window_start__isnull=True) & Q(event__ends_at__lte=now))
+            Q(window_start__lte=checkin_cutoff) | Q(event__ends_at__lte=now)
         )
 
-        models_and_queries = [
-            ("PendingLaunch", pending_qs),
-            ("OIDCLoginAttempt", oidc_qs),
-            ("OAuthAttempt", oauth_qs),
-            ("CheckInAttempt", checkin_qs),
+        models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
+            ("PendingLaunch", PendingLaunch, pending_qs),
+            ("OIDCLoginAttempt", OIDCLoginAttempt, oidc_qs),
+            ("OAuthAttempt", OAuthAttempt, oauth_qs),
+            ("CheckInAttempt", CheckInAttempt, checkin_qs),
         ]
 
         total_count = 0
         prefix = "[DRY-RUN] " if dry_run else ""
 
-        with transaction.atomic():
-            for name, qs in models_and_queries:
+        for name, model_cls, qs in models_and_queries:
+            if dry_run:
                 count = qs.count()
                 total_count += count
-                if not dry_run and count > 0:
-                    qs.delete()
-                action = "would be purged" if dry_run else "purged"
+                action = "would be purged"
                 self.stdout.write(f"{prefix}{name}: {count} row(s) {action}.")
+            else:
+                model_count = 0
+                while True:
+                    pks = list(qs.values_list("pk", flat=True)[:BATCH_SIZE])
+                    if not pks:
+                        break
+                    with transaction.atomic():
+                        model_cls.objects.filter(pk__in=pks).delete()
+                    model_count += len(pks)
+                total_count += model_count
+                self.stdout.write(f"{name}: {model_count} row(s) purged.")
 
         summary = "would be purged" if dry_run else "purged"
         self.stdout.write(f"{prefix}Total: {total_count} row(s) {summary}.")

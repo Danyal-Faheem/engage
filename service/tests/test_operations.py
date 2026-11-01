@@ -167,10 +167,10 @@ def test_doctor_unreachable_network_endpoint_warns(
     """Test doctor issues warning if a network endpoint cannot be reached."""
     monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
 
-    def mock_urlopen(*args: Any, **kwargs: Any) -> Any:
+    def mock_open(*args: Any, **kwargs: Any) -> Any:
         raise urllib.error.URLError("Connection refused")
 
-    monkeypatch.setattr("urllib.request.urlopen", mock_urlopen)
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -227,6 +227,171 @@ def test_doctor_secret_key_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "[WARN] SECRET_KEY uses an insecure dev key with DEBUG=True" in out.getvalue()
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("status_code", [404, 500])
+def test_doctor_network_probe_http_error_warns(
+    test_login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    """Test doctor records warning when provider probe returns 404 or 500."""
+    monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
+
+    def mock_open(*args: Any, **kwargs: Any) -> Any:
+        raise urllib.error.HTTPError(
+            url=test_login_provider.base_url,
+            code=status_code,
+            msg=f"HTTP Error {status_code}",
+            hdrs=MagicMock(),
+            fp=None,
+        )
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+
+    out = io.StringIO()
+    call_command("engage_doctor", no_color=True, stdout=out)
+    output = out.getvalue()
+    assert f"[WARN] LoginProvider 'Test Open edX' endpoint returned HTTP {status_code}" in output
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status_code", [200, 401, 403, 405])
+def test_doctor_network_probe_provider_allowed_status_passes(
+    test_login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    """Test doctor records OK when provider endpoint returns 200, 401, 403, or 405."""
+    monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
+
+    if status_code == 200:
+        mock_resp = MagicMock()
+        mock_resp.getcode.return_value = 200
+        mock_resp.status = 200
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = None
+        monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *a, **kw: mock_resp)
+    else:
+
+        def mock_open(*args: Any, **kwargs: Any) -> Any:
+            raise urllib.error.HTTPError(
+                url=test_login_provider.base_url,
+                code=status_code,
+                msg=f"HTTP Error {status_code}",
+                hdrs=MagicMock(),
+                fp=None,
+            )
+
+        monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+
+    out = io.StringIO()
+    call_command("engage_doctor", no_color=True, stdout=out)
+    output = out.getvalue()
+    assert "[OK]   LoginProvider 'Test Open edX' endpoint reachable" in output
+    assert f"[status {status_code}]" in output
+
+
+@pytest.mark.django_db
+def test_doctor_lti_jwks_probe_success(
+    test_lti_registration: LTIRegistration,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test LTIRegistration JWKS probe logs OK on HTTP 200."""
+    mock_resp = MagicMock()
+    mock_resp.getcode.return_value = 200
+    mock_resp.status = 200
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = None
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *a, **kw: mock_resp)
+
+    out = io.StringIO()
+    call_command("engage_doctor", no_color=True, stdout=out)
+    output = out.getvalue()
+    assert f"[OK]   LTIRegistration '{test_lti_registration}' JWKS endpoint reachable" in output
+
+
+@pytest.mark.django_db
+def test_doctor_lti_jwks_probe_404_warns(
+    test_lti_registration: LTIRegistration,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test LTIRegistration JWKS probe logs warning on HTTP 404."""
+
+    def mock_open(*args: Any, **kwargs: Any) -> Any:
+        raise urllib.error.HTTPError(
+            url=test_lti_registration.platform_jwks_url,
+            code=404,
+            msg="Not Found",
+            hdrs=MagicMock(),
+            fp=None,
+        )
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+
+    out = io.StringIO()
+    call_command("engage_doctor", no_color=True, stdout=out)
+    output = out.getvalue()
+    assert (
+        f"[WARN] LTIRegistration '{test_lti_registration}' JWKS endpoint returned HTTP 404"
+        in output
+    )
+
+
+@pytest.mark.django_db
+def test_doctor_staticfiles_check_debug_false(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test staticfiles check verifies STATIC_ROOT and staticfiles.json when DEBUG=False."""
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(
+        settings, "SECRET_KEY", "a-secure-secret-key-for-static-testing-12345"
+    )
+    monkeypatch.setattr(
+        settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https")
+    )
+
+    non_existent = tmp_path / "does_not_exist"
+    monkeypatch.setattr(settings, "STATIC_ROOT", non_existent)
+
+    out = io.StringIO()
+    with pytest.raises(SystemExit) as exc_info:
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert exc_info.value.code == 1
+    assert "[FAIL] STATIC_ROOT directory does not exist" in out.getvalue()
+
+    static_dir = tmp_path / "static_dir"
+    static_dir.mkdir()
+    monkeypatch.setattr(settings, "STATIC_ROOT", static_dir)
+
+    out = io.StringIO()
+    with pytest.raises(SystemExit) as exc_info:
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert exc_info.value.code == 1
+    assert "Staticfiles manifest missing at" in out.getvalue()
+
+    manifest_file = static_dir / "staticfiles.json"
+    manifest_file.write_text('{"paths": {}, "version": "1.0"}')
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert "[OK]   Static files manifest found at" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_doctor_warns_when_no_providers_or_lti(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test doctor emits a warning if no enabled LoginProvider and LTIRegistration exist."""
+    LoginProvider.objects.all().delete()
+    LTIRegistration.objects.all().delete()
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+    assert "[WARN] No enabled login providers or LTI tools are configured." in output
+
+
 # --- engage_purge_expired tests ---
 
 
@@ -261,7 +426,7 @@ def test_purge_expired_all_models(
         subject="sub2",
         resource_link_id="res2",
         expires_at=future,
-        consumed_at=now,
+        consumed_at=past,
     )
     p_active = PendingLaunch.objects.create(
         token_hash="token-active",
@@ -289,7 +454,7 @@ def test_purge_expired_all_models(
         browser_binding_hash="bind-con",
         expected_target="https://target.com",
         expires_at=future,
-        consumed_at=now,
+        consumed_at=past,
     )
     o_active = OIDCLoginAttempt.objects.create(
         registration=test_lti_registration,
@@ -314,7 +479,7 @@ def test_purge_expired_all_models(
         code_verifier="ver-con",
         session_binding="bind-con",
         expires_at=future,
-        consumed_at=now,
+        consumed_at=past,
     )
     oa_active = OAuthAttempt.objects.create(
         provider=test_login_provider,
@@ -352,7 +517,7 @@ def test_purge_expired_all_models(
         starts_at=datetime(2020, 1, 1, 10, tzinfo=UTC),
         ends_at=datetime(2020, 1, 1, 12, tzinfo=UTC),
     )
-    # c_null_window_past_event: window_start is None and event__ends_at <= now -> purge
+    # c_null_window_past_event: event__ends_at <= now -> purge
     c_null_window_past_event = CheckInAttempt.objects.create(
         event=past_event,
         user=user3,
@@ -420,3 +585,129 @@ def test_purge_expired_dry_run(
 
     # Record must still exist after dry-run
     assert PendingLaunch.objects.filter(pk=p_expired.pk).exists()
+
+
+@pytest.mark.django_db
+def test_purge_expired_preserves_pending_launch_with_active_oauth(
+    test_lti_registration: LTIRegistration,
+    test_lti_deployment: LTIDeployment,
+    test_login_provider: LoginProvider,
+) -> None:
+    """Test PendingLaunch is not purged if an active OAuthAttempt is linked to it."""
+    now = timezone.now()
+    past = now - timedelta(days=2)
+    future = now + timedelta(hours=1)
+
+    pending_launch = PendingLaunch.objects.create(
+        token_hash="pending-with-active-oauth",
+        correlation_hash="corr-active-oauth",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        subject="sub-active",
+        resource_link_id="res-active",
+        expires_at=past,
+        consumed_at=past,
+    )
+
+    active_oauth = OAuthAttempt.objects.create(
+        provider=test_login_provider,
+        state_hash="oauth-active-state",
+        code_verifier="code-ver",
+        session_binding="session-bind",
+        pending_launch=pending_launch,
+        expires_at=future,
+        consumed_at=None,
+    )
+
+    out = io.StringIO()
+    call_command("engage_purge_expired", stdout=out)
+    output = out.getvalue()
+
+    assert "PendingLaunch: 0 row(s) purged." in output
+    assert PendingLaunch.objects.filter(pk=pending_launch.pk).exists()
+
+    # Mark active OAuthAttempt as consumed and expired
+    active_oauth.consumed_at = past
+    active_oauth.expires_at = past
+    active_oauth.save()
+
+    out2 = io.StringIO()
+    call_command("engage_purge_expired", stdout=out2)
+    output2 = out2.getvalue()
+
+    assert "PendingLaunch: 1 row(s) purged." in output2
+    assert not PendingLaunch.objects.filter(pk=pending_launch.pk).exists()
+
+
+@pytest.mark.django_db
+def test_purge_expired_consumed_grace_period(
+    test_lti_registration: LTIRegistration,
+    test_lti_deployment: LTIDeployment,
+    test_login_provider: LoginProvider,
+) -> None:
+    """Test consumed records within 1-hour grace period are preserved."""
+    now = timezone.now()
+    future = now + timedelta(hours=2)
+
+    p_recent = PendingLaunch.objects.create(
+        token_hash="p-recent-consumed",
+        correlation_hash="corr-recent",
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        subject="sub-recent",
+        resource_link_id="res-recent",
+        expires_at=future,
+        consumed_at=now - timedelta(minutes=10),
+    )
+    o_recent = OIDCLoginAttempt.objects.create(
+        registration=test_lti_registration,
+        state_hash="o-recent-state",
+        nonce_hash="nonce-recent",
+        browser_binding_hash="bind-recent",
+        expected_target="https://target.com",
+        expires_at=future,
+        consumed_at=now - timedelta(minutes=10),
+    )
+    oa_recent = OAuthAttempt.objects.create(
+        provider=test_login_provider,
+        state_hash="oa-recent-state",
+        code_verifier="ver-recent",
+        session_binding="bind-recent",
+        expires_at=future,
+        consumed_at=now - timedelta(minutes=10),
+    )
+
+    call_command("engage_purge_expired", stdout=io.StringIO())
+
+    assert PendingLaunch.objects.filter(pk=p_recent.pk).exists()
+    assert OIDCLoginAttempt.objects.filter(pk=o_recent.pk).exists()
+    assert OAuthAttempt.objects.filter(pk=oa_recent.pk).exists()
+
+
+@pytest.mark.django_db
+def test_purge_expired_checkin_concluded_event(
+    test_user: User,
+    test_organization: Organization,
+) -> None:
+    """Test CheckInAttempt for concluded event is purged even if window_start is recent."""
+    now = timezone.now()
+    concluded_event = Event.objects.create(
+        organization=test_organization,
+        creator=test_user,
+        title="Concluded Event",
+        starts_at=now - timedelta(hours=3),
+        ends_at=now - timedelta(hours=1),
+    )
+    attempt = CheckInAttempt.objects.create(
+        event=concluded_event,
+        user=test_user,
+        failed_count=1,
+        window_start=now - timedelta(minutes=5),
+    )
+
+    out = io.StringIO()
+    call_command("engage_purge_expired", stdout=out)
+    output = out.getvalue()
+
+    assert "CheckInAttempt: 1 row(s) purged." in output
+    assert not CheckInAttempt.objects.filter(pk=attempt.pk).exists()

@@ -27,6 +27,7 @@ services:
     environment:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
       DJANGO_DEBUG: "0"
+      ENGAGE_TRUST_PROXY: "1"
       DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       DATABASE_ADMIN_URL: "postgresql://${POSTGRES_ADMIN_USER:-engage_admin}:${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       APP_PUBLIC_HOSTS: ${APP_PUBLIC_HOSTS:-localhost,127.0.0.1}
@@ -74,6 +75,7 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
       interval: 10s
       timeout: 5s
+      start_period: 10s
       retries: 6
 
 volumes:

@@ -62,6 +62,8 @@ COPY --from=builder --chown=engage:engage /app/service/staticfiles /app/service/
 USER engage
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD python -c "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).getcode() == 200 else 1)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD python -c "import urllib.request, sys; opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); sys.exit(0 if (lambda r: r.getcode() if r else 1)(next((opener.open('http://127.0.0.1:8000/healthz', timeout=4) for _ in [1]), None)) == 200 else 1)"
 
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:8000 --workers \"${GUNICORN_WORKERS:-3}\" --timeout \"${GUNICORN_TIMEOUT:-30}\" --access-logfile - --error-logfile - engage.project.wsgi:application"]
+STOPSIGNAL SIGQUIT
+
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:8000 --worker-tmp-dir /dev/shm --workers \"${GUNICORN_WORKERS:-3}\" --timeout \"${GUNICORN_TIMEOUT:-30}\" --graceful-timeout 30 --access-logfile - --error-logfile - engage.project.wsgi:application"]
