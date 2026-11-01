@@ -21,6 +21,28 @@ jobs:
           enable-cache: true
       - run: uv lock --check
       - run: uv sync --locked --all-packages --group dev
+      - name: Validate version synchronization
+        run: |
+          uv run python -c '
+          import pathlib, sys, tomllib
+          root = pathlib.Path(".")
+          def get_ver(path: str) -> str:
+              data = tomllib.loads((root / path).read_text(encoding="utf-8"))
+              return str(data["project"]["version"])
+          v_root = get_ver("pyproject.toml")
+          v_svc = get_ver("service/pyproject.toml")
+          v_tutor = get_ver("tutor-plugin/pyproject.toml")
+          sys.path.insert(0, str(root / "tutor-plugin"))
+          import tutorengage
+          v_mod = tutorengage.__version__
+          if not (v_root == v_svc == v_tutor == v_mod):
+              print(
+                  f"Mismatch: root={v_root}, svc={v_svc}, tutor={v_tutor}, mod={v_mod}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"Versions synchronized: {v_root}")
+          '
       - run: uv run --package engage-service python service/manage.py check
       - run: uv run --package engage-service python service/manage.py migrate --noinput
       - run: uv run --package engage-service python service/manage.py migrate --check
@@ -83,20 +105,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.3"
           enable-cache: true
+      - run: npm ci
+        working-directory: frontend
       - run: uv sync --locked --all-packages --group dev
-      - run: uv build --package engage-service --out-dir dist/service
-      - run: uv build --package tutor-contrib-engage --out-dir dist/tutor-plugin
+      - run: make build
       # The root pytest config loads engage's Django settings, so the Django env is required.
       - name: Tutor plugin tests
         env:
           DJANGO_DEBUG: "1"
           DJANGO_SECRET_KEY: ci
           ENGAGE_ALLOW_INSECURE_DEV: "1"
-        run: uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests
+        run: >-
+          uv run --locked --package tutor-contrib-engage --with pytest
+          python -m pytest tutor-plugin/tests
       - uses: actions/upload-artifact@v4
         with:
           name: python-packages
