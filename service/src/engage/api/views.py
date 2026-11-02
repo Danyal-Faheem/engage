@@ -30,7 +30,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
-from engage.connectors.models import Course, CourseGroup, ExternalUser
+from engage.connectors.models import Course, ExternalUser
 from engage.events.calendar import events_calendar
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.events.services import (
@@ -531,13 +531,8 @@ class CourseAttendanceSummaryView(APIView):
                     "You do not have permission to view attendance summary for this course."
                 )
 
-        space_ids: list[Any] = []
-        if course.space_id:
-            space_ids.append(course.space_id)
-        group_space_ids = CourseGroup.objects.filter(
-            course=course, space__isnull=False
-        ).values_list("space_id", flat=True)
-        space_ids.extend(group_space_ids)
+        # The course space's own events only: group spaces are separate organizations.
+        space_ids: list[Any] = [course.space_id] if course.space_id else []
 
         events = (
             Event.objects.filter(organization_id__in=space_ids)
@@ -1332,7 +1327,7 @@ class EventViewSet(viewsets.ModelViewSet):
             description=data.get("description", ""),
             category=data.get("category", Event.Category.WORKSHOP),
             status=data.get("status", Event.Status.DRAFT),
-            audience=data.get("audience", Event.Audience.CAMPUS),
+            audience=data.get("audience"),
             event_timezone=data.get("timezone", "UTC"),
             location=data.get("location", ""),
             capacity=data.get("capacity"),

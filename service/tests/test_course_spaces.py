@@ -895,3 +895,30 @@ def test_postgres_reconcile_query_count_is_constant_for_10_and_2000_members(
         counts[label] = len(captured)
 
     assert counts["small"] == counts["large"], counts
+
+
+@pytest.mark.django_db
+def test_course_space_events_default_to_members_and_clubs_to_campus(
+    connector: Connector, course: Course, staff_user: User
+) -> None:
+    """An event created in a course space defaults to member audience; a club's to campus."""
+    from engage.events.models import Event
+    from engage.events.services import create_event
+    from engage.organizations.services import create_organization
+
+    now = timezone.now()
+    space = ensure_space(course)
+    club = create_organization(staff_user, slug="club-default", name="Club", kind="club")
+    kwargs: dict[str, Any] = {
+        "title": "Session",
+        "starts_at": now + datetime.timedelta(days=1),
+        "ends_at": now + datetime.timedelta(days=1, hours=1),
+    }
+
+    space_event = create_event(staff_user, space, **kwargs)
+    club_event = create_event(staff_user, club, **kwargs)
+    explicit = create_event(staff_user, space, audience=Event.Audience.CAMPUS, **kwargs)
+
+    assert space_event.audience == Event.Audience.MEMBER
+    assert club_event.audience == Event.Audience.CAMPUS
+    assert explicit.audience == Event.Audience.CAMPUS

@@ -224,7 +224,7 @@ def create_event(
     description: str = "",
     category: str = Event.Category.WORKSHOP,
     status: str = Event.Status.DRAFT,
-    audience: str = Event.Audience.CAMPUS,
+    audience: str | None = None,
     event_timezone: str = "UTC",
     location: str = "",
     capacity: int | None = None,
@@ -241,7 +241,8 @@ def create_event(
         description: Description of the event.
         category: Event category string.
         status: Initial status (must be draft).
-        audience: Target audience (campus or members).
+        audience: Target audience (campus or members). None picks members for a course space
+            (only enrolled, linked learners see it) and campus for every other organization.
         event_timezone: IANA timezone identifier.
         location: Venue or online meeting details.
         capacity: Maximum attendee capacity.
@@ -258,6 +259,12 @@ def create_event(
         raise ValidationError("Archived organizations cannot create events.")
     if not can_manage_organization(actor, organization):
         raise PermissionDenied("You cannot create events for this organization.")
+    if audience is None:
+        audience = (
+            Event.Audience.MEMBER
+            if organization.kind == Organization.Kind.COURSE_SPACE
+            else Event.Audience.CAMPUS
+        )
     if status != Event.Status.DRAFT:
         raise ValidationError("New events must start as drafts.")
     event = Event(
