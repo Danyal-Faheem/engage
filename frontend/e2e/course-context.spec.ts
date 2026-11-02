@@ -70,7 +70,9 @@ test.describe("course context home", () => {
     const hero = page.getByRole("region", { name: SPACE_NAME });
     await expect(hero).toBeVisible();
     await expect(hero.getByText("Course space", { exact: true })).toBeVisible();
-    await expect(hero.getByText("Next: Autonomous Rover Showcase", { exact: true })).toBeVisible();
+    // Which robotics event is next depends on the clock (the seed's events are time-relative), so
+    // the test checks that a next event is linked, not which one.
+    await expect(hero.getByRole("link", { name: /^Next: / })).toBeVisible();
     await expect(hero.getByRole("link", { name: "Open space" })).toHaveAttribute(
       "href",
       `/c/${CONTEXT_ID}/clubs/robotics-society`,
