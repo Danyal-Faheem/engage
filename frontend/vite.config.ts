@@ -34,6 +34,10 @@ export default defineConfig(({ mode }) => ({
         target: backendTarget,
         changeOrigin: false,
       },
+      "/fake_lms": {
+        target: backendTarget,
+        changeOrigin: false,
+      },
     },
   },
   build: {
