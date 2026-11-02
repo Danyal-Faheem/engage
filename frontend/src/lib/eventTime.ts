@@ -128,3 +128,96 @@ export function formatEventDetailSchedule(
 
   return `${dayStr} • ${startTime} – ${endTime}`;
 }
+
+/**
+ * Zone the viewer's browser runs in, falling back to UTC when the runtime cannot report one.
+ *
+ * @returns IANA zone name such as "America/New_York".
+ */
+export function browserTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+/**
+ * Every IANA zone the runtime supports, plus UTC and the viewer's zone, sorted for a select.
+ *
+ * @returns Unique zone names in alphabetical order.
+ */
+export function listTimeZones(): string[] {
+  const supported =
+    typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+  return [...new Set(["UTC", browserTimeZone(), ...supported])].sort();
+}
+
+/**
+ * Milliseconds by which a zone's wall clock runs ahead of UTC at one instant.
+ *
+ * @param instant - Epoch milliseconds.
+ * @param timeZone - IANA zone name; an unknown zone throws RangeError.
+ * @returns Offset in milliseconds, negative for zones behind UTC.
+ */
+function zoneOffsetMs(instant: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(instant);
+  const field = (type: string): number => Number(parts.find((part) => part.type === type)?.value);
+  const wallAsUtc = Date.UTC(
+    field("year"),
+    field("month") - 1,
+    field("day"),
+    field("hour"),
+    field("minute"),
+    field("second"),
+  );
+  return wallAsUtc - Math.floor(instant / 1000) * 1000;
+}
+
+/**
+ * Converts a wall-clock time in an IANA zone, as typed into a datetime-local input, into the
+ * UTC instant the API expects. A bare datetime-local value carries no zone, so the zone's
+ * offset is resolved here rather than letting `new Date()` read it in the browser's zone.
+ *
+ * @param wallClock - Local date and time formatted "YYYY-MM-DDTHH:mm".
+ * @param timeZone - IANA zone the wall clock belongs to.
+ * @returns ISO 8601 UTC timestamp, or null when the value is not in that format.
+ */
+export function zonedWallClockToIso(wallClock: string, timeZone: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(wallClock);
+  if (!match) {
+    return null;
+  }
+  const [year = 0, month = 0, day = 0, hour = 0, minute = 0] = match.slice(1).map(Number);
+  const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute);
+  // Two passes: the offset at the first guess differs from the answer's offset when the guess
+  // falls on the other side of a daylight-saving change.
+  const firstGuess = wallAsUtc - zoneOffsetMs(wallAsUtc, timeZone);
+  return new Date(wallAsUtc - zoneOffsetMs(firstGuess, timeZone)).toISOString();
+}
+
+/**
+ * Formats an instant as a datetime-local value ("YYYY-MM-DDTHH:mm") read in the given zone.
+ *
+ * @param instant - Moment to format.
+ * @param timeZone - IANA zone whose wall clock is shown.
+ * @returns Value accepted by an `<input type="datetime-local">`.
+ */
+export function toWallClockInput(instant: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(instant);
+  const field = (type: string): string => parts.find((part) => part.type === type)?.value ?? "";
+  return `${field("year")}-${field("month")}-${field("day")}T${field("hour")}:${field("minute")}`;
+}

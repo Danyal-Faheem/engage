@@ -1,0 +1,426 @@
+/**
+ * Event form at /manage/events/new. Campus staff can host under any active club; officers can
+ * host only under the clubs they run. New events are saved as drafts and published from their
+ * detail page.
+ */
+
+import { Calendar, MoveLeft, Save } from "lucide-react";
+import type React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../../hooks/useAuth";
+import { useCreateEvent } from "../../hooks/useEvents";
+import { useManageableOrganizations } from "../../hooks/useOrganizations";
+import { apiFormErrors } from "../../lib/api";
+import {
+  browserTimeZone,
+  listTimeZones,
+  toWallClockInput,
+  zonedWallClockToIso,
+} from "../../lib/eventTime";
+import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
+import type { EventAudience, EventCategory, EventWrite } from "../../types";
+import { Button } from "../common/Button";
+import { EmptyState } from "../common/EmptyState";
+import { controlClassName, FormField } from "../common/FormField";
+
+/** Editable event fields. Date and time values are wall clock times in `timezone`. */
+interface EventFormValues {
+  organization: string;
+  title: string;
+  description: string;
+  category: EventCategory;
+  audience: EventAudience;
+  timezone: string;
+  starts_at: string;
+  ends_at: string;
+  location: string;
+  /** Blank means no limit. */
+  capacity: string;
+}
+
+type EventFormKey = keyof EventFormValues;
+
+const FORM_FIELDS: readonly string[] = [
+  "organization",
+  "title",
+  "description",
+  "category",
+  "audience",
+  "timezone",
+  "starts_at",
+  "ends_at",
+  "location",
+  "capacity",
+];
+
+const CATEGORY_OPTIONS = Object.keys(EVENT_CATEGORY_LABELS) as EventCategory[];
+
+const AUDIENCE_OPTIONS: { value: EventAudience; label: string }[] = [
+  { value: "campus", label: "Anyone on campus" },
+  { value: "member", label: "Club members only" },
+];
+
+const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * Starting values: tomorrow at 6 PM for two hours, in the viewer's own zone.
+ *
+ * @param zone - Zone the defaults are expressed in.
+ * @returns Initial form state.
+ */
+function initialValues(zone: string): EventFormValues {
+  const start = new Date();
+  start.setDate(start.getDate() + 1);
+  start.setHours(18, 0, 0, 0);
+  return {
+    organization: "",
+    title: "",
+    description: "",
+    category: "workshop",
+    audience: "campus",
+    timezone: zone,
+    starts_at: toWallClockInput(start, zone),
+    ends_at: toWallClockInput(new Date(start.getTime() + TWO_HOURS_MS), zone),
+    location: "",
+    capacity: "",
+  };
+}
+
+/**
+ * Schedules an event under a club and opens its draft detail page on success. Times are
+ * converted from the chosen time zone to UTC before they are sent.
+ *
+ * @returns Event creation form page.
+ */
+export const CreateEventPage: React.FC = () => {
+  const navigate = useNavigate();
+  const formRef = useRef<HTMLFormElement>(null);
+  const { user } = useAuth();
+  const isStaff = Boolean(user?.is_staff);
+  const zones = useMemo(() => listTimeZones(), []);
+  const [values, setValues] = useState<EventFormValues>(() => initialValues(browserTimeZone()));
+  const [clientErrors, setClientErrors] = useState<Partial<Record<EventFormKey, string>>>({});
+  const clubs = useManageableOrganizations({ isStaff, enabled: true });
+  const createMutation = useCreateEvent();
+  const serverErrors = apiFormErrors(createMutation.error, FORM_FIELDS);
+
+  // Move focus to the first rejected field after each failed submit.
+  useEffect(() => {
+    if (createMutation.error || Object.keys(clientErrors).length > 0) {
+      formRef.current?.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
+    }
+  }, [createMutation.error, clientErrors]);
+
+  const messageFor = (key: EventFormKey): string | undefined =>
+    serverErrors.fields[key] ?? clientErrors[key];
+
+  const update = <K extends EventFormKey>(key: K, value: EventFormValues[K]) => {
+    setValues((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const startsAt = zonedWallClockToIso(values.starts_at, values.timezone);
+    const endsAt = zonedWallClockToIso(values.ends_at, values.timezone);
+    const errors: Partial<Record<EventFormKey, string>> = {};
+    if (!startsAt) errors.starts_at = "Enter a start date and time.";
+    if (!endsAt) errors.ends_at = "Enter an end date and time.";
+    if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
+      errors.ends_at = "The event must end after it starts.";
+    }
+    setClientErrors(errors);
+    if (!startsAt || !endsAt || Object.keys(errors).length > 0) return;
+
+    const payload: EventWrite = {
+      organization: values.organization,
+      title: values.title,
+      description: values.description,
+      category: values.category,
+      audience: values.audience,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      timezone: values.timezone,
+      location: values.location,
+      capacity: values.capacity.trim() === "" ? null : Number(values.capacity),
+    };
+    createMutation.mutate(payload, {
+      onSuccess: (created) => {
+        navigate(`/events/${created.id}`);
+      },
+    });
+  };
+
+  const clubsLoaded = !clubs.isPending && !clubs.isError;
+  const noClubs = clubsLoaded && clubs.organizations.length === 0;
+
+  return (
+    <div className="max-w-2xl mx-auto space-y-6">
+      <Link
+        to="/events"
+        className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 transition-colors"
+      >
+        <MoveLeft className="w-4 h-4" aria-hidden="true" />
+        <span>Back to Events</span>
+      </Link>
+
+      <div className="space-y-2">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+          New event
+        </h1>
+        <p className="text-sm text-stone-500 dark:text-stone-400">
+          Events start as drafts. Publish one from its page when members should see it.
+        </p>
+      </div>
+
+      {noClubs ? (
+        <EmptyState
+          icon={<Calendar className="w-6 h-6" aria-hidden="true" />}
+          title="No clubs to schedule events for"
+          description={
+            isStaff
+              ? "Create a club first, then schedule its events."
+              : "Events are scheduled by the officers of a club."
+          }
+          action={
+            isStaff ? (
+              <Link to="/manage/clubs/new">
+                <Button variant="primary" size="sm">
+                  Create a club
+                </Button>
+              </Link>
+            ) : undefined
+          }
+        />
+      ) : (
+        <form
+          ref={formRef}
+          onSubmit={handleSubmit}
+          className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 shadow-md p-6 sm:p-8 space-y-6"
+        >
+          {serverErrors.formError && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-700 dark:text-rose-300"
+            >
+              {serverErrors.formError}
+            </div>
+          )}
+
+          <FormField
+            id="event-organization"
+            label="Club"
+            hint={
+              isStaff
+                ? "Every active club is available to campus staff."
+                : "Only clubs where you are an officer are listed."
+            }
+            error={
+              clubs.isError
+                ? "Could not load your clubs. Reload the page to try again."
+                : messageFor("organization")
+            }
+          >
+            {(a11y) => (
+              <select
+                {...a11y}
+                required
+                disabled={clubs.isPending || clubs.isError}
+                value={values.organization}
+                onChange={(e) => update("organization", e.target.value)}
+                className={controlClassName}
+              >
+                <option value="" disabled>
+                  {clubs.isPending ? "Loading clubs..." : "Choose a club"}
+                </option>
+                {clubs.organizations.map((club) => (
+                  <option key={club.id} value={club.id}>
+                    {club.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+
+          <FormField id="event-title" label="Title" error={messageFor("title")}>
+            {(a11y) => (
+              <input
+                {...a11y}
+                type="text"
+                required
+                maxLength={255}
+                value={values.title}
+                onChange={(e) => update("title", e.target.value)}
+                placeholder="Autonomous rover showcase"
+                className={controlClassName}
+              />
+            )}
+          </FormField>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <FormField id="event-category" label="Category" error={messageFor("category")}>
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  value={values.category}
+                  onChange={(e) => update("category", e.target.value as EventCategory)}
+                  className={controlClassName}
+                >
+                  {CATEGORY_OPTIONS.map((value) => (
+                    <option key={value} value={value}>
+                      {EVENT_CATEGORY_LABELS[value]}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+
+            <FormField id="event-audience" label="Who can attend" error={messageFor("audience")}>
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  value={values.audience}
+                  onChange={(e) => update("audience", e.target.value as EventAudience)}
+                  className={controlClassName}
+                >
+                  {AUDIENCE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
+
+          <FormField
+            id="event-description"
+            label="Description"
+            optional
+            error={messageFor("description")}
+          >
+            {(a11y) => (
+              <textarea
+                {...a11y}
+                rows={4}
+                value={values.description}
+                onChange={(e) => update("description", e.target.value)}
+                placeholder="Agenda, what to bring and who should attend"
+                className={`${controlClassName} resize-y`}
+              />
+            )}
+          </FormField>
+
+          <FormField
+            id="event-timezone"
+            label="Time zone"
+            hint="Start and end times are read in this zone, and attendees see them in it."
+            error={messageFor("timezone")}
+          >
+            {(a11y) => (
+              <select
+                {...a11y}
+                value={values.timezone}
+                onChange={(e) => update("timezone", e.target.value)}
+                className={controlClassName}
+              >
+                {zones.map((zone) => (
+                  <option key={zone} value={zone}>
+                    {zone.replace(/_/g, " ")}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <FormField id="event-starts" label="Starts" error={messageFor("starts_at")}>
+              {(a11y) => (
+                <input
+                  {...a11y}
+                  type="datetime-local"
+                  required
+                  value={values.starts_at}
+                  onChange={(e) => update("starts_at", e.target.value)}
+                  className={controlClassName}
+                />
+              )}
+            </FormField>
+
+            <FormField id="event-ends" label="Ends" error={messageFor("ends_at")}>
+              {(a11y) => (
+                <input
+                  {...a11y}
+                  type="datetime-local"
+                  required
+                  value={values.ends_at}
+                  onChange={(e) => update("ends_at", e.target.value)}
+                  className={controlClassName}
+                />
+              )}
+            </FormField>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <FormField id="event-location" label="Location" optional error={messageFor("location")}>
+              {(a11y) => (
+                <input
+                  {...a11y}
+                  type="text"
+                  maxLength={255}
+                  value={values.location}
+                  onChange={(e) => update("location", e.target.value)}
+                  placeholder="Engineering Quad Lab 101"
+                  className={controlClassName}
+                />
+              )}
+            </FormField>
+
+            <FormField
+              id="event-capacity"
+              label="Capacity"
+              optional
+              hint="Leave blank for no limit."
+              error={messageFor("capacity")}
+            >
+              {(a11y) => (
+                <input
+                  {...a11y}
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={values.capacity}
+                  onChange={(e) => update("capacity", e.target.value)}
+                  className={controlClassName}
+                />
+              )}
+            </FormField>
+          </div>
+
+          <div className="pt-5 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-4 flex-wrap">
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Saved as a draft until you publish it.
+            </p>
+            <div className="flex items-center gap-2.5">
+              <Button type="button" variant="outline" size="sm" onClick={() => navigate("/events")}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                isLoading={createMutation.isPending}
+                disabled={clubs.isPending}
+                className="gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Create event</span>
+              </Button>
+            </div>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
