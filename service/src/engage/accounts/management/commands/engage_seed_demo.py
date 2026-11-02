@@ -328,6 +328,24 @@ class Command(BaseCommand):
                 },
             )
 
+            # Event 6: Open walk-in event kept apart so wrong-PIN e2e tests never touch the
+            # failure cap of the Rover check-in flow.
+            Event.objects.update_or_create(
+                organization=robotics,
+                title="PIN Retry Drill",
+                defaults={
+                    "category": Event.Category.WORKSHOP,
+                    "status": Event.Status.PUBLISHED,
+                    "starts_at": now - timedelta(minutes=10),
+                    "ends_at": now + timedelta(hours=2),
+                    "timezone": "UTC",
+                    "location": "Engineering Quad Lab 101",
+                    "checkin_pin": "246810",
+                    "creator": officer,
+                    "description": "Seeded for check-in error handling tests.",
+                },
+            )
+
             self.stdout.write("5. Seeding Calendar Token...")
             rotate_calendar_feed_token(learner)
 

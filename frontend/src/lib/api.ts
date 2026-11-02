@@ -130,6 +130,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     let detail: string | undefined;
     let fields: Record<string, string[]> | undefined;
 
+    // DRF returns a bare list for string-only ValidationErrors, e.g. ["Invalid check-in PIN."].
+    if (Array.isArray(errorData)) {
+      detail = errorData.map(String).join(" ");
+      errorData = null;
+    }
+
     if (errorData && typeof errorData === "object") {
       if (typeof errorData.code === "string") code = errorData.code;
       else if (typeof errorData.error === "string") code = errorData.error;

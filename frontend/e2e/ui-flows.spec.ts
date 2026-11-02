@@ -328,4 +328,54 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page.getByText("Autonomous Rover Showcase")).toBeVisible();
     await expect(page.getByText("Robotics Hackathon Planning")).toHaveCount(0);
   });
+
+  // Both check-in error flows use the seeded "PIN Retry Drill" event, whose failure cap is
+  // separate from the Rover flow above.
+  test("Flow 17: A wrong check-in PIN explains itself, clears the keypad and allows a retry", async ({
+    page,
+  }) => {
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+
+    const card = page.locator("article", { hasText: "PIN Retry Drill" });
+    await card.getByRole("button", { name: /Open check-in keypad for/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
+    await expect(dialog).toBeVisible();
+
+    for (const digit of "000000") {
+      await dialog.getByRole("button", { name: digit, exact: true }).click();
+    }
+    await expect(dialog.getByText("Invalid check-in PIN.", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("•")).toHaveCount(6);
+
+    for (const digit of "246810") {
+      await dialog.getByRole("button", { name: digit, exact: true }).click();
+    }
+    await expect(dialog.getByText("Successfully checked in! Attendance recorded.")).toBeVisible();
+  });
+
+  test("Flow 18: After a failed check-in, Escape and the close button dismiss the dialog", async ({
+    page,
+  }) => {
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+
+    const card = page.locator("article", { hasText: "PIN Retry Drill" });
+    const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
+    await card.getByRole("button", { name: /Open check-in keypad for/ }).click();
+    for (const digit of "111111") {
+      await dialog.getByRole("button", { name: digit, exact: true }).click();
+    }
+    await expect(dialog.getByText("Invalid check-in PIN.", { exact: true })).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    await card.getByRole("button", { name: /Open check-in keypad for/ }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Close modal" }).click();
+    await expect(dialog).toHaveCount(0);
+  });
 });
