@@ -1895,3 +1895,161 @@ def test_postgres_two_course_syncs_sharing_a_program_do_not_deadlock(
         ).values_list("user_id", flat=True)
     )
     assert members == {user.pk for user in linked_users}
+
+
+@pytest.mark.django_db
+def test_doctor_warns_when_a_due_job_waits_past_the_threshold(connector: Connector) -> None:
+    """A due queued job that nobody claimed for 2 sync intervals means no worker is running."""
+    from io import StringIO
+
+    now = timezone.now()
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now - 3 * connector.sync_interval,
+    )
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    assert "sync worker not running" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_doctor_does_not_alarm_on_a_retry_parked_by_backoff(connector: Connector) -> None:
+    """A retry that is not due yet is not a stale queue, however old its row is."""
+    from io import StringIO
+
+    now = timezone.now()
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now + datetime.timedelta(hours=2),
+    )
+    SyncJob.objects.filter(pk=job.pk).update(created_at=now - 3 * connector.sync_interval)
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    assert "sync worker not running" not in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_engage_sync_loop_finishes_current_job_then_exits_on_sigterm(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM during a job lets that job finish, starts no new one, and ends the loop."""
+    import os
+    import signal
+    import time
+    from io import StringIO
+
+    first_course = Course.objects.create(connector=connector, external_id="loop-1", tracked=True)
+    second_course = Course.objects.create(connector=connector, external_id="loop-2", tracked=True)
+    now = timezone.now()
+    first = SyncJob.objects.create(
+        connector=connector,
+        course=first_course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    second = SyncJob.objects.create(
+        connector=connector,
+        course=second_course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+
+    class SignalDuringFirstJob(FakeConnectorAdapter):
+        """Delivers SIGTERM to this process while the first job is in flight."""
+
+        sent = False
+
+        def get_course(self, external_id: str) -> RemoteCourse | None:
+            if not SignalDuringFirstJob.sent:
+                SignalDuringFirstJob.sent = True
+                os.kill(os.getpid(), signal.SIGTERM)
+            return _remote_course(first_course)
+
+    adapter = SignalDuringFirstJob(course=None)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    out = StringIO()
+    try:
+        call_command("engage_sync", "--loop", "--interval", "1", stdout=out)
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.status == SyncJob.Status.SUCCEEDED
+    assert second.status == SyncJob.Status.QUEUED
+    assert "Sync worker stopped." in out.getvalue()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_workers_never_claim_the_same_job(connector: Connector, race: Any) -> None:
+    """Two workers racing for one queued job: exactly one claims it."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    now = timezone.now()
+    course = Course.objects.create(connector=connector, external_id="claim-race", tracked=True)
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    claimed: list[SyncJob | None] = []
+
+    def claim(worker: str) -> Any:
+        def run() -> None:
+            claimed.append(claim_next_job(worker, now=now))
+
+        return run
+
+    outcomes = race(claim("worker-a"), claim("worker-b"))
+
+    assert outcomes == [None, None]
+    winners = [job for job in claimed if job is not None]
+    assert len(winners) == 1
+    assert SyncJob.objects.get(pk=winners[0].pk).status == SyncJob.Status.RUNNING
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_workers_claim_two_courses_in_parallel(
+    connector: Connector, race: Any
+) -> None:
+    """Two workers and two courses: each worker claims a different job."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    now = timezone.now()
+    for index in range(2):
+        course = Course.objects.create(
+            connector=connector, external_id=f"claim-pair-{index}", tracked=True
+        )
+        SyncJob.objects.create(
+            connector=connector,
+            course=course,
+            reason=SyncJob.Reason.SCHEDULE,
+            status=SyncJob.Status.QUEUED,
+            not_before=now,
+        )
+    claimed: list[SyncJob | None] = []
+
+    def claim(worker: str) -> Any:
+        def run() -> None:
+            claimed.append(claim_next_job(worker, now=now))
+
+        return run
+
+    outcomes = race(claim("worker-a"), claim("worker-b"))
+
+    assert outcomes == [None, None]
+    winners = [job for job in claimed if job is not None]
+    assert len(winners) == 2
+    assert len({job.pk for job in winners}) == 2
