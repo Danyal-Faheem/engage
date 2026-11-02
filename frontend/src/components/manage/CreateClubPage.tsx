@@ -49,15 +49,21 @@ const FORM_FIELDS: readonly string[] = Object.keys(INITIAL_VALUES);
 const CATEGORY_OPTIONS = Object.keys(ORGANIZATION_CATEGORY_LABELS) as OrganizationCategory[];
 
 const VISIBILITY_OPTIONS: { value: OrganizationVisibility; label: string }[] = [
-  { value: "listed", label: "Listed: anyone can find it in the directory" },
-  { value: "unlisted", label: "Unlisted: only members can see it" },
+  { value: "listed", label: "Listed in the directory" },
+  { value: "unlisted", label: "Unlisted" },
 ];
 
+const VISIBILITY_HINT =
+  "Listed clubs appear in the directory. Unlisted clubs are visible to their members only.";
+
 const MEMBERSHIP_OPTIONS: { value: OrganizationMembershipPolicy; label: string }[] = [
-  { value: "open", label: "Open: anyone can join" },
-  { value: "approval", label: "Approval required: officers review each request" },
-  { value: "closed", label: "Closed: no new members" },
+  { value: "open", label: "Open to everyone" },
+  { value: "approval", label: "Approval required" },
+  { value: "closed", label: "Closed to new members" },
 ];
+
+const MEMBERSHIP_HINT =
+  "With approval, officers review each request. When closed, nobody can join.";
 
 /**
  * Creates a campus organization and opens its profile on success. Server errors are mapped to
@@ -141,7 +147,7 @@ export const CreateClubPage: React.FC = () => {
               maxLength={255}
               value={values.name}
               onChange={(e) => handleNameChange(e.target.value)}
-              placeholder="Robotics & Autonomous Systems Society"
+              placeholder="Name of the organization"
               className={controlClassName}
             />
           )}
@@ -257,7 +263,12 @@ export const CreateClubPage: React.FC = () => {
         </FormField>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-          <FormField id="club-visibility" label="Visibility" error={fields.visibility}>
+          <FormField
+            id="club-visibility"
+            label="Visibility"
+            hint={VISIBILITY_HINT}
+            error={fields.visibility}
+          >
             {(a11y) => (
               <select
                 {...a11y}
@@ -274,7 +285,12 @@ export const CreateClubPage: React.FC = () => {
             )}
           </FormField>
 
-          <FormField id="club-membership" label="Joining" error={fields.membership_policy}>
+          <FormField
+            id="club-membership"
+            label="Joining"
+            hint={MEMBERSHIP_HINT}
+            error={fields.membership_policy}
+          >
             {(a11y) => (
               <select
                 {...a11y}
