@@ -29,6 +29,23 @@ test.describe("staff manage screens", () => {
     await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
   });
 
+  test("a web address that is already taken is reported on that field", async ({ page }) => {
+    await signInAs(page, "Admin", "/manage/clubs/new");
+    await expect(page.getByRole("heading", { level: 1, name: "New club" })).toBeVisible();
+
+    // "Robotics Society" slugifies to "robotics-society", which the seeded robotics club owns.
+    await page.getByLabel("Club name", { exact: true }).fill("Robotics Society");
+    await expect(page.getByLabel("Web address", { exact: true })).toHaveValue("robotics-society");
+    await page.getByRole("button", { name: "Create club" }).click();
+
+    await expect(page.getByLabel("Web address", { exact: true })).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    await expect(page.getByText(/already exists/i)).toBeVisible();
+    await expect(page).toHaveURL(/\/manage\/clubs\/new$/);
+  });
+
   test("staff schedule an event in its own time zone and publish it", async ({ page }) => {
     await signInAs(page, "Admin", "/manage/events/new");
     await expect(page.getByRole("heading", { level: 1, name: "New event" })).toBeVisible();
