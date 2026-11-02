@@ -191,6 +191,7 @@ tar -xzf - -C "$IMPORT_DIR/course_dir"
 ./manage.py cms import "$IMPORT_DIR" course_dir
 ENGAGE_PASSPORT_ID={safe_passport_id} ENGAGE_BASE_URL={safe_base_url} ./manage.py cms shell -c '
 import os
+from datetime import datetime, timezone
 from opaque_keys.edx.locator import CourseLocator
 from xmodule.modulestore.django import modulestore
 from django.contrib.auth import get_user_model
@@ -209,6 +210,12 @@ admin_user = User.objects.filter(is_staff=True).first() or User.objects.first()
 if not admin_user:
     raise RuntimeError("No user found in Open edX database")
 user_id = admin_user.id
+
+# Imported courses default to a far-future start that locks learners out; open it in the past.
+# The LMS reads the published branch, so publish the course root after updating it.
+course.start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+store.update_item(course, user_id)
+store.publish(course.location, user_id)
 
 for block in store.get_items(course_key, qualifiers={{"category": "lti_consumer"}}):
     block.lti_1p3_passport_id = passport_id

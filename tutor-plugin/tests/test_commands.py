@@ -312,6 +312,42 @@ def test_import_demo_course_dev_courseware_url_and_lti_urls_use_ports(monkeypatc
     assert "ENGAGE_BASE_URL=http://engage.local.openedx.io:8010" in cms_script
 
 
+def test_import_demo_course_opens_past_start_date_and_publishes_course_root(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code == 0
+    cms_script = mock_runner.docker_compose.call_args_list[0].args[-1]
+    start = cms_script.index("course.start = datetime(2024, 1, 1, tzinfo=timezone.utc)")
+    update = cms_script.index("store.update_item(course, user_id)")
+    publish = cms_script.index("store.publish(course.location, user_id)")
+    # The start date must be set and saved before the course root is published.
+    assert start < update < publish
+
+
 def test_import_demo_course_dynamic_lms_host(monkeypatch):
     from tutor.commands.context import Context
 
