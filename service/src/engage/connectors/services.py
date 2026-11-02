@@ -1330,8 +1330,47 @@ def save_connector(connector: Connector) -> None:
     connector.save()
 
 
+def course_data_for(user: User) -> list[dict[str, Any]]:
+    """Return the courses and groups Engage mirrors for one user.
+
+    The output holds no LMS username and no LMS user or course identifier, so it is safe to
+    show the user. It is the transparency view of the user's own data.
+
+    Args:
+        user: The signed-in user.
+
+    Returns:
+        One dict per enrolment: course_id (Engage UUID), title, role, is_active, synced_at, and
+        the groups the user belongs to in that course.
+    """
+    enrollments = list(
+        Enrollment.objects.filter(external_user__user=user)
+        .select_related("course")
+        .order_by("course__title", "course__pk")
+    )
+    groups_by_enrollment: dict[uuid.UUID, list[dict[str, str]]] = {}
+    for membership in CourseGroupMembership.objects.filter(
+        enrollment__external_user__user=user
+    ).select_related("group"):
+        groups_by_enrollment.setdefault(membership.enrollment_id, []).append(
+            {"kind": membership.group.kind, "name": membership.group.name}
+        )
+    return [
+        {
+            "course_id": enrollment.course_id,
+            "title": enrollment.course.title or enrollment.course.short_code,
+            "role": enrollment.role,
+            "is_active": enrollment.is_active,
+            "synced_at": enrollment.course.synced_at,
+            "groups": groups_by_enrollment.get(enrollment.pk, []),
+        }
+        for enrollment in enrollments
+    ]
+
+
 __all__ = [
     "SpaceChanges",
+    "course_data_for",
     "SyncResult",
     "claim_next_job",
     "discover_courses",

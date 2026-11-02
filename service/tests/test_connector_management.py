@@ -487,3 +487,38 @@ def test_purge_archives_orphaned_program_space_and_reconciles_shared_program(
         == Membership.State.REMOVED
     )
     assert not ExternalUser.objects.filter(connector=connector).exists()
+
+
+@pytest.mark.django_db
+def test_course_data_endpoint_shows_own_mirror_data_without_lms_identifiers(
+    connector: Connector, connector_hierarchy: dict[str, Any], test_user: User
+) -> None:
+    """GET /api/v1/me/course-data/ lists the caller's courses and groups, with no LMS ids."""
+    from rest_framework.test import APIClient
+
+    ext_user = connector_hierarchy["external_user"]
+    client = APIClient()
+    assert client.get("/api/v1/me/course-data/").status_code in (401, 403)
+
+    client.force_authenticate(user=test_user)
+    response = client.get("/api/v1/me/course-data/")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["title"] == connector_hierarchy["course"].title
+    assert body[0]["role"] == "learner"
+    assert body[0]["is_active"] is True
+    assert "synced_at" in body[0]
+    assert set(body[0]) == {
+        "course_id",
+        "title",
+        "role",
+        "is_active",
+        "synced_at",
+        "groups",
+    }
+
+    raw = response.content.decode()
+    assert ext_user.external_user_id not in raw
+    assert ext_user.username not in raw
+    assert connector_hierarchy["course"].external_id not in raw

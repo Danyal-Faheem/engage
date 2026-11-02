@@ -30,6 +30,7 @@ from rest_framework.views import APIView
 
 from engage.accounts.models import User
 from engage.connectors.models import Course, ExternalUser
+from engage.connectors.services import course_data_for
 from engage.events.calendar import events_calendar
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.events.services import (
@@ -77,6 +78,7 @@ from .serializers import (
     AttendanceSerializer,
     CalendarTokenResponseSerializer,
     CourseAttendanceSummarySerializer,
+    CourseDataCourseSerializer,
     DeepLinkCandidateSerializer,
     DeepLinkRespondRequestSerializer,
     DeepLinkRespondResponseSerializer,
@@ -579,6 +581,30 @@ class UserRecommendationsView(APIView):
         recommendations = recommended_organizations_for(user)
         serializer = RecommendationSerializer(recommendations, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class MyCourseDataView(APIView):
+    """Return the course and group data Engage mirrors for the current user."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        responses={status.HTTP_200_OK: CourseDataCourseSerializer(many=True)},
+    )
+    def get(self, request: Request) -> Response:
+        """List the courses and groups Engage holds about the caller, with last sync times.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with one entry per enrolment, without LMS usernames or identifiers.
+        """
+        user = cast(User, request.user)
+        return Response(
+            CourseDataCourseSerializer(course_data_for(user), many=True).data,
+            status=status.HTTP_200_OK,
+        )
 
 
 class UserPreferencesView(APIView):

@@ -514,3 +514,21 @@ class DeepLinkRespondResponseSerializer(serializers.Serializer):
 
     form_action = serializers.CharField()
     jwt = serializers.CharField()
+
+
+class CourseDataGroupSerializer(serializers.Serializer):
+    """A course group the viewer belongs to, as Engage mirrors it."""
+
+    kind = serializers.CharField()
+    name = serializers.CharField(allow_blank=True)
+
+
+class CourseDataCourseSerializer(serializers.Serializer):
+    """A course the viewer is enrolled in, as Engage mirrors it. No LMS identifiers."""
+
+    course_id = serializers.UUIDField()
+    title = serializers.CharField(allow_blank=True)
+    role = serializers.CharField()
+    is_active = serializers.BooleanField()
+    synced_at = serializers.DateTimeField(allow_null=True)
+    groups = CourseDataGroupSerializer(many=True)

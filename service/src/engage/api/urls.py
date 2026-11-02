@@ -14,6 +14,7 @@ from .views import (
     EventAttendanceCsvView,
     EventViewSet,
     MembershipViewSet,
+    MyCourseDataView,
     MyInvolvementView,
     OrganizationViewSet,
     SchemaAccessPermission,
@@ -35,6 +36,7 @@ urlpatterns = [
     path("me/calendar.ics", UserCalendarFeedView.as_view(), name="user-calendar-feed"),
     path("me/recommendations/", UserRecommendationsView.as_view(), name="user-recommendations"),
     path("me/preferences/", UserPreferencesView.as_view(), name="user-preferences"),
+    path("me/course-data/", MyCourseDataView.as_view(), name="my-course-data"),
     re_path(
         r"^events/(?P<pk>[0-9a-fA-F-]+)/attendance\.csv/?$",
         EventAttendanceCsvView.as_view(),
