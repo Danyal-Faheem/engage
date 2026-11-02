@@ -1079,3 +1079,83 @@ def test_auth_me_lists_only_active_officer_roles_in_active_organizations(
         {"id": str(chess.pk), "slug": "chess-me", "name": "Chess"},
         {"id": str(robotics.pk), "slug": "robotics-me", "name": "Robotics"},
     ]
+
+
+@pytest.mark.django_db
+def test_former_member_of_a_course_space_retrieves_it_with_status_left(
+    connector: Connector, course: Course
+) -> None:
+    """After leaving, the space still opens for its former member, who sees status left.
+
+    The list and the events stay hidden, so the detail is the only read the leaver gets.
+    """
+    from rest_framework.test import APIClient
+
+    from test_api import auth_header_for_user
+
+    space = ensure_space(course)
+    leaver = User.objects.create_user(email="former-member@example.edu")
+    Enrollment.objects.create(
+        course=course,
+        external_user=ExternalUser.objects.create(
+            connector=connector, external_user_id="former-eu", user=leaver
+        ),
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+    reconcile_spaces(course)
+    membership = Membership.objects.get(organization=space, user=leaver)
+    leave_membership(leaver, membership)
+
+    client = APIClient()
+    headers = auth_header_for_user(leaver)
+    detail = client.get(f"/api/v1/organizations/{space.slug}/", **headers)
+    assert detail.status_code == 200
+    assert detail.json()["membership_status"] == "left"
+    assert detail.json()["is_member"] is False
+
+    listing = client.get("/api/v1/organizations/", **headers).json()["results"]
+    assert space.slug not in {row["slug"] for row in listing}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_reconcile_racing_a_leave_never_readds_the_leaver(
+    connector: Connector, course: Course, race: Any
+) -> None:
+    """Ten times over: a reconcile racing a leave ends LEFT, and a later sync keeps them out."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    space = ensure_space(course)
+    leavers: list[User] = []
+    for i in range(10):
+        user = User.objects.create_user(email=f"race-leaver-{i}@example.edu")
+        ext = ExternalUser.objects.create(
+            connector=connector, external_user_id=f"race-leaver-eu-{i}", user=user
+        )
+        Enrollment.objects.create(
+            course=course, external_user=ext, role=Enrollment.Role.LEARNER, is_active=True
+        )
+        leavers.append(user)
+    reconcile_spaces(course)
+
+    for user in leavers:
+
+        def reconcile() -> None:
+            reconcile_spaces(Course.objects.get(pk=course.pk))
+
+        def leave(member: User = user) -> None:
+            leave_membership(member, Membership.objects.get(organization_id=space.pk, user=member))
+
+        assert race(reconcile, leave) == [None, None]
+
+    changes = reconcile_spaces(course)
+
+    assert changes.added == 0
+    assert changes.restored == 0
+    states = set(
+        Membership.objects.filter(organization_id=space.pk, user__in=leavers).values_list(
+            "state", flat=True
+        )
+    )
+    assert states == {Membership.State.LEFT}
+

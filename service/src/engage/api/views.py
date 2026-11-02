@@ -747,7 +747,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Organization.objects.none()
         user = cast(User, self.request.user)
-        qs = visible_organizations_for(user)
+        qs = visible_organizations_for(
+            user, include_former_course_spaces=self.action == "retrieve"
+        )
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)

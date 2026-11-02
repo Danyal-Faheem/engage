@@ -73,7 +73,9 @@ def can_manage_organization(
     return _is_staff(user) or _active_officer(user, organization)
 
 
-def visible_organizations_for(user: User | AnonymousUser | object) -> QuerySet[Organization]:
+def visible_organizations_for(
+    user: User | AnonymousUser | object, *, include_former_course_spaces: bool = False
+) -> QuerySet[Organization]:
     """Return active organizations visible to the given user.
 
     Unlisted organizations are visible only to their active members. Course associations
@@ -81,6 +83,9 @@ def visible_organizations_for(user: User | AnonymousUser | object) -> QuerySet[O
 
     Args:
         user: The requesting user.
+        include_former_course_spaces: Also include course spaces the user left, so the leaver
+            can open one and read membership_status "left". Used for a single-object read only,
+            never for lists, so the space does not reappear in the leaver's directory.
 
     Returns:
         QuerySet of visible Organization instances.
@@ -91,11 +96,19 @@ def visible_organizations_for(user: User | AnonymousUser | object) -> QuerySet[O
     if _is_staff(user):
         return queryset
     user_obj = user if isinstance(user, User) else None
-    # A subquery, not a join: joining memberships here would skew Count annotations on the result.
+    # Subqueries, not joins: joining memberships here would skew Count annotations on the result.
     member_of = Membership.objects.filter(user=user_obj, state=Membership.State.ACTIVE).values(
         "organization"
     )
-    return queryset.filter(Q(visibility=Organization.Visibility.LISTED) | Q(pk__in=member_of))
+    visible = Q(visibility=Organization.Visibility.LISTED) | Q(pk__in=member_of)
+    if include_former_course_spaces:
+        left_spaces = Membership.objects.filter(
+            user=user_obj,
+            state=Membership.State.LEFT,
+            organization__kind=Organization.Kind.COURSE_SPACE,
+        ).values("organization")
+        visible |= Q(pk__in=left_spaces)
+    return queryset.filter(visible)
 
 
 def managed_organizations_for(user: User) -> QuerySet[Organization]:
@@ -361,8 +374,12 @@ def reconcile_space_memberships(
 ) -> SpaceChanges:
     """Reconcile organization memberships for a course, group, or program space.
 
+    The caller must already hold the space's row lock in the same transaction (the course and
+    program reconciles in connectors/services.py do). Membership writers lock the Organization
+    first, so a leave cannot interleave with this bulk read and write.
+
     Args:
-        space: Target Organization space.
+        space: Target Organization space, locked by the caller.
         desired: Mapping of User UUID to desired Role ('member' or 'officer').
 
     Returns:
@@ -402,6 +419,8 @@ def reconcile_space_memberships(
                 changes.untouched += 1
             else:
                 if m.state == Membership.State.LEFT:
+                    # shortcut: an enrolment that ends and restarts between two syncs looks
+                    # unchanged, so the leaver stays out; upgrade if leavers report a lost restart.
                     changes.untouched += 1
                 elif m.state == Membership.State.REMOVED:
                     m.state = Membership.State.ACTIVE
