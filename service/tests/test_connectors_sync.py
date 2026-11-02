@@ -699,12 +699,20 @@ def test_claim_next_job_and_crash_recovery(connector: Connector, course: Course)
         claimed_at=now - datetime.timedelta(minutes=35),
     )
 
-    claimed = claim_next_job("worker-test", now=now)
+    claim_next_job("worker-test", now=now)
+    hung_job.refresh_from_db()
+    assert hung_job.status == SyncJob.Status.QUEUED
+    assert hung_job.attempts == 1
+    assert hung_job.claimed_at is None
+    assert hung_job.not_before == now + datetime.timedelta(minutes=2)
+
+    # Claiming at backoff time succeeds
+    claimed = claim_next_job("worker-test", now=now + datetime.timedelta(minutes=2))
     assert claimed is not None
     assert claimed.id == hung_job.id
     assert claimed.status == SyncJob.Status.RUNNING
     assert claimed.attempts == 1
-    assert claimed.claimed_at == now
+    assert claimed.claimed_at == now + datetime.timedelta(minutes=2)
 
     # 2. Transient failure retry backoff
     claimed.attempts = 1
@@ -919,3 +927,415 @@ def test_no_http_inside_atomic(
     )
     res = sync_course(job)
     assert res.status == "succeeded"
+
+
+@pytest.mark.django_db
+def test_claim_next_job_hung_recovery_with_duplicate_queued(
+    connector: Connector, course: Course
+) -> None:
+    """Verify hung job recovery skips hung job if duplicate queued job exists without error."""
+    now = timezone.now()
+    hung_time = now - datetime.timedelta(minutes=45)
+
+    hung_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=hung_time,
+        attempts=1,
+    )
+    queued_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+
+    claimed = claim_next_job("worker-test", now=now)
+    assert claimed is not None
+    assert claimed.id == queued_job.id
+
+    hung_job.refresh_from_db()
+    assert hung_job.status == SyncJob.Status.SKIPPED
+    assert hung_job.error_code == "superseded_while_hung"
+    assert hung_job.attempts == 2
+    assert hung_job.finished_at is not None
+
+
+@pytest.mark.django_db
+def test_claim_next_job_hung_recovery_max_attempts(
+    connector: Connector, course: Course
+) -> None:
+    """Verify hung job fails with hung_timeout when attempts reach 5."""
+    now = timezone.now()
+    hung_time = now - datetime.timedelta(minutes=45)
+
+    hung_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=hung_time,
+        attempts=4,
+    )
+
+    claimed = claim_next_job("worker-test", now=now)
+    assert claimed is None
+
+    hung_job.refresh_from_db()
+    assert hung_job.status == SyncJob.Status.FAILED
+    assert hung_job.error_code == "hung_timeout"
+    assert hung_job.attempts == 5
+
+
+@pytest.mark.django_db
+def test_claim_next_job_hung_recovery_requeues(
+    connector: Connector, course: Course
+) -> None:
+    """Verify hung job transitions to queued with backoff when no duplicate exists."""
+    now = timezone.now()
+    hung_time = now - datetime.timedelta(minutes=45)
+
+    hung_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=hung_time,
+        attempts=0,
+    )
+
+    claimed = claim_next_job("worker-test", now=now)
+    assert claimed is None
+
+    hung_job.refresh_from_db()
+    assert hung_job.status == SyncJob.Status.QUEUED
+    assert hung_job.claimed_at is None
+    assert hung_job.attempts == 1
+    assert hung_job.not_before == now + datetime.timedelta(minutes=2)
+
+
+@pytest.mark.django_db
+def test_handle_job_failure_collision_with_duplicate_queued(
+    connector: Connector, course: Course
+) -> None:
+    """Verify retryable failure is skipped instead of crashing when duplicate queued job exists."""
+    from engage.connectors.services import _handle_job_failure
+
+    now = timezone.now()
+
+    running_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+        attempts=1,
+    )
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+
+    result = _handle_job_failure(running_job, "upstream_error", now=now)
+    assert result.status == "skipped"
+    assert result.error_code == "superseded_by_newer_job"
+
+    running_job.refresh_from_db()
+    assert running_job.status == SyncJob.Status.SKIPPED
+    assert running_job.error_code == "superseded_by_newer_job"
+    assert running_job.finished_at == now
+
+
+@pytest.mark.django_db
+def test_note_launch_concurrent_race_handling(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify note_launch recovers from concurrent creation race without error."""
+    from django.db import IntegrityError
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-client",
+        auth_login_url="https://lms.example.edu/auth",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = reg
+    connector.save(update_fields=["registration"])
+
+    dep = LTIDeployment.objects.create(
+        registration=reg,
+        deployment_id="dep-1",
+    )
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-concurrent-race-101",
+        title="Concurrent Race Course",
+        label="RACE101",
+    )
+
+    original_create = Course.objects.create
+
+    def racing_create(*args: Any, **kwargs: Any) -> Course:
+        original_create(*args, **kwargs)
+        raise IntegrityError("duplicate key value violates unique constraint")
+
+    monkeypatch.setattr(Course.objects, "create", racing_create)
+
+    note_launch(ctx)
+
+    course = Course.objects.get(connector=connector, external_id=ctx.context_id)
+    assert course.tracked is True
+    assert course.title == "Concurrent Race Course"
+    assert SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).exists()
+
+
+@pytest.mark.django_db
+def test_permanent_failure_backoff_no_infinite_enqueue(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify permanent failure (suspicious_shrink) sets synced_at to prevent re-enqueue."""
+    from engage.connectors.services import enqueue_due
+
+    now = timezone.now()
+
+    for i in range(25):
+        ext_u = ExternalUser.objects.create(
+            connector=connector,
+            external_user_id=f"shrink_u_{i}",
+            username=f"shrink_u_{i}",
+        )
+        Enrollment.objects.create(
+            course=course,
+            external_user=ext_u,
+            role="learner",
+            is_active=True,
+            first_seen_at=now,
+        )
+
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"shrink_u_{i}", external_user_id=f"shrink_u_{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(5)
+    ]
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=enrollments)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+    )
+
+    result = sync_course(job)
+    assert result.status == "failed"
+    assert result.error_code == "suspicious_shrink"
+
+    course.refresh_from_db()
+    assert course.synced_at is not None
+    assert course.synced_at <= timezone.now()
+
+    enqueued = enqueue_due(now=now)
+    assert not any(j.course_id == course.id for j in enqueued)
+
+
+@pytest.mark.django_db
+def test_sync_course_duplicate_groups_deduplication(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify raw_groups with duplicate (kind, external_id) are deduplicated without crashing."""
+    now = timezone.now()
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username="student1", external_user_id="s1"),
+            role="learner",
+            is_active=True,
+        )
+    ]
+    duplicate_groups = [
+        RemoteGroup(
+            kind="cohort",
+            external_id="group-dup-1",
+            name="Cohort Dup A",
+            members=(RemoteMember(username="student1", external_user_id="s1"),),
+        ),
+        RemoteGroup(
+            kind="cohort",
+            external_id="group-dup-1",
+            name="Cohort Dup B",
+            members=(RemoteMember(username="student1", external_user_id="s1"),),
+        ),
+    ]
+    adapter = FakeConnectorAdapter(
+        course=remote_c, enrollments=enrollments, groups=duplicate_groups
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+    )
+
+    res = sync_course(job)
+    assert res.status == "succeeded"
+    assert res.counters["groups_synced"] == 1
+    assert (
+        CourseGroup.objects.filter(
+            course=course, kind="cohort", external_id="group-dup-1"
+        ).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_evaluates_lock_queryset(
+    course: Course,
+) -> None:
+    """Verify reconcile_spaces executes select_for_update query."""
+    from engage.connectors.services import reconcile_spaces
+    from engage.organizations.models import Organization
+
+    org1 = Organization.objects.create(name="Course Org", slug="course-org")
+    org2 = Organization.objects.create(name="Group Org", slug="group-org")
+
+    course.space = org1
+    course.save(update_fields=["space"])
+
+    CourseGroup.objects.create(
+        course=course,
+        kind="cohort",
+        external_id="grp-lock-1",
+        name="Lock Group",
+        space=org2,
+    )
+
+    with CaptureQueriesContext(connection) as ctx:
+        result = reconcile_spaces(course)
+
+    assert result == {"reconciled": False}
+    org_queries = [
+        q["sql"]
+        for q in ctx.captured_queries
+        if "organizations_organization" in q["sql"].lower()
+    ]
+    assert len(org_queries) > 0
+
+
+@pytest.mark.django_db
+def test_reconcile_program_space_evaluates_lock_queryset(
+    connector: Connector,
+) -> None:
+    """Verify reconcile_program_space executes select_for_update query."""
+    from engage.connectors.models import Program
+    from engage.connectors.services import reconcile_program_space
+    from engage.organizations.models import Organization
+
+    space = Organization.objects.create(name="Program Org", slug="program-org")
+    program = Program.objects.create(
+        name="Test Program",
+        space=space,
+    )
+
+    with CaptureQueriesContext(connection) as ctx:
+        result = reconcile_program_space(program)
+
+    assert result == {"reconciled": False}
+    org_queries = [
+        q["sql"]
+        for q in ctx.captured_queries
+        if "organizations_organization" in q["sql"].lower()
+    ]
+    assert len(org_queries) > 0
+
+
+@pytest.mark.django_db
+def test_continue_view_redirect_to_oauth_calls_note_launch(
+    client: Any, connector: Connector
+) -> None:
+    """Verify continue_view calls note_launch before redirecting to OAuth provider."""
+    from engage.lti.models import PendingLaunch
+    from engage.lti.services import CORRELATION_COOKIE, _digest, append_correlation_binding
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-client",
+        auth_login_url="https://lms.example.edu/auth",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+        login_provider=connector.login_provider,
+    )
+    connector.registration = reg
+    connector.save(update_fields=["registration"])
+
+    dep = LTIDeployment.objects.create(
+        registration=reg,
+        deployment_id="dep-oauth-1",
+    )
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-oauth-launch-1",
+        title="OAuth Launch Course",
+    )
+    token = "test-token-12345"
+    correlation = "test-corr-12345"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest(correlation),
+        registration=reg,
+        deployment=dep,
+        context=ctx,
+        subject="sub-1",
+        expires_at=timezone.now() + datetime.timedelta(minutes=5),
+    )
+
+    client.cookies[CORRELATION_COOKIE] = append_correlation_binding("", correlation)
+
+    response = client.get(f"/lti/continue/{token}/")
+    assert response.status_code == 302
+    assert "https://lms.example.edu" in response["Location"]
+
+    course = Course.objects.filter(connector=connector, external_id=ctx.context_id).first()
+    assert course is not None
+    assert course.tracked is True
+    assert SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).exists()
+
+
+@pytest.mark.django_db
+def test_doctor_connector_empty_queue_ok(
+    connector: Connector,
+) -> None:
+    """Verify engage_doctor prints [OK] when connector job queue is empty and healthy."""
+    from io import StringIO
+
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    output = out.getvalue()
+    assert f"Connector '{connector.name}': job queue healthy." in output

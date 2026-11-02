@@ -70,7 +70,12 @@ def reconcile_spaces(course: Course) -> dict[str, Any]:
     if org_ids:
         from engage.organizations.models import Organization
 
-        Organization.objects.select_for_update().filter(pk__in=org_ids).order_by("pk")
+        with transaction.atomic():
+            list(
+                Organization.objects.select_for_update()
+                .filter(pk__in=sorted(org_ids))
+                .order_by("pk")
+            )
 
     return {"reconciled": False}
 
@@ -89,7 +94,8 @@ def reconcile_program_space(program: Program) -> dict[str, Any]:
     if program.space_id:
         from engage.organizations.models import Organization
 
-        Organization.objects.select_for_update().filter(pk=program.space_id)
+        with transaction.atomic():
+            list(Organization.objects.select_for_update().filter(pk=program.space_id))
 
     return {"reconciled": False}
 
@@ -220,11 +226,30 @@ def _handle_job_failure(
     if job.attempts >= 5 or error_code in {"suspicious_shrink", "too_large"}:
         job.status = SyncJob.Status.FAILED
         job.finished_at = now
+        if error_code in {"suspicious_shrink", "too_large"} and job.course_id:
+            Course.objects.filter(id=job.course_id).update(synced_at=now)
+            if job.course:
+                job.course.synced_at = now
     else:
-        delay_minutes = min(2**job.attempts, 360)
-        job.status = SyncJob.Status.QUEUED
-        job.not_before = now + datetime.timedelta(minutes=delay_minutes)
-        job.claimed_at = None
+        has_queued = (
+            SyncJob.objects.filter(
+                connector_id=job.connector_id,
+                course=job.course,
+                program=job.program,
+                status=SyncJob.Status.QUEUED,
+            )
+            .exclude(id=job.id)
+            .exists()
+        )
+        if has_queued:
+            job.status = SyncJob.Status.SKIPPED
+            job.error_code = "superseded_by_newer_job"
+            job.finished_at = now
+        else:
+            delay_minutes = min(2**job.attempts, 360)
+            job.status = SyncJob.Status.QUEUED
+            job.not_before = now + datetime.timedelta(minutes=delay_minutes)
+            job.claimed_at = None
 
     job.save(
         update_fields=[
@@ -237,7 +262,8 @@ def _handle_job_failure(
             "finished_at",
         ]
     )
-    return SyncResult(status="failed", error_code=error_code, counters=counters or {})
+    result_status = "skipped" if job.status == SyncJob.Status.SKIPPED else "failed"
+    return SyncResult(status=result_status, error_code=job.error_code, counters=counters or {})
 
 
 def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
@@ -340,11 +366,15 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         ).values_list("username", "external_user_id")
     )
 
+    known_ids = {
+        e.member.username
+        for e in raw_enrollments
+        if e.member.username and e.member.external_user_id
+    }
     unresolved: list[str] = [
         u
         for u in roster_usernames
-        if u not in known_ext_users
-        and not any(e.member.username == u and e.member.external_user_id for e in raw_enrollments)
+        if u not in known_ext_users and u not in known_ids
     ]
     resolved: dict[str, str] = {}
     if unresolved and Capability.USER_IDS_IN_ROSTER not in adapter.capabilities():
@@ -425,7 +455,18 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         course.starts_at = remote_course.starts_at
         course.ends_at = remote_course.ends_at
         course.synced_at = now
-        course.save()
+        course.save(
+            update_fields=[
+                "status",
+                "missing_since",
+                "title",
+                "short_code",
+                "starts_at",
+                "ends_at",
+                "synced_at",
+                "updated_at",
+            ]
+        )
 
         # Upsert ExternalUser rows
         all_external_users: dict[str, str] = {}
@@ -449,6 +490,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         if ext_users_to_upsert:
             ExternalUser.objects.bulk_create(
                 ext_users_to_upsert,
+                batch_size=1000,
                 update_conflicts=True,
                 unique_fields=["connector", "external_user_id"],
                 update_fields=["username", "last_seen_at"],
@@ -526,6 +568,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         if enrollments_to_upsert:
             Enrollment.objects.bulk_create(
                 enrollments_to_upsert,
+                batch_size=1000,
                 update_conflicts=True,
                 unique_fields=["course", "external_user"],
                 update_fields=["role", "is_active", "last_seen_at", "ended_at"],
@@ -544,6 +587,14 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             )
 
         # Sync CourseGroup and CourseGroupMembership
+        seen_group_keys: set[tuple[str, str]] = set()
+        deduped_raw_groups = []
+        for rg in raw_groups:
+            group_key = (rg.kind, rg.external_id)
+            if group_key not in seen_group_keys:
+                seen_group_keys.add(group_key)
+                deduped_raw_groups.append(rg)
+
         groups_to_upsert = [
             CourseGroup(
                 course=course,
@@ -552,24 +603,25 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 name=rg.name,
                 synced_at=now,
             )
-            for rg in raw_groups
+            for rg in deduped_raw_groups
         ]
         if groups_to_upsert:
             CourseGroup.objects.bulk_create(
                 groups_to_upsert,
+                batch_size=1000,
                 update_conflicts=True,
                 unique_fields=["course", "kind", "external_id"],
                 update_fields=["name", "synced_at"],
             )
 
-        active_group_ext_ids = [rg.external_id for rg in raw_groups]
+        active_group_ext_ids = [rg.external_id for rg in deduped_raw_groups]
         CourseGroup.objects.filter(course=course).exclude(
             external_id__in=active_group_ext_ids
         ).delete()
 
-        groups_map: dict[str, Any] = dict(
-            CourseGroup.objects.filter(course=course).values_list("external_id", "id")
-        )
+        groups_map: dict[tuple[str, str], Any] = {
+            (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
+        }
         course_enrollments_map: dict[str, Any] = dict(
             Enrollment.objects.filter(course=course).values_list(
                 "external_user__external_user_id", "id"
@@ -580,7 +632,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         all_snapshot_membership_pairs: set[tuple[Any, Any]] = set()
 
         for rg in raw_groups:
-            group_pk = groups_map.get(rg.external_id)
+            group_pk = groups_map.get((rg.kind, rg.external_id))
             if not group_pk:
                 continue
             for m in rg.members:
@@ -599,6 +651,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         if memberships_to_create:
             CourseGroupMembership.objects.bulk_create(
                 memberships_to_create,
+                batch_size=1000,
                 ignore_conflicts=True,
             )
 
@@ -664,7 +717,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             "enrollments_updated": enrollments_updated,
             "enrollments_deactivated": enrollments_deactivated,
             "enrollments_reactivated": enrollments_reactivated,
-            "groups_synced": len(raw_groups),
+            "groups_synced": len(deduped_raw_groups),
             "unresolved_users": unresolved_count,
         }
 
@@ -803,14 +856,52 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
 
     with transaction.atomic():
         hung_cutoff = now - datetime.timedelta(minutes=30)
-        SyncJob.objects.filter(
-            status=SyncJob.Status.RUNNING,
-            claimed_at__lte=hung_cutoff,
-        ).update(
-            status=SyncJob.Status.QUEUED,
-            claimed_at=None,
-            attempts=models.F("attempts") + 1,
+        hung_jobs = list(
+            SyncJob.objects.select_for_update()
+            .filter(
+                status=SyncJob.Status.RUNNING,
+                claimed_at__lte=hung_cutoff,
+            )
+            .order_by("claimed_at", "created_at")
         )
+
+        newly_queued_targets: set[tuple[Any, Any, Any]] = set()
+        for hung_job in hung_jobs:
+            hung_job.attempts += 1
+            target_key = (hung_job.connector_id, hung_job.course_id, hung_job.program_id)
+            has_queued = (
+                target_key in newly_queued_targets
+                or SyncJob.objects.filter(
+                    connector_id=hung_job.connector_id,
+                    course=hung_job.course,
+                    program=hung_job.program,
+                    status=SyncJob.Status.QUEUED,
+                ).exists()
+            )
+
+            if has_queued:
+                hung_job.status = SyncJob.Status.SKIPPED
+                hung_job.error_code = "superseded_while_hung"
+                hung_job.finished_at = now
+                hung_job.save(
+                    update_fields=["status", "error_code", "finished_at", "attempts"]
+                )
+            elif hung_job.attempts >= 5:
+                hung_job.status = SyncJob.Status.FAILED
+                hung_job.error_code = "hung_timeout"
+                hung_job.finished_at = now
+                hung_job.save(
+                    update_fields=["status", "error_code", "finished_at", "attempts"]
+                )
+            else:
+                delay_minutes = min(2**hung_job.attempts, 360)
+                hung_job.status = SyncJob.Status.QUEUED
+                hung_job.claimed_at = None
+                hung_job.not_before = now + datetime.timedelta(minutes=delay_minutes)
+                hung_job.save(
+                    update_fields=["status", "claimed_at", "not_before", "attempts"]
+                )
+                newly_queued_targets.add(target_key)
 
         job = (
             SyncJob.objects.select_for_update(skip_locked=True)
@@ -849,7 +940,7 @@ def note_launch(context: LTIContext) -> None:
     """
     connector = (
         Connector.objects.filter(
-            registration_id=context.deployment.registration_id,
+            registration__deployments=context.deployment_id,
             auto_track_launched_courses=True,
             enabled=True,
         )
@@ -865,16 +956,31 @@ def note_launch(context: LTIContext) -> None:
         external_id=context.context_id,
     ).first()
     if course is None:
-        course = Course.objects.create(
-            connector=connector,
-            external_id=context.context_id,
-            title=context.title,
-            short_code=context.label,
-            tracked=True,
-            lti_context=context,
-        )
+        try:
+            course = Course.objects.create(
+                connector=connector,
+                external_id=context.context_id,
+                title=context.title,
+                short_code=context.label,
+                tracked=True,
+                lti_context=context,
+            )
+        except IntegrityError:
+            course = Course.objects.get(
+                connector=connector,
+                external_id=context.context_id,
+            )
+            update_fields: list[str] = []
+            if not course.tracked:
+                course.tracked = True
+                update_fields.append("tracked")
+            if course.lti_context_id != context.id:
+                course.lti_context = context
+                update_fields.append("lti_context")
+            if update_fields:
+                course.save(update_fields=update_fields)
     else:
-        update_fields: list[str] = []
+        update_fields = []
         if not course.tracked:
             course.tracked = True
             update_fields.append("tracked")

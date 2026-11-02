@@ -306,6 +306,8 @@ class Command(BaseCommand):
                     )
                 else:
                     self._ok(f"Connector '{connector.name}': job queue healthy.")
+            else:
+                self._ok(f"Connector '{connector.name}': job queue healthy.")
 
     def check_proxy_ssl(self) -> None:
         """Verify reverse proxy SSL header configuration."""

@@ -382,6 +382,9 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
             adapter = get_adapter(provider)
             auth_url = adapter.authorize_url(state, code_challenge, redirect_uri)
 
+            if pending.context:
+                note_launch(pending.context)
+
             response = redirect(auth_url)
             response["X-Frame-Options"] = "DENY"
             return response

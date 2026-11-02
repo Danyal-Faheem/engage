@@ -23,6 +23,7 @@ from django.views.decorators.clickjacking import xframe_options_deny
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_http_methods
 
+from engage.connectors.services import note_launch
 from engage.identity.adapters import get_adapter
 from engage.identity.adapters.openedx import OpenEdxOAuthError
 from engage.identity.models import LoginProvider, OAuthAttempt
@@ -337,6 +338,9 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                 status_code=409,
                 title="Account Linking Conflict",
             )
+
+        if attempt.pending_launch.context:
+            note_launch(attempt.pending_launch.context)
 
         default_target = (
             f"/c/{attempt.pending_launch.context.id}/"
