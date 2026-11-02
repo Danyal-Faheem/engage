@@ -23,6 +23,10 @@ dependencies = [
     "whitenoise>=6.9,<7",
 ]
 
+[tool.hatch.build]
+# `make build` copies the built SPA here; it is gitignored, so ship it explicitly.
+artifacts = ["src/engage/spa"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/engage"]
 

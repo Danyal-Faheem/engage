@@ -133,6 +133,7 @@ ROOT_URLCONF = "engage.project.urls"
 _SPA_SEARCH_PATH: list[Path] = [_FRONTEND_DIST]
 if _env("ENGAGE_SPA_DIR"):
     _SPA_SEARCH_PATH.append(Path(_env("ENGAGE_SPA_DIR")))
+_SPA_SEARCH_PATH.append(PACKAGE_DIR / "spa")  # SPA embedded in the wheel by `make build`
 _SPA_DIRS: list[Path] = [path for path in _SPA_SEARCH_PATH if (path / "index.html").is_file()]
 _TEMPLATE_DIRS: list[Path] = [*_SPA_DIRS, PACKAGE_DIR / "templates"]
 
