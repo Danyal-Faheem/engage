@@ -4,6 +4,7 @@ import type React from "react";
 import { useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
+import { formatEventSchedule, resolveTimeZone } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
 import { cardHover, microTapScale } from "../../lib/motion";
 import type { CampusEvent } from "../../types";
@@ -15,46 +16,6 @@ export interface EventCardProps {
   onOpenCheckIn: (event: CampusEvent) => void;
   onOpenOfficerRoster: (event: CampusEvent) => void;
   onClickDetails?: (event: CampusEvent) => void;
-}
-
-/**
- * Humanizes event date and start/end time into a clean Apple Calendar string.
- * Example: "Today · 2:00 PM – 4:00 PM" or "Tomorrow · 10:00 AM – 12:00 PM".
- */
-function formatHumanEventSchedule(startsAt: string, endsAt: string): string {
-  const start = new Date(startsAt);
-  const end = new Date(endsAt);
-
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const eventDay = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-
-  let dayPrefix = "";
-  if (eventDay.getTime() === today.getTime()) {
-    dayPrefix = "Today";
-  } else if (eventDay.getTime() === tomorrow.getTime()) {
-    dayPrefix = "Tomorrow";
-  } else {
-    dayPrefix = start.toLocaleDateString("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    });
-  }
-
-  const startTimeStr = start.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const endTimeStr = end.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
-
-  return `${dayPrefix} · ${startTimeStr} – ${endTimeStr}`;
 }
 
 /**
@@ -79,9 +40,12 @@ export const EventCard: React.FC<EventCardProps> = ({
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
 
   const eventDate = new Date(event.starts_at);
-  const monthName = eventDate.toLocaleString("en-US", { month: "short" }).toUpperCase();
-  const dayNumber = eventDate.getDate();
-  const humanSchedule = formatHumanEventSchedule(event.starts_at, event.ends_at);
+  const eventZone = resolveTimeZone(event.timezone);
+  const monthName = eventDate
+    .toLocaleString("en-US", { month: "short", timeZone: eventZone })
+    .toUpperCase();
+  const dayNumber = eventDate.toLocaleString("en-US", { day: "numeric", timeZone: eventZone });
+  const humanSchedule = formatEventSchedule(event.starts_at, event.ends_at, event.timezone);
 
   const handleCopyPin = (e: React.MouseEvent) => {
     e.stopPropagation();

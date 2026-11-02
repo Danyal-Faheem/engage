@@ -31,6 +31,7 @@ import {
   useRotatePin,
   useRsvpEvent,
 } from "../../hooks/useEvents";
+import { formatEventDetailSchedule } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -39,34 +40,6 @@ import { Modal } from "../common/Modal";
 import { Skeleton } from "../common/Skeleton";
 import { CheckInModal } from "./CheckInModal";
 import { OfficerRosterModal } from "./OfficerRosterModal";
-
-/**
- * Formats ISO timestamps into human-readable event schedules with explicit timezone.
- */
-function formatHumanEventSchedule(startsAt: string, endsAt: string): string {
-  const start = new Date(startsAt);
-  const end = new Date(endsAt);
-
-  const dayStr = start.toLocaleDateString("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
-
-  const startTime = start.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-
-  const endTime = end.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
-
-  return `${dayStr} • ${startTime} – ${endTime}`;
-}
 
 export const EventDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -162,7 +135,7 @@ export const EventDetailView: React.FC = () => {
     );
   }
 
-  const scheduleText = formatHumanEventSchedule(event.starts_at, event.ends_at);
+  const scheduleText = formatEventDetailSchedule(event.starts_at, event.ends_at, event.timezone);
 
   return (
     <div className="space-y-6 max-w-3xl mx-auto">
