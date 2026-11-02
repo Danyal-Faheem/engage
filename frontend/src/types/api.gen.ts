@@ -1200,6 +1200,7 @@ export interface components {
       readonly context_id: string | null;
       readonly context_title: string | null;
       readonly contexts: components["schemas"]["UserContext"][];
+      readonly manages_organizations: components["schemas"]["ManagedOrganization"][];
     };
     /** @enum {unknown} */
     BlankEnum: "";
@@ -1466,6 +1467,13 @@ export interface components {
       location?: string;
       /** Format: int64 */
       capacity?: number | null;
+    };
+    /** @description Organization the viewer holds an officer role in, for the staff Manage menu. */
+    ManagedOrganization: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly slug: string;
+      readonly name: string;
     };
     /** @description Serializer for organization membership relationships. */
     Membership: {

@@ -98,6 +98,25 @@ def visible_organizations_for(user: User | AnonymousUser | object) -> QuerySet[O
     return queryset.filter(Q(visibility=Organization.Visibility.LISTED) | Q(pk__in=member_of))
 
 
+def managed_organizations_for(user: User) -> QuerySet[Organization]:
+    """Return the active organizations where the user holds an active officer role.
+
+    Campus staff are not expanded to every organization here; the client checks is_staff.
+
+    Args:
+        user: The requesting user.
+
+    Returns:
+        QuerySet of ACTIVE organizations ordered by name.
+    """
+    return Organization.objects.filter(
+        status=Organization.Status.ACTIVE,
+        memberships__user=user,
+        memberships__state=Membership.State.ACTIVE,
+        memberships__role=Membership.Role.OFFICER,
+    ).order_by("name")
+
+
 def organization_is_visible_to(
     user: User | AnonymousUser | object, organization: Organization
 ) -> bool:

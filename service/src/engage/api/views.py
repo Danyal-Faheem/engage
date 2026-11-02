@@ -65,6 +65,7 @@ from engage.organizations.services import (
     create_organization,
     decline_membership,
     leave_membership,
+    managed_organizations_for,
     recommended_organizations_for,
     remove_member,
     remove_officer_role,
@@ -210,6 +211,10 @@ class AuthMeView(APIView):
         for context in contexts_data:
             context["course_space"] = spaces.get(str(context["id"]))
         data["contexts"] = contexts_data
+        data["manages_organizations"] = [
+            {"id": str(org.pk), "slug": org.slug, "name": org.name}
+            for org in managed_organizations_for(user)
+        ]
         if contexts_data:
             data["context_id"] = contexts_data[0]["id"]
             data["context_title"] = contexts_data[0]["title"]

@@ -43,6 +43,7 @@ from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
+    archive_organization,
     create_organization,
     ensure_space,
     leave_membership,
@@ -1045,3 +1046,36 @@ def test_auth_me_names_the_course_space_only_for_viewers_who_can_see_it(
         "/api/v1/auth/me/", **auth_header_for_user(outsider, context=lti_ctx)
     ).json()
     assert outsider_me["contexts"][0]["course_space"] is None
+
+
+@pytest.mark.django_db
+def test_auth_me_lists_only_active_officer_roles_in_active_organizations(
+    staff_user: User,
+) -> None:
+    """manages_organizations holds active officer roles in active organizations, by name."""
+    from rest_framework.test import APIClient
+
+    from test_api import auth_header_for_user
+
+    officer = User.objects.create_user(email="manager-me@example.edu")
+    chess = create_organization(staff_user, slug="chess-me", name="Chess")
+    robotics = create_organization(staff_user, slug="robotics-me", name="Robotics")
+    retired = create_organization(staff_user, slug="retired-me", name="Retired")
+    member_only = create_organization(staff_user, slug="member-me", name="Member Only")
+    for org, role in (
+        (chess, Membership.Role.OFFICER),
+        (robotics, Membership.Role.OFFICER),
+        (retired, Membership.Role.OFFICER),
+        (member_only, Membership.Role.MEMBER),
+    ):
+        Membership.objects.create(
+            organization=org, user=officer, role=role, state=Membership.State.ACTIVE
+        )
+    archive_organization(staff_user, retired)
+
+    me = APIClient().get("/api/v1/auth/me/", **auth_header_for_user(officer)).json()
+
+    assert me["manages_organizations"] == [
+        {"id": str(chess.pk), "slug": "chess-me", "name": "Chess"},
+        {"id": str(robotics.pk), "slug": "robotics-me", "name": "Robotics"},
+    ]

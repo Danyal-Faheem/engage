@@ -31,6 +31,15 @@ class CourseSpaceLinkSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ManagedOrganizationSerializer(serializers.ModelSerializer):
+    """Organization the viewer holds an officer role in, for the staff Manage menu."""
+
+    class Meta:
+        model = Organization
+        fields = ("id", "slug", "name")
+        read_only_fields = fields
+
+
 class UserContextSerializer(serializers.Serializer):
     """One LTI launch context active in the current session."""
 
@@ -47,10 +56,17 @@ class AuthMeSerializer(UserMeSerializer):
     context_id = serializers.UUIDField(read_only=True, allow_null=True)
     context_title = serializers.CharField(read_only=True, allow_null=True)
     contexts = UserContextSerializer(many=True, read_only=True)
+    manages_organizations = ManagedOrganizationSerializer(many=True, read_only=True)
 
     class Meta:
         model = User
-        fields = (*UserMeSerializer.Meta.fields, "context_id", "context_title", "contexts")
+        fields = (
+            *UserMeSerializer.Meta.fields,
+            "context_id",
+            "context_title",
+            "contexts",
+            "manages_organizations",
+        )
         read_only_fields = fields
 
 
