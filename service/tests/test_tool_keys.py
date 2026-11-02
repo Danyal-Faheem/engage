@@ -61,7 +61,7 @@ def test_rotate_tool_key_atomic_and_if_missing() -> None:
     assert get_active_tool_key().pk == key2.pk
 
     # Only one key is active in database
-    active_keys = ToolKey.objects.filter(activated_at__isnull=False, retired_at__isnull=True)
+    active_keys = ToolKey.objects.filter(is_active=True)
     assert active_keys.count() == 1
 
 
@@ -125,6 +125,7 @@ def test_jwks_retention_window_seven_days() -> None:
         kid="kid-6days",
         private_key_pem=pem1,
         public_jwk=jwk1,
+        is_active=False,
         activated_at=now - timedelta(days=10),
         retired_at=now - timedelta(days=6),
     )
@@ -135,6 +136,7 @@ def test_jwks_retention_window_seven_days() -> None:
         kid="kid-8days",
         private_key_pem=pem2,
         public_jwk=jwk2,
+        is_active=False,
         activated_at=now - timedelta(days=20),
         retired_at=now - timedelta(days=8),
     )
@@ -145,6 +147,7 @@ def test_jwks_retention_window_seven_days() -> None:
         kid="kid-active",
         private_key_pem=pem3,
         public_jwk=jwk3,
+        is_active=True,
         activated_at=now - timedelta(days=6),
         retired_at=None,
     )
@@ -185,3 +188,25 @@ def test_jwt_signed_with_active_key_verifies_against_jwks(client: Client) -> Non
     public_key = RSAAlgorithm.from_jwk(matched_jwk)
     decoded = jwt.decode(token, public_key, algorithms=["RS256"], audience="test-aud")
     assert decoded["sub"] == "user-123"
+
+
+@pytest.mark.django_db
+def test_tool_key_single_active_constraint_enforced() -> None:
+    from django.db.utils import IntegrityError
+
+    pem1, jwk1 = generate_tool_key_pair(kid="kid-1")
+    ToolKey.objects.create(
+        kid="kid-1",
+        private_key_pem=pem1,
+        public_jwk=jwk1,
+        is_active=True,
+    )
+
+    pem2, jwk2 = generate_tool_key_pair(kid="kid-2")
+    with pytest.raises(IntegrityError):
+        ToolKey.objects.create(
+            kid="kid-2",
+            private_key_pem=pem2,
+            public_jwk=jwk2,
+            is_active=True,
+        )

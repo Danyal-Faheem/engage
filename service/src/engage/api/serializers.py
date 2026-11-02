@@ -506,7 +506,7 @@ class DeepLinkItemInputSerializer(serializers.Serializer):
 class DeepLinkRespondRequestSerializer(serializers.Serializer):
     """Request payload containing items chosen in deep link picker."""
 
-    items = serializers.ListField(child=DeepLinkItemInputSerializer())
+    items = serializers.ListField(child=DeepLinkItemInputSerializer(), max_length=50)
 
 
 class DeepLinkRespondResponseSerializer(serializers.Serializer):

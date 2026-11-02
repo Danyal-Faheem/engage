@@ -1009,6 +1009,7 @@ def associate_organization(
             getattr(deep_link_session, "user_id", None) != getattr(actor, "pk", None)
             or getattr(deep_link_session, "context_id", None) != getattr(context, "pk", None)
             or getattr(deep_link_session, "is_expired", True)
+            or getattr(deep_link_session, "is_consumed", False)
         ):
             raise PermissionDenied("A valid unexpired deep linking session is required.")
     else:

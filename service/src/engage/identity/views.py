@@ -355,7 +355,10 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                 if attempt.pending_launch.context
                 else attempt.next_path
             )
-            target_url = default_target if _is_safe_same_origin_path(default_target) else "/"
+            target_url = default_target
+
+        if not _is_safe_same_origin_path(target_url):
+            target_url = "/"
 
         response = redirect(target_url)
         response["X-Frame-Options"] = "DENY"

@@ -286,12 +286,13 @@ class ToolKey(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     activated_at = models.DateTimeField(null=True, blank=True)
     retired_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["activated_at"],
-                condition=models.Q(activated_at__isnull=False, retired_at__isnull=True),
+                fields=["is_active"],
+                condition=models.Q(is_active=True),
                 name="lti_tool_key_single_active",
             )
         ]
@@ -304,18 +305,9 @@ class ToolKey(models.Model):
     def __repr__(self) -> str:
         """Return safe debugging representation of the tool key without secret material."""
         return (
-            f"<ToolKey kid={self.kid!r} activated_at={self.activated_at} "
-            f"retired_at={self.retired_at}>"
+            f"<ToolKey kid={self.kid!r} is_active={self.is_active} "
+            f"activated_at={self.activated_at} retired_at={self.retired_at}>"
         )
-
-    @property
-    def is_active(self) -> bool:
-        """Check whether the tool key is currently active.
-
-        Returns:
-            True if activated and not retired, False otherwise.
-        """
-        return bool(self.activated_at and not self.retired_at)
 
 
 class DeepLinkSession(models.Model):
@@ -340,6 +332,7 @@ class DeepLinkSession(models.Model):
     )
     return_url = models.URLField(max_length=1000)
     data = models.TextField(blank=True)
+    signed_jwt = models.TextField(blank=True, default="")
     accept_multiple = models.BooleanField(default=False)
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)

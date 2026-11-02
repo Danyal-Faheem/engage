@@ -54,7 +54,7 @@ from engage.events.services import (
 )
 from engage.lti.deep_linking import sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
-from engage.lti.services import _digest, grant_for_context
+from engage.lti.services import _digest, grant_for_context, has_elevated_role
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -1804,6 +1804,16 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
         )
         if session is None or session.is_consumed or session.is_expired:
             raise Http404("Deep link session is invalid, expired, or already consumed.")
+        if session.context:
+            grant = grant_for_context(self.request, session.context.id)
+            now = timezone.now()
+            if (
+                grant is None
+                or not has_elevated_role(grant)
+                or grant.elevated_role_expires_at is None
+                or grant.elevated_role_expires_at <= now
+            ):
+                raise PermissionDenied("An active elevated LTI launch grant is required.")
         return session
 
     def retrieve(self, request: Request, pk: str | None = None) -> Response:
@@ -1921,6 +1931,17 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
             if session is None or session.is_consumed or session.is_expired:
                 raise Http404("Deep link session is invalid, expired, or already consumed.")
 
+            if session.context:
+                grant = grant_for_context(request, session.context.id)
+                now = timezone.now()
+                if (
+                    grant is None
+                    or not has_elevated_role(grant)
+                    or grant.elevated_role_expires_at is None
+                    or grant.elevated_role_expires_at <= now
+                ):
+                    raise PermissionDenied("An active elevated LTI launch grant is required.")
+
             if not session.accept_multiple and len(items) > 1:
                 raise ValidationError({"items": ["Only a single item may be selected."]})
 
@@ -1961,9 +1982,6 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                             deep_link_session=session,
                         )
 
-            session.consumed_at = timezone.now()
-            session.save(update_fields=["consumed_at"])
-
             content_items = []
             for item_type, obj in validated_items:
                 if item_type == "org":
@@ -1986,6 +2004,9 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                     )
 
             signed_jwt = sign_deep_linking_response(session, content_items)
+            session.consumed_at = timezone.now()
+            session.signed_jwt = signed_jwt
+            session.save(update_fields=["consumed_at", "signed_jwt"])
             return_url = reverse("lti:deep_link_return", kwargs={"session_id": session.id})
             return Response(
                 {

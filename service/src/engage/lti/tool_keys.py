@@ -74,26 +74,25 @@ def rotate_tool_key(*, if_missing: bool = False) -> ToolKey | None:
     Returns:
         The newly created and activated ToolKey, or None if skipped due to if_missing.
     """
-    if (
-        if_missing
-        and ToolKey.objects.filter(activated_at__isnull=False, retired_at__isnull=True).exists()
-    ):
-        return None
-
     now = timezone.now()
-    kid = f"engage-{secrets.token_urlsafe(16)}"
-    pem, jwk = generate_tool_key_pair(kid=kid)
-
     with transaction.atomic():
-        ToolKey.objects.filter(
-            activated_at__isnull=False,
-            retired_at__isnull=True,
-        ).update(retired_at=now)
+        active_keys = list(ToolKey.objects.select_for_update().filter(is_active=True))
+        if if_missing and active_keys:
+            return None
+
+        for key in active_keys:
+            key.is_active = False
+            key.retired_at = now
+            key.save(update_fields=["is_active", "retired_at"])
+
+        kid = f"engage-{secrets.token_urlsafe(16)}"
+        pem, jwk = generate_tool_key_pair(kid=kid)
 
         new_key = ToolKey.objects.create(
             kid=kid,
             private_key_pem=pem,
             public_jwk=jwk,
+            is_active=True,
             activated_at=now,
         )
     return new_key
@@ -108,7 +107,7 @@ def get_active_tool_key() -> ToolKey:
     Raises:
         RuntimeError: If no active tool key is configured in the database.
     """
-    active = ToolKey.objects.filter(activated_at__isnull=False, retired_at__isnull=True).first()
+    active = ToolKey.objects.filter(is_active=True).first()
     if active is None:
         raise RuntimeError("No active LTI tool key configured. Run engage_rotate_tool_key.")
     return active
@@ -125,7 +124,10 @@ def active_and_recent_public_jwks(now: datetime | None = None) -> list[dict[str,
     """
     current_time = now or timezone.now()
     cutoff = current_time - timedelta(days=7)
-    keys = ToolKey.objects.filter(
-        Q(activated_at__isnull=False, retired_at__isnull=True) | Q(retired_at__gte=cutoff)
-    ).order_by("-activated_at")
+    keys = ToolKey.objects.filter(Q(is_active=True) | Q(retired_at__gte=cutoff)).order_by(
+        "-activated_at"
+    )
     return [k.public_jwk for k in keys]
+
+
+get_public_jwks = active_and_recent_public_jwks

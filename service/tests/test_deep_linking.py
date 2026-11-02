@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 
 import jwt
 import pytest
+from django.core.exceptions import PermissionDenied
 from django.test import Client, override_settings
 from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
 
 from engage.accounts.models import User
 from engage.events.models import Event
+from engage.events.services import associate_event
 from engage.lti.models import (
     DeepLinkSession,
     LaunchGrant,
@@ -43,6 +47,7 @@ from engage.lti.services import (
 )
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import ContextOrganization, Organization
+from engage.organizations.services import associate_organization
 
 
 @pytest.fixture
@@ -123,6 +128,40 @@ def club_event(club: Organization, instructor: User) -> Event:
     )
 
 
+def _elevated_grant(
+    client: Client,
+    user: User,
+    context: LTIContext,
+    *,
+    roles: list[str] | None = None,
+    elevated_expires_at: Any = None,
+    revoked: bool = False,
+) -> LaunchGrant:
+    client.force_login(user)
+    session = client.session
+    if not session.session_key:
+        session.save()
+    session_digest = _digest(session.session_key)
+
+    now = timezone.now()
+    if elevated_expires_at is None:
+        elevated_expires_at = now + timedelta(minutes=30)
+
+    grant = LaunchGrant.objects.create(
+        user=user,
+        session_key=session_digest,
+        registration=context.deployment.registration,
+        deployment=context.deployment,
+        context=context,
+        resource_link_id="rl-test",
+        recognized_roles=roles or [f"{ROLE_PREFIX}Instructor"],
+        expires_at=now + timedelta(hours=1),
+        elevated_role_expires_at=elevated_expires_at,
+        revoked_at=now if revoked else None,
+    )
+    return grant
+
+
 def _attempt(
     registration: LTIRegistration,
     *,
@@ -147,8 +186,8 @@ def _dl_claims(
     roles: list[str] | None = None,
     return_url: str = "https://lms.example.test/dl/return",
     accept_types: list[str] | None = None,
-    doc_targets: list[str] | None = None,
-    data: str = "custom-opaque-data",
+    doc_targets: Any = "default",
+    data: Any = "custom-opaque-data",
     accept_multiple: bool = False,
 ) -> dict[str, Any]:
     now = timezone.now().timestamp()
@@ -156,8 +195,17 @@ def _dl_claims(
         roles = [f"{ROLE_PREFIX}Instructor"]
     if accept_types is None:
         accept_types = ["ltiResourceLink"]
-    if doc_targets is None:
-        doc_targets = ["window"]
+
+    dl_settings: dict[str, Any] = {
+        "deep_link_return_url": return_url,
+        "accept_types": accept_types,
+        "data": data,
+        "accept_multiple": accept_multiple,
+    }
+    if doc_targets == "default":
+        dl_settings["accept_presentation_document_targets"] = ["window"]
+    elif doc_targets is not None:
+        dl_settings["accept_presentation_document_targets"] = doc_targets
 
     return {
         "iss": attempt.registration.issuer,
@@ -176,13 +224,7 @@ def _dl_claims(
             "title": "Computer Science 101",
             "label": "CS101",
         },
-        DEEP_LINKING_SETTINGS_CLAIM: {
-            "deep_link_return_url": return_url,
-            "accept_types": accept_types,
-            "accept_presentation_document_targets": doc_targets,
-            "data": data,
-            "accept_multiple": accept_multiple,
-        },
+        DEEP_LINKING_SETTINGS_CLAIM: dl_settings,
         "name": "Prof Ada",
         "email": "instructor@example.edu",
     }
@@ -244,16 +286,75 @@ def test_deep_linking_accept_types_missing_resource_link(
 
 
 @pytest.mark.django_db
-def test_deep_linking_doc_targets_missing_window(
+def test_deep_linking_doc_targets_optional_and_must_be_list(
     registration: LTIRegistration, deployment: LTIDeployment
 ) -> None:
     attempt = _attempt(registration)
-    claims = _dl_claims(attempt, deployment, doc_targets=["iframe"])
 
+    # 1. Non-window target is valid
+    claims_iframe = _dl_claims(attempt, deployment, doc_targets=["iframe"])
+    launch_iframe = validate_launch_claims(claims_iframe, registration, attempt)
+    assert launch_iframe.deep_linking is not None
+
+    # 2. Omitted doc_targets is valid per LTI DL 2.0 spec
+    claims_none = _dl_claims(attempt, deployment, doc_targets=None)
+    launch_none = validate_launch_claims(claims_none, registration, attempt)
+    assert launch_none.deep_linking is not None
+
+    # 3. Non-list doc_targets is rejected
+    claims_invalid = _dl_claims(attempt, deployment, doc_targets="not-a-list")
     with pytest.raises(
-        LTIValidationError, match="accept_presentation_document_targets must include window"
+        LTIValidationError, match="accept_presentation_document_targets must be a list"
     ):
-        validate_launch_claims(claims, registration, attempt)
+        validate_launch_claims(claims_invalid, registration, attempt)
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=False, ENGAGE_ALLOW_INSECURE_DEV=False)
+def test_deep_linking_return_url_origin_validation(
+    registration: LTIRegistration, deployment: LTIDeployment
+) -> None:
+    attempt = _attempt(registration)
+
+    # Matching domain
+    claims_ok = _dl_claims(attempt, deployment, return_url="https://lms.example.test/dl/return")
+    assert validate_launch_claims(claims_ok, registration, attempt).deep_linking is not None
+
+    # Subdomain of issuer
+    claims_sub = _dl_claims(
+        attempt, deployment, return_url="https://courses.lms.example.test/dl/return"
+    )
+    assert validate_launch_claims(claims_sub, registration, attempt).deep_linking is not None
+
+    # Foreign origin rejected in production
+    claims_bad = _dl_claims(
+        attempt, deployment, return_url="https://attacker.example.com/dl/return"
+    )
+    with pytest.raises(
+        LTIValidationError, match="deep_link_return_url origin must match registration issuer"
+    ):
+        validate_launch_claims(claims_bad, registration, attempt)
+
+
+@pytest.mark.django_db
+def test_deep_linking_data_claim_serialization(
+    registration: LTIRegistration, deployment: LTIDeployment
+) -> None:
+    attempt = _attempt(registration)
+
+    # Dict data claim serialized to JSON
+    dict_payload = {"custom_key": "val", "count": 42}
+    claims_dict = _dl_claims(attempt, deployment, data=dict_payload)
+    launch_dict = validate_launch_claims(claims_dict, registration, attempt)
+    assert launch_dict.deep_linking is not None
+    assert json.loads(launch_dict.deep_linking["data"]) == dict_payload
+
+    # List data claim serialized to JSON
+    list_payload = ["item1", "item2"]
+    claims_list = _dl_claims(attempt, deployment, data=list_payload)
+    launch_list = validate_launch_claims(claims_list, registration, attempt)
+    assert launch_list.deep_linking is not None
+    assert json.loads(launch_list.deep_linking["data"]) == list_payload
 
 
 @pytest.mark.django_db
@@ -400,7 +501,8 @@ def test_continue_with_engage_target_org(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    assert res["Location"] == f"/c/{context.context_id}/clubs/{club.slug}"
+    quoted_ctx = quote(context.context_id, safe="")
+    assert res["Location"] == f"/c/{quoted_ctx}/clubs/{club.slug}"
 
 
 @pytest.mark.django_db
@@ -433,7 +535,8 @@ def test_continue_with_engage_target_org_not_found(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    assert res["Location"] == f"/c/{context.context_id}/404"
+    quoted_ctx = quote(context.context_id, safe="")
+    assert res["Location"] == f"/c/{quoted_ctx}/404"
 
 
 @pytest.mark.django_db
@@ -467,7 +570,50 @@ def test_continue_with_engage_target_event(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    assert res["Location"] == f"/c/{context.context_id}/events/{club_event.id}"
+    quoted_ctx = quote(context.context_id, safe="")
+    assert res["Location"] == f"/c/{quoted_ctx}/events/{club_event.id}"
+
+
+@pytest.mark.django_db
+def test_continue_path_traversal_context_id_quoted(
+    client: Client,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    instructor: User,
+    club: Organization,
+) -> None:
+    traversal_context = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="../../malicious/path",
+        title="Malicious Context",
+        label="Evil",
+    )
+    token = secrets.token_hex(32)
+    correlation = secrets.token_hex(32)
+
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest(correlation),
+        registration=registration,
+        deployment=deployment,
+        context=traversal_context,
+        subject="user-sub",
+        resource_link_id="res-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        display_name="Jane Doe",
+        email=instructor.email,
+        message_type=RESOURCE_LAUNCH_MESSAGE,
+        engage_target=f"org:{club.id}",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+
+    client.cookies[CORRELATION_COOKIE] = correlation
+    res = client.get(f"/lti/continue/{token}/")
+    assert res.status_code == 302
+    quoted = quote("../../malicious/path", safe="")
+    assert res["Location"] == f"/c/{quoted}/clubs/{club.slug}"
+    assert "/../" not in res["Location"]
+    assert "//" not in res["Location"]
 
 
 # ---------------------------------------------------------------------------
@@ -503,8 +649,13 @@ def test_deep_link_session_detail_access_control(
     res_other = client.get(f"/api/v1/deep-links/{session.id}/")
     assert res_other.status_code == 404
 
-    # Owner -> 200 OK
+    # Owner without elevated grant -> 403 Forbidden
     client.force_login(instructor)
+    res_no_grant = client.get(f"/api/v1/deep-links/{session.id}/")
+    assert res_no_grant.status_code == 403
+
+    # Owner with elevated grant -> 200 OK
+    _elevated_grant(client, instructor, context)
     res_owner = client.get(f"/api/v1/deep-links/{session.id}/")
     assert res_owner.status_code == 200
     data = res_owner.json()
@@ -544,7 +695,7 @@ def test_deep_link_candidates_api(
         return_url="https://lms.example.test/dl/return",
         expires_at=timezone.now() + timedelta(minutes=30),
     )
-    client.force_login(instructor)
+    _elevated_grant(client, instructor, context)
 
     # 1. Query organizations
     res_orgs = client.get(f"/api/v1/deep-links/{session.id}/candidates/?type=org")
@@ -600,7 +751,7 @@ def test_deep_link_respond_single_use_and_jwt_verification(
         accept_multiple=False,
         expires_at=timezone.now() + timedelta(minutes=30),
     )
-    client.force_login(instructor)
+    _elevated_grant(client, instructor, context)
 
     # Respond with chosen club
     payload = {"items": [{"type": "org", "id": str(club.id)}]}
@@ -615,10 +766,11 @@ def test_deep_link_respond_single_use_and_jwt_verification(
     assert resp_data["return_url"] == f"/lti/deep-link/{session.id}/return/"
     jwt_token = resp_data["jwt"]
 
-    # Verify session is consumed
+    # Verify session is consumed and signed_jwt stored
     session.refresh_from_db()
     assert session.is_consumed
     assert session.consumed_at is not None
+    assert session.signed_jwt == jwt_token
 
     # Context organization association row created
     assert ContextOrganization.objects.filter(context=context, organization=club).exists()
@@ -683,7 +835,7 @@ def test_deep_link_respond_visibility_revalidated_and_multiple_rejected(
         accept_multiple=False,
         expires_at=timezone.now() + timedelta(minutes=30),
     )
-    client.force_login(instructor)
+    _elevated_grant(client, instructor, context)
 
     # Multiple items rejected when accept_multiple is False
     multi_payload = {
@@ -712,6 +864,83 @@ def test_deep_link_respond_visibility_revalidated_and_multiple_rejected(
     assert res_hidden.status_code == 403
 
 
+@pytest.mark.django_db
+def test_deep_link_viewset_requires_elevated_launch_grant(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+) -> None:
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        accept_multiple=True,
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    payload = {"items": [{"type": "org", "id": str(club.id)}]}
+
+    # 1. Non-elevated learner grant -> 403
+    _elevated_grant(client, instructor, context, roles=[f"{ROLE_PREFIX}Learner"])
+    res_learner = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        payload,
+        content_type="application/json",
+    )
+    assert res_learner.status_code == 403
+
+    # 2. Expired elevated role grant -> 403
+    _elevated_grant(
+        client,
+        instructor,
+        context,
+        elevated_expires_at=timezone.now() - timedelta(minutes=1),
+    )
+    res_expired_role = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        payload,
+        content_type="application/json",
+    )
+    assert res_expired_role.status_code == 403
+
+    # 3. Revoked grant -> 403
+    _elevated_grant(client, instructor, context, revoked=True)
+    res_revoked = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        payload,
+        content_type="application/json",
+    )
+    assert res_revoked.status_code == 403
+
+    # 4. Session without context does not require context grant
+    session_no_ctx = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=None,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    client.force_login(instructor)
+    res_no_ctx = client.get(f"/api/v1/deep-links/{session_no_ctx.id}/")
+    assert res_no_ctx.status_code == 200
+
+    # 5. ListField size limit (max 50 items)
+    _elevated_grant(client, instructor, context)
+    rotate_tool_key()
+    oversized_items = [{"type": "org", "id": str(club.id)}] * 51
+    res_oversized = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        {"items": oversized_items},
+        content_type="application/json",
+    )
+    assert res_oversized.status_code == 400
+
+
 # ---------------------------------------------------------------------------
 # 4. Return View Tests (/lti/deep-link/{session_id}/return/)
 # ---------------------------------------------------------------------------
@@ -719,6 +948,97 @@ def test_deep_link_respond_visibility_revalidated_and_multiple_rejected(
 
 @pytest.mark.django_db
 def test_deep_link_return_view_form_and_csp(
+    client: Client,
+    instructor: User,
+    learner: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+) -> None:
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/courses/101/deep-link",
+        signed_jwt="signed-jwt-from-respond",
+        consumed_at=timezone.now(),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+
+    # 1. Unauthenticated access -> 403
+    res_unauth = client.post(
+        f"/lti/deep-link/{session.id}/return/",
+        {"JWT": "mock-signed-jwt-token"},
+    )
+    assert res_unauth.status_code == 403
+
+    # 2. Access by non-owner -> 403
+    client.force_login(learner)
+    res_other = client.post(
+        f"/lti/deep-link/{session.id}/return/",
+        {"JWT": "mock-signed-jwt-token"},
+    )
+    assert res_other.status_code == 403
+
+    # 3. Access by owner -> 200 with CSP frame-ancestors
+    client.force_login(instructor)
+    res = client.post(
+        f"/lti/deep-link/{session.id}/return/",
+        {"JWT": "mock-signed-jwt-token"},
+    )
+    assert res.status_code == 200
+    assert res["Content-Type"].startswith("text/html")
+
+    csp = res["Content-Security-Policy"]
+    assert "frame-ancestors https://lms.example.test" in csp
+    assert "form-action https://lms.example.test" in csp
+    assert "script-src 'nonce-" in csp
+
+    body = res.content.decode("utf-8")
+    assert 'action="https://lms.example.test/courses/101/deep-link"' in body
+    assert 'value="mock-signed-jwt-token"' in body
+    assert 'document.getElementById("lti-dl-form").submit()' in body
+    assert "Return to course" in body
+
+    # 4. Fallback to session.signed_jwt when request has no JWT
+    res_fallback = client.post(f"/lti/deep-link/{session.id}/return/", {})
+    assert res_fallback.status_code == 200
+    assert 'value="signed-jwt-from-respond"' in res_fallback.content.decode("utf-8")
+
+    # GET request also works with fallback to session.signed_jwt
+    res_get = client.get(f"/lti/deep-link/{session.id}/return/")
+    assert res_get.status_code == 200
+    assert 'value="signed-jwt-from-respond"' in res_get.content.decode("utf-8")
+
+    # 5. Missing both request JWT and session.signed_jwt -> 400
+    session.signed_jwt = ""
+    session.save(update_fields=["signed_jwt"])
+    res_missing = client.post(f"/lti/deep-link/{session.id}/return/", {})
+    assert res_missing.status_code == 400
+
+    # 6. Unconsumed session -> 400
+    session.consumed_at = None
+    session.save(update_fields=["consumed_at"])
+    res_unconsumed = client.post(
+        f"/lti/deep-link/{session.id}/return/",
+        {"JWT": "token"},
+    )
+    assert res_unconsumed.status_code == 400
+
+    # 7. Expired session -> 400
+    session.consumed_at = timezone.now()
+    session.expires_at = timezone.now() - timedelta(minutes=1)
+    session.save(update_fields=["consumed_at", "expires_at"])
+    res_expired = client.post(
+        f"/lti/deep-link/{session.id}/return/",
+        {"JWT": "token"},
+    )
+    assert res_expired.status_code == 400
+
+
+@pytest.mark.django_db
+def test_deep_link_return_view_xss_escaping_and_netloc_validation(
     client: Client,
     instructor: User,
     registration: LTIRegistration,
@@ -730,27 +1050,69 @@ def test_deep_link_return_view_form_and_csp(
         registration=registration,
         deployment=deployment,
         context=context,
-        return_url="https://lms.example.test/courses/101/deep-link",
+        return_url='https://lms.example.test/dl" onmouseover="alert(1)"',
+        signed_jwt='jwt" onfocus="alert(2)',
+        consumed_at=timezone.now(),
         expires_at=timezone.now() + timedelta(minutes=30),
     )
+    client.force_login(instructor)
 
     res = client.post(
         f"/lti/deep-link/{session.id}/return/",
-        {"JWT": "mock-signed-jwt-token"},
+        {"JWT": 'token" onfocus="alert(3)"'},
     )
     assert res.status_code == 200
-    assert res["Content-Type"].startswith("text/html")
-
-    csp = res["Content-Security-Policy"]
-    assert "form-action https://lms.example.test" in csp
-    assert "script-src 'nonce-" in csp
-
     body = res.content.decode("utf-8")
-    assert 'action="https://lms.example.test/courses/101/deep-link"' in body
-    assert 'value="mock-signed-jwt-token"' in body
-    assert 'document.getElementById("lti-dl-form").submit()' in body
-    assert "Return to course" in body
+    assert 'action="https://lms.example.test/dl&quot; onmouseover=&quot;alert(1)&quot;"' in body
+    assert 'value="token&quot; onfocus=&quot;alert(3)&quot;"' in body
+    assert '" onfocus="alert' not in body
+    assert '" onmouseover="alert' not in body
 
-    # Missing JWT returns 400
-    res_missing = client.post(f"/lti/deep-link/{session.id}/return/", {})
-    assert res_missing.status_code == 400
+    # Invalid netloc returns 400
+    session.return_url = "https://invalid_host<script>:8080/path"
+    session.save(update_fields=["return_url"])
+    res_invalid_netloc = client.post(
+        f"/lti/deep-link/{session.id}/return/",
+        {"JWT": "valid-token"},
+    )
+    assert res_invalid_netloc.status_code == 400
+
+
+@pytest.mark.django_db
+def test_associate_organization_and_event_consumed_deep_link_session(
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+    club_event: Event,
+) -> None:
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+
+    # Valid unconsumed session succeeds
+    assoc_org = associate_organization(instructor, context, club, deep_link_session=session)
+    assert assoc_org is not None
+
+    assoc_ev = associate_event(instructor, context, club_event, deep_link_session=session)
+    assert assoc_ev is not None
+
+    # Consumed session is rejected
+    session.consumed_at = timezone.now()
+    session.save(update_fields=["consumed_at"])
+
+    with pytest.raises(
+        PermissionDenied, match="A valid unexpired deep linking session is required"
+    ):
+        associate_organization(instructor, context, club, deep_link_session=session)
+
+    with pytest.raises(
+        PermissionDenied, match="A valid unexpired deep linking session is required"
+    ):
+        associate_event(instructor, context, club_event, deep_link_session=session)

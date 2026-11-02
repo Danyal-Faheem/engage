@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 import uuid
 from datetime import timedelta
@@ -24,6 +25,8 @@ from django.http.response import HttpResponseRedirectBase
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.clickjacking import xframe_options_deny, xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
@@ -64,6 +67,28 @@ from .services import (
 from .tool_keys import active_and_recent_public_jwks
 
 logger = logging.getLogger(__name__)
+
+NETLOC_RE = re.compile(r"^[a-zA-Z0-9.-]+(:[0-9]+)?$")
+
+
+def _is_safe_same_origin_path(path: str) -> bool:
+    """Verify that a path is a safe same-origin path without scheme or authority.
+
+    Args:
+        path: Path string to inspect.
+
+    Returns:
+        True if safe same-origin relative path, False otherwise.
+    """
+    if not path or not path.startswith("/") or path.startswith(("//", "/\\")):
+        return False
+    if "\\" in path:
+        return False
+    return url_has_allowed_host_and_scheme(
+        url=path,
+        allowed_hosts=None,
+        require_https=False,
+    )
 
 
 def _parameter(request: HttpRequest, name: str) -> str:
@@ -356,6 +381,8 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 if pending.context:
                     note_launch(pending.context)
                 target_url = resolve_post_launch_destination(pending, request.user)
+                if not _is_safe_same_origin_path(target_url):
+                    target_url = "/"
                 response = redirect(target_url)
                 response["X-Frame-Options"] = "DENY"
                 return response
@@ -415,6 +442,8 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         if pending.context:
             note_launch(pending.context)
         target_url = resolve_post_launch_destination(pending, user)
+        if not _is_safe_same_origin_path(target_url):
+            target_url = "/"
         response = redirect(target_url)
         response["X-Frame-Options"] = "DENY"
         return response
@@ -438,18 +467,27 @@ def jwks_view(request: HttpRequest) -> JsonResponse:
 
 @csrf_exempt
 @xframe_options_exempt
-@require_POST
+@require_http_methods(["GET", "POST"])
 def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpResponse:
     """Render an auto-submitting POST form returning selected items to the LMS.
 
     Args:
-        request: Incoming HTTP POST request containing JWT.
+        request: Incoming HTTP request containing JWT.
         session_id: Primary key of the DeepLinkSession.
 
     Returns:
         HttpResponse rendering the protocol auto-submission form with strict CSP.
     """
-    session = get_object_or_404(DeepLinkSession, pk=session_id)
+    session = get_object_or_404(
+        DeepLinkSession.objects.select_related("registration", "user"), pk=session_id
+    )
+
+    if not (getattr(request.user, "is_authenticated", False) and request.user == session.user):
+        return HttpResponseForbidden("Access denied.")
+
+    if not session.is_consumed or session.is_expired:
+        return HttpResponseBadRequest("Deep link session is invalid, expired, or not yet consumed.")
+
     jwt_token = request.POST.get("JWT") or request.POST.get("jwt") or ""
     if not jwt_token and request.content_type == "application/json":
         try:
@@ -459,11 +497,23 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
             pass
 
     if not jwt_token:
+        jwt_token = session.signed_jwt
+
+    if not jwt_token:
         return HttpResponseBadRequest("Missing required JWT parameter.")
 
     parsed = urlsplit(session.return_url)
+    issuer_parsed = urlsplit(session.registration.issuer)
+
+    if not NETLOC_RE.match(parsed.netloc) or not NETLOC_RE.match(issuer_parsed.netloc):
+        return HttpResponseBadRequest("Invalid origin host.")
+
     return_origin = f"{parsed.scheme}://{parsed.netloc}"
+    issuer_origin = f"{issuer_parsed.scheme}://{issuer_parsed.netloc}"
     script_nonce = secrets.token_urlsafe(16)
+
+    escaped_return_url = escape(session.return_url)
+    escaped_jwt_token = escape(jwt_token)
 
     html = (
         "<!DOCTYPE html>\n"
@@ -473,8 +523,8 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
         "  <title>Returning to course...</title>\n"
         "</head>\n"
         "<body>\n"
-        f'  <form id="lti-dl-form" method="post" action="{session.return_url}">\n'
-        f'    <input type="hidden" name="JWT" value="{jwt_token}" />\n'
+        f'  <form id="lti-dl-form" method="post" action="{escaped_return_url}">\n'
+        f'    <input type="hidden" name="JWT" value="{escaped_jwt_token}" />\n'
         "    <p>Returning to your course. If you are not redirected automatically:</p>\n"
         '    <button type="submit">Return to course</button>\n'
         "  </form>\n"
@@ -486,6 +536,7 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
     )
     response = HttpResponse(html, content_type="text/html; charset=utf-8")
     response["Content-Security-Policy"] = (
-        f"default-src 'none'; script-src 'nonce-{script_nonce}'; form-action {return_origin};"
+        f"default-src 'none'; frame-ancestors {issuer_origin}; "
+        f"script-src 'nonce-{script_nonce}'; form-action {return_origin};"
     )
     return response

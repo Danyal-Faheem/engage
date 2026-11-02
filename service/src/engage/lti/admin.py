@@ -118,8 +118,9 @@ class PendingLaunchAdmin(admin.ModelAdmin):
 class ToolKeyAdmin(admin.ModelAdmin):
     """Admin configuration for ToolKey."""
 
-    list_display = ("kid", "created_at", "activated_at", "retired_at")
-    readonly_fields = ("kid", "public_jwk", "created_at", "activated_at", "retired_at")
+    list_display = ("kid", "is_active", "created_at", "activated_at", "retired_at")
+    list_filter = ("is_active",)
+    readonly_fields = ("kid", "is_active", "public_jwk", "created_at", "activated_at", "retired_at")
     exclude = ("private_key_pem",)
     search_fields = ("kid",)
 
@@ -139,6 +140,7 @@ class DeepLinkSessionAdmin(admin.ModelAdmin):
         "context",
         "return_url",
         "data",
+        "signed_jwt",
         "accept_multiple",
         "expires_at",
         "consumed_at",

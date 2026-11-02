@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import math
 import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import login as auth_login
@@ -884,18 +885,28 @@ def validate_launch_claims(
         ):
             raise LTIValidationError("deep_link_return_url must use HTTPS.")
 
+        issuer_netloc = urlsplit(registration.issuer).netloc.lower()
+        return_netloc = parsed_url.netloc.lower()
+        origin_matches = return_netloc == issuer_netloc or return_netloc.endswith(
+            f".{issuer_netloc}"
+        )
+        if not origin_matches and not (
+            settings.DEBUG or getattr(settings, "ENGAGE_ALLOW_INSECURE_DEV", False)
+        ):
+            raise LTIValidationError("deep_link_return_url origin must match registration issuer.")
+
         accept_types = dl_settings.get("accept_types")
         if not isinstance(accept_types, list) or "ltiResourceLink" not in accept_types:
             raise LTIValidationError("accept_types must include ltiResourceLink.")
 
         doc_targets = dl_settings.get("accept_presentation_document_targets")
-        if not isinstance(doc_targets, list) or "window" not in doc_targets:
-            raise LTIValidationError("accept_presentation_document_targets must include window.")
+        if doc_targets is not None and not isinstance(doc_targets, list):
+            raise LTIValidationError("accept_presentation_document_targets must be a list.")
 
         raw_data = dl_settings.get("data", "")
-        if raw_data:
+        if raw_data is not None and raw_data != "":
             if not isinstance(raw_data, str):
-                raw_data = str(raw_data)
+                raw_data = json.dumps(raw_data)
             if len(raw_data.encode("utf-8")) > 4096:
                 raise LTIValidationError("Deep linking data exceeds 4 KB limit.")
             data = raw_data
@@ -1103,7 +1114,11 @@ def resolve_post_launch_destination(
         from engage.events.services import visible_events_for
         from engage.organizations.services import visible_organizations_for
 
-        ctx_ident = pending.context.context_id if pending.context else ""
+        ctx_ident = (
+            quote(pending.context.context_id, safe="")
+            if pending.context and pending.context.context_id
+            else ""
+        )
         ctx_prefix = f"/c/{ctx_ident}" if ctx_ident else ""
 
         if pending.engage_target.startswith("org:"):
