@@ -20,7 +20,7 @@ export interface UserContext {
   label: string;
   /** ISO timestamp if elevated instructor grant is active, otherwise null. */
   elevated_until: string | null;
-  /** pending: course space linked to this context's course (plan 6.7, 6.13). */
+  /** Course space of this context's course, present only when the viewer can see it (plan 6.7). */
   course_space?: CourseSpaceLink | null;
 }
 
@@ -87,7 +87,7 @@ export interface OrganizationShort {
   name: string;
   category: OrganizationCategory;
   logo_url: string;
-  /** pending: club or system-owned course space (plan 6.7). Absent means club. */
+  /** Club, or system-owned course space (plan 6.7). */
   kind?: OrganizationKind;
 }
 
@@ -105,9 +105,9 @@ export interface Organization {
   tagline: string;
   /** Category classification. */
   category: OrganizationCategory;
-  /** pending: club or system-owned course space (plan 6.7). Absent means club. */
+  /** Club, or system-owned course space (plan 6.7). */
   kind?: OrganizationKind;
-  /** pending: the synced course behind a course space, null otherwise (plan 6.7). */
+  /** The synced course behind a course space, null otherwise (plan 6.7). */
   course?: CourseSummary | null;
   /** CDN URL to square organization badge logo. */
   logo_url: string;
@@ -333,28 +333,14 @@ export type DeepLinkRespondRequest = components["schemas"]["DeepLinkRespondReque
  */
 export type DeepLinkRespondResponse = components["schemas"]["DeepLinkRespondResponse"];
 
-/*
- * PENDING BACKEND CONTRACT (Stage 6). These shapes are not in api.gen.ts yet: the serializer
- * changes live on the backend branch. Each one is marked `pending`. When `make frontend-api-types`
- * emits it, replace the declaration with the generated alias and delete the marker.
- */
+/** Organization kind: a club, or a system-owned course space (plan 6.7). */
+export type OrganizationKind = components["schemas"]["OrganizationKindEnum"];
 
-/** pending: `kind` value for organizations (plan 6.7). */
-export type OrganizationKind = "club" | "course_space";
+/** The synced course that a course space mirrors (plan 6.7, 6.8). */
+export type CourseSummary = components["schemas"]["CourseSummary"];
 
-/** pending: the synced course that a course space mirrors (plan 6.7, 6.8). */
-export interface CourseSummary {
-  id: string;
-  title: string;
-  code: string;
-}
-
-/** pending: the course a context is linked to, with its space when one exists (plan 6.7). */
-export interface CourseSpaceLink {
-  id: string;
-  slug: string;
-  name: string;
-}
+/** The course space linked to a launch context's course, as the viewer may see it. */
+export type CourseSpaceLink = components["schemas"]["CourseSpaceLink"];
 
 /**
  * One course the viewer is enrolled in, as Engage mirrors it (GET /api/v1/me/course-data/).
