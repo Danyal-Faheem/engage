@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import subprocess
@@ -6,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from django.conf import settings
+from django.test import override_settings
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "scripts")
 if _SCRIPTS_DIR not in sys.path:
@@ -95,6 +97,7 @@ def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.Comp
         "ENGAGE_ALLOW_INSECURE_DEV",
         "ENGAGE_TRUST_PROXY",
         "ENGAGE_TEST_FAKE_OAUTH",
+        "ENGAGE_SPA_DIR",
         "CSRF_TRUSTED_ORIGINS",
     ):
         environment.pop(key, None)
@@ -307,3 +310,42 @@ def test_email_backend_configuration() -> None:
     )
     assert res_custom.returncode == 0, res_custom.stderr
     assert json.loads(res_custom.stdout) == "django.core.mail.backends.locmem.EmailBackend"
+
+
+_SPA_SETTINGS_PROBE = """
+import json
+import engage.project.settings as s
+print(json.dumps({
+    "templates": [str(p) for p in s.TEMPLATES[0]["DIRS"]],
+    "static": [str(p) for p in s.STATICFILES_DIRS],
+    "package_templates": str(s.PACKAGE_DIR / "templates"),
+}))
+"""
+
+
+def test_built_spa_from_env_is_used_for_templates_and_static(tmp_path: Path) -> None:
+    spa_dir = tmp_path / "spa"
+    spa_dir.mkdir()
+    (spa_dir / "index.html").write_text("<!doctype html>", encoding="utf-8")
+
+    result = _run_with_settings(_SPA_SETTINGS_PROBE, {"ENGAGE_SPA_DIR": str(spa_dir)})
+
+    assert result.returncode == 0, result.stderr
+    found = json.loads(result.stdout)
+    assert str(spa_dir) in found["static"]
+    templates = found["templates"]
+    assert templates.index(str(spa_dir)) < templates.index(found["package_templates"])
+
+
+def test_spa_view_serves_built_index_when_present(client, tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(
+        '<script type="module" src="/static/assets/app.js"></script>', encoding="utf-8"
+    )
+    templates = copy.deepcopy(settings.TEMPLATES)
+    templates[0]["DIRS"] = [tmp_path, *templates[0]["DIRS"]]
+
+    with override_settings(TEMPLATES=templates):
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert b'src="/static/assets/app.js"' in response.content

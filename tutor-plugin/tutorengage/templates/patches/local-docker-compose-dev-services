@@ -37,4 +37,6 @@ engage:
 {% if ENGAGE_SOURCE_DIR %}
   volumes:
     - {{ ENGAGE_SOURCE_DIR }}/service:/app/service
+    # Serves the checkout's frontend/dist once built; otherwise the image's SPA is used.
+    - {{ ENGAGE_SOURCE_DIR }}/frontend:/app/frontend:ro
 {% endif %}
