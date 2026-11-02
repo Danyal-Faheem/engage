@@ -8,6 +8,7 @@ import { Link, NavLink } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { cn } from "../../lib/utils";
+import { ManageMenu } from "./ManageMenu";
 import { UserMenu } from "./UserMenu";
 
 /**
@@ -112,8 +113,11 @@ export const Header: React.FC = () => {
           ))}
         </nav>
 
-        {/* User Menu Popover */}
-        <UserMenu />
+        <div className="flex items-center gap-2">
+          <ManageMenu />
+          {/* User Menu Popover */}
+          <UserMenu />
+        </div>
       </div>
     </header>
   );
