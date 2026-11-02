@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import secrets
+import uuid
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import transaction
-from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseForbidden,
+    JsonResponse,
+)
 from django.http.response import HttpResponseRedirectBase
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -27,6 +36,7 @@ from engage.identity.models import OAuthAttempt
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
 
 from .models import (
+    DeepLinkSession,
     LTIContext,
     LTIDeployment,
     LTIIdentity,
@@ -45,11 +55,13 @@ from .services import (
     create_oidc_transaction,
     issue_launch_grant,
     normalize_target,
+    resolve_post_launch_destination,
     resolve_registration,
     set_correlation_cookie,
     validate_launch_claims,
     validate_signed_launch,
 )
+from .tool_keys import active_and_recent_public_jwks
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +254,9 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                 email=launch.email or "",
                 document_target=document_target,
                 expires_at=now + timedelta(minutes=5),
+                message_type=launch.message_type,
+                engage_target=launch.engage_target,
+                deep_linking=launch.deep_linking,
             )
 
         continue_url = reverse("lti:continue", kwargs={"token": token})
@@ -340,7 +355,7 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 issue_launch_grant(request, pending, request.user)
                 if pending.context:
                     note_launch(pending.context)
-                target_url = f"/c/{pending.context.id}/" if pending.context else "/"
+                target_url = resolve_post_launch_destination(pending, request.user)
                 response = redirect(target_url)
                 response["X-Frame-Options"] = "DENY"
                 return response
@@ -399,7 +414,78 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         issue_launch_grant(request, pending, user)
         if pending.context:
             note_launch(pending.context)
-        target_url = f"/c/{pending.context.id}/" if pending.context else "/"
+        target_url = resolve_post_launch_destination(pending, user)
         response = redirect(target_url)
         response["X-Frame-Options"] = "DENY"
         return response
+
+
+@require_GET
+def jwks_view(request: HttpRequest) -> JsonResponse:
+    """Public JWKS endpoint exposing tool signing keys for platform verification.
+
+    Args:
+        request: Incoming HTTP GET request.
+
+    Returns:
+        JsonResponse containing public JWKs with public Cache-Control header.
+    """
+    keys = active_and_recent_public_jwks()
+    response = JsonResponse({"keys": keys})
+    response["Cache-Control"] = "public, max-age=300"
+    return response
+
+
+@csrf_exempt
+@xframe_options_exempt
+@require_POST
+def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpResponse:
+    """Render an auto-submitting POST form returning selected items to the LMS.
+
+    Args:
+        request: Incoming HTTP POST request containing JWT.
+        session_id: Primary key of the DeepLinkSession.
+
+    Returns:
+        HttpResponse rendering the protocol auto-submission form with strict CSP.
+    """
+    session = get_object_or_404(DeepLinkSession, pk=session_id)
+    jwt_token = request.POST.get("JWT") or request.POST.get("jwt") or ""
+    if not jwt_token and request.content_type == "application/json":
+        try:
+            data = json.loads(request.body)
+            jwt_token = data.get("JWT") or data.get("jwt") or ""
+        except Exception:
+            pass
+
+    if not jwt_token:
+        return HttpResponseBadRequest("Missing required JWT parameter.")
+
+    parsed = urlsplit(session.return_url)
+    return_origin = f"{parsed.scheme}://{parsed.netloc}"
+    script_nonce = secrets.token_urlsafe(16)
+
+    html = (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '  <meta charset="utf-8">\n'
+        "  <title>Returning to course...</title>\n"
+        "</head>\n"
+        "<body>\n"
+        f'  <form id="lti-dl-form" method="post" action="{session.return_url}">\n'
+        f'    <input type="hidden" name="JWT" value="{jwt_token}" />\n'
+        "    <p>Returning to your course. If you are not redirected automatically:</p>\n"
+        '    <button type="submit">Return to course</button>\n'
+        "  </form>\n"
+        f'  <script nonce="{script_nonce}">\n'
+        '    document.getElementById("lti-dl-form").submit();\n'
+        "  </script>\n"
+        "</body>\n"
+        "</html>"
+    )
+    response = HttpResponse(html, content_type="text/html; charset=utf-8")
+    response["Content-Security-Policy"] = (
+        f"default-src 'none'; script-src 'nonce-{script_nonce}'; form-action {return_origin};"
+    )
+    return response

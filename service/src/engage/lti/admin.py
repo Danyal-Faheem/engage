@@ -4,12 +4,14 @@ from django.contrib import admin
 from django.http import HttpRequest
 
 from .models import (
+    DeepLinkSession,
     LaunchGrant,
     LTIContext,
     LTIDeployment,
     LTIIdentity,
     LTIRegistration,
     PendingLaunch,
+    ToolKey,
 )
 
 
@@ -110,3 +112,35 @@ class PendingLaunchAdmin(admin.ModelAdmin):
     def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
         """Prevent tampering with ephemeral pending launches in admin."""
         return False
+
+
+@admin.register(ToolKey)
+class ToolKeyAdmin(admin.ModelAdmin):
+    """Admin configuration for ToolKey."""
+
+    list_display = ("kid", "created_at", "activated_at", "retired_at")
+    readonly_fields = ("kid", "public_jwk", "created_at", "activated_at", "retired_at")
+    exclude = ("private_key_pem",)
+    search_fields = ("kid",)
+
+
+@admin.register(DeepLinkSession)
+class DeepLinkSessionAdmin(admin.ModelAdmin):
+    """Admin configuration for DeepLinkSession."""
+
+    list_display = ("id", "user", "registration", "created_at", "expires_at", "consumed_at")
+    list_select_related = ("user", "registration", "deployment", "context")
+    search_fields = ("id", "user__email", "user__display_name", "registration__client_id")
+    readonly_fields = (
+        "id",
+        "user",
+        "registration",
+        "deployment",
+        "context",
+        "return_url",
+        "data",
+        "accept_multiple",
+        "expires_at",
+        "consumed_at",
+        "created_at",
+    )

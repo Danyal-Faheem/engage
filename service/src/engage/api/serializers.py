@@ -465,3 +465,53 @@ class CourseAttendanceSummarySerializer(serializers.Serializer):
     registered_count = serializers.IntegerField()
     attended_count = serializers.IntegerField()
 
+
+class DeepLinkContextSerializer(serializers.Serializer):
+    """Context summary inside a deep link session."""
+
+    id = serializers.UUIDField()
+    title = serializers.CharField(allow_blank=True)
+    label = serializers.CharField(allow_blank=True)  # type: ignore[assignment]
+
+
+class DeepLinkSessionSerializer(serializers.Serializer):
+    """Serializer for deep linking session metadata."""
+
+    id = serializers.UUIDField()
+    context = DeepLinkContextSerializer(allow_null=True)  # type: ignore[assignment]
+    accept_multiple = serializers.BooleanField()
+    expires_at = serializers.DateTimeField()
+
+
+class DeepLinkCandidateSerializer(serializers.Serializer):
+    """Candidate organization or event item available for deep link selection."""
+
+    id = serializers.UUIDField()
+    type = serializers.CharField()
+    title = serializers.CharField()
+    text = serializers.CharField(allow_blank=True)
+    category = serializers.CharField(allow_blank=True, required=False)
+    kind = serializers.CharField(required=False)
+    slug = serializers.CharField(allow_blank=True, required=False)
+    organization_name = serializers.CharField(allow_blank=True, required=False)
+
+
+class DeepLinkItemInputSerializer(serializers.Serializer):
+    """Single item selected in a deep link response request."""
+
+    type = serializers.ChoiceField(choices=["org", "event"])
+    id = serializers.UUIDField()
+
+
+class DeepLinkRespondRequestSerializer(serializers.Serializer):
+    """Request payload containing items chosen in deep link picker."""
+
+    items = serializers.ListField(child=DeepLinkItemInputSerializer())
+
+
+class DeepLinkRespondResponseSerializer(serializers.Serializer):
+    """Response payload containing return parameters and signed JWT."""
+
+    form_action = serializers.CharField()
+    jwt = serializers.CharField()
+    return_url = serializers.CharField()

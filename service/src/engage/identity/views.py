@@ -342,12 +342,21 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
         if attempt.pending_launch.context:
             note_launch(attempt.pending_launch.context)
 
-        default_target = (
-            f"/c/{attempt.pending_launch.context.id}/"
-            if attempt.pending_launch.context
-            else attempt.next_path
-        )
-        target_url = default_target if _is_safe_same_origin_path(default_target) else "/"
+        if (
+            attempt.pending_launch.message_type == "LtiDeepLinkingRequest"
+            or attempt.pending_launch.engage_target
+        ):
+            from engage.lti.services import resolve_post_launch_destination
+
+            target_url = resolve_post_launch_destination(attempt.pending_launch, user)
+        else:
+            default_target = (
+                f"/c/{attempt.pending_launch.context.id}/"
+                if attempt.pending_launch.context
+                else attempt.next_path
+            )
+            target_url = default_target if _is_safe_same_origin_path(default_target) else "/"
+
         response = redirect(target_url)
         response["X-Frame-Options"] = "DENY"
         return response

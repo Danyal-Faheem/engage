@@ -10,6 +10,7 @@ from .views import (
     AuthMeView,
     CalendarTokenView,
     CourseAttendanceSummaryView,
+    DeepLinkViewSet,
     EventAttendanceCsvView,
     EventViewSet,
     MembershipViewSet,
@@ -25,6 +26,7 @@ router = DefaultRouter()
 router.register(r"organizations", OrganizationViewSet, basename="organization")
 router.register(r"memberships", MembershipViewSet, basename="membership")
 router.register(r"events", EventViewSet, basename="event")
+router.register(r"deep-links", DeepLinkViewSet, basename="deep-link")
 
 urlpatterns = [
     path("auth/me/", AuthMeView.as_view(), name="auth-me"),

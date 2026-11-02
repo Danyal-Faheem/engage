@@ -231,6 +231,9 @@ class PendingLaunch(models.Model):
     display_name = models.CharField(max_length=255, blank=True)
     email = models.CharField(max_length=255, blank=True, default="")
     document_target = models.CharField(max_length=50, default="window")
+    message_type = models.CharField(max_length=64, default="LtiResourceLinkRequest")
+    engage_target = models.CharField(max_length=64, blank=True, default="")
+    deep_linking = models.JSONField(null=True, blank=True)
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -266,6 +269,113 @@ class PendingLaunch(models.Model):
     @property
     def is_valid(self) -> bool:
         """Check whether this pending launch is active and unconsumed.
+
+        Returns:
+            True if unconsumed and unexpired, False otherwise.
+        """
+        return not self.is_consumed and not self.is_expired
+
+
+class ToolKey(models.Model):
+    """RSA 2048 signing key used for outgoing LTI 1.3 messages, deep linking, and JWKS."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kid = models.CharField(max_length=64, unique=True)
+    private_key_pem = models.TextField()
+    public_jwk = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    activated_at = models.DateTimeField(null=True, blank=True)
+    retired_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["activated_at"],
+                condition=models.Q(activated_at__isnull=False, retired_at__isnull=True),
+                name="lti_tool_key_single_active",
+            )
+        ]
+        ordering = ("-activated_at", "-created_at")
+
+    def __str__(self) -> str:
+        """Return safe string representation of the tool key without secret material."""
+        return f"ToolKey {self.kid}"
+
+    def __repr__(self) -> str:
+        """Return safe debugging representation of the tool key without secret material."""
+        return (
+            f"<ToolKey kid={self.kid!r} activated_at={self.activated_at} "
+            f"retired_at={self.retired_at}>"
+        )
+
+    @property
+    def is_active(self) -> bool:
+        """Check whether the tool key is currently active.
+
+        Returns:
+            True if activated and not retired, False otherwise.
+        """
+        return bool(self.activated_at and not self.retired_at)
+
+
+class DeepLinkSession(models.Model):
+    """Ephemeral session storing deep linking launch state awaiting instructor item selection."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="deep_link_sessions"
+    )
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.CASCADE, related_name="deep_link_sessions"
+    )
+    deployment = models.ForeignKey(
+        LTIDeployment, on_delete=models.CASCADE, related_name="deep_link_sessions"
+    )
+    context = models.ForeignKey(
+        LTIContext,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="deep_link_sessions",
+    )
+    return_url = models.URLField(max_length=1000)
+    data = models.TextField(blank=True)
+    accept_multiple = models.BooleanField(default=False)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("user", "expires_at"), name="lti_dl_user_expires_idx"),
+        ]
+
+    def __str__(self) -> str:
+        """Return string representation of the deep link session."""
+        return f"DeepLinkSession for {self.user_id} ({self.id})"
+
+    @property
+    def is_consumed(self) -> bool:
+        """Check whether this session has been consumed.
+
+        Returns:
+            True if consumed_at is set, False otherwise.
+        """
+        return self.consumed_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        """Check whether this session has expired.
+
+        Returns:
+            True if expires_at is in the past, False otherwise.
+        """
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_valid(self) -> bool:
+        """Check whether this session is active and unconsumed.
 
         Returns:
             True if unconsumed and unexpired, False otherwise.

@@ -60,6 +60,66 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/deep-links/{id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Retrieve deep link session metadata
+     * @description Retrieve deep link session details.
+     */
+    get: operations["deep_links_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/deep-links/{id}/candidates/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List selectable candidate organizations or events
+     * @description List candidate organizations or events for deep link selection.
+     */
+    get: operations["deep_links_candidates_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/deep-links/{id}/respond/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Submit item selection and sign deep linking response
+     * @description Process item selection, create course associations, and sign response JWT.
+     */
+    post: operations["deep_links_respond_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/": {
     parameters: {
       query?: never;
@@ -1120,6 +1180,50 @@ export interface components {
       registered_count: number;
       attended_count: number;
     };
+    /** @description Candidate organization or event item available for deep link selection. */
+    DeepLinkCandidate: {
+      /** Format: uuid */
+      id: string;
+      type: string;
+      title: string;
+      text: string;
+      category?: string;
+      kind?: string;
+      slug?: string;
+      organization_name?: string;
+    };
+    /** @description Context summary inside a deep link session. */
+    DeepLinkContext: {
+      /** Format: uuid */
+      id: string;
+      title: string;
+      label: string;
+    };
+    /** @description Single item selected in a deep link response request. */
+    DeepLinkItemInput: {
+      type: components["schemas"]["TypeEnum"];
+      /** Format: uuid */
+      id: string;
+    };
+    /** @description Request payload containing items chosen in deep link picker. */
+    DeepLinkRespondRequest: {
+      items: components["schemas"]["DeepLinkItemInput"][];
+    };
+    /** @description Response payload containing return parameters and signed JWT. */
+    DeepLinkRespondResponse: {
+      form_action: string;
+      jwt: string;
+      return_url: string;
+    };
+    /** @description Serializer for deep linking session metadata. */
+    DeepLinkSession: {
+      /** Format: uuid */
+      id: string;
+      context: components["schemas"]["DeepLinkContext"] | null;
+      accept_multiple: boolean;
+      /** Format: date-time */
+      expires_at: string;
+    };
     /**
      * @description * `workshop` - Workshop
      *     * `social` - Social
@@ -1476,6 +1580,21 @@ export interface components {
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
     };
+    PaginatedDeepLinkCandidateList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["DeepLinkCandidate"][];
+    };
     PaginatedEventListList: {
       /** @example 123 */
       count: number;
@@ -1596,6 +1715,12 @@ export interface components {
      * @enum {string}
      */
     StateEnum: "pending" | "active" | "declined" | "left" | "removed";
+    /**
+     * @description * `org` - org
+     *     * `event` - event
+     * @enum {string}
+     */
+    TypeEnum: "org" | "event";
     /** @description Serializer for current authenticated user profile. */
     UserMe: {
       /** Format: uuid */
@@ -1662,6 +1787,87 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["CourseAttendanceSummary"][];
+        };
+      };
+    };
+  };
+  deep_links_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Deep link session UUID */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DeepLinkSession"];
+        };
+      };
+    };
+  };
+  deep_links_candidates_list: {
+    parameters: {
+      query?: {
+        /** @description Which field to use when ordering the results. */
+        ordering?: string;
+        /** @description A page number within the paginated result set. */
+        page?: number;
+        /** @description Search query filter */
+        search?: string;
+        /** @description Candidate type: 'org' (default) or 'event' */
+        type?: "event" | "org";
+      };
+      header?: never;
+      path: {
+        /** @description Deep link session UUID */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedDeepLinkCandidateList"];
+        };
+      };
+    };
+  };
+  deep_links_respond_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Deep link session UUID */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeepLinkRespondRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["DeepLinkRespondRequest"];
+        "multipart/form-data": components["schemas"]["DeepLinkRespondRequest"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DeepLinkRespondResponse"];
         };
       };
     };

@@ -857,6 +857,7 @@ def associate_event(
     *,
     launch_grant: LaunchGrant | object | None = None,
     current_session_key: str | None = None,
+    deep_link_session: object | None = None,
 ) -> ContextEvent:
     """Associate an event with an LTI course context for discovery.
 
@@ -866,17 +867,25 @@ def associate_event(
         event: Target Event to associate.
         launch_grant: Active launch grant.
         current_session_key: Current session key.
+        deep_link_session: Active DeepLinkSession if associating via deep linking.
 
     Returns:
         ContextEvent association record.
 
     Raises:
-        PermissionDenied: If event is not visible or actor lacks instructor launch grant.
+        PermissionDenied: If event is not visible or actor lacks instructor authority.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_view_event(actor, locked):
         raise PermissionDenied("Only currently visible published events can be associated.")
-    if (
+    if deep_link_session is not None:
+        if (
+            getattr(deep_link_session, "user_id", None) != getattr(actor, "pk", None)
+            or getattr(deep_link_session, "context_id", None) != getattr(context, "pk", None)
+            or getattr(deep_link_session, "is_expired", True)
+        ):
+            raise PermissionDenied("A valid unexpired deep linking session is required.")
+    elif (
         launch_grant is None
         or not _grant_is_valid(
             launch_grant,

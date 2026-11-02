@@ -11,9 +11,10 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
-from django.http import HttpResponse, StreamingHttpResponse
+from django.http import Http404, HttpResponse, StreamingHttpResponse
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -51,7 +52,8 @@ from engage.events.services import (
     with_active_registration_count,
     with_viewer_state,
 )
-from engage.lti.models import LaunchGrant
+from engage.lti.deep_linking import sign_deep_linking_response
+from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
@@ -76,6 +78,10 @@ from .serializers import (
     AttendanceSerializer,
     CalendarTokenResponseSerializer,
     CourseAttendanceSummarySerializer,
+    DeepLinkCandidateSerializer,
+    DeepLinkRespondRequestSerializer,
+    DeepLinkRespondResponseSerializer,
+    DeepLinkSessionSerializer,
     EventDetailSerializer,
     EventListSerializer,
     EventWriteSerializer,
@@ -443,9 +449,7 @@ class EventAttendanceCsvView(APIView):
             elif course_group is not None:
                 ext_user_qs = ext_user_qs.filter(connector=course_group.course.connector)
             elif program is not None:
-                ext_user_qs = ext_user_qs.filter(
-                    connector__courses__programs=program
-                ).distinct()
+                ext_user_qs = ext_user_qs.filter(connector__courses__programs=program).distinct()
             lms_username_subquery = Subquery(ext_user_qs.values("username")[:1])
             registrations = (
                 event.registrations.select_related("user", "attendance")
@@ -658,7 +662,6 @@ class UserPreferencesView(APIView):
             {"share_course_signals": user.share_course_signals},
             status=status.HTTP_200_OK,
         )
-
 
 
 @extend_schema_view(
@@ -1722,3 +1725,273 @@ class EventViewSet(viewsets.ModelViewSet):
         return Response(
             AttendanceSerializer(attendances, many=True, context={"request": request}).data
         )
+
+
+@extend_schema_view(
+    retrieve=extend_schema(
+        summary="Retrieve deep link session metadata",
+        parameters=[
+            OpenApiParameter(
+                name="id",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Deep link session UUID",
+            ),
+        ],
+        responses={200: DeepLinkSessionSerializer},
+    ),
+    candidates=extend_schema(
+        summary="List selectable candidate organizations or events",
+        parameters=[
+            OpenApiParameter(
+                name="id",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Deep link session UUID",
+            ),
+            OpenApiParameter(
+                name="type",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Candidate type: 'org' (default) or 'event'",
+                enum=["org", "event"],
+            ),
+            OpenApiParameter(
+                name="search",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Search query filter",
+            ),
+        ],
+        responses={200: DeepLinkCandidateSerializer(many=True)},
+    ),
+    respond=extend_schema(
+        summary="Submit item selection and sign deep linking response",
+        parameters=[
+            OpenApiParameter(
+                name="id",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.PATH,
+                description="Deep link session UUID",
+            ),
+        ],
+        request=DeepLinkRespondRequestSerializer,
+        responses={200: DeepLinkRespondResponseSerializer},
+    ),
+)
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class DeepLinkViewSet(viewsets.GenericViewSet):
+    """Viewset for LTI Deep Linking 2.0 item picker and response submission."""
+
+    queryset = DeepLinkSession.objects.none()
+    permission_classes = [IsAuthenticated]
+    serializer_class = DeepLinkSessionSerializer
+    lookup_field = "pk"
+
+    def _get_valid_session(self, pk: str | uuid.UUID) -> DeepLinkSession:
+        user = cast(User, self.request.user)
+        try:
+            session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
+        except (ValueError, TypeError, AttributeError):
+            raise Http404("Deep link session not found.") from None
+
+        session = (
+            DeepLinkSession.objects.select_related("context", "registration", "deployment")
+            .filter(pk=session_uuid, user=user)
+            .first()
+        )
+        if session is None or session.is_consumed or session.is_expired:
+            raise Http404("Deep link session is invalid, expired, or already consumed.")
+        return session
+
+    def retrieve(self, request: Request, pk: str | None = None) -> Response:
+        """Retrieve deep link session details."""
+        session = self._get_valid_session(pk or "")
+        ctx_data = None
+        if session.context:
+            ctx_data = {
+                "id": session.context.id,
+                "title": session.context.title,
+                "label": session.context.label,
+            }
+        data = {
+            "id": session.id,
+            "context": ctx_data,
+            "accept_multiple": session.accept_multiple,
+            "expires_at": session.expires_at,
+        }
+        return Response(DeepLinkSessionSerializer(data).data)
+
+    @action(detail=True, methods=["get"])
+    def candidates(self, request: Request, pk: str | None = None) -> Response:
+        """List candidate organizations or events for deep link selection."""
+        self._get_valid_session(pk or "")
+        user = cast(User, request.user)
+        cand_type = request.query_params.get("type", "org")
+        search = (request.query_params.get("search") or "").strip()
+
+        if cand_type == "org":
+            qs = visible_organizations_for(user)
+            if search:
+                qs = qs.filter(
+                    Q(name__icontains=search)
+                    | Q(tagline__icontains=search)
+                    | Q(slug__icontains=search)
+                )
+            qs = qs.order_by("name")
+            page = self.paginate_queryset(qs)
+            candidates_list = [
+                {
+                    "id": org.id,
+                    "type": "org",
+                    "title": org.name,
+                    "text": org.tagline or (org.description[:200] if org.description else ""),
+                    "category": org.category,
+                    "kind": (
+                        "course_space" if org.kind == Organization.Kind.COURSE_SPACE else "club"
+                    ),
+                    "slug": org.slug,
+                }
+                for org in (page if page is not None else qs)
+            ]
+            if page is not None:
+                return self.get_paginated_response(candidates_list)
+            return Response(candidates_list)
+
+        if cand_type == "event":
+            events_qs = visible_events_for(user).select_related("organization")
+            if search:
+                events_qs = events_qs.filter(
+                    Q(title__icontains=search)
+                    | Q(description__icontains=search)
+                    | Q(organization__name__icontains=search)
+                )
+            events_qs = events_qs.order_by("-created_at")
+            page = self.paginate_queryset(cast(Any, events_qs))
+            event_items = (
+                cast(list[Event], page) if page is not None else list(cast(Any, events_qs))
+            )
+            candidates_list = [
+                {
+                    "id": event.id,
+                    "type": "event",
+                    "title": event.title,
+                    "text": (
+                        f"{event.starts_at.strftime('%Y-%m-%d %H:%M')} | {event.organization.name}"
+                        if event.starts_at
+                        else event.organization.name
+                    ),
+                    "organization_name": event.organization.name,
+                    "kind": (
+                        "course_space"
+                        if event.organization.kind == Organization.Kind.COURSE_SPACE
+                        else "club"
+                    ),
+                }
+                for event in event_items
+            ]
+            if page is not None:
+                return self.get_paginated_response(candidates_list)
+            return Response(candidates_list)
+
+        raise ValidationError({"type": ["Parameter 'type' must be 'org' or 'event'."]})
+
+    @action(detail=True, methods=["post"])
+    def respond(self, request: Request, pk: str | None = None) -> Response:
+        """Process item selection, create course associations, and sign response JWT."""
+        serializer = DeepLinkRespondRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        items = serializer.validated_data["items"]
+        user = cast(User, request.user)
+
+        try:
+            session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
+        except (ValueError, TypeError, AttributeError):
+            raise Http404("Deep link session not found.") from None
+
+        with transaction.atomic():
+            session = (
+                DeepLinkSession.objects.select_for_update()
+                .select_related("context", "registration", "deployment")
+                .filter(pk=session_uuid, user=user)
+                .first()
+            )
+            if session is None or session.is_consumed or session.is_expired:
+                raise Http404("Deep link session is invalid, expired, or already consumed.")
+
+            if not session.accept_multiple and len(items) > 1:
+                raise ValidationError({"items": ["Only a single item may be selected."]})
+
+            validated_items: list[tuple[str, Organization | Event]] = []
+            for item in items:
+                item_type = item["type"]
+                item_id = item["id"]
+                if item_type == "org":
+                    org = visible_organizations_for(user).filter(pk=item_id).first()
+                    if org is None:
+                        raise PermissionDenied(f"Organization {item_id} is not visible.")
+                    validated_items.append(("org", org))
+                elif item_type == "event":
+                    ev = (
+                        visible_events_for(user)
+                        .select_related("organization")
+                        .filter(pk=item_id)
+                        .first()
+                    )
+                    if ev is None:
+                        raise PermissionDenied(f"Event {item_id} is not visible.")
+                    validated_items.append(("event", ev))
+
+            if session.context:
+                for item_type, obj in validated_items:
+                    if item_type == "org":
+                        associate_organization(
+                            user,
+                            session.context,
+                            cast(Organization, obj),
+                            deep_link_session=session,
+                        )
+                    elif item_type == "event":
+                        associate_event(
+                            user,
+                            session.context,
+                            cast(Event, obj),
+                            deep_link_session=session,
+                        )
+
+            session.consumed_at = timezone.now()
+            session.save(update_fields=["consumed_at"])
+
+            content_items = []
+            for item_type, obj in validated_items:
+                if item_type == "org":
+                    org_obj = cast(Organization, obj)
+                    content_items.append(
+                        {
+                            "title": org_obj.name,
+                            "text": org_obj.tagline or "",
+                            "target": f"org:{org_obj.id}",
+                        }
+                    )
+                elif item_type == "event":
+                    ev_obj = cast(Event, obj)
+                    content_items.append(
+                        {
+                            "title": ev_obj.title,
+                            "text": ev_obj.organization.name,
+                            "target": f"event:{ev_obj.id}",
+                        }
+                    )
+
+            signed_jwt = sign_deep_linking_response(session, content_items)
+            return_url = reverse("lti:deep_link_return", kwargs={"session_id": session.id})
+            return Response(
+                {
+                    "form_action": session.return_url,
+                    "jwt": signed_jwt,
+                    "return_url": return_url,
+                },
+                status=status.HTTP_200_OK,
+            )

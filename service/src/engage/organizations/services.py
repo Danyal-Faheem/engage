@@ -983,6 +983,7 @@ def associate_organization(
     *,
     launch_grant: LaunchGrant | object | None = None,
     current_session_key: str | None = None,
+    deep_link_session: object | None = None,
 ) -> ContextOrganization:
     """Associate an organization with an LTI course context for discovery.
 
@@ -992,6 +993,7 @@ def associate_organization(
         organization: Target Organization to associate.
         launch_grant: Active launch grant.
         current_session_key: Current session key.
+        deep_link_session: Active DeepLinkSession if associating via deep linking.
 
     Returns:
         ContextOrganization association record.
@@ -1002,12 +1004,20 @@ def associate_organization(
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
     if not organization_is_visible_to(actor, locked):
         raise PermissionDenied("Only currently visible organizations can be associated.")
-    _require_association_authority(
-        actor,
-        context,
-        launch_grant,
-        current_session_key=current_session_key,
-    )
+    if deep_link_session is not None:
+        if (
+            getattr(deep_link_session, "user_id", None) != getattr(actor, "pk", None)
+            or getattr(deep_link_session, "context_id", None) != getattr(context, "pk", None)
+            or getattr(deep_link_session, "is_expired", True)
+        ):
+            raise PermissionDenied("A valid unexpired deep linking session is required.")
+    else:
+        _require_association_authority(
+            actor,
+            context,
+            launch_grant,
+            current_session_key=current_session_key,
+        )
     association, _ = ContextOrganization.objects.get_or_create(
         context=context,
         organization=locked,

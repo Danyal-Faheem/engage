@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
 
+from django.conf import settings
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
@@ -45,7 +46,13 @@ LTI_RESOURCE_LINK_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/resource_li
 LTI_TARGET_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/target_link_uri"
 LTI_ROLES_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/roles"
 LTI_CONTEXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/context"
+LTI_CUSTOM_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/custom"
 RESOURCE_LAUNCH_MESSAGE = "LtiResourceLinkRequest"
+DEEP_LINKING_REQUEST_MESSAGE = "LtiDeepLinkingRequest"
+DEEP_LINKING_RESPONSE_MESSAGE = "LtiDeepLinkingResponse"
+DEEP_LINKING_SETTINGS_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_settings"
+DEEP_LINKING_DATA_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/data"
+DEEP_LINKING_CONTENT_ITEMS_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/content_items"
 ROLE_PREFIX = "http://purl.imsglobal.org/vocab/lis/v2/membership#"
 HTTPS_ROLE_PREFIX = "https://purl.imsglobal.org/vocab/lis/v2/membership#"
 SYSTEM_ROLE_PREFIX = "http://purl.imsglobal.org/vocab/lis/v2/system/person#"
@@ -293,7 +300,7 @@ class OIDCTransaction:
 
 @dataclass(frozen=True)
 class ValidatedLaunch:
-    """Structured data extracted from a validated LTI 1.3 resource link launch."""
+    """Structured data extracted from a validated LTI 1.3 launch message."""
 
     subject: str
     deployment_id: str
@@ -306,6 +313,9 @@ class ValidatedLaunch:
     context_label: str
     context_type: tuple[str, ...]
     email: str | None = None
+    message_type: str = RESOURCE_LAUNCH_MESSAGE
+    engage_target: str = ""
+    deep_linking: dict[str, Any] | None = None
 
 
 def _digest(value: str) -> str:
@@ -812,8 +822,11 @@ def validate_launch_claims(
 
     if claims.get(LTI_VERSION_CLAIM) != "1.3.0":
         raise LTIValidationError
-    if claims.get(LTI_MESSAGE_TYPE_CLAIM) != RESOURCE_LAUNCH_MESSAGE:
-        raise LTIValidationError
+
+    message_type = claims.get(LTI_MESSAGE_TYPE_CLAIM)
+    if message_type not in (RESOURCE_LAUNCH_MESSAGE, DEEP_LINKING_REQUEST_MESSAGE):
+        raise LTIValidationError(f"Unsupported LTI message type: {message_type}")
+
     if not hmac.compare_digest(
         _digest(_required_string(claims, "nonce", max_length=512)), attempt.nonce_hash
     ):
@@ -823,10 +836,6 @@ def validate_launch_claims(
         raise LTIValidationError
 
     deployment_id = _required_string(claims, LTI_DEPLOYMENT_CLAIM, max_length=255)
-    resource_link = claims.get(LTI_RESOURCE_LINK_CLAIM)
-    if not isinstance(resource_link, dict):
-        raise LTIValidationError
-    resource_link_id = _required_string(resource_link, "id", max_length=512)
 
     roles = claims.get(LTI_ROLES_CLAIM)
     if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):
@@ -839,6 +848,66 @@ def validate_launch_claims(
         elif role in RECOGNIZED_ROLES:
             normalized.append(role)
     recognized_roles = tuple(sorted(set(normalized)))
+
+    resource_link_id = ""
+    engage_target = ""
+    deep_linking: dict[str, Any] | None = None
+
+    if message_type == RESOURCE_LAUNCH_MESSAGE:
+        resource_link = claims.get(LTI_RESOURCE_LINK_CLAIM)
+        if not isinstance(resource_link, dict):
+            raise LTIValidationError
+        resource_link_id = _required_string(resource_link, "id", max_length=512)
+
+        custom = claims.get(LTI_CUSTOM_CLAIM)
+        if isinstance(custom, dict):
+            raw_target = custom.get("engage_target", "")
+            if isinstance(raw_target, str) and len(raw_target) <= 64:
+                engage_target = raw_target
+
+    elif message_type == DEEP_LINKING_REQUEST_MESSAGE:
+        if not ELEVATED_ROLES.intersection(recognized_roles):
+            raise LTIValidationError(
+                "Deep linking requests require instructor or administrator role."
+            )
+
+        dl_settings = claims.get(DEEP_LINKING_SETTINGS_CLAIM)
+        if not isinstance(dl_settings, dict):
+            raise LTIValidationError("Missing deep linking settings.")
+
+        return_url = _required_string(dl_settings, "deep_link_return_url", max_length=1000)
+        parsed_url = urlsplit(return_url)
+        if not parsed_url.scheme or not parsed_url.netloc:
+            raise LTIValidationError("deep_link_return_url must be an absolute URL.")
+        if parsed_url.scheme != "https" and not (
+            settings.DEBUG or getattr(settings, "ENGAGE_ALLOW_INSECURE_DEV", False)
+        ):
+            raise LTIValidationError("deep_link_return_url must use HTTPS.")
+
+        accept_types = dl_settings.get("accept_types")
+        if not isinstance(accept_types, list) or "ltiResourceLink" not in accept_types:
+            raise LTIValidationError("accept_types must include ltiResourceLink.")
+
+        doc_targets = dl_settings.get("accept_presentation_document_targets")
+        if not isinstance(doc_targets, list) or "window" not in doc_targets:
+            raise LTIValidationError("accept_presentation_document_targets must include window.")
+
+        raw_data = dl_settings.get("data", "")
+        if raw_data:
+            if not isinstance(raw_data, str):
+                raw_data = str(raw_data)
+            if len(raw_data.encode("utf-8")) > 4096:
+                raise LTIValidationError("Deep linking data exceeds 4 KB limit.")
+            data = raw_data
+        else:
+            data = ""
+
+        accept_multiple = bool(dl_settings.get("accept_multiple", False))
+        deep_linking = {
+            "return_url": return_url,
+            "data": data,
+            "accept_multiple": accept_multiple,
+        }
 
     context = claims.get(LTI_CONTEXT_CLAIM)
     if context is not None and not isinstance(context, dict):
@@ -882,6 +951,9 @@ def validate_launch_claims(
         context_label=context_label,
         context_type=context_type,
         email=email,
+        message_type=str(message_type),
+        engage_target=engage_target,
+        deep_linking=deep_linking,
     )
 
 
@@ -972,26 +1044,90 @@ def grant_for_context(
     if not session or not session.session_key:
         return None
 
+    target_uuid = None
     try:
         target_uuid = (
             context_id if isinstance(context_id, uuid.UUID) else uuid.UUID(str(context_id))
         )
     except (AttributeError, TypeError, ValueError):
-        return None
+        target_uuid = None
 
     session_digest = _digest(session.session_key)
     now = timezone.now()
 
     user = cast(User, request.user)
-    return (
-        LaunchGrant.objects.select_related("context", "deployment", "registration")
-        .filter(
-            session_key=session_digest,
-            context_id=target_uuid,
-            user=user,
-            revoked_at__isnull=True,
-            expires_at__gt=now,
-            registration__enabled=True,
-        )
-        .first()
+    base_qs = LaunchGrant.objects.select_related("context", "deployment", "registration").filter(
+        session_key=session_digest,
+        user=user,
+        revoked_at__isnull=True,
+        expires_at__gt=now,
+        registration__enabled=True,
     )
+    if target_uuid is not None:
+        match = base_qs.filter(context_id=target_uuid).first()
+        if match is not None:
+            return match
+    return base_qs.filter(context__context_id=str(context_id)).first()
+
+
+def resolve_post_launch_destination(
+    pending: PendingLaunch,
+    user: User,
+) -> str:
+    """Determine the post-launch redirection URL for a validated pending launch.
+
+    Args:
+        pending: The validated PendingLaunch instance.
+        user: The authenticated User.
+
+    Returns:
+        Redirection URL string.
+    """
+    if pending.message_type == DEEP_LINKING_REQUEST_MESSAGE:
+        from .models import DeepLinkSession
+
+        dl_settings = pending.deep_linking or {}
+        dl_session = DeepLinkSession.objects.create(
+            user=user,
+            registration=pending.registration,
+            deployment=pending.deployment,
+            context=pending.context,
+            return_url=dl_settings.get("return_url", ""),
+            data=dl_settings.get("data", ""),
+            accept_multiple=dl_settings.get("accept_multiple", False),
+            expires_at=timezone.now() + timedelta(minutes=30),
+        )
+        return f"/deep-link/{dl_session.id}"
+
+    if pending.engage_target:
+        from engage.events.services import visible_events_for
+        from engage.organizations.services import visible_organizations_for
+
+        ctx_ident = pending.context.context_id if pending.context else ""
+        ctx_prefix = f"/c/{ctx_ident}" if ctx_ident else ""
+
+        if pending.engage_target.startswith("org:"):
+            target_raw = pending.engage_target.split(":", 1)[1]
+            try:
+                target_uuid = uuid.UUID(target_raw)
+                org = visible_organizations_for(user).filter(pk=target_uuid).first()
+            except (ValueError, TypeError):
+                org = None
+            if org:
+                return f"{ctx_prefix}/clubs/{org.slug}" if ctx_prefix else f"/clubs/{org.slug}"
+            return f"{ctx_prefix}/404" if ctx_prefix else "/404"
+
+        if pending.engage_target.startswith("event:"):
+            target_raw = pending.engage_target.split(":", 1)[1]
+            try:
+                target_uuid = uuid.UUID(target_raw)
+                event = visible_events_for(user).filter(pk=target_uuid).first()
+            except (ValueError, TypeError):
+                event = None
+            if event:
+                return f"{ctx_prefix}/events/{event.id}" if ctx_prefix else f"/events/{event.id}"
+            return f"{ctx_prefix}/404" if ctx_prefix else "/404"
+
+        return f"{ctx_prefix}/404" if ctx_prefix else "/404"
+
+    return f"/c/{pending.context.id}/" if pending.context else "/"
