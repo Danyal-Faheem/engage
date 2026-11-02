@@ -44,6 +44,23 @@ export interface UserMe {
   context_title?: string | null;
   /** List of all active course launch contexts for the current session. */
   contexts?: UserContext[];
+  /**
+   * Clubs where the viewer is an active officer. The Manage menu, the event form and the route
+   * guard all read this one list, so they agree on who may schedule events.
+   */
+  manages_organizations?: ManagedOrganization[];
+}
+
+/**
+ * A club the signed-in user runs as an active officer, listed on auth/me.
+ */
+export interface ManagedOrganization {
+  /** Organization UUID. */
+  id: string;
+  /** URL slug. */
+  slug: string;
+  /** Display name. */
+  name: string;
 }
 
 /**

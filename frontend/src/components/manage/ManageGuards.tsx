@@ -6,7 +6,6 @@
 import type React from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
-import { officerOrganizations, useInvolvement } from "../../hooks/useInvolvement";
 import { ForbiddenPage } from "../common/ForbiddenPage";
 import { Skeleton } from "../common/Skeleton";
 
@@ -56,17 +55,11 @@ export const RequireStaff: React.FC<{ children: React.ReactNode }> = ({ children
  * @returns The guarded screen, a skeleton, a login redirect, or an access-denied screen.
  */
 export const RequireEventManager: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, isError } = useAuth();
   const location = useLocation();
-  const involvement = useInvolvement({ enabled: Boolean(user) && !user?.is_staff });
 
   if (isLoading) return <ManageLoading />;
-  if (!user) {
-    const next = encodeURIComponent(`${location.pathname}${location.search}`);
-    return <Navigate to={`/login?next=${next}`} replace />;
-  }
-  if (user.is_staff) return <>{children}</>;
-  if (involvement.isError) {
+  if (isError) {
     return (
       <ForbiddenPage
         title="Could not check your access"
@@ -74,8 +67,12 @@ export const RequireEventManager: React.FC<{ children: React.ReactNode }> = ({ c
       />
     );
   }
-  if (involvement.isPending) return <ManageLoading />;
-  if (officerOrganizations(involvement.data).length === 0) {
+  if (!user) {
+    const next = encodeURIComponent(`${location.pathname}${location.search}`);
+    return <Navigate to={`/login?next=${next}`} replace />;
+  }
+  if (user.is_staff) return <>{children}</>;
+  if ((user.manages_organizations ?? []).length === 0) {
     return (
       <ForbiddenPage
         title="Officer access required"
