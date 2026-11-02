@@ -66,13 +66,15 @@ export function apiFormErrors(
   if (!(error instanceof ApiError)) {
     return { fields: {}, formError: "Something went wrong. Try again." };
   }
+  // Server messages can be lowercase model text, e.g. "organization with this slug already exists."
+  const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
   const fields: Record<string, string> = {};
   const formErrors: string[] = [];
   for (const [key, messages] of Object.entries(error.fields ?? {})) {
     if (knownFields.includes(key)) {
-      fields[key] = messages.join(" ");
+      fields[key] = sentence(messages.join(" "));
     } else {
-      formErrors.push(...messages);
+      formErrors.push(...messages.map(sentence));
     }
   }
   if (formErrors.length === 0 && Object.keys(fields).length === 0) {
