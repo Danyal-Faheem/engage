@@ -276,6 +276,16 @@ Login providers configured via the Django admin or initialization scripts read t
 | `AWS_S3_REGION_NAME` | String | `""` | AWS region name (e.g. `us-east-1`). |
 | `AWS_S3_ENDPOINT_URL` | String | `""` | Custom S3 endpoint URL for S3-compatible object stores (MinIO, Cloudflare R2, Ceph). |
 
+### Course Data & Recommendations
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `ENGAGE_SYNC_RETENTION_DAYS` | Integer | `30` | Days kept after an enrolment ends, a sync job finishes, an unlinked roster user is last seen, or an archived course is last updated, before `engage_purge_expired` deletes the row. |
+| `ENGAGE_SYNC_MAX_ENROLLMENTS` | Integer | `50000` | Largest roster one course sync reads. A larger course fails with `too_large` and is not fetched in full. |
+| `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
+| `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
+| `ENGAGE_PUBLIC_BASE_URL` | String | `http://testserver` | Public base URL of this install, used to build the launch URL in Deep Linking responses. Set it to the public HTTPS address of Engage. The default is a placeholder. |
+
 ---
 
 ## LMS Placement & Security Architecture
@@ -337,6 +347,97 @@ To protect user experience and prevent silent authentication failure, Engage imp
 
 ---
 
+## Course-aware layer (Open edX connector)
+
+The connector mirrors courses, enrolments and course groups (cohorts and teams) from an Open edX LMS. Engage uses that mirror for course spaces, course-scoped attendance, peer recommendations and LTI Deep Linking. Nothing is mirrored until an operator creates an enabled connector and tracks a course. The data handling is described in [`docs/privacy-course-data.md`](docs/privacy-course-data.md).
+
+### What It Does
+
+- **Course mirror:** tracked courses, their enrolments (learners and teaching staff) and their cohort and team memberships are copied from the LMS.
+- **Course spaces:** a tracked course can get a course space, and each of its sections, cohorts, teams and groups can get a group space. Membership follows enrolment.
+- **Attendance:** officers of a space can manage it, including the attendance export. Teaching staff are officers of their course space by default.
+- **Peer recommendations:** clubs are suggested with a bucketed count of peers who joined them from the same courses or programs.
+- **LTI Deep Linking:** an instructor or administrator can pick a club or event from a picker opened in the LMS and place a link to it in course content.
+
+### Components
+
+- **Connector:** one row per LMS, managed in the Django admin under Connectors. It holds the public and internal base URLs, the OAuth client ID, the *name* of the environment variable that holds the client secret, the login provider used to link accounts, an optional LTI registration, and the sync switches.
+- **Mirror models:** `Course`, `CourseGroup`, `ExternalUser`, `Enrollment`, `CourseGroupMembership` and `Program` (a staff-defined set of courses with its own space). Courses and external users cannot be added or deleted by hand in the admin.
+- **Sync jobs:** `SyncJob` is a database queue. A course has at most one queued job, and a course is never synced by two workers at once.
+- **Worker:** `engage_sync --loop` polls the queue. Tutor runs it as the `engage-worker` service in `tutor dev` and `tutor local`. Other installs must run it themselves (see [Course data operations](#course-data-operations)).
+- **Scheduled enqueue:** on each worker pass, a tracked course that has never synced, or whose last sync is older than the connector's `sync_interval` (6 hours by default), is queued. A course whose last job failed within that interval is skipped.
+- **Launch-time refresh:** an LTI launch of a course tracks it when the connector is attached to the launch's registration and `auto_track_launched_courses` is on. It queues a launch sync if the course has not synced in the last 15 minutes. The launch itself makes no LMS request. When a linked learner signs in, a launch sync is queued for their tracked courses that were last synced more than 5 minutes ago.
+
+### Course Spaces
+
+Course spaces are created when `create_course_spaces` is on, and named after the course title. Group spaces are created for sections, cohorts, teams and groups when `create_group_spaces` is on, named `<short code or title> · <group name>`. Groups of kind `grouping` never get a space.
+
+- **Unlisted and closed:** a course or group space is visible only to its active members and cannot be joined by request. Recommendations only offer clubs, so spaces are never recommended.
+- **Who is a member:** an enrolled learner is a member once their LMS account is linked to an Engage account through the connector's login provider. A learner who has never signed in to Engage is mirrored but has no membership.
+- **Teaching staff:** when `course_staff_manage_spaces` is on, a teaching-staff enrolment is an officer of the course space, and of any group space it belongs to. Otherwise it is a plain member. Program spaces have members only.
+- **Manual memberships:** sync changes only the memberships it created (origin `sync`). Memberships added by hand are never changed or removed by sync.
+- **Switches:** `create_course_spaces` and `create_group_spaces` only control whether new spaces are created. Turning one off does not archive existing spaces, and they keep syncing membership. `course_staff_manage_spaces` takes effect on the next sync: staff become members, and officer roles created by sync are demoted.
+- **Archiving:** a course is archived when its end date is more than `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180 by default) in the past, or when it has stayed missing from the LMS for 7 days. Its spaces are archived, and they return to active when the course is active again.
+
+### Recommendations and Opt-Out
+
+`GET /api/v1/me/recommendations/` returns up to six clubs, each with `peer_bucket` and `reason`. It never names a peer.
+
+- **Peers:** a peer has an active enrolment in a tracked course that the viewer is actively enrolled in, or in any course of a program the viewer is actively enrolled in. The peer's account must be linked and `share_course_signals` must be on. The viewer is never their own peer.
+- **Threshold:** a club is recommended only when at least `ENGAGE_RECOMMENDATION_MIN_PEERS` peers (3 by default) hold an active membership in it.
+- **Buckets:** `10+` for 10 or more peers, `5+` for 5 to 9, and `3+` for anything below 5. The `3+` label is fixed, so a threshold below 3 still shows "3+" for a single peer.
+- **Reason:** `course` when peers from the viewer's own tracked courses meet the threshold, otherwise `program`.
+- **Candidates:** active, listed clubs that are not closed to new members and that the viewer is not already an active member of.
+
+The opt-out is the switch "Count me in course recommendations" on My Involvement, or `PATCH /api/v1/me/preferences/` with `{"share_course_signals": false}`. Both change the same field.
+
+- The field defaults to `true`.
+- When it is `false`, the user is left out of other users' peer counts. The change applies on the next request.
+- It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's rail appears whenever the API returns clubs, so the switch does not hide it either. It also does not change course-space membership.
+
+### Deep Linking
+
+The launch rules are in `validate_launch_claims` (`engage.lti.services`). They are checked on each Deep Linking request:
+
+- The message type must be `LtiDeepLinkingRequest`, and the user needs an instructor, teaching assistant or administrator role.
+- `deep_link_return_url` must be an absolute URL.
+- **HTTPS:** in production (`DJANGO_DEBUG=0`), the return URL must use `https://`. This check is skipped only when `DJANGO_DEBUG=1`.
+- **Origin:** the return URL's host, including any port, must equal the LMS issuer's host or be a subdomain of it. This check is never skipped.
+- `accept_types` must include `ltiResourceLink`, and `accept_presentation_document_targets` must include `window`.
+- The `data` value may be at most 4 KB.
+
+The picker session expires 30 minutes after it is created, and only the user who opened it can use it.
+
+The response is signed as an RS256 JWT with the active tool key, and the key ID is in the JWT header. The public keys are at `/lti/jwks/`: the active key and any key retired in the last 7 days. Each selected item is an `ltiResourceLink` whose URL is `ENGAGE_PUBLIC_BASE_URL` plus `/lti/launch/`, and it opens in a new window. The return page posts the JWT to the return URL, and its Content Security Policy allows the form to post only to that URL's origin.
+
+For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_BASE_URL` must be the public HTTPS address of Engage. Its default, `http://testserver`, is a placeholder. Nothing in this repository sets it except the Playwright config, and `engage_doctor` does not check it, so set it explicitly.
+
+The endpoints are `GET /api/v1/deep-links/<id>/`, `GET /api/v1/deep-links/<id>/candidates/` and `POST /api/v1/deep-links/<id>/respond/`. They require a signed-in user who owns the session, and for a course-context session, an active elevated launch.
+
+### Attendance Export
+
+`GET /api/v1/events/<event-id>/attendance.csv` (trailing slash optional) streams one row per registration, including cancelled ones. Only global staff, or an active officer of the event's organization, can download it. Anyone else is refused.
+
+For an event in a course space, group space or program space, the header is:
+
+```csv
+display_name,lms_username,registration_status,checked_in_at,voided
+```
+
+For any other event, the `lms_username` column is omitted:
+
+```csv
+display_name,registration_status,checked_in_at,voided
+```
+
+- `lms_username` is the LMS username from the connector mirror. Course staff can see it, so treat the file as personal data.
+- `checked_in_at` is an ISO 8601 timestamp in the event's time zone, blank when not checked in. `voided` is `true` or `false`.
+- Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an apostrophe.
+
+`GET /api/v1/courses/<course-id>/attendance-summary/` returns registered and attended counts for each event in the course space. It is open to global staff and officers of the course space. Group and program space events are not included.
+
+---
+
 ## Operations & Maintenance Runbook
 
 ### Operational Health Diagnostics (`engage_doctor`)
@@ -395,6 +496,111 @@ Schedule the purge command as an hourly cron job on your host or container sched
 ```cron
 0 * * * * cd /opt/engage && docker compose exec -T engage python service/manage.py engage_purge_expired > /var/log/engage_purge.log 2>&1
 ```
+
+---
+
+### Course Data Operations
+
+These steps set up one LMS connection and keep its sync worker running. The data handling is described in [`docs/privacy-course-data.md`](docs/privacy-course-data.md). Use `docker compose exec engage` in front of the commands on Docker Compose, as in the rest of this runbook.
+
+#### Connector Setup
+
+1. **Confirm the login provider.** The connector's *Login provider* must be the Open edX provider that Engage already uses for single sign-on. Account links are made through that provider.
+2. **Choose the secret's environment variable.** Set *Client secret env* to an uppercase name such as `ENGAGE_CONNECTOR_OPENEDX_SECRET`, the name Tutor uses. Names may contain only uppercase letters, digits and underscores. Names starting with `DJANGO_`, `DATABASE_`, `POSTGRES_`, `AWS_` or `SECRET_KEY` are refused. Put the secret in the environment of the web service and of the worker.
+3. **Create the LMS account and application.** The Tutor LMS init task does this. It creates the user with `manage_user engage_connector ... --staff --unusable-password`, then creates a client-credentials application owned by that user. Run init again after any change to the connector secret.
+4. **Add the connector.** In the Connectors admin, add a connector with: kind Open edX, the login provider from step 1, the LTI registration if the LMS launches Engage (launch tracking needs it), the public LMS base URL, an internal base URL if Engage reaches the LMS at a different address (every request then uses it), the client ID, the client secret environment variable, and the sync settings. A new connector is enabled, syncs every 6 hours, and has all four switches on. The connector UUID is in the URL of its admin page.
+5. **Discover the catalogue (optional).** Run `python service/manage.py engage_sync --discover --connector <connector-uuid>`. This lists every course in the LMS catalogue in the Course admin, with its title, short code and start and end dates, all untracked. It reads no enrolments.
+6. **Track courses.** Set *Tracked* on a course in the Course admin, which queues a manual sync. Alternatively, an LTI launch of the course tracks it when the connector has launch tracking on and an LTI registration.
+7. **Start the worker**, then run `python service/manage.py engage_doctor` with network checks. Each connector line should report a secret found, an upstream probe passed and a healthy queue.
+
+#### Running the Sync
+
+```bash
+# Queue due courses, drain the queue, then exit
+python service/manage.py engage_sync --once
+
+# Worker: poll the queue every 30 seconds (the default) until stopped
+python service/manage.py engage_sync --loop --interval 30
+
+# Sync one course now, in the foreground (exits non-zero on failure)
+python service/manage.py engage_sync --course <course-uuid>
+
+# Accept a roster that shrank sharply (valid only with --course)
+python service/manage.py engage_sync --course <course-uuid> --allow-shrink
+
+# Refresh the catalogue of one connector
+python service/manage.py engage_sync --discover --connector <connector-uuid>
+```
+
+- `--interval` is in seconds and applies only to `--loop`.
+- `--allow-shrink` is read only with `--course`. `--once` and `--loop` never bypass the guard.
+- **Shrink guard:** a sync fails with `suspicious_shrink` when a course has at least 20 active enrolments and the new roster has fewer than half of them. Check the LMS first. A shrink failure is not retried. Re-run with `--course <uuid> --allow-shrink` only when the change is real.
+- **Size cap:** a roster larger than `ENGAGE_SYNC_MAX_ENROLLMENTS` (50000 by default) fails with `too_large` and is not retried. Raising the cap is the only way to sync such a course.
+- **Other errors** are retried after a delay of 2 to the power of the attempt number, in minutes, capped at 360. The job fails after five attempts.
+- **Worker placement:** on Tutor, the worker is controlled by `ENGAGE_SYNC_ENABLED` (true by default) and `ENGAGE_WORKER_INTERVAL` (30 by default). This repository's Docker Compose files define no worker service, and the standalone path has none either. Run `engage_sync --loop` as a long-running process or container of your own.
+
+#### Deleting Mirror Data
+
+```bash
+# Preview a decommission: count the rows that would be removed
+python service/manage.py engage_connector_purge <connector-id> --dry-run
+
+# Preview the erasure of one LMS account (numeric LMS account ID, not username)
+python service/manage.py engage_forget_lms_user <connector-id> <external-user-id> --dry-run
+```
+
+Drop `--dry-run` to run either command.
+
+**`engage_connector_purge <connector-id>`** is for decommissioning an LMS.
+
+- It refuses to run while any job of the connector is running.
+- It sets the connector to disabled. The connector row is kept.
+- It deletes the connector's courses, course groups, group memberships, enrolments, external user rows and sync jobs.
+- It archives the connector's course and group spaces. A program space is archived when the program has no courses left. If the program still has courses from another connector, its space is reconciled instead.
+- It keeps the connector row, every space (archived), memberships, events, registrations, attendance and Engage accounts.
+
+**`engage_forget_lms_user <connector-id> <external-user-id>`** is for an erasure request or a retired LMS account.
+
+- `external-user-id` is the numeric LMS account ID, shown as *External user id* in the External users admin. The username does not work here.
+- It deletes that external user row, its enrolments and its group memberships.
+- It sets sync-created memberships in the connector's spaces to `REMOVED`. Manual memberships are not touched.
+- It keeps the Engage account, its login link, registrations and attendance.
+- **It does not last.** If the person is still enrolled on the LMS, the next sync recreates the rows and restores the `REMOVED` memberships to active. Remove the enrolment or retire the LMS account before you run this command.
+
+External user rows cannot be deleted in the admin, so this command is the only path for them. No command deletes an Engage account. Django refuses to delete a user who has memberships, registrations or a login link, because those foreign keys are `PROTECT`.
+
+#### Retention
+
+The connector rules run inside `engage_purge_expired`. The hourly cron entry in [Periodic Maintenance](#periodic-maintenance-engage_purge_expired) runs them, so no separate job is needed:
+
+```cron
+0 * * * * cd /opt/engage && docker compose exec -T engage python service/manage.py engage_purge_expired > /var/log/engage_purge.log 2>&1
+```
+
+The rules for connector data are:
+
+- Inactive enrolments are deleted `ENGAGE_SYNC_RETENTION_DAYS` (30) days after `ended_at`. Their group memberships go with them.
+- External users with no enrolment and no linked account are deleted 30 days after `last_seen_at`.
+- External users with no enrolment and a linked account have their `username` cleared after 30 days. The row keeps its numeric ID and link.
+- An archived course's mirror row, with its enrolments, groups and sync jobs, is deleted 30 days after the course was last updated. Its course space stays, archived.
+- Finished sync jobs are deleted 30 days after `finished_at`.
+- Deep Linking sessions are deleted one day after they expire.
+
+Not covered by any rule:
+
+- Enrolments in a course that is no longer tracked, or under a disabled connector. No sync runs for them, so they stay active.
+- Catalogue rows that were never tracked, and any course that is not archived but no longer tracked.
+- The connector row itself.
+
+Use `engage_connector_purge` or `engage_forget_lms_user` to remove this data. There is no per-course purge command.
+
+#### Connector Credential
+
+- The connector authenticates to the LMS as a **global staff** user (`engage_connector`, created with `--staff` and an unusable password). The adapter's notes say the learner enrolment endpoint requires global staff status. The implementation plan adds that Open edX has no course-scoped roster permission. That LMS code is not in this repository, so the claim could not be checked here. Either way, the credential can read the roster of any course on the LMS, not only the courses you track.
+- The client secret is held only in the environment variable named by *Client secret env*. The database stores that name, not the secret.
+- Tutor keeps the secret in its configuration as `ENGAGE_CONNECTOR_CLIENT_SECRET` and renders it into the LMS init script. Treat the Tutor configuration and the rendered scripts as sensitive, and rotate the secret if either is shared.
+- To rotate, run `tutor config save --set ENGAGE_CONNECTOR_CLIENT_SECRET=<new-secret>`, then `tutor local do init`. The LMS application is created with `update=True`, so init updates its secret. Then restart the web service and the worker, because each reads its environment only at startup.
+- `engage_doctor` warns when the connector's client ID is the same as the login provider's client ID. Use separate credentials.
 
 ---
 
@@ -493,8 +699,13 @@ make typecheck
 # Run frontend Biome linting, formatting, and TypeScript check
 make frontend-qa
 
-# Run Playwright end-to-end integration suite
+# Run the Playwright end-to-end suite in Chromium, Firefox and WebKit (CI runs only Chromium)
+# (starts the backend with ENGAGE_TEST_FAKE_OAUTH=1 and ENGAGE_TEST_FAKE_LMS=1; DJANGO_DEBUG=1 only)
+# Ports 5173 (frontend) and 8002 (backend, ENGAGE_BACKEND_PORT) must be free; no server is reused.
 make frontend-e2e
+
+# Run one browser only
+make frontend-e2e E2E_ARGS="--project=chromium"
 
 # Run complete full-stack QA verification
 make qa
