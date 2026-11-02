@@ -1221,6 +1221,13 @@ export interface components {
       kind: string;
       name: string;
     };
+    /** @description Synced course that a course space mirrors. The code is the LMS course code. */
+    CourseSummary: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly title: string;
+      readonly code: string;
+    };
     /** @description Candidate organization or event item available for deep link selection. */
     DeepLinkCandidate: {
       /** Format: uuid */
@@ -1485,6 +1492,7 @@ export interface components {
       readonly name: string;
       readonly description: string;
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
+      readonly kind: components["schemas"]["OrganizationKindEnum"];
       readonly tagline: string;
       /** Format: uri */
       readonly logo_url: string;
@@ -1542,7 +1550,14 @@ export interface components {
        *         Membership state such as "active" or "pending", or None without a membership.
        */
       readonly membership_status: string | null;
+      readonly course: components["schemas"]["CourseSummary"] | null;
     };
+    /**
+     * @description * `club` - Club
+     *     * `course_space` - Course Space
+     * @enum {string}
+     */
+    OrganizationKindEnum: "club" | "course_space";
     /** @description Serializer for organization catalog list items with member count and caller flags. */
     OrganizationList: {
       /** Format: uuid */
@@ -1550,6 +1565,7 @@ export interface components {
       readonly slug: string;
       readonly name: string;
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
+      readonly kind: components["schemas"]["OrganizationKindEnum"];
       readonly tagline: string;
       /** Format: uri */
       readonly logo_url: string;
@@ -1607,6 +1623,7 @@ export interface components {
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
       /** Format: uri */
       readonly logo_url: string;
+      readonly kind: components["schemas"]["OrganizationKindEnum"];
     };
     /**
      * @description * `active` - Active

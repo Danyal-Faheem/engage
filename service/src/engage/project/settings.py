@@ -255,6 +255,7 @@ SPECTACULAR_SETTINGS = {
         "OrganizationCategoryEnum": "engage.organizations.models.Organization.Category",
         "EventCategoryEnum": "engage.events.models.Event.Category",
         "OrganizationStatusEnum": "engage.organizations.models.Organization.Status",
+        "OrganizationKindEnum": "engage.organizations.models.Organization.Kind",
         "EventStatusEnum": "engage.events.models.Event.Status",
     },
 }

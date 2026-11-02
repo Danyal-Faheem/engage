@@ -43,6 +43,7 @@ from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
+    create_organization,
     ensure_space,
     leave_membership,
     organization_is_visible_to,
@@ -954,3 +955,45 @@ def test_course_space_events_default_to_members_and_clubs_to_campus(
     assert space_event.audience == Event.Audience.MEMBER
     assert club_event.audience == Event.Audience.CAMPUS
     assert explicit.audience == Event.Audience.CAMPUS
+
+
+@pytest.mark.django_db
+def test_organization_payloads_expose_kind_and_the_linked_course(
+    connector: Connector, course: Course, staff_user: User
+) -> None:
+    """Club and course-space payloads carry kind; a course space detail names its synced course."""
+    from rest_framework.test import APIClient
+
+    from test_api import auth_header_for_user
+
+    space = ensure_space(course)
+    club = create_organization(staff_user, slug="chess-club", name="Chess Club")
+    member = User.objects.create_user(email="kind-member@example.edu")
+    for org in (space, club):
+        Membership.objects.create(
+            organization=org,
+            user=member,
+            role=Membership.Role.MEMBER,
+            state=Membership.State.ACTIVE,
+        )
+    headers = auth_header_for_user(member)
+    client = APIClient()
+
+    space_detail = client.get(f"/api/v1/organizations/{space.slug}/", **headers).json()
+    assert space_detail["kind"] == "course_space"
+    assert space_detail["course"] == {
+        "id": str(course.pk),
+        "title": course.title,
+        "code": course.short_code,
+    }
+
+    club_detail = client.get("/api/v1/organizations/chess-club/", **headers).json()
+    assert club_detail["kind"] == "club"
+    assert club_detail["course"] is None
+
+    listing = client.get("/api/v1/organizations/", **headers).json()["results"]
+    assert {row["slug"]: row["kind"] for row in listing} == {
+        space.slug: "course_space",
+        "chess-club": "club",
+    }
+    assert all("course" not in row for row in listing)

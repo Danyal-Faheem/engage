@@ -713,7 +713,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
             qs = qs.filter(context_associations__context_id=grant.context_id)
-        return self._annotate_for_caller(qs)
+        return self._annotate_for_caller(qs.select_related("course"))
 
     def get_object(self) -> Organization:
         """Retrieve organization by primary key UUID or slug.

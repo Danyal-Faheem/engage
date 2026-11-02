@@ -7,6 +7,7 @@ from typing import Any
 from rest_framework import serializers
 
 from engage.accounts.models import User
+from engage.connectors.models import Course
 from engage.events.models import Attendance, Event, Registration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import _is_staff
@@ -26,7 +27,18 @@ class OrganizationShortSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Organization
-        fields = ("id", "slug", "name", "category", "logo_url")
+        fields = ("id", "slug", "name", "category", "logo_url", "kind")
+        read_only_fields = fields
+
+
+class CourseSummarySerializer(serializers.ModelSerializer):
+    """Synced course that a course space mirrors. The code is the LMS course code."""
+
+    code = serializers.CharField(source="short_code", read_only=True)
+
+    class Meta:
+        model = Course
+        fields = ("id", "title", "code")
         read_only_fields = fields
 
 
@@ -115,6 +127,7 @@ class OrganizationListSerializer(OrganizationFlagsSerializer):
             "slug",
             "name",
             "category",
+            "kind",
             "tagline",
             "logo_url",
             "visibility",
@@ -132,6 +145,8 @@ class OrganizationListSerializer(OrganizationFlagsSerializer):
 class OrganizationDetailSerializer(OrganizationFlagsSerializer):
     """Detailed serializer for organization profile with caller membership flags."""
 
+    course = CourseSummarySerializer(read_only=True, allow_null=True)
+
     class Meta:
         model = Organization
         fields = (
@@ -140,6 +155,7 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "name",
             "description",
             "category",
+            "kind",
             "tagline",
             "logo_url",
             "cover_image_url",
@@ -155,6 +171,7 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "is_officer",
             "can_manage",
             "membership_status",
+            "course",
         )
         read_only_fields = fields
 
