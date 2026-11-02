@@ -188,12 +188,12 @@ def test_csv_export_permissions(
     staff_user: User,
     other_user: User,
 ) -> None:
-    """Verify permissions: anonymous 401, member 403, officer 200, staff 200."""
+    """Verify permissions: anonymous 403, member 403, officer 200, staff 200."""
     url = f"/api/v1/events/{club_event.id}/attendance.csv"
 
-    # Anonymous -> 401
+    # Anonymous -> 403 (DRF's SessionAuthentication has no auth header, so never 401)
     resp = api_client.get(url)
-    assert resp.status_code == status.HTTP_401_UNAUTHORIZED
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # Unaffiliated user -> 403
     api_client.force_authenticate(user=other_user)
@@ -468,9 +468,9 @@ def test_course_attendance_summary(
     r_grp = register_for_event(event_group, attendees[0])
     check_in_registration(staff_user, r_grp)
 
-    # Anonymous -> 401
+    # Anonymous -> 403
     resp = api_client.get(url)
-    assert resp.status_code == status.HTTP_401_UNAUTHORIZED
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
 
     # Learner member -> 403
     api_client.force_authenticate(user=member_user)

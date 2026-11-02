@@ -272,6 +272,7 @@ class CalendarTokenView(APIView):
 class UserCalendarFeedView(APIView):
     """Serve external iCalendar (.ics) feed for a user's registered events."""
 
+    # Calendar clients send no session; the per-user feed token is the only credential.
     authentication_classes = []
     permission_classes = [AllowAny]
 
@@ -385,7 +386,7 @@ def _sanitize_csv_cell(value: Any) -> str:
 class EventAttendanceCsvView(APIView):
     """Streaming CSV export of event attendance records."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         responses={(200, "text/csv"): bytes},
@@ -407,12 +408,6 @@ class EventAttendanceCsvView(APIView):
             NotFound: If the event does not exist.
             PermissionDenied: If caller is not authorized to manage the event's organization.
         """
-        if not request.user.is_authenticated:
-            return Response(
-                {"detail": "Authentication credentials were not provided."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
         event_id = pk or id
         event = get_object_or_404(
             Event.objects.select_related(
@@ -423,7 +418,7 @@ class EventAttendanceCsvView(APIView):
             ),
             pk=event_id,
         )
-        user = request.user
+        user = cast(User, request.user)
         if not user.is_staff and not can_manage_organization(user, event.organization):
             raise PermissionDenied(
                 "You do not have permission to export attendance for this event."
@@ -507,7 +502,7 @@ class EventAttendanceCsvView(APIView):
 class CourseAttendanceSummaryView(APIView):
     """Return attendance summary counts for events in a course space."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         responses={status.HTTP_200_OK: CourseAttendanceSummarySerializer(many=True)},
@@ -527,15 +522,9 @@ class CourseAttendanceSummaryView(APIView):
             NotFound: If the course does not exist.
             PermissionDenied: If caller cannot manage the course space.
         """
-        if not request.user.is_authenticated:
-            return Response(
-                {"detail": "Authentication credentials were not provided."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
         course_id = id or pk
         course = get_object_or_404(Course.objects.select_related("space"), pk=course_id)
-        user = request.user
+        user = cast(User, request.user)
         if not user.is_staff:
             if not course.space or not can_manage_organization(user, course.space):
                 raise PermissionDenied(
@@ -578,7 +567,7 @@ class CourseAttendanceSummaryView(APIView):
 class UserRecommendationsView(APIView):
     """Return personalized peer-based organization recommendations for current user."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         responses={status.HTTP_200_OK: RecommendationSerializer(many=True)},
@@ -592,13 +581,7 @@ class UserRecommendationsView(APIView):
         Returns:
             Response containing list of recommended organizations with peer buckets.
         """
-        if not request.user.is_authenticated:
-            return Response(
-                {"detail": "Authentication credentials were not provided."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
-        user = request.user
+        user = cast(User, request.user)
         recommendations = recommended_organizations_for(user)
         serializer = RecommendationSerializer(recommendations, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -607,7 +590,7 @@ class UserRecommendationsView(APIView):
 class UserPreferencesView(APIView):
     """View and update user privacy and signal-sharing preferences."""
 
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     @extend_schema(
         responses={status.HTTP_200_OK: UserPreferencesSerializer},
@@ -621,13 +604,7 @@ class UserPreferencesView(APIView):
         Returns:
             Response containing user preferences.
         """
-        if not request.user.is_authenticated:
-            return Response(
-                {"detail": "Authentication credentials were not provided."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
-        user = request.user
+        user = cast(User, request.user)
         return Response(
             {"share_course_signals": user.share_course_signals},
             status=status.HTTP_200_OK,
@@ -646,13 +623,7 @@ class UserPreferencesView(APIView):
         Returns:
             Response containing updated user preferences.
         """
-        if not request.user.is_authenticated:
-            return Response(
-                {"detail": "Authentication credentials were not provided."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
-        user = request.user
+        user = cast(User, request.user)
         serializer = UserPreferencesSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         if "share_course_signals" in serializer.validated_data:
@@ -689,16 +660,6 @@ class OrganizationViewSet(viewsets.ModelViewSet):
     search_fields = ["name", "description", "tagline", "slug"]
     ordering_fields = ["name", "created_at"]
     ordering = ["name"]
-
-    def get_permissions(self) -> list[BasePermission]:
-        """Allow unauthenticated read-only access to clubs, details, and public rosters.
-
-        Returns:
-            List containing permission instances for the current action.
-        """
-        if self.action in ("list", "retrieve", "members"):
-            return [AllowAny()]
-        return [IsAuthenticated()]
 
     @staticmethod
     def _lookup_filter(lookup_val: str | None) -> Q:
@@ -1252,16 +1213,6 @@ class EventViewSet(viewsets.ModelViewSet):
     ordering_fields = ["starts_at", "title", "ends_at"]
     ordering = ["starts_at"]
     throttle_scope = None
-
-    def get_permissions(self) -> list[BasePermission]:
-        """Allow unauthenticated read-only access to event lists and details.
-
-        Returns:
-            List containing permission instances for the current action.
-        """
-        if self.action in ("list", "retrieve"):
-            return [AllowAny()]
-        return [IsAuthenticated()]
 
     def get_queryset(self) -> QuerySet[Event]:
         """Return visible events annotated with active registration counts.

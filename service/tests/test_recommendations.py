@@ -437,9 +437,9 @@ def test_recommendations_and_preferences_api(
     # 1. Recommendations endpoint
     rec_url = "/api/v1/me/recommendations/"
 
-    # Anonymous -> 401
+    # Anonymous -> 403
     resp_anon = api_client.get(rec_url)
-    assert resp_anon.status_code == status.HTTP_401_UNAUTHORIZED
+    assert resp_anon.status_code == status.HTTP_403_FORBIDDEN
 
     # Authenticated with 0 recommendations
     api_client.force_authenticate(user=viewer_user)
@@ -466,13 +466,13 @@ def test_recommendations_and_preferences_api(
     # 2. Preferences endpoint
     pref_url = "/api/v1/me/preferences/"
 
-    # Anonymous -> 401
+    # Anonymous -> 403
     api_client.force_authenticate(user=None)
     resp_pref_anon = api_client.get(pref_url)
-    assert resp_pref_anon.status_code == status.HTTP_401_UNAUTHORIZED
+    assert resp_pref_anon.status_code == status.HTTP_403_FORBIDDEN
 
     resp_pref_patch_anon = api_client.patch(pref_url, {"share_course_signals": False})
-    assert resp_pref_patch_anon.status_code == status.HTTP_401_UNAUTHORIZED
+    assert resp_pref_patch_anon.status_code == status.HTTP_403_FORBIDDEN
 
     # Authenticated GET -> current preference
     api_client.force_authenticate(user=viewer_user)
