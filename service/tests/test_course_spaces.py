@@ -1,0 +1,664 @@
+"""Tests for course, group, and program spaces reconciliation and lifecycle."""
+
+from __future__ import annotations
+
+import datetime
+from typing import Any
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.connectors.adapters.base import RemoteCourse
+from engage.connectors.models import (
+    Connector,
+    Course,
+    CourseGroup,
+    Enrollment,
+    ExternalUser,
+    Program,
+    SyncJob,
+)
+from engage.connectors.services import (
+    SpaceChanges,
+    reconcile_program_space,
+    reconcile_spaces,
+    sync_course,
+)
+from engage.events.models import Event
+from engage.events.services import (
+    can_view_event,
+    create_event,
+    publish_event,
+    visible_events_for,
+)
+from engage.identity.models import LoginProvider
+from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import (
+    appoint_officer,
+    ensure_space,
+    leave_membership,
+    organization_is_visible_to,
+    reconcile_space_memberships,
+    remove_member,
+    update_organization,
+    visible_organizations_for,
+)
+from test_connectors_sync import FakeConnectorAdapter
+
+
+@pytest.fixture
+def login_provider(db: Any, monkeypatch: pytest.MonkeyPatch) -> LoginProvider:
+    """Fixture providing a LoginProvider."""
+    monkeypatch.setenv("LMS_SECRET_ENV", "lms-test-secret")
+    return LoginProvider.objects.create(
+        kind="openedx",
+        name="LMS Provider",
+        base_url="https://lms.example.edu",
+        client_id="oauth-client",
+        client_secret_env="LMS_SECRET_ENV",
+    )
+
+
+@pytest.fixture
+def connector(login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch) -> Connector:
+    """Fixture providing an enabled Connector with default space settings."""
+    monkeypatch.setenv("ENGAGE_CONNECTOR_SECRET", "super-secret-token")
+    return Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Test Open edX",
+        login_provider=login_provider,
+        base_url="https://lms.example.edu",
+        internal_base_url="http://lms:8000",
+        client_id="connector-client",
+        client_secret_env="ENGAGE_CONNECTOR_SECRET",
+        sync_interval=datetime.timedelta(hours=6),
+        auto_track_launched_courses=True,
+        create_course_spaces=True,
+        create_group_spaces=True,
+        course_staff_manage_spaces=True,
+    )
+
+
+@pytest.fixture
+def course(connector: Connector) -> Course:
+    """Fixture providing a tracked Course."""
+    return Course.objects.create(
+        connector=connector,
+        external_id="course-v1:Campus+CS101+2026_T1",
+        title="Intro to CS",
+        short_code="CS101",
+        tracked=True,
+    )
+
+
+@pytest.fixture
+def staff_user(db: Any) -> User:
+    """Fixture providing a campus staff user."""
+    return User.objects.create_user(
+        email="staff@campus.edu",
+        display_name="Campus Staff",
+        is_staff=True,
+    )
+
+
+@pytest.mark.django_db
+def test_ensure_space_course_attributes(course: Course) -> None:
+    """Verify space creation on first sync with course_space kind and correct attributes."""
+    space = ensure_space(course)
+
+    assert space.kind == Organization.Kind.COURSE_SPACE
+    assert space.visibility == Organization.Visibility.UNLISTED
+    assert space.membership_policy == Organization.MembershipPolicy.CLOSED
+    assert space.category == Organization.Category.ACADEMIC
+    assert space.status == Organization.Status.ACTIVE
+    assert space.slug.startswith("space-")
+    assert len(space.slug) == 14  # 'space-' + 8 hex chars
+    assert space.name == "Intro to CS"
+
+    course.refresh_from_db()
+    assert course.space == space
+
+
+@pytest.mark.django_db
+def test_ensure_space_naming_and_fallbacks(connector: Connector) -> None:
+    """Verify name generation across Course, CourseGroup, and Program."""
+    # Course with title
+    c1 = Course.objects.create(
+        connector=connector,
+        external_id="c1",
+        title="Physics 101",
+        short_code="PHYS101",
+    )
+    s1 = ensure_space(c1)
+    assert s1.name == "Physics 101"
+
+    # Course with short_code only
+    c2 = Course.objects.create(
+        connector=connector,
+        external_id="c2",
+        title="",
+        short_code="MATH201",
+    )
+    s2 = ensure_space(c2)
+    assert s2.name == "MATH201"
+
+    # Course with neither title nor short_code
+    c3 = Course.objects.create(
+        connector=connector,
+        external_id="c3",
+        title="",
+        short_code="",
+    )
+    s3 = ensure_space(c3)
+    assert s3.name == "Course Space c3"
+
+    # CourseGroup
+    grp = CourseGroup.objects.create(
+        course=c1,
+        kind=CourseGroup.Kind.COHORT,
+        external_id="grp-1",
+        name="Cohort Alpha",
+    )
+    s_grp = ensure_space(grp)
+    assert s_grp.name == "PHYS101 · Cohort Alpha"
+
+    # Program
+    prog = Program.objects.create(name="Engineering Honours")
+    s_prog = ensure_space(prog)
+    assert s_prog.name == "Engineering Honours"
+
+
+@pytest.mark.django_db
+def test_ensure_space_reactivates_archived_space(course: Course) -> None:
+    """Verify ensure_space reactivates an archived space if the course is active."""
+    space = ensure_space(course)
+    space.status = Organization.Status.ARCHIVED
+    space.save(update_fields=["status", "updated_at"])
+
+    reactivated = ensure_space(course)
+    assert reactivated.pk == space.pk
+    assert reactivated.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_reconcile_space_memberships_adds_linked_users(course: Course) -> None:
+    """Verify reconcile_space_memberships adds linked users in active state."""
+    space = ensure_space(course)
+    user1 = User.objects.create_user(email="user1@example.edu")
+    user2 = User.objects.create_user(email="user2@example.edu")
+
+    desired = {
+        user1.id: Membership.Role.MEMBER,
+        user2.id: Membership.Role.OFFICER,
+    }
+
+    changes = reconcile_space_memberships(space, desired)
+    assert changes.added == 2
+    assert changes.untouched == 0
+
+    m1 = Membership.objects.get(organization=space, user=user1)
+    assert m1.role == Membership.Role.MEMBER
+    assert m1.state == Membership.State.ACTIVE
+    assert m1.origin == Membership.Origin.SYNC
+
+    m2 = Membership.objects.get(organization=space, user=user2)
+    assert m2.role == Membership.Role.OFFICER
+    assert m2.state == Membership.State.ACTIVE
+    assert m2.origin == Membership.Origin.SYNC
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_role_updates_learner_to_staff(
+    connector: Connector, course: Course
+) -> None:
+    """Verify teaching staff gets officer role when enabled, and member when disabled."""
+    u1 = User.objects.create_user(email="alice@example.edu")
+    ext_u1 = ExternalUser.objects.create(
+        connector=connector, external_user_id="alice-ext", user=u1
+    )
+    enrollment = Enrollment.objects.create(
+        course=course,
+        external_user=ext_u1,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+
+    # 1. First reconcile as LEARNER
+    changes1 = reconcile_spaces(course)
+    assert changes1.added == 1
+    m = Membership.objects.get(organization=course.space, user=u1)
+    assert m.role == Membership.Role.MEMBER
+
+    # 2. Upstream role changes to TEACHING_STAFF with course_staff_manage_spaces=True
+    enrollment.role = Enrollment.Role.TEACHING_STAFF
+    enrollment.save(update_fields=["role"])
+
+    changes2 = reconcile_spaces(course)
+    assert changes2.role_changed == 1
+    m.refresh_from_db()
+    assert m.role == Membership.Role.OFFICER
+
+    # 3. Disable course_staff_manage_spaces: teaching staff should be MEMBER
+    connector.course_staff_manage_spaces = False
+    connector.save(update_fields=["course_staff_manage_spaces"])
+    course.refresh_from_db()
+
+    changes3 = reconcile_spaces(course)
+    assert changes3.role_changed == 1
+    m.refresh_from_db()
+    assert m.role == Membership.Role.MEMBER
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_removes_and_restores_membership(
+    connector: Connector, course: Course
+) -> None:
+    """Verify deactivating and reactivating enrollment removes and restores membership."""
+    u1 = User.objects.create_user(email="bob@example.edu")
+    ext_u1 = ExternalUser.objects.create(
+        connector=connector, external_user_id="bob-ext", user=u1
+    )
+    enrollment = Enrollment.objects.create(
+        course=course,
+        external_user=ext_u1,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+
+    reconcile_spaces(course)
+    m = Membership.objects.get(organization=course.space, user=u1)
+    assert m.state == Membership.State.ACTIVE
+
+    # Deactivate enrollment
+    enrollment.is_active = False
+    enrollment.save(update_fields=["is_active"])
+
+    changes_rm = reconcile_spaces(course)
+    assert changes_rm.removed == 1
+    m.refresh_from_db()
+    assert m.state == Membership.State.REMOVED
+    assert m.role == Membership.Role.MEMBER
+
+    # Reactivate enrollment
+    enrollment.is_active = True
+    enrollment.save(update_fields=["is_active"])
+
+    changes_restore = reconcile_spaces(course)
+    assert changes_restore.restored == 1
+    m.refresh_from_db()
+    assert m.state == Membership.State.ACTIVE
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_sticky_left(connector: Connector, course: Course) -> None:
+    """Verify that a user who voluntarily leaves a course space is not re-added by sync."""
+    u1 = User.objects.create_user(email="carol@example.edu")
+    ext_u1 = ExternalUser.objects.create(
+        connector=connector, external_user_id="carol-ext", user=u1
+    )
+    Enrollment.objects.create(
+        course=course,
+        external_user=ext_u1,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+
+    reconcile_spaces(course)
+    m = Membership.objects.get(organization=course.space, user=u1)
+    assert m.state == Membership.State.ACTIVE
+
+    # Carol voluntarily leaves the space
+    leave_membership(u1, m)
+    m.refresh_from_db()
+    assert m.state == Membership.State.LEFT
+
+    # Subsequent sync must not re-add Carol
+    changes = reconcile_spaces(course)
+    assert changes.added == 0
+    assert changes.restored == 0
+    assert changes.untouched >= 1
+
+    m.refresh_from_db()
+    assert m.state == Membership.State.LEFT
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_manual_override_preserved(
+    connector: Connector, course: Course, staff_user: User
+) -> None:
+    """Verify manual override by staff flips origin to manual and is preserved by sync."""
+    u1 = User.objects.create_user(email="dan@example.edu")
+    ext_u1 = ExternalUser.objects.create(
+        connector=connector, external_user_id="dan-ext", user=u1
+    )
+    Enrollment.objects.create(
+        course=course,
+        external_user=ext_u1,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+
+    reconcile_spaces(course)
+    m = Membership.objects.get(organization=course.space, user=u1)
+    assert m.role == Membership.Role.MEMBER
+    assert m.origin == Membership.Origin.SYNC
+
+    # 1. Staff manually appoints Dan as officer
+    appoint_officer(staff_user, m, title="Course Mentor")
+    m.refresh_from_db()
+    assert m.role == Membership.Role.OFFICER
+    assert m.origin == Membership.Origin.MANUAL
+
+    # Subsequent sync (where upstream enrollment is still LEARNER) does not demote Dan
+    changes = reconcile_spaces(course)
+    assert changes.role_changed == 0
+    assert changes.untouched >= 1
+    m.refresh_from_db()
+    assert m.role == Membership.Role.OFFICER
+    assert m.origin == Membership.Origin.MANUAL
+
+    # 2. Staff removes Dan manually
+    remove_member(staff_user, m)
+    m.refresh_from_db()
+    assert m.state == Membership.State.REMOVED
+    assert m.origin == Membership.Origin.MANUAL
+
+    # Subsequent sync (where Dan has an active upstream enrollment) does not restore Dan
+    changes2 = reconcile_spaces(course)
+    assert changes2.restored == 0
+    assert changes2.untouched >= 1
+    m.refresh_from_db()
+    assert m.state == Membership.State.REMOVED
+
+
+@pytest.mark.django_db
+def test_update_organization_guards_on_course_space(
+    connector: Connector, course: Course, staff_user: User
+) -> None:
+    """Verify guards prevent editing sync-managed properties while allowing description edits."""
+    space = ensure_space(course)
+    officer_user = User.objects.create_user(email="officer@example.edu")
+    Membership.objects.create(
+        organization=space,
+        user=officer_user,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+    )
+
+    # 1. Forbidden fields raise ValidationError even for staff
+    for field in ("name", "slug", "visibility", "membership_policy", "kind"):
+        with pytest.raises(ValidationError, match="managed by sync and cannot be edited"):
+            update_organization(staff_user, space, **{field: "new_value"})
+
+    # 2. Allowed fields succeed for officer
+    updated = update_organization(
+        officer_user,
+        space,
+        description="Official course collaboration space",
+        tagline="Learn and engage together",
+        website_url="https://cs101.example.edu",
+    )
+    assert updated.description == "Official course collaboration space"
+    assert updated.tagline == "Learn and engage together"
+    assert updated.website_url == "https://cs101.example.edu"
+
+
+@pytest.mark.django_db
+def test_space_lifecycle_course_archive(connector: Connector, course: Course) -> None:
+    """Verify course archiving archives its course space and group spaces."""
+    group = CourseGroup.objects.create(
+        course=course,
+        kind=CourseGroup.Kind.SECTION,
+        external_id="sec-1",
+        name="Section 1",
+    )
+    reconcile_spaces(course)
+    course.refresh_from_db()
+    group.refresh_from_db()
+
+    assert course.space.status == Organization.Status.ACTIVE
+    assert group.space.status == Organization.Status.ACTIVE
+
+    # Archive the course
+    course.status = Course.Status.ARCHIVED
+    course.save(update_fields=["status", "updated_at"])
+
+    changes = reconcile_spaces(course)
+    assert changes == SpaceChanges()
+
+    course.space.refresh_from_db()
+    group.space.refresh_from_db()
+    assert course.space.status == Organization.Status.ARCHIVED
+    assert group.space.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_space_lifecycle_course_ends_at_expiry(connector: Connector, course: Course) -> None:
+    """Verify course past ends_at + archive_after_days archives the space."""
+    reconcile_spaces(course)
+    assert course.space.status == Organization.Status.ACTIVE
+
+    course.ends_at = timezone.now() - datetime.timedelta(days=181)
+    course.save(update_fields=["ends_at", "updated_at"])
+
+    reconcile_spaces(course)
+    course.space.refresh_from_db()
+    assert course.space.status == Organization.Status.ARCHIVED
+    assert course.status == Course.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_space_lifecycle_group_deletion(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify removing a stale CourseGroup during sync archives its space."""
+    group = CourseGroup.objects.create(
+        course=course,
+        kind=CourseGroup.Kind.COHORT,
+        external_id="cohort-stale",
+        name="Stale Cohort",
+    )
+    ensure_space(group)
+    group.refresh_from_db()
+    space = group.space
+    assert space is not None
+    assert space.status == Organization.Status.ACTIVE
+
+    # Upstream snapshot now has no groups
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=[], groups=[])
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    sync_course(job)
+
+    # Group must be deleted, space must be ARCHIVED
+    assert not CourseGroup.objects.filter(pk=group.pk).exists()
+    space.refresh_from_db()
+    assert space.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_program_space_aggregates_multiple_courses(connector: Connector) -> None:
+    """Verify program space aggregates members across courses and assigns MEMBER role."""
+    c1 = Course.objects.create(
+        connector=connector, external_id="prog-c1", title="Prog Course 1", tracked=True
+    )
+    c2 = Course.objects.create(
+        connector=connector, external_id="prog-c2", title="Prog Course 2", tracked=True
+    )
+
+    program = Program.objects.create(name="AI Certificate")
+    program.courses.add(c1, c2)
+
+    u1 = User.objects.create_user(email="user1@example.edu")
+    u2 = User.objects.create_user(email="user2@example.edu")
+    u3 = User.objects.create_user(email="user3@example.edu")
+
+    ext_u1 = ExternalUser.objects.create(connector=connector, external_user_id="e1", user=u1)
+    ext_u2 = ExternalUser.objects.create(connector=connector, external_user_id="e2", user=u2)
+    ext_u3 = ExternalUser.objects.create(connector=connector, external_user_id="e3", user=u3)
+
+    # u1 is teaching staff in c1
+    Enrollment.objects.create(
+        course=c1, external_user=ext_u1, role=Enrollment.Role.TEACHING_STAFF, is_active=True
+    )
+    # u2 is learner in c1 and c2
+    Enrollment.objects.create(
+        course=c1, external_user=ext_u2, role=Enrollment.Role.LEARNER, is_active=True
+    )
+    Enrollment.objects.create(
+        course=c2, external_user=ext_u2, role=Enrollment.Role.LEARNER, is_active=True
+    )
+    # u3 is learner in c2
+    Enrollment.objects.create(
+        course=c2, external_user=ext_u3, role=Enrollment.Role.LEARNER, is_active=True
+    )
+
+    changes = reconcile_program_space(program)
+    assert changes.added == 3
+
+    program.refresh_from_db()
+    space = program.space
+    assert space is not None
+    assert space.name == "AI Certificate"
+
+    memberships = Membership.objects.filter(organization=space)
+    assert memberships.count() == 3
+    # All program members must be ordinary MEMBER, even teaching staff
+    assert all(m.role == Membership.Role.MEMBER for m in memberships)
+
+
+@pytest.mark.django_db
+def test_course_space_and_event_visibility(course: Course) -> None:
+    """Verify non-members cannot see unlisted course spaces or member-only events."""
+    space = ensure_space(course)
+    officer_user = User.objects.create_user(email="instructor@example.edu")
+    member_user = User.objects.create_user(email="member@example.edu")
+    non_member = User.objects.create_user(email="outsider@example.edu")
+
+    Membership.objects.create(
+        organization=space,
+        user=officer_user,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+    )
+    Membership.objects.create(
+        organization=space,
+        user=member_user,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+
+    # 1. Organization visibility
+    assert space in visible_organizations_for(member_user)
+    assert space not in visible_organizations_for(non_member)
+    assert organization_is_visible_to(member_user, space) is True
+    assert organization_is_visible_to(non_member, space) is False
+
+    # 2. Member-only event visibility
+    now = timezone.now()
+    draft = create_event(
+        officer_user,
+        space,
+        title="Midterm Review Session",
+        starts_at=now + datetime.timedelta(days=1),
+        ends_at=now + datetime.timedelta(days=1, hours=2),
+        audience=Event.Audience.MEMBER,
+    )
+    event = publish_event(officer_user, draft)
+
+    assert event in visible_events_for(member_user)
+    assert event not in visible_events_for(non_member)
+    assert can_view_event(member_user, event) is True
+    assert can_view_event(non_member, event) is False
+
+
+@pytest.mark.django_db
+def test_course_space_constant_queries(connector: Connector) -> None:
+    """Verify reconcile_spaces query count is constant regardless of membership count."""
+    c1 = Course.objects.create(connector=connector, external_id="perf-c1", tracked=True)
+    c2 = Course.objects.create(connector=connector, external_id="perf-c2", tracked=True)
+
+    # Course 1: 10 enrollments
+    for i in range(10):
+        u = User.objects.create_user(email=f"perf1_{i}@example.edu")
+        eu = ExternalUser.objects.create(
+            connector=connector, external_user_id=f"perf1_eu_{i}", user=u
+        )
+        Enrollment.objects.create(
+            course=c1, external_user=eu, role=Enrollment.Role.LEARNER, is_active=True
+        )
+
+    # Course 2: 50 enrollments
+    for i in range(50):
+        u = User.objects.create_user(email=f"perf2_{i}@example.edu")
+        eu = ExternalUser.objects.create(
+            connector=connector, external_user_id=f"perf2_eu_{i}", user=u
+        )
+        Enrollment.objects.create(
+            course=c2, external_user=eu, role=Enrollment.Role.LEARNER, is_active=True
+        )
+
+    # Prime space creation for both courses
+    ensure_space(c1)
+    ensure_space(c2)
+
+    with CaptureQueriesContext(connection) as ctx_10:
+        reconcile_spaces(c1)
+    queries_10 = len(ctx_10)
+
+    with CaptureQueriesContext(connection) as ctx_50:
+        reconcile_spaces(c2)
+    queries_50 = len(ctx_50)
+
+    assert queries_10 == queries_50, (
+        f"Query count must be constant: 10 enrollments took {queries_10}, "
+        f"50 took {queries_50}"
+    )
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_links_lti_context(connector: Connector, course: Course) -> None:
+    """Verify reconcile_spaces links matching LTIContext if course.lti_context is None."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage-lti",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = registration
+    connector.save(update_fields=["registration"])
+
+    deployment = LTIDeployment.objects.create(
+        registration=registration,
+        deployment_id="dep-1",
+    )
+    lti_ctx = LTIContext.objects.create(
+        deployment=deployment,
+        context_id=course.external_id,
+        title="LTI Course Context",
+    )
+
+    assert course.lti_context is None
+    reconcile_spaces(course)
+    course.refresh_from_db()
+    assert course.lti_context == lti_ctx

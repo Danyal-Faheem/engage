@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import secrets
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -10,6 +14,7 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.connectors.models import Course, CourseGroup, Program
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications import queue_email
@@ -195,16 +200,24 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
 
     Raises:
         PermissionDenied: If actor lacks permission to edit the organization or fields.
+        ValidationError: If modifying sync-managed fields on a course space.
     """
+    locked = Organization.objects.select_for_update().get(pk=organization.pk)
+    if locked.kind == Organization.Kind.COURSE_SPACE and (
+        {"name", "slug", "visibility", "membership_policy", "kind"} & changes.keys()
+    ):
+        raise ValidationError(
+            "Course space properties (name, slug, visibility, membership_policy, kind) "
+            "are managed by sync and cannot be edited."
+        )
     staff_only_fields = {"slug", "name", "kind", "category", "visibility", "status"}
     if not _is_staff(actor):
-        if not _active_officer(actor, organization):
+        if not _active_officer(actor, locked):
             raise PermissionDenied("You cannot edit this organization.")
         if any(field in changes for field in staff_only_fields):
             raise PermissionDenied(
                 "Only campus staff can edit organization name, slug, kind, category, or status."
             )
-    locked = Organization.objects.select_for_update().get(pk=organization.pk)
     for field, value in changes.items():
         if field in {
             "slug",
@@ -246,6 +259,175 @@ def archive_organization(actor: User, organization: Organization) -> Organizatio
     locked.status = Organization.Status.ARCHIVED
     locked.save(update_fields=("status", "updated_at"))
     return locked
+
+
+@dataclass
+class SpaceChanges:
+    """Summary counters of membership modifications during space reconciliation."""
+
+    added: int = 0
+    restored: int = 0
+    removed: int = 0
+    role_changed: int = 0
+    untouched: int = 0
+
+
+@transaction.atomic
+def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
+    """Create or reactivate the organization space associated with an owner.
+
+    Args:
+        owner: Mirrored Course, CourseGroup, or Program instance.
+
+    Returns:
+        The active Organization space associated with the owner.
+    """
+    if owner.space_id is not None:
+        space = Organization.objects.select_for_update().get(pk=owner.space_id)
+        owner_active = getattr(owner, "status", Course.Status.ACTIVE) == Course.Status.ACTIVE
+        if space.status == Organization.Status.ARCHIVED and owner_active:
+            space.status = Organization.Status.ACTIVE
+            space.save(update_fields=["status", "updated_at"])
+        owner.space = space
+        return space
+
+    while True:
+        slug = f"space-{secrets.token_hex(4)}"
+        if not Organization.objects.filter(slug=slug).exists():
+            break
+
+    if isinstance(owner, Course):
+        name = owner.title or owner.short_code or f"Course Space {owner.external_id}"
+    elif isinstance(owner, CourseGroup):
+        prefix = owner.course.short_code or owner.course.title or owner.course.external_id
+        name = f"{prefix} · {owner.name}"
+    elif isinstance(owner, Program):
+        name = owner.name
+    else:
+        name = getattr(owner, "name", f"Space {secrets.token_hex(4)}")
+
+    space = Organization(
+        slug=slug,
+        name=name,
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.UNLISTED,
+        membership_policy=Organization.MembershipPolicy.CLOSED,
+        category=Organization.Category.ACADEMIC,
+        status=Organization.Status.ACTIVE,
+    )
+    space.full_clean()
+    space.save()
+
+    owner.space = space
+    if isinstance(owner, CourseGroup):
+        owner.save(update_fields=["space"])
+    else:
+        owner.save(update_fields=["space", "updated_at"])
+    return space
+
+
+@transaction.atomic
+def reconcile_space_memberships(
+    space: Organization, desired: Mapping[uuid.UUID, str]
+) -> SpaceChanges:
+    """Reconcile organization memberships for a course, group, or program space.
+
+    Args:
+        space: Target Organization space.
+        desired: Mapping of User UUID to desired Role ('member' or 'officer').
+
+    Returns:
+        SpaceChanges instance summarizing changes applied.
+    """
+    Organization.objects.select_for_update().get(pk=space.pk)
+
+    now = timezone.now()
+    desired_normalized: dict[uuid.UUID, str] = {
+        uuid.UUID(str(uid)): role for uid, role in desired.items()
+    }
+
+    existing_memberships: dict[uuid.UUID, Membership] = {
+        m.user_id: m for m in Membership.objects.filter(organization=space)
+    }
+
+    changes = SpaceChanges()
+    to_create: list[Membership] = []
+    to_update: list[Membership] = []
+
+    for uid, desired_role in desired_normalized.items():
+        m = existing_memberships.get(uid)
+        if m is None:
+            to_create.append(
+                Membership(
+                    organization=space,
+                    user_id=uid,
+                    role=desired_role,
+                    state=Membership.State.ACTIVE,
+                    origin=Membership.Origin.SYNC,
+                    decision_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            changes.added += 1
+        else:
+            if m.origin != Membership.Origin.SYNC:
+                changes.untouched += 1
+            else:
+                if m.state == Membership.State.LEFT:
+                    changes.untouched += 1
+                elif m.state == Membership.State.REMOVED:
+                    m.state = Membership.State.ACTIVE
+                    m.role = desired_role
+                    m.restored_at = now
+                    m.restored_by = None
+                    m.updated_at = now
+                    to_update.append(m)
+                    changes.restored += 1
+                elif m.state == Membership.State.ACTIVE:
+                    if m.role != desired_role:
+                        m.role = desired_role
+                        m.role_changed_at = now
+                        m.updated_at = now
+                        to_update.append(m)
+                        changes.role_changed += 1
+                    else:
+                        changes.untouched += 1
+                else:
+                    changes.untouched += 1
+
+    for uid, m in existing_memberships.items():
+        if uid not in desired_normalized:
+            if m.origin == Membership.Origin.SYNC and m.state == Membership.State.ACTIVE:
+                m.state = Membership.State.REMOVED
+                m.role = Membership.Role.MEMBER
+                m.removed_at = now
+                m.removed_by = None
+                m.updated_at = now
+                to_update.append(m)
+                changes.removed += 1
+            else:
+                changes.untouched += 1
+
+    if to_create:
+        Membership.objects.bulk_create(to_create, batch_size=1000)
+    if to_update:
+        Membership.objects.bulk_update(
+            to_update,
+            fields=[
+                "state",
+                "role",
+                "restored_at",
+                "restored_by",
+                "removed_at",
+                "removed_by",
+                "role_changed_at",
+                "updated_at",
+            ],
+            batch_size=1000,
+        )
+
+    return changes
 
 
 def _membership_for_update(organization: Organization, user: User) -> Membership | None:
@@ -488,6 +670,8 @@ def remove_member(actor: User, membership: Membership) -> Membership:
     if old_role != locked.role:
         locked.role_changed_by = actor
         locked.role_changed_at = timezone.now()
+    if locked.origin == Membership.Origin.SYNC:
+        locked.origin = Membership.Origin.MANUAL
     locked.save()
     _notify_membership(locked, locked.State.REMOVED)
     return locked
@@ -518,6 +702,8 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
     locked.officer_title = ""
     locked.restored_by = actor
     locked.restored_at = timezone.now()
+    if locked.origin == Membership.Origin.SYNC:
+        locked.origin = Membership.Origin.MANUAL
     locked.save()
     _notify_membership(locked, locked.State.ACTIVE)
     return locked
@@ -550,6 +736,8 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
     locked.officer_title = title
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
+    if locked.origin == Membership.Origin.SYNC:
+        locked.origin = Membership.Origin.MANUAL
     locked.save()
     return locked
 
@@ -577,6 +765,8 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
     locked.officer_title = ""
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
+    if locked.origin == Membership.Origin.SYNC:
+        locked.origin = Membership.Origin.MANUAL
     locked.save()
     return locked
 

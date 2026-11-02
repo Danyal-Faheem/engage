@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +28,8 @@ from engage.connectors.models import (
 )
 from engage.identity.models import ProviderAccount
 from engage.lti.models import LTIContext
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import SpaceChanges, ensure_space, reconcile_space_memberships
 
 logger = logging.getLogger(__name__)
 
@@ -46,20 +49,72 @@ class SyncResult:
     counters: dict[str, Any] = field(default_factory=dict)
 
 
-def reconcile_spaces(course: Course) -> dict[str, Any]:
+@transaction.atomic
+def reconcile_spaces(course: Course) -> SpaceChanges:
     """Reconcile organization spaces associated with a course.
 
-    Stub and locking helper for course space synchronizations.
-    Locks course space and group spaces in ascending PK order
-    to maintain strict locking hierarchy.
+    Creates and synchronizes dedicated spaces for the course and any eligible
+    groups (section, cohort, team, group) according to connector settings.
+    Maintains strict locking hierarchy by acquiring space locks in ascending PK order.
 
     Args:
         course: Mirrored Course model instance.
 
     Returns:
-        Summary dictionary of space modifications.
+        SpaceChanges instance summarizing all membership modifications applied.
     """
-    org_ids = [
+    now = timezone.now()
+    archive_after_days = getattr(settings, "ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", 180)
+    is_archived = (
+        course.status == Course.Status.ARCHIVED
+        or (
+            course.ends_at is not None
+            and now > course.ends_at + datetime.timedelta(days=archive_after_days)
+        )
+    )
+
+    if is_archived:
+        if course.status != Course.Status.ARCHIVED:
+            course.status = Course.Status.ARCHIVED
+            course.save(update_fields=["status", "updated_at"])
+        if course.space is not None:
+            if course.space.status == Organization.Status.ACTIVE:
+                course.space.status = Organization.Status.ARCHIVED
+                course.space.save(update_fields=["status", "updated_at"])
+        for group in course.groups.filter(space__isnull=False).select_related("space"):
+            if group.space and group.space.status == Organization.Status.ACTIVE:
+                group.space.status = Organization.Status.ARCHIVED
+                group.space.save(update_fields=["status", "updated_at"])
+        return SpaceChanges()
+
+    # Course ↔ LTIContext link
+    if course.lti_context_id is None and course.connector.registration_id is not None:
+        ctx = LTIContext.objects.filter(
+            deployment__registration=course.connector.registration,
+            context_id=course.external_id,
+        ).first()
+        if ctx is not None:
+            course.lti_context = ctx
+            course.save(update_fields=["lti_context", "updated_at"])
+
+    # Space creation
+    if course.connector.create_course_spaces:
+        ensure_space(course)
+
+    if course.connector.create_group_spaces:
+        eligible_groups = course.groups.filter(
+            kind__in=[
+                CourseGroup.Kind.SECTION,
+                CourseGroup.Kind.COHORT,
+                CourseGroup.Kind.TEAM,
+                CourseGroup.Kind.GROUP,
+            ]
+        ).select_related("space")
+        for group in eligible_groups:
+            ensure_space(group)
+
+    # Lock all involved spaces in strictly ascending PK order
+    all_space_ids = [
         pk
         for pk in [
             course.space_id,
@@ -67,37 +122,124 @@ def reconcile_spaces(course: Course) -> dict[str, Any]:
         ]
         if pk is not None
     ]
-    if org_ids:
-        from engage.organizations.models import Organization
+    if all_space_ids:
+        list(
+            Organization.objects.select_for_update()
+            .filter(pk__in=sorted(all_space_ids))
+            .order_by("pk")
+        )
 
-        with transaction.atomic():
-            list(
-                Organization.objects.select_for_update()
-                .filter(pk__in=sorted(org_ids))
-                .order_by("pk")
+    changes = SpaceChanges()
+
+    # Reconcile Course Space
+    if course.space is not None:
+        enrollments = (
+            Enrollment.objects.filter(
+                course=course,
+                is_active=True,
+                external_user__user__isnull=False,
             )
+            .select_related("external_user")
+        )
+        desired: dict[uuid.UUID, str] = {}
+        for e in enrollments:
+            user_id = e.external_user.user_id
+            if user_id is None:
+                continue
+            is_staff = (
+                course.connector.course_staff_manage_spaces
+                and e.role == Enrollment.Role.TEACHING_STAFF
+            )
+            role = Membership.Role.OFFICER if is_staff else Membership.Role.MEMBER
+            if user_id not in desired or role == Membership.Role.OFFICER:
+                desired[user_id] = role
 
-    return {"reconciled": False}
+        course_changes = reconcile_space_memberships(course.space, desired)
+        changes.added += course_changes.added
+        changes.restored += course_changes.restored
+        changes.removed += course_changes.removed
+        changes.role_changed += course_changes.role_changed
+        changes.untouched += course_changes.untouched
+
+    # Reconcile Group Spaces
+    group_spaces = (
+        course.groups.filter(
+            kind__in=[
+                CourseGroup.Kind.SECTION,
+                CourseGroup.Kind.COHORT,
+                CourseGroup.Kind.TEAM,
+                CourseGroup.Kind.GROUP,
+            ],
+            space__isnull=False,
+        )
+        .select_related("space")
+    )
+    for group in group_spaces:
+        if group.space is None:
+            continue
+        group_enrollments = (
+            Enrollment.objects.filter(
+                group_memberships__group=group,
+                is_active=True,
+                external_user__user__isnull=False,
+            )
+            .select_related("external_user")
+        )
+        desired_group: dict[uuid.UUID, str] = {}
+        for e in group_enrollments:
+            user_id = e.external_user.user_id
+            if user_id is None:
+                continue
+            is_staff = (
+                course.connector.course_staff_manage_spaces
+                and e.role == Enrollment.Role.TEACHING_STAFF
+            )
+            role = Membership.Role.OFFICER if is_staff else Membership.Role.MEMBER
+            if user_id not in desired_group or role == Membership.Role.OFFICER:
+                desired_group[user_id] = role
+
+        group_changes = reconcile_space_memberships(group.space, desired_group)
+        changes.added += group_changes.added
+        changes.restored += group_changes.restored
+        changes.removed += group_changes.removed
+        changes.role_changed += group_changes.role_changed
+        changes.untouched += group_changes.untouched
+
+    return changes
 
 
-def reconcile_program_space(program: Program) -> dict[str, Any]:
+@transaction.atomic
+def reconcile_program_space(program: Program) -> SpaceChanges:
     """Reconcile organization space associated with a program.
 
-    Stub and locking helper for program space synchronizations.
+    Aggregates active enrollments across all courses belonging to the program
+    and synchronizes memberships. Membership role is always MEMBER for program spaces.
 
     Args:
         program: Mirrored Program model instance.
 
     Returns:
-        Summary dictionary of space modifications.
+        SpaceChanges instance summarizing membership modifications.
     """
-    if program.space_id:
-        from engage.organizations.models import Organization
+    space = ensure_space(program)
+    Organization.objects.select_for_update().get(pk=space.pk)
 
-        with transaction.atomic():
-            list(Organization.objects.select_for_update().filter(pk=program.space_id))
+    enrollments = (
+        Enrollment.objects.filter(
+            course__programs=program,
+            is_active=True,
+            external_user__user__isnull=False,
+        )
+        .select_related("external_user")
+        .distinct()
+    )
+    desired: dict[uuid.UUID, str] = {}
+    for e in enrollments:
+        user_id = e.external_user.user_id
+        if user_id is not None:
+            desired[user_id] = Membership.Role.MEMBER
 
-    return {"reconciled": False}
+    return reconcile_space_memberships(space, desired)
 
 
 def discover_courses(connector: Connector) -> list[Course]:
@@ -615,9 +757,18 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             )
 
         active_group_ext_ids = [rg.external_id for rg in deduped_raw_groups]
-        CourseGroup.objects.filter(course=course).exclude(
-            external_id__in=active_group_ext_ids
-        ).delete()
+        stale_groups = (
+            CourseGroup.objects.filter(course=course)
+            .exclude(external_id__in=active_group_ext_ids)
+            .select_related("space")
+        )
+        for group in stale_groups:
+            if group.space:
+                group.space.status = Organization.Status.ARCHIVED
+                group.space.save(update_fields=["status", "updated_at"])
+                group.space = None
+                group.save(update_fields=["space"])
+            group.delete()
 
         groups_map: dict[tuple[str, str], Any] = {
             (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
@@ -1010,6 +1161,7 @@ def note_launch(context: LTIContext) -> None:
 
 
 __all__ = [
+    "SpaceChanges",
     "SyncResult",
     "claim_next_job",
     "discover_courses",

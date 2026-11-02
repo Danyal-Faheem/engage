@@ -1220,7 +1220,7 @@ def test_reconcile_spaces_evaluates_lock_queryset(
     course: Course,
 ) -> None:
     """Verify reconcile_spaces executes select_for_update query."""
-    from engage.connectors.services import reconcile_spaces
+    from engage.connectors.services import SpaceChanges, reconcile_spaces
     from engage.organizations.models import Organization
 
     org1 = Organization.objects.create(name="Course Org", slug="course-org")
@@ -1240,7 +1240,7 @@ def test_reconcile_spaces_evaluates_lock_queryset(
     with CaptureQueriesContext(connection) as ctx:
         result = reconcile_spaces(course)
 
-    assert result == {"reconciled": False}
+    assert isinstance(result, SpaceChanges)
     org_queries = [
         q["sql"]
         for q in ctx.captured_queries
@@ -1255,7 +1255,7 @@ def test_reconcile_program_space_evaluates_lock_queryset(
 ) -> None:
     """Verify reconcile_program_space executes select_for_update query."""
     from engage.connectors.models import Program
-    from engage.connectors.services import reconcile_program_space
+    from engage.connectors.services import SpaceChanges, reconcile_program_space
     from engage.organizations.models import Organization
 
     space = Organization.objects.create(name="Program Org", slug="program-org")
@@ -1267,7 +1267,7 @@ def test_reconcile_program_space_evaluates_lock_queryset(
     with CaptureQueriesContext(connection) as ctx:
         result = reconcile_program_space(program)
 
-    assert result == {"reconciled": False}
+    assert isinstance(result, SpaceChanges)
     org_queries = [
         q["sql"]
         for q in ctx.captured_queries
