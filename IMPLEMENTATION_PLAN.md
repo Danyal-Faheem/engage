@@ -19,8 +19,8 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 3 | Frontend rebuild | PARTIAL — 3.9 acceptance open |
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
-| R1 | Course-aware layer (Open edX connector) | ROADMAP — starts after v0.1 is tagged |
-| R2 | Moodle | ROADMAP |
+| 6 | Course-aware layer (Open edX connector) | PLANNED — starts after v0.1 is tagged |
+| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PLANNED — after stage 6 |
 | R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
 
 ---
@@ -33,7 +33,7 @@ These are settled. Changing one means updating this section first.
 2. **One institution per installation.** No multi-tenancy. An installation may have several
    LMS registrations (for example Open edX and Moodle side by side).
 3. **Audience.** Residential clubs *and* online/hybrid programs; **clubs first**, course-aware
-   spaces next (R1). R1 is the differentiator and must not slip indefinitely.
+   spaces next (Stage 6). Stage 6 is the differentiator and must not slip indefinitely.
 4. **One product UI: React.** Django serves the API, the SPA shell and the Django admin
    (operators only). Server-rendered product pages are removed in stage 4.
 5. **"Log in with your LMS."** Standalone login is OAuth2 against the LMS (Open edX first).
@@ -598,20 +598,1448 @@ SPA, version sync at `0.1.0`.
 
 ---
 
+## Stage 6 — Course-aware layer (Open edX connector) — PLANNED
+
+**Goal:** Engage knows which courses, groups and course teams a user belongs to, from the LMS
+itself rather than from LTI launch claims. This drives four features: system-owned
+course, group and program spaces; instructor events with attendance; privacy-safe
+"people in your courses joined…" recommendations; and LTI Deep Linking, so instructors can
+place clubs and events into course content. Open edX (Tutor 22 / Verawood) is the first
+platform. The connector interface and mirror models are LMS-neutral, so Moodle (stage 7)
+adds an adapter and no new core tables.
+
+**Out of scope:** Moodle and Canvas adapters (stage 7, later); NRPS/AGS (R3); grades,
+progress, completion or any learning data; writing anything back to the LMS (enrolments,
+cohorts, grades); course-discovery "programs" (see 6.7); recurring event series; messaging
+or notifications to whole course spaces (scope decision 12); Celery/Redis.
+
+**Prerequisites and gates (all must hold before the first 6.x commit):**
+- Stage 2.8, 3.9 and 5.5 acceptance gates are closed (real `tutor dev` launch/login run,
+  three-browser e2e in CI, clean-VM Tutor and Compose installs, backup/restore drill).
+- `v0.1.0` is tagged and published. From here on, product decision 9 applies in full:
+  **every migration preserves data**, install identifiers are frozen, and 6.0 enforces it in CI.
+- The stage 5 Sonnet 5.5 review is dispositioned.
+
+**How this stage keeps the settled decisions:**
+
+| Decision / rule | How stage 6 respects it |
+|---|---|
+| 2. One institution per install | One `Connector` per LMS. Several connectors may coexist (Open edX + Moodle). No tenant column. |
+| 6. LTI launches bind to the OAuth user; no email linking | Mirror rows key users by the LMS's own user id. They link to an Engage `User` **only** through `ProviderAccount(login_provider, external_user_id)`. They never link by username or email. LMS users who have never logged in to Engage stay unlinked rows with minimal data. |
+| 8. New-tab launch, `SameSite=Lax` session | Deep-link picking runs top-level. Studio opens the deep-linking launch with `target="_blank"` (verified, see 6.11), so no framing is involved. |
+| 9. Data-preserving migrations from v0.1 | 6.0 adds an upgrade-from-`v0.1.0` CI job. Every new column on an existing table has a default. |
+| 11. Staff authority is manual; LTI roles grant nothing | **Unchanged.** LTI role claims still grant no Engage authority, and campus staff stays manual. The only new authority is officer of a *system-owned course space*. It comes from the connector's authenticated server-to-server course-team roster (6.7), is confined to that one space, and an operator can turn it off per connector. |
+| Stage 1 rule: course association never widens visibility | Unchanged. Course spaces are `UNLISTED` organisations, so the existing `visible_organizations_for` / `visible_events_for` rules apply as they are. Visibility comes from synced `Membership` rows, never from `ContextOrganization`/`ContextEvent` or from a deep link. |
+| Lock order Organization → Membership, Event → Registration → CheckInAttempt | Sync writes take the Organization lock before bulk membership changes (6.4). It never locks events. |
+| Business logic in `services.py` | New `connectors/services.py`. Adapters do I/O only and never open a transaction. Views call services. |
+
+### Verified platform facts (Open edX Verawood)
+
+Verified 2026-11-02 by reading the source shipped in the Tutor 22.0.2 image (`openedx-dev:22.0.2`,
+`OPENEDX_COMMON_VERSION: "release/verawood.1"` in Tutor's `config/defaults.yml`). The links point
+at the same paths on the `release/verawood.1` ref.
+
+| Fact | Source |
+|---|---|
+| `GET /api/enrollment/v1/enrollments?course_id=<key>&page_size≤100` lists every enrolment of a course. Cursor pagination (`next`), max 100 per page. Auth: JWT, Bearer or session. Permission `IsAdminUser` (**global staff only**). Each row has `created`, `mode`, `is_active`, `user` (**username, not numeric id**) and `course_id`. | [enrollments/urls.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/enrollments/urls.py), [views.py `CourseEnrollmentsApiListView`](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/enrollments/views.py), [paginators.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/enrollments/paginators.py), [serializers.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/enrollments/serializers.py) |
+| `GET /api/user/v1/accounts?username=a,b,c` returns account objects that include numeric `id` (comma-separated list, staff for other users). | [accounts/views.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/user_api/accounts/views.py), [accounts/serializers.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/user_api/accounts/serializers.py) (`"id": user.id`) |
+| Cohorts: `GET /api/cohorts/v1/courses/{course_key}/cohorts/` returns `{name, id, user_count, assignment_type, user_partition_id, group_id}`. `GET /api/cohorts/v1/courses/{course_key}/cohorts/{id}/users` is paginated (`page`, `page_size` ≤ 100) and returns `username`, `email`, `name`. Auth: JWT, Bearer or session. Permission `IsAuthenticated` plus `IsStaffOrAdmin` (global staff passes). | [course_groups/urls.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/course_groups/urls.py), [views.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/course_groups/views.py), [permissions.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/course_groups/permissions.py) |
+| Teams: `GET /api/team/v0/teams/?course_id=`, `GET /api/team/v0/team_membership/?team_id=` (or `teamset_id` / `course_id` / `username`), `GET /api/team/v0/topics/`. Private-managed teamsets require course staff. | [teams/api_urls.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/djangoapps/teams/api_urls.py), [teams/views.py `MembershipListView`](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/djangoapps/teams/views.py) |
+| Course team roster: `POST /courses/{course_id}/instructor/api/list_course_role_members` with `{"rolename": "instructor"\|"staff", "page", "page_size"≤100}`. Returns usernames plus email and names. Requires instructor access. Default DRF auth is JWT and session. | [instructor/urls.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/djangoapps/instructor/urls.py), [instructor/views/api.py `ListCourseRoleMembersView`](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/djangoapps/instructor/views/api.py) |
+| OAuth: DOT grant types include `client-credentials`. `create_dot_application` takes `--grant-type`, `--redirect-uris`, `--public`, `--skip-authorization`, `--client-id`, `--client-secret`, `--scopes`, `--update`. The only scopes are `read`, `write`, `email`, `profile`, `certificates:read`, `grades:read`, `tpa:read` and `user_id`. **There is no read-only enrolment or roster scope**, so the APIs above are gated by the user's staff status. | [create_dot_application.py](https://github.com/openedx/edx-platform/blob/release/verawood.1/openedx/core/djangoapps/oauth_dispatch/management/commands/create_dot_application.py), [lms/envs/common.py `OAUTH2_PROVIDER`](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/envs/common.py) |
+| `manage_user` supports `--staff`, `--superuser`, `--unusable-password`, `--groups` and `--remove`. | [edx-django-utils manage_user.py](https://github.com/openedx/edx-django-utils/blob/master/edx_django_utils/user/management/commands/manage_user.py) |
+| openedx-events 11.2.0 ships `COURSE_ENROLLMENT_CREATED` (`org.openedx.learning.course.enrollment.created.v1`), `COURSE_ENROLLMENT_CHANGED`, `COURSE_UNENROLLMENT_COMPLETED` and `COHORT_MEMBERSHIP_CHANGED` (`org.openedx.learning.cohort_membership.changed.v1`). Tutor 22 configures the Redis-streams event bus (`EVENT_BUS_PRODUCER = 'edx_event_bus_redis.create_producer'`). In `EVENT_BUS_PRODUCER_CONFIG`, only unenrolment is listed, and it is `'enabled': False` by default. | [openedx_events/learning/signals.py](https://github.com/openedx/openedx-events/blob/main/openedx_events/learning/signals.py), [lms/envs/common.py "Event bus producing"](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/envs/common.py) |
+| `xblock-lti-consumer` 11.3.1: the `Lti1p3Passport` model has `lti_1p3_tool_keyset_url` / `lti_1p3_tool_public_key`. The block has `lti_advantage_deep_linking_enabled` and `lti_advantage_deep_linking_launch_url`. Studio renders the deep-link launch as `<a … target="_blank">`. Accepted content types are `ltiResourceLink`, `link`, `html` and `image`. Each response **replaces** the block's earlier selection. The response endpoint "needs the LMS session cookies to be Secure and SameSite=None". Content-item launches call `set_dl_content_launch_parameters(url=…, custom=…)`. The LTI `context_id` is the course key. | [lti_consumer/models.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/models.py), [lti_xblock.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/lti_xblock.py), [plugin/views.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/plugin/views.py), [lti_1p3/constants.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/lti_1p3/constants.py), [templates/html/lti_1p3_studio.html](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/templates/html/lti_1p3_studio.html) (read from the installed 11.3.1 package; `master` may differ) |
+
+Unverified, so confirm in the 6.3 spike before coding:
+- That `/oauth2/access_token` issues a JWT for `grant_type=client_credentials&token_type=jwt`, and that the token's user is the application's owner.
+- Whether `create_dot_application` needs `--scopes` for a client-credentials app.
+- Whether `team_membership?course_id=` alone lists every membership for global staff.
+- That global staff passes `list_course_role_members`'s `InstructorPermission` without a course role.
+- The batch limit for `accounts?username=`.
+- The exact `GET /api/courses/v1/courses/` parameters for listing all courses as staff.
+
+### Step overview
+
+| Step | Title | Size | Planned commits |
+|---|---|---|---|
+| 6.0 | Upgrade safety from v0.1 | S | `ci: verify migrations upgrade from v0.1.0` |
+| 6.1 | `engage.connectors` app and mirror models | M | `feat: add connectors app and course mirror models` |
+| 6.2 | Connector interface and HTTP client | S | `feat: add connector adapter interface` |
+| 6.3 | Open edX adapter (spike + implementation) | L | `docs: record open edx connector api findings`, `feat: add open edx connector adapter` |
+| 6.4 | Sync services | L | `feat: sync courses enrollments and groups`, `feat: guard sync against suspicious shrinkage` |
+| 6.5 | Scheduling: job table and worker | M | `feat: add sync job queue and worker command`, `feat: enqueue course refresh on launch` |
+| 6.6 | Credentials and Tutor wiring | M | `feat: provision open edx connector credentials in tutor`, `feat: add engage worker service to tutor` |
+| 6.7 | Course, group and program spaces | L | `feat: add course space organizations`, `feat: reconcile space memberships from enrollments`, `feat: add staff defined programs` |
+| 6.8 | Instructor events and attendance export | M | `feat: export event attendance as csv` |
+| 6.9 | Recommendations | M | `feat: recommend clubs from course peers`, `feat: let users opt out of course signals` |
+| 6.10 | Tool keys and JWKS | S | `feat: add lti tool keys and jwks endpoint` |
+| 6.11 | LTI Deep Linking 2.0 | L | `refactor: split launch claim validation by message type`, `feat: accept deep linking requests`, `feat: sign deep linking responses`, `feat: launch deep-linked clubs and events` |
+| 6.12 | Data minimisation, retention, deletion | M | `feat: purge stale course mirror data`, `docs: add course data privacy notes` |
+| 6.13 | Frontend | L | one commit per screen (see 6.13) |
+| 6.14 | Optional: LMS change nudges | M | `feat: accept signed connector nudges` (+ separate LMS plugin repo) |
+| 6.15 | E2E and `tutor dev` acceptance | M | `test: add course-aware e2e flows` |
+| 6.16 | Stage 6 acceptance and review | — | — |
+
+### 6.0 Upgrade safety from v0.1 (S)
+
+- New CI job `upgrade` (PostgreSQL 16). It checks out `v0.1.0`, runs `migrate`, then runs
+  `engage_seed_demo --flush` with `DEBUG=1`. Next it checks out `HEAD`, runs `migrate`, and runs
+  `pytest service/tests/test_upgrade.py`, which asserts that the seeded orgs, memberships,
+  events, registrations, attendance, identities and launch grants survived unchanged.
+- Rules added to the engineering section of this stage: every new column on an existing table
+  is nullable or has a default. No `RemoveField`/`RenameField` in the same release that stops
+  using the field (two-step: stop reading → next minor removes). Data migrations are
+  reversible or explicitly marked `elidable=False` with a documented reason.
+- Tests: the job itself. Mutation check: a deliberately non-defaulted field must fail the job,
+  verified once locally.
+
+### 6.1 Data model — new `engage.connectors` app (M)
+
+Create `service/src/engage/connectors/` (`apps.py`, `models.py`, `services.py`,
+`adapters/__init__.py`, `adapters/base.py`, `adapters/openedx.py`, `admin.py`, `management/commands/`,
+migrations). No Open edX vocabulary appears in models, choices or field names. Platform terms
+live only in `adapters/openedx.py`.
+
+Refactor first: move the `client_secret_env` validation out of `LoginProvider.clean`
+(`identity/models.py`) into `identity/models.py::validate_secret_env_name(value) -> str`. Use it
+in both models. Behaviour is unchanged and the existing tests cover it.
+
+```
+Connector                                                   # one per LMS instance
+  id                     UUID pk
+  kind                   CharField(choices=["openedx"])     # adapter selector; "moodle" in stage 7
+  name                   CharField(120)
+  login_provider         FK identity.LoginProvider (PROTECT)  # external user id namespace; required
+  registration           FK lti.LTIRegistration (null, PROTECT)  # to link Course ↔ LTIContext
+  base_url               URLField(500)                      # public LMS URL
+  internal_base_url      URLField(500, blank)               # e.g. http://lms:8000 inside Tutor
+  client_id              CharField(255)
+  client_secret_env      CharField(120)                     # validate_secret_env_name
+  enabled                BooleanField(default=True)
+  sync_interval          DurationField(default=6 h)
+  auto_track_launched_courses BooleanField(default=True)    # courses seen in launches get synced
+  create_course_spaces   BooleanField(default=True)
+  create_group_spaces    BooleanField(default=True)
+  course_staff_manage_spaces BooleanField(default=True)     # see 6.7 / decision 11
+  created_at / updated_at
+  unique: (kind, base_url)
+
+Course
+  id                     UUID pk
+  connector              FK Connector (PROTECT)
+  external_id            CharField(255)                     # LMS course identifier (opaque)
+  title                  CharField(500, blank)
+  short_code             CharField(255, blank)
+  starts_at / ends_at    DateTimeField(null)
+  tracked                BooleanField(default=False)        # sync on/off for this course
+  status                 CharField(choices=["active","missing","archived"], default "active")
+  missing_since          DateTimeField(null)                # first sync that could not find it
+  lti_context            OneToOne lti.LTIContext (null, SET_NULL)
+  space                  OneToOne organizations.Organization (null, PROTECT)
+  synced_at              DateTimeField(null)
+  created_at / updated_at
+  unique: (connector, external_id)
+  index: (tracked, synced_at)
+
+CourseGroup                                                 # replaces the roadmap's Section
+  id                     UUID pk
+  course                 FK Course (CASCADE)
+  kind                   CharField(choices=["section","cohort","team","group","grouping"])
+  external_id            CharField(255)
+  name                   CharField(255)
+  space                  OneToOne organizations.Organization (null, PROTECT)
+  synced_at              DateTimeField
+  unique: (course, kind, external_id)
+
+ExternalUser                                                # one per LMS account seen in a roster
+  id                     UUID pk
+  connector              FK Connector (PROTECT)
+  external_user_id       CharField(255)                     # LMS numeric/opaque user id, as string
+  username               CharField(255, blank)              # roster join key only; never displayed,
+                                                            # never used to link Engage accounts
+  user                   FK accounts.User (null, PROTECT)   # set only via ProviderAccount
+  last_seen_at           DateTimeField
+  unique: (connector, external_user_id)
+  index: (connector, username)
+
+Enrollment
+  id                     UUID pk
+  course                 FK Course (CASCADE)
+  external_user          FK ExternalUser (CASCADE)
+  role                   CharField(choices=["learner","teaching_staff"])
+  is_active              BooleanField
+  first_seen_at / last_seen_at  DateTimeField
+  ended_at               DateTimeField(null)                # set when it disappears or turns inactive
+  unique: (course, external_user)
+  index: (external_user, is_active), (course, is_active)
+
+CourseGroupMembership
+  id                     UUID pk
+  group                  FK CourseGroup (CASCADE)
+  enrollment             FK Enrollment (CASCADE)
+  unique: (group, enrollment)
+
+Program                                                     # staff-defined set of courses (6.7)
+  id                     UUID pk
+  name                   CharField(255)
+  courses                M2M Course
+  space                  OneToOne organizations.Organization (null, PROTECT)
+  created_by             FK accounts.User (null, PROTECT)
+  created_at / updated_at
+
+SyncJob                                                     # PostgreSQL job queue (6.5)
+  id                     UUID pk
+  connector              FK Connector (CASCADE)
+  course                 FK Course (null, CASCADE)          # null = catalogue/discovery job
+  program                FK Program (null, CASCADE)         # program-space reconcile job (6.4)
+  reason                 CharField(choices=["schedule","launch","manual","nudge"])
+  status                 CharField(choices=["queued","running","succeeded","failed","skipped"])
+  not_before             DateTimeField
+  attempts               PositiveSmallIntegerField(default=0)
+  claimed_at / finished_at  DateTimeField(null)
+  error_code             CharField(64, blank)               # stable code; never raw response bodies
+  counters               JSONField(default=dict)            # {"enrollments_added": n, …}
+  created_at
+  unique (partial): (connector, course, program) WHERE status = 'queued'   # dedupe pending work
+  # course/program are nullable: declare UniqueConstraint(..., nulls_distinct=False)
+  # (Django ≥ 5.0, PostgreSQL ≥ 15). Where unsupported (SQLite), enqueue dedupes in the
+  # service with a select-then-insert inside the claim transaction. Test both.
+  index: (status, not_before)
+```
+
+Additions to existing models (each additive, with a default, data-preserving):
+- `organizations.Organization.kind = CharField(choices=["club","course_space"], default="club")`.
+- `organizations.Membership.origin = CharField(choices=["manual","sync"], default="manual")`.
+- `accounts.User.share_course_signals = BooleanField(default=True)` (6.9).
+
+Design notes:
+- **No `Section` table.** Open edX has no sections. Moodle has groups and groupings, and
+  Canvas/OneRoster sections are enrolment subsets. One `CourseGroup.kind` covers all of them
+  without an empty table.
+- `ExternalUser` exists because Open edX rosters return usernames while identity linking uses
+  numeric ids. The username is kept as a lookup key so each sync does not re-resolve every
+  learner. It is never shown in product UI (except the instructor attendance export, 6.8) and
+  never matched against Engage accounts.
+- Linking rule (decision 6): `ExternalUser.user` is set only when
+  `ProviderAccount(provider=connector.login_provider, external_user_id=…)` exists. This happens
+  at sync time (one `UPDATE … FROM` per course) and at login time (6.4,
+  `link_external_users_for(account)`).
+
+Admin (`connectors/admin.py`, operator-only per decision 4): Connector (secret env name only,
+never the value; "Sync now" action enqueues jobs), Course (tracked toggle, read-only mirror
+fields), Program (course picker), SyncJob (read-only, filter by status). ExternalUser and
+Enrollment are read-only and searchable by external id only. Every write goes through
+`connectors/services.py` via the existing `ServiceErrorAdminMixin`.
+
+Tests (`service/tests/test_connectors_models.py`): uniqueness constraints; partial unique
+constraint on queued jobs (PostgreSQL and SQLite); secret value never in admin, `repr` or
+`str`; migration defaults for the three added fields (upgrade job, 6.0).
+
+### 6.2 Connector interface and HTTP client (S)
+
+`connectors/adapters/base.py` holds only frozen dataclasses and a `Protocol`. Adapters fetch;
+services write.
+
+```python
+class Capability(StrEnum):
+    COURSE_CATALOGUE = "course_catalogue"   # can list courses for the admin picker
+    ENROLLMENTS = "enrollments"
+    COURSE_STAFF = "course_staff"
+    GROUPS = "groups"                       # any CourseGroup kind
+    USER_IDS_IN_ROSTER = "user_ids_in_roster"   # roster rows carry ids; no username resolution
+
+@dataclass(frozen=True)
+class RemoteCourse: external_id: str; title: str; short_code: str; starts_at: datetime | None; ends_at: datetime | None
+@dataclass(frozen=True)
+class RemoteMember: username: str; external_user_id: str | None
+@dataclass(frozen=True)
+class RemoteEnrollment: member: RemoteMember; role: Literal["learner", "teaching_staff"]; is_active: bool
+@dataclass(frozen=True)
+class RemoteGroup: kind: str; external_id: str; name: str; members: tuple[RemoteMember, ...]
+
+class ConnectorAdapter(Protocol):
+    def capabilities(self) -> frozenset[Capability]: ...
+    def get_course(self, external_id: str) -> RemoteCourse | None: ...      # None = gone upstream
+    def iter_courses(self) -> Iterator[RemoteCourse]: ...                   # COURSE_CATALOGUE only
+    def iter_enrollments(self, course_external_id: str) -> Iterator[RemoteEnrollment]: ...
+    def iter_groups(self, course_external_id: str) -> Iterator[RemoteGroup]: ...
+    def resolve_user_ids(self, usernames: Sequence[str]) -> dict[str, str]: ...
+    def check(self) -> list[str]: ...                                       # doctor findings
+```
+
+The roadmap's `sync_courses()` / `sync_enrollments(course)` / `sync_groups(course)` become
+service functions (6.4). The adapter only yields remote records, which keeps transactions and
+locks out of adapter code.
+
+`connectors/http.py` holds one `requests.Session` wrapper, reused by all adapters:
+- connect timeout 3 s, read timeout 20 s;
+- retries on 429/502/503/504 with exponential backoff, honouring `Retry-After`, at most 4 tries;
+- `max_pages` guard (default 2,000) and a byte cap per response (5 MB);
+- an **allowlist** of `(method, path-regex)` per adapter. Any other request raises before
+  sending, so a code change cannot silently widen what the staff credential is used for;
+- token cache in the Django cache, keyed `connector:{id}:token` until `exp - 60 s`. Tokens are
+  never written to the database or logs. A 401 clears the cache once and retries once.
+- Errors map to stable codes (`auth_failed`, `forbidden`, `not_found`, `rate_limited`,
+  `upstream_error`, `invalid_payload`, `too_large`) stored on `SyncJob.error_code`.
+
+Tests: `requests-mock`/`responses` (whichever is already in the lockfile, as in 2.2): retry
+and `Retry-After`, page cap, byte cap, allowlist refusal, token cache reuse and a single 401
+refresh, no token in captured log output.
+
+### 6.3 Open edX adapter (L)
+
+**Spike first (½ day, no product code):** against `tutor dev`, confirm each "unverified" item
+above with `curl` using a client-credentials JWT. Record the findings, with response samples
+stripped of personal data, in the `connectors/adapters/openedx.py` module docstring, in the
+same way 2.2 records the OAuth findings. Commit: `docs: record open edx connector api findings`.
+
+`connectors/adapters/openedx.py::OpenEdxConnectorAdapter` (all requests go to
+`internal_base_url or base_url`):
+
+| Interface method | Open edX call | Notes |
+|---|---|---|
+| token | `POST /oauth2/access_token` `grant_type=client_credentials&token_type=jwt` | Basic auth with client id/secret; cached (6.2). |
+| `get_course` | `GET /api/courses/v1/courses/{course_key}` | 404 → `None`. Exact path unverified; confirm in the spike. |
+| `iter_courses` | `GET /api/courses/v1/courses/?page_size=100` | Admin picker only. Parameters confirmed in the spike. |
+| `iter_enrollments` | `GET /api/enrollment/v1/enrollments?course_id={key}&page_size=100`, following `next` | `user` is a username. `is_active` comes from the row. `mode` is **discarded** (minimisation). |
+| `iter_enrollments` (staff) | `POST /courses/{key}/instructor/api/list_course_role_members` for `rolename` ∈ {`instructor`, `staff`} | Both map to `teaching_staff`. `beta` and `ccx_coach` are ignored. Email and names in the response are discarded on parse. |
+| `iter_groups` (cohorts) | `GET /api/cohorts/v1/courses/{key}/cohorts/`, then `GET …/cohorts/{id}/users?page_size=100` per cohort | Only `username` is kept. |
+| `iter_groups` (teams) | `GET /api/team/v0/teams/?course_id={key}`, then `GET /api/team/v0/team_membership/?team_id={id}` | One call per team. Use `course_id` alone instead if the spike confirms that works. |
+| `resolve_user_ids` | `GET /api/user/v1/accounts?username=a,b,…` in batches (default 50) | Only `username` and `id` are kept. Every other field is dropped before the function returns. |
+
+Capabilities: `{ENROLLMENTS, COURSE_STAFF, GROUPS, COURSE_CATALOGUE}`. `USER_IDS_IN_ROSTER` is
+absent, because rosters carry usernames.
+
+Allowlist: exactly the paths above. `GET` everywhere except the one `POST` to
+`list_course_role_members`.
+
+Course keys contain `+` and `:`, so they are URL-encoded in query strings and path segments.
+Tests cover `course-v1:Engage+ENG101+Demo`.
+
+Tests (`test_connectors_openedx.py`, HTTP stubbed from the recorded spike samples):
+pagination across 3 pages; inactive enrolments; staff merged with learners (a staff member who
+is also enrolled ends up `teaching_staff`); cohort and team members; username resolution
+batches and missing usernames (a retired user means the row is skipped and counted); a 403 on
+enrolments gives `forbidden` (the service user lost staff); an allowlist violation.
+
+### 6.4 Sync services (`connectors/services.py`) (L)
+
+```
+track_course(connector, external_id, *, actor) -> Course           # staff/admin or launch hook
+sync_course(job: SyncJob) -> SyncResult                            # the only writer of mirror rows
+link_external_users_for(account: ProviderAccount) -> int            # login-time linking
+reconcile_spaces(course: Course) -> SpaceChanges                    # 6.7
+```
+
+`sync_course` has three phases, and **no HTTP happens inside a transaction**:
+
+1. **Fetch (no DB writes):** `get_course` → `None` sets `status=missing` (first time
+   `missing_since=now`). After two consecutive misses and 7 days, the course becomes
+   `archived` and its spaces are archived (6.7). Otherwise it fetches the full enrolment and
+   group snapshot into memory. A per-course ceiling `ENGAGE_SYNC_MAX_ENROLLMENTS` (default
+   50,000) aborts with `too_large` before writing anything. It resolves unknown usernames, i.e.
+   usernames not already in `ExternalUser` for this connector, with `resolve_user_ids`.
+2. **Shrink guard:** if the snapshot has fewer than 50 % of the currently active enrolments
+   and the course had ≥ 20, the job fails with `suspicious_shrink` and changes nothing. This
+   catches an upstream permission or pagination fault that would otherwise mass-unenrol. Staff
+   can override with `engage_sync --course <id> --allow-shrink`.
+3. **Apply (`transaction.atomic()`, one course):** bulk upserts with
+   `bulk_create(update_conflicts=True, unique_fields=…, update_fields=…)` on `ExternalUser`,
+   `Enrollment`, `CourseGroup` and `CourseGroupMembership`. Rows absent from the snapshot get
+   `is_active=False` and `ended_at=now`; missing groups and memberships are deleted. One
+   `UPDATE` links `ExternalUser.user` from `ProviderAccount`. Then `reconcile_spaces(course)`
+   (6.7) runs in the same transaction. It sets `course.synced_at` and writes counters.
+
+Rules:
+- **Several organisations in one transaction.** A course reconcile can touch the course space
+  and every group space. It locks all of them **in ascending `pk` order** with a single
+  `select_for_update().order_by("pk")` query, before taking any `Membership` lock. Organization →
+  Membership still holds, and Organization → Organization is always ascending `pk`. That is
+  added as an engineering rule. **Program spaces are never reconciled inside a course sync.** A
+  course sync that changes enrolments enqueues a `SyncJob` keyed by program, with
+  `SyncJob.program FK (null)` added to the 6.1 model and the partial unique constraint extended
+  to `(connector, course, program)`. Two course syncs therefore never contend on a shared
+  program space.
+- Running the same snapshot twice writes nothing (idempotent). The test asserts zero changed
+  rows.
+- **Constant query count** per course, independent of roster size. The test asserts the same
+  number of queries for 10 and 2,000 enrolments (`django_assert_num_queries`).
+- Retired or deactivated LMS users (no id resolved) are skipped and counted, never guessed.
+- `resolve_provider_user` (`identity/services.py`) calls `link_external_users_for(account)` after
+  it creates a `ProviderAccount`. That is one `UPDATE`, inside the existing transaction, with no
+  HTTP. It then enqueues a `reason=launch` job for the user's linked tracked courses, so a
+  first-time user sees their spaces after the next worker tick.
+- Logging: connector id, course id (Engage UUID), counters and error codes. Never usernames,
+  emails or external user ids. A hashed external id is used where correlation is needed, as in
+  2.4.
+
+Tests (`test_connectors_sync.py`): add, update, deactivate and reactivate enrolment; role
+change learner ↔ staff; group add/remove/rename; shrink guard trips and the override works;
+`too_large`; idempotency; constant queries; linking at sync and at login; no HTTP inside
+`atomic` (patch the adapter to assert `connection.in_atomic_block is False`); PostgreSQL
+concurrency test: two workers syncing the same course serialise on the job claim, never on
+mirror rows.
+
+### 6.5 Scheduling without Celery (M)
+
+PostgreSQL-only, per the product preference. Tutor has no cron, so Engage ships its own worker.
+
+- `connectors/services.py::enqueue_due(now)`: for each enabled connector, a `queued` job with
+  `reason=schedule` for every tracked course whose `synced_at` is older than
+  `connector.sync_interval`. The partial unique constraint deduplicates
+  (`bulk_create(ignore_conflicts=True)`).
+- `claim_next_job(worker_id)`: `SyncJob.objects.select_for_update(skip_locked=True)
+  .filter(status="queued", not_before__lte=now).order_by("not_before")[:1]` inside `atomic`.
+  It sets `running` and `claimed_at` and commits before any HTTP. On SQLite, `select_for_update`
+  does nothing, so the worker is documented as single-process there.
+- Failure: `attempts += 1`, `not_before = now + 2^attempts min` (capped at 6 h). After 5 attempts
+  the job ends `failed`. A `running` job whose `claimed_at` is older than 30 min is requeued
+  (crash recovery).
+- Management command `engage_sync`:
+  - `--once` runs `enqueue_due` and drains due jobs, then exits (for cron or a k8s `CronJob`);
+  - `--loop [--interval 30]` is the long-running worker. It handles SIGTERM gracefully: it
+    finishes the current course, then exits;
+  - `--course <uuid> [--allow-shrink]` is a manual one-off;
+  - `--connector <uuid> --discover` refreshes the catalogue for the admin picker.
+- **Launch-time refresh:** `lti/views.py::continue_view` (finish path, after
+  `issue_launch_grant`) calls `connectors.services.note_launch(context)`. When
+  `connector.auto_track_launched_courses` is on and a connector matches
+  `context.deployment.registration`, it `track_course`s the context's course and enqueues a
+  `reason=launch` job if `synced_at` is older than 15 min. **No I/O, at most 3 queries.** The
+  launch never waits for sync.
+- `engage_purge_expired` also deletes `SyncJob` rows finished more than 30 days ago.
+- `engage_doctor` gains checks: a connector secret env var is present; the oldest queued job is
+  younger than 2 × `sync_interval` ("worker not running"); and with network checks on, each
+  adapter's `check()` (token obtainable; one enrolment page fetch for a tracked course).
+
+Why no Celery/Redis: sync volume is a few jobs per course per day. A `SKIP LOCKED` table queue
+gives at-least-once delivery, retries and deduplication with the database Engage already has.
+The worker is just the same image running a different command.
+
+Tests: claim with `SKIP LOCKED` under two concurrent workers (PostgreSQL); backoff; crash
+requeue; dedupe; `note_launch` query count, and that it does no HTTP; `--once` exit code.
+
+### 6.6 Credentials and Tutor wiring (M)
+
+**How the connector authenticates.** It uses a dedicated Open edX user and a
+client-credentials DOT application. These are separate from the user-facing authorisation-code
+app from 2.7, so rotating or revoking one never breaks the other.
+
+`tutor-plugin/tutorengage/templates/engage/tasks/lms/init` gains:
+
+```
+./manage.py lms manage_user engage_connector engage-connector@{{ LMS_HOST }} --staff --unusable-password
+./manage.py lms create_dot_application "Engage connector" engage_connector --grant-type client-credentials --client-id {{ ENGAGE_CONNECTOR_CLIENT_ID }} --client-secret {{ ENGAGE_CONNECTOR_CLIENT_SECRET }} --update
+```
+
+It also sets the passport's tool keyset URL for Deep Linking (6.10/6.11), inside the existing
+`Lti1p3Passport` shell block:
+`passport.lti_1p3_tool_keyset_url = "http://engage:8000/lti/jwks/"`. This is the internal
+service name, because the LMS container cannot reach the public `ENGAGE_HOST` in `tutor dev`.
+That is the same reason the existing `trusted_internal_jwks_url` exists.
+
+**Least privilege, stated honestly.** Verawood has no roster-read scope (see the facts table),
+and the enrolment list endpoint is `IsAdminUser`. So the connector user **must be global
+staff**. Mitigations:
+- a dedicated account with an unusable password (it cannot log in interactively);
+- the client secret is only in Engage's env (`ENGAGE_CONNECTOR_OPENEDX_SECRET`), never in the DB;
+- the adapter's method/path allowlist (6.2);
+- no `--superuser`;
+- the doctor warns if the same DOT client id is used for both login and connector;
+- rotation is `tutor config save --set ENGAGE_CONNECTOR_CLIENT_SECRET=$(…)` followed by
+  `tutor local do init --limit engage`.
+
+This is recorded under risks, along with a possible upstream request for a course-scoped
+read-only role.
+
+`plugin.py`:
+- `CONFIG_UNIQUE` gains `ENGAGE_CONNECTOR_ID` (`{{ 4|uuid }}`), `ENGAGE_CONNECTOR_CLIENT_ID`
+  (`{{ 32|random_string }}`) and `ENGAGE_CONNECTOR_CLIENT_SECRET` (`{{ 64|random_string }}`);
+- `CONFIG_DEFAULTS` gains `ENGAGE_SYNC_ENABLED: true` and `ENGAGE_WORKER_INTERVAL: 30`.
+
+Compose patches (`local-docker-compose-services`, `local-docker-compose-dev-services`):
+- add `ENGAGE_CONNECTOR_OPENEDX_SECRET` to the `engage` service;
+- add a new `engage-worker` service: same image and environment, command
+  `["python", "service/manage.py", "engage_sync", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]`,
+  `restart: unless-stopped`, no ports, `depends_on: engage-postgres`;
+- render the service only when `ENGAGE_SYNC_ENABLED`.
+
+Kubernetes: add the equivalent `Deployment` through Tutor's k8s deployment patch. The patch
+name and the existing Engage k8s templates are unverified, so confirm them against Tutor 22
+before coding. 5.2 notes that k8s is not supported yet; if that is still true, record k8s as
+unsupported here too, rather than half-supporting it.
+
+Engage init (`templates/engage/tasks/engage/init`): `update_or_create` the `Connector` with id
+`ENGAGE_CONNECTOR_ID`: `kind="openedx"`, `login_provider` = the 2.7 provider, `registration` =
+the passport registration, `internal_base_url="http://lms:8000"`,
+`client_secret_env="ENGAGE_CONNECTOR_OPENEDX_SECRET"`. It **preserves operator-edited flags**
+(`enabled`, the space toggles, `sync_interval`), as 5.2 already does for providers. Then it
+runs `engage_rotate_tool_key --if-missing` (6.10).
+
+Tests (`tutor-plugin/tests`): rendering asserts both init commands, the keyset URL, the worker
+service present and absent depending on `ENGAGE_SYNC_ENABLED`, the secret env passed to both
+`engage` and `engage-worker`, and new `CONFIG_UNIQUE` keys. Re-running init keeps
+operator-disabled connectors disabled.
+
+### 6.7 Course, group and program spaces (L)
+
+A **space** is an `Organization` with `kind="course_space"`, `visibility=UNLISTED` and
+`membership_policy=CLOSED`, owned by the system. Reusing `Organization` means events, RSVPs,
+check-in, attendance, officer screens and the calendar feed all work unchanged.
+
+`organizations/services.py` additions:
+
+```
+ensure_space(owner: Course | CourseGroup | Program) -> Organization       # create or reactivate
+reconcile_space_memberships(space, desired: Mapping[user_id, Role]) -> SpaceChanges
+```
+
+- **Creation:** a tracked course gets a space when `connector.create_course_spaces`. Each
+  `CourseGroup` of kind `cohort`, `team`, `group` or `section` gets one when
+  `connector.create_group_spaces` (`grouping` never does). A `Program` always gets one. Slug
+  `space-<8 hex>`, name from the owner (course title / `"<course short code> · <group name>"` /
+  program name), category `academic`.
+- **Desired membership:** the linked users with an active enrolment in the course, or in the
+  group's enrolments, or across any of the program's courses. A user's role is `OFFICER` when
+  their enrolment role is `teaching_staff` and `connector.course_staff_manage_spaces` is on.
+  Program spaces never derive officers. Unlinked `ExternalUser`s cannot be members; they join
+  automatically on their first login (6.4 linking → job → reconcile).
+- **Reconcile algorithm:** lock the space `Organization` (`select_for_update`), then bulk-load
+  its memberships (lock order Organization → Membership). Only `origin="sync"` rows are
+  touched:
+  - missing → create `ACTIVE`, `origin=sync`;
+  - `REMOVED` by sync and desired again → `ACTIVE` (`restored_at=now`, `restored_by=None`);
+  - no longer desired → `REMOVED` (`removed_by=None`, `removed_at=now`);
+  - role differs → set role and `role_changed_at`. The `organizations_officer_membership_active`
+    check constraint is satisfied because officers are always `ACTIVE`.
+  Bulk `update()` per transition keeps the query count constant. No membership emails are
+  queued for sync changes (`_notify_membership` is skipped). A sync is not a decision anyone
+  made, and mass email is out of scope.
+- **User agency:** a member may leave a course space (`leave_membership`, which already exists).
+  `LEFT` is **sticky**: sync never re-adds a member who left, until their enrolment ends and
+  starts again. `request_membership` already refuses `CLOSED` orgs, so joining by hand is
+  impossible.
+- **Manual override:** when staff act on a sync row (`remove_member`, `appoint_officer`,
+  `remove_officer_role`, `restore_membership`), the row flips to `origin="manual"`, and sync no
+  longer owns it. Staff decisions always win. This is documented in the admin help text.
+- **Guards:** `update_organization` refuses changes to `name`, `slug`, `visibility`,
+  `membership_policy` and `kind` on course spaces (sync owns them). Officers may edit
+  `description`, `tagline` and images. Archiving a space is staff-only (unchanged) and also
+  stops reconciliation.
+- **Lifecycle:** course `archived` → space archived. The course `ends_at` + 180 days
+  (`ENGAGE_SPACE_ARCHIVE_AFTER_DAYS`) → space archived. Archived spaces keep their events and
+  attendance (PROTECT FKs). Group removed upstream → its space is archived.
+- **Programs:** Open edX programs live in course-discovery, which is not part of a default
+  Tutor install (unverified, so confirm in the spike whether `tutor-discovery` is needed).
+  Programs are therefore **staff-defined in Engage** (admin: name + courses). This is
+  LMS-neutral, and a connector may later fill them.
+- **Course ↔ context link:** when an `LTIContext` and a `Course` share the connector's
+  registration and `context_id == external_id` (the Open edX LTI `context_id` is the course key,
+  see facts), `Course.lti_context` is set. `/c/<ctx>/` then shows that course's space first
+  (6.13). Association rows (`ContextOrganization`) are still only hints.
+- **Decision 11 restated:** the officer role in a course space comes from the connector roster,
+  never from LTI claims, and only for that space. It never makes anyone campus staff or an
+  officer of a club. Operators can turn it off per connector, in which case course spaces are
+  managed by campus staff only.
+
+Tests (`test_course_spaces.py`): create on first sync; membership add/remove/restore; sticky
+`LEFT`; staff override flips origin; officer from course staff and off when the flag is off;
+learner promoted to staff upstream becomes officer; visibility (non-member cannot list or
+detail the space or its `MEMBER` events, and an association does not change that); guards on
+`update_organization`; archive on course archive; constant queries for 10 vs 2,000 members;
+PostgreSQL concurrency between reconcile and a user leaving (lock order holds, no deadlock,
+10/10); two course syncs whose courses share a program, plus the program job, running
+concurrently (no deadlock, final program membership correct, 10/10).
+
+### 6.8 Instructor events and attendance (M)
+
+- Course-space officers create events through the existing `create_event` flow, with default
+  `audience=MEMBER`, so only enrolled, linked learners see them. Check-in (PIN, manager
+  override, walk-in rules) is unchanged.
+- `GET /api/v1/events/{id}/attendance.csv`: managers only (`can_manage_organization`),
+  streaming. Columns: `display_name`, `lms_username` (only for course spaces, from
+  `ExternalUser.username`, because instructors identify learners by LMS username),
+  `registration_status`, `checked_in_at` (event timezone, ISO 8601), `voided`. Formula
+  injection guard: prefix `'` to cells starting with `= + - @`. One query, using
+  `select_related` and a subquery for the username.
+- `GET /api/v1/courses/{id}/attendance-summary/`: course-space officers only. Per event in
+  the space, it gives registered / attended counts (aggregates only).
+
+Tests: CSV permissions (member 403, officer 200, staff 200); the CSV injection guard;
+timezone formatting; constant queries; the username column only on course spaces.
+
+### 6.9 Recommendations: "people in your courses joined…" (M)
+
+`organizations/services.py::recommended_organizations_for(user, *, limit=6)`:
+
+- Peers = linked users with an active enrolment in a tracked course or program shared with the
+  viewer. The viewer is excluded, and so are users with `share_course_signals=False`.
+- Candidates = `ACTIVE`, `LISTED`, `kind="club"` organisations whose policy is not `closed` and
+  where the viewer is not an active member. Course spaces and unlisted clubs are **never**
+  recommended.
+- Score = number of distinct peers who are active members. Results show only clubs with
+  score ≥ `ENGAGE_RECOMMENDATION_MIN_PEERS` (default 3, k-anonymity). The API returns a count
+  bucket (`"3+"`, `"5+"`, `"10+"`), never names or exact small counts.
+- It is a single SQL query (subqueries, `GROUP BY organization`) with a constant query count,
+  backed by `Enrollment(external_user, is_active)` and membership indexes.
+- `GET /api/v1/me/recommendations/` → `[{organization: OrganizationSummary, peer_bucket,
+  reason: "course" | "program"}]`.
+- `PATCH /api/v1/me/preferences/` `{share_course_signals: bool}`, shown in `/me` (6.13).
+  Opting out removes the user from other people's counts from the next request.
+
+Tests: threshold (2 peers → nothing, 3 → shown); opt-out excluded; unlisted/course-space never
+shown; the viewer's own clubs excluded; constant queries; a peer in another course does not
+count.
+
+### 6.10 Tool keys and JWKS (S)
+
+Engage signs nothing today. `_tool_config` builds `ToolConfDict` with no private key, so Deep
+Linking (6.11) and later Dynamic Registration (7.1) and AGS (R3) need tool keys.
+
+```
+lti.ToolKey
+  id                UUID pk
+  kid               CharField(64, unique)                  # random, url-safe
+  private_key_pem   TextField                              # RSA 2048; never in admin, repr or logs
+  public_jwk        JSONField                              # {kty, n, e, kid, alg: "RS256", use: "sig"}
+  created_at        DateTimeField
+  activated_at      DateTimeField(null)
+  retired_at        DateTimeField(null)
+  constraint: at most one row with activated_at not null and retired_at null (partial unique)
+```
+
+- `GET /lti/jwks/` (public, no session, `Cache-Control: public, max-age=300`) →
+  `{"keys": [active + keys retired < 7 days ago]}`.
+- `manage.py engage_rotate_tool_key [--if-missing]` creates a key, activates it and retires the
+  previous one. Signing always uses the active key and sets `kid` in the JWT header.
+- The private key sits in the database like the LMS's own passport key. The README backup
+  section marks the DB dump as sensitive for this reason. Encryption at rest is out of scope;
+  record it in the risks.
+- `_tool_config` is unchanged. Inbound launches need only platform keys. Signing happens in
+  `lti/deep_linking.py` (6.11) with PyJWT and the active `ToolKey`.
+
+Tests: JWKS shape; a retired key is still served for 7 days, then dropped; rotation is
+atomic; the private key is absent from admin, `repr` and `dumpdata`-style serialisers used by
+Engage; a JWT signed with the active key verifies against `/lti/jwks/`.
+
+### 6.11 LTI Deep Linking 2.0 (L)
+
+Spec facts verified 2026-11-02 against the 1EdTech texts
+([LTI-DL 2.0](https://www.imsglobal.org/spec/lti-dl/v2p0),
+[Security Framework 1.0](https://www.imsglobal.org/spec/security/v1p0),
+[LTI Core 1.3 §5.4.6](https://www.imsglobal.org/spec/lti/v1p3)):
+- message types `LtiDeepLinkingRequest` / `LtiDeepLinkingResponse`;
+- the settings claim requires `deep_link_return_url`, `accept_types` and
+  `accept_presentation_document_targets`;
+- `data` "must be returned by the tool in its response if it was passed in on the request",
+  and the claim is required only if it was present;
+- `content_items` is optional, so an empty list means "cancelled";
+- the response goes back as "an auto-submitted form as an HTTP POST request using the JWT
+  parameter";
+- `iss` is the tool's `client_id`, `aud` is the platform issuer, and `iat`/`exp`/`nonce` are
+  required;
+- RS256 is the minimum signing algorithm (Security §6.1);
+- key sets must carry a `kid` on every key, and rotation should keep the previous key for
+  overlap (Security §6.3–6.4);
+- an `ltiResourceLink` `url`, if present, "MUST [be used] as the target_link_uri";
+- `custom` values must be strings and come back in the
+  `https://purl.imsglobal.org/spec/lti/claim/custom` claim.
+
+**Request handling.** Split `lti/services.py::validate_launch_claims` into
+`_validate_common_claims` (iss, aud/azp, exp/iat/nbf, version, nonce, target, deployment, roles,
+context, subject — unchanged logic) and two message validators:
+- `LtiResourceLinkRequest` → existing checks (resource link required) plus the optional
+  `https://purl.imsglobal.org/spec/lti/claim/custom` claim. Only the key `engage_target`
+  (`org:<uuid>` | `event:<uuid>`, max 64 chars) is read; every other custom key is ignored.
+- `LtiDeepLinkingRequest` → requires the
+  `https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_settings` claim with
+  `deep_link_return_url` (absolute; `https` unless `DEBUG`), `accept_types` containing
+  `ltiResourceLink`, and `accept_presentation_document_targets` containing `window`.
+  `data` is kept opaque (≤ 4 KB) and `accept_multiple` defaults to false. **Roles must
+  include an elevated role** (`has_elevated_role`). The role gates only the picker and grants
+  no Engage authority (decision 11). Open edX enforces the same thing on its side
+  (`'Deep Linking can only be performed by instructors and staff.'`, plugin/views.py).
+- Any other message type → `LTIValidationError` (unchanged behaviour).
+
+`lti.PendingLaunch` gains `message_type` (default `"LtiResourceLinkRequest"`),
+`engage_target` (blank) and `deep_linking` (`JSONField(null)`: `{return_url, data,
+accept_multiple}`). All are additive with defaults.
+
+**Flow.** The launch → continue → OAuth binding path from 2.5 is unchanged. At the finish step:
+- resource link with `engage_target` → redirect to `/c/<ctx>/clubs/<slug>` or
+  `/c/<ctx>/events/<id>`. Visibility is checked there by the normal API, and an invisible
+  target renders the normal not-found screen;
+- deep linking → create `lti.DeepLinkSession(id, user, registration, deployment, context,
+  return_url, data, accept_multiple, expires_at = now + 30 min, consumed_at)` and an elevated
+  `LaunchGrant` for the context (as for an instructor resource launch), then redirect to the
+  SPA route `/deep-link/<session-id>`.
+
+**Picker API:**
+
+| Method | Path | Behaviour |
+|---|---|---|
+| GET | `/api/v1/deep-links/{id}/` | Session owner only. Returns `{context, accept_multiple, expires_at}`. 404 when expired, consumed or another user's. |
+| GET | `/api/v1/deep-links/{id}/candidates/?type=org\|event&search=` | Organisations and events the user can see (`visible_*_for`). Course-space and club rows are labelled. Paginated. |
+| POST | `/api/v1/deep-links/{id}/respond/` | `{items: [{type, id}]}` (1 item unless `accept_multiple`). Revalidates visibility, consumes the session atomically (`select_for_update`), creates `ContextOrganization`/`ContextEvent` rows through the existing `associate_organization` / `associate_event` services (hints only), signs the response and returns `{form_action, jwt}`. |
+| POST | `/lti/deep-link/{id}/return/` | Server-rendered minimal page (protocol page, like the existing LTI views): an auto-submitting `<form method="post" action="{return_url}">` with field `JWT`, plus a visible "Return to course" button for no-JS. CSP: `form-action` set to the return URL's origin, script nonce. |
+
+**Response JWT** (signed RS256 with the active `ToolKey`, `kid` header): `iss` = registration
+`client_id`, `aud` = registration `issuer`, `iat`, `exp` = `iat + 300`, random `nonce`,
+`https://purl.imsglobal.org/spec/lti/claim/deployment_id`, `…/message_type =
+"LtiDeepLinkingResponse"`, `…/version = "1.3.0"`, `…/lti-dl/claim/data` echoed unchanged when
+present, and `…/lti-dl/claim/content_items`:
+
+```json
+[{"type": "ltiResourceLink",
+  "title": "<club or event name>",
+  "text": "<tagline or event date line>",
+  "url": "https://<ENGAGE_HOST>/lti/launch/",
+  "custom": {"engage_target": "org:<uuid>"},
+  "window": {"targetName": "_blank"}}]
+```
+
+`url` stays the registered launch URL, so OIDC `target_link_uri` matching (`normalize_target`)
+is unchanged. The target travels in `custom`.
+
+Build and sign the response in Engage's own `lti/deep_linking.py`, using `jwt.encode`
+(`PyJWT`, already a direct dependency) with the active `ToolKey` and its `kid`. Do **not** use
+PyLTI1p3's `DeepLink` helpers. Reading the locked 2.0.0 source shows four gaps:
+- it always emits `data`, even as `null` when the request had none, which the spec does not
+  allow;
+- `DeepLinkResource.to_dict()` drops `text`, `window` and `iframe`, and emits `null`
+  `title`/`url`;
+- `get_response_form_html` interpolates the URL and JWT into HTML unescaped and uses an inline
+  script, which breaks Engage's CSP;
+- PyLTI1p3's last release is 2.0.0 (2022-11-20, [PyPI](https://pypi.org/pypi/pylti1p3/json)).
+
+The project is effectively unmaintained, so new LTI code should not depend on it further.
+Inbound launch validation stays on PyLTI1p3 for now; record it as a risk.
+
+**Open edX specifics (verified, see facts):**
+- Studio's deep-link button opens a **new tab**. The picker is top-level, and the `Lax` session
+  works.
+- Each deep-link response **replaces** the block's earlier selection, so the picker defaults to
+  one item and says "Replaces anything previously chosen for this component".
+- The LMS response endpoint authorises by the LMS session cookie on a cross-site top-level
+  POST. This needs `Secure; SameSite=None` LMS cookies, so **Deep Linking works only when the
+  LMS runs over HTTPS**. Plain-http `tutor dev` will reject the return POST. Acceptance (6.15)
+  runs Deep Linking on an HTTPS Tutor (local with `ENABLE_HTTPS`, or dev behind a TLS proxy).
+  Document this in the README.
+- The block must have `lti_advantage_deep_linking_enabled` set, with the DL launch URL set to
+  `https://<ENGAGE_HOST>/lti/launch/`. The demo course tarball gets one extra unit with deep
+  linking on (`tutor engage import-demo-course` already rewrites URLs).
+- Launch placement stays "new window" (decision 8). Whether lti_consumer honours the item's
+  `window` presentation is unverified, so the block-level `launch_target=new_window` remains
+  the control.
+
+Tests (`test_deep_linking.py`):
+- Claims: valid DL request; missing settings; no `ltiResourceLink` in `accept_types`; learner
+  role refused; return URL `http` refused outside DEBUG; oversize `data`.
+- Session ownership and expiry; single-use respond.
+- Visibility revalidated at respond time (an item hidden after picking → 403).
+- Associations created.
+- JWT verifies against `/lti/jwks/`, with the exact claims, `data` echoed and `exp` 5 min.
+- Return page CSP and form.
+- A resource launch with `engage_target` redirects correctly, and an unknown or invisible
+  target lands on not-found without leaking existence.
+- One real-signature test: platform keys generated locally, as in 2.5. The tool response is
+  verified with the published JWKS by `lti_consumer`'s own `ToolKeyHandler`/`validate_and_decode`
+  logic replicated in the test, or by PyJWT with the JWKS.
+
+### 6.12 Data minimisation, retention and deletion (M)
+
+**Stored** per LMS user: external user id, username (join key), enrolment role, active flag,
+first/last seen, group memberships. **Not stored:** email, names, enrolment mode, grades,
+progress, cohort assignment type, team descriptions. These are dropped in the adapter before
+they reach services (tested). Engage display names still come only from the user's own login
+(2.4).
+
+**Retention** (new settings, defaults shown; enforced by `engage_purge_expired`, which already
+runs in Engage init and is documented for daily cron):
+
+| Data | Rule |
+|---|---|
+| `Enrollment` with `is_active=False` | deleted `ENGAGE_SYNC_RETENTION_DAYS` (30) after `ended_at`; its `CourseGroupMembership` rows cascade |
+| `ExternalUser` with no enrolments and no linked user | deleted 30 days after `last_seen_at` |
+| `ExternalUser` with a linked user and no enrolments | `username` cleared after 30 days; the row stays until the user is deleted |
+| `Course` `archived` | mirror rows deleted after 30 days; the space and its events/attendance stay (institutional record), archived |
+| `SyncJob` | deleted 30 days after `finished_at` |
+| `DeepLinkSession` | deleted 1 day after expiry |
+
+**Unenrolment:** on the next sync, sync memberships in that course's spaces become `REMOVED`
+immediately, so the user loses access to `MEMBER`-audience events at once. Their own
+registrations and attendance stay (their activity record) until user deletion. The mirror row
+is purged after retention.
+
+**Operator deletion tools:**
+- `manage.py engage_connector_purge <connector-id> [--dry-run]` deletes all mirror rows of a
+  connector and archives its spaces (for decommissioning an LMS);
+- `manage.py engage_forget_lms_user <connector-id> <external-user-id>` deletes the
+  `ExternalUser`, its enrolments and group memberships, and removes sync memberships (for an LMS
+  account retirement or erasure request).
+
+Full Engage account deletion is out of scope and stays a known gap.
+
+**Transparency:** `GET /api/v1/me/course-data/` returns the courses and groups Engage mirrors
+for the viewer, with the last sync time, and is shown in `/me` (6.13).
+
+**Privacy notes** (README "Course data" section, and `docs/privacy-course-data.md` if the README
+gets too long, written in this step). It covers:
+- what is copied and why, and which LMS APIs are called with a global-staff credential;
+- retention defaults and how to change them;
+- that recommendations show only bucketed counts at ≥ 3 peers, with the opt-out;
+- that the operator is the data controller and should record the lawful basis (for example
+  legitimate interest or public task) and run a DPIA under their own law. Engage gives no legal
+  advice;
+- how to run the two deletion commands.
+
+Tests: the adapter drops fields (assert the parsed dataclasses have no email or name); each
+retention rule; both commands, including `--dry-run`; the transparency endpoint shows only the
+viewer's data.
+
+### 6.13 Frontend (L)
+
+Follow the impeccable skill (`skills/impeccable/`): run `shape` for the picker and the course
+space before coding, then `critique` and `audit` after, and fix the findings. Also follow the
+Apple Fluid rules in `AGENTS.md`:
+- `whileTap={{ scale: 0.97 }}`;
+- critically damped springs (`damping` ratio 1.0, response 0.35–0.4 s) from `lib/motion.ts`;
+- interruptible sheets;
+- `backdrop-blur-md` surfaces, skeletons, empty and error states;
+- `MotionConfig reducedMotion="user"`.
+
+All types come from `src/types/api.gen.ts` (the CI drift check already exists). Every new
+exported hook and component has TSDoc.
+
+| Screen / change | Where | Notes | Commit |
+|---|---|---|---|
+| Course space profile | `ClubProfileView.tsx` (branch on `kind`) | "Course space" badge; "Members come from *<course>*" line instead of Join; a Leave control explained ("You won't be re-added while enrolled"); upcoming events first; officers see "Create event" and "Attendance" | `feat: show course spaces in club profile` |
+| Your courses | `MyInvolvementView.tsx` | Section listing the viewer's course, group and program spaces, plus the privacy toggle and the "Course data Engage holds" disclosure (6.12) | `feat: list course spaces on my involvement` |
+| Course context home | `/c/:contextId` index | When the context has a linked course with a space: a hero card for the space with its next event, then associated clubs, then recommendations. Otherwise today's directory | `feat: lead course context with its space` |
+| Recommendations rail | `ClubDirectory.tsx` | "Popular with people in your courses" horizontal list of `ClubCard`s with the peer bucket ("5+ people in your courses"). Hidden when empty, with no empty-state noise | `feat: add course peer recommendations` |
+| Deep-link picker | new route `/deep-link/:sessionId`, `components/deeplink/DeepLinkPicker.tsx` | Single-task Operate screen: course title in the header; segmented control Clubs / Events; debounced search; selectable rows with checkmark and spring scale; sticky footer "Add to course" with selection count; "Replaces anything previously chosen" note; expired/consumed state with a "Start again from your course" explanation; on success, navigates the top-level window to `/lti/deep-link/{id}/return/` | `feat: add deep link picker` |
+| Attendance export | `OfficerRosterModal.tsx` / event manage view | "Download attendance (CSV)" with awaited download state and failure toast | `feat: download event attendance` |
+| Event create in a course space | existing event form | Audience defaults to "Course members". Copy explains who can see it | `feat: default course events to members` |
+
+Accessibility: the picker list is a `listbox` with `aria-multiselectable` only when
+`accept_multiple`, and it is keyboard operable (arrows, space, enter). Focus moves to the
+footer button after selection. Contrast ≥ 4.5:1. Screenshots at 375 px and 1280 px, light and
+dark, through the Playwright MCP. axe reports no serious violations on the picker, course space
+and `/me`.
+
+### 6.14 Optional: LMS change nudges (M, only if 6-hour freshness proves insufficient)
+
+Consuming the Open edX event bus would make Engage depend on the LMS's Redis, so it is
+rejected. The alternative is a tiny **separate** Open edX plugin, `openedx-engage-nudge`
+(Apache-2.0 or AGPL, its own repo, installed through `OPENEDX_EXTRA_PIP_REQUIREMENTS` by the
+Tutor plugin when `ENGAGE_NUDGES_ENABLED`):
+- it subscribes in-process to `COURSE_ENROLLMENT_CREATED`, `COURSE_ENROLLMENT_CHANGED`,
+  `COURSE_UNENROLLMENT_COMPLETED` and `COHORT_MEMBERSHIP_CHANGED` (Django signals; no event bus
+  needed);
+- on commit it posts `{"course": "<course key>"}` (no user data) to
+  `POST /api/v1/connectors/{id}/nudge/` with an HMAC-SHA256 header over the body and a
+  timestamp (±5 min, shared secret from Tutor config);
+- Engage verifies the signature with `hmac.compare_digest`, rate-limits it per course (one
+  queued job dedupes), and enqueues a `reason=nudge` job. REST sync stays authoritative, and a
+  lost nudge only delays freshness.
+
+Tests: signature valid/invalid/stale, untracked course ignored, dedupe. The plugin has its own
+tests in its repo.
+
+### 6.15 E2E and `tutor dev` acceptance runs (M)
+
+**Playwright (CI, all three browsers, like 3.9):** add a test-only Django app `fake_lms`
+(enabled by `ENGAGE_TEST_FAKE_LMS=1`, refused unless `DEBUG`, like `fake_oauth`). It serves
+recorded Open edX JSON for enrolments, roles, cohorts, teams and accounts, plus a fake
+deep-link return endpoint that verifies the JWT against `/lti/jwks/` and shows the content
+items. Flows:
+1. Staff tracks the demo course → `engage_sync --once` → learner logs in → the course space and
+   its cohort space appear under "Your courses".
+2. Officer (course staff) creates a members-only event → learner RSVPs and self-checks-in →
+   officer downloads CSV.
+3. A non-enrolled user cannot see the space or the event (direct URL → not found).
+4. Recommendations rail shows a club after 3 peers join, and disappears after opt-out.
+5. Deep-link picker: choose a club → return endpoint shows a verified `ltiResourceLink` with
+   the right `custom` → a resource launch with that target lands on the club inside `/c/<ctx>/`.
+6. Learner removed from the fake roster → next sync → space gone, event hidden.
+
+No `if (await …isVisible())` guards (3.9 lesson).
+
+**Real `tutor dev` run (manual, recorded in this file):**
+1. `tutor dev do init --limit engage` provisions the connector user, the client-credentials app
+   and the keyset URL. `engage_doctor` (with network checks) is clean.
+2. In the demo course, enrol 3 learners plus the staff user, create a cohort with 2 learners and
+   a team with 1. `tutor dev run engage python service/manage.py engage_sync --once` →
+   counters match. The DB holds no emails or names from rosters (`psql` grep for the learners'
+   emails returns nothing in connector tables).
+3. Launch as a learner (new tab) → the `/c/<ctx>/` hero shows the course space. The learner is
+   a member of exactly their cohort space.
+4. Launch as course staff → officer in the course space only. Creating an event and checking in
+   a learner works end to end.
+5. Unenrol a learner in the LMS → `engage-worker` (running) picks up the scheduled or launch
+   job → membership `REMOVED`.
+6. Stop the worker for an hour (`docker stop` is fine *in the acceptance environment only*) →
+   `engage_doctor` warns that the worker is not running.
+7. Deep Linking on an **HTTPS** Tutor (local `ENABLE_HTTPS=true`, or dev behind a TLS proxy):
+   Studio → enable deep linking on the Engage block → the picker opens in a new tab → choose an
+   event → Studio shows the selection → the learner launch lands on that event.
+
+### 6.16 Stage 6 acceptance
+
+- All 6.x tests pass on SQLite and PostgreSQL. `make qa` and CI are green, including the
+  `upgrade` job (6.0) and the three-browser e2e.
+- Query-count tests prove constant queries for sync, reconcile, recommendations and CSV
+  export. Concurrency tests (job claim, reconcile vs leave) pass 10/10 on PostgreSQL.
+- The `tutor dev` run 1–6 and the HTTPS Deep Linking run 7 pass and are recorded here with
+  dates and versions (Tutor, Open edX release, lti_consumer, Engage commit).
+- The DB inspection shows no LMS tokens, roster emails or names, raw JWTs or private keys
+  outside `ToolKey`.
+- README updated: connector setup, worker, HTTPS requirement for Deep Linking, privacy notes,
+  deletion commands, and the global-staff credential warning.
+- impeccable `critique` and `audit` findings for the new screens are fixed or dispositioned.
+  axe clean on the new screens.
+- Sonnet 5.5 review of the stage diff plus test evidence. Findings verified, fixed or
+  recorded before the stage is marked DONE.
+
+**Risks (stage 6):**
+- **The connector needs global staff on Open edX.** The credential is powerful. It is
+  mitigated, not eliminated (6.6). An upstream course-scoped read role would fix it.
+- **Username-keyed rosters.** Open edX rosters return usernames. Renames and retirement are
+  handled by re-resolving ids and skipping unresolved users, but a username reused after
+  retirement could briefly map wrongly until the next resolve. Mitigation: re-resolve
+  usernames whose `ExternalUser` has not been seen for > `sync_interval`.
+- **Deep Linking requires an HTTPS LMS** (`SameSite=None` cookies on Open edX's response
+  endpoint). Plain-http installs cannot use it.
+- **Freshness** is minutes to hours without 6.14. Launch-time refresh hides most of it for
+  active users.
+- **Large courses** (MOOC scale) can exceed `ENGAGE_SYNC_MAX_ENROLLMENTS`. Such courses fail
+  loudly rather than syncing partially. Operators can raise the cap.
+- **Instructor authority** in course spaces is new authority. It is scoped, can be turned off,
+  and is documented. Reviewers should check that no path lets it reach clubs.
+- **Tool private key in the DB** makes database backups sensitive.
+- **PyLTI1p3 is unmaintained** (last release 2.0.0, 2022-11-20). Engage still uses it for inbound
+  launch validation. New code (Deep Linking, Dynamic Registration) avoids it. Replacing it with
+  PyJWT-based validation is a candidate follow-up, not part of this stage.
+
+---
+
+## Stage 7 — Moodle — PLANNED
+
+**Goal:** a Moodle site can be connected to Engage with no hand-copied keys or URLs. A Moodle
+user can log in to Engage with their Moodle account and launch from a Moodle course into a new
+tab as the same Engage user. Moodle courses, enrolments, groups and selected site cohorts feed
+the stage 6 course-aware features. Three deliverables make this possible:
+1. **LTI Advantage Dynamic Registration** on the tool side. It is generic, so it also gives
+   Canvas and Brightspace one-URL setup.
+2. **`local_engage`**, a GPL-3.0-or-later Moodle companion plugin. It provides the
+   registration helper, a navigation link, connector provisioning, and the pairing with an
+   OAuth2/OIDC provider, so Moodle users leave the LTI-only fallback (decision 7).
+3. **A Moodle connector adapter** behind the stage 6 interface.
+
+**Out of scope:**
+- Canvas and Brightspace connectors. Dynamic Registration with them is a free side effect,
+  not an acceptance gate.
+- Moodle as an LTI *tool*.
+- AGS/NRPS (R3).
+- Moodle Workplace programs.
+- Publishing `local_engage` to the Moodle Marketplace (optional, after acceptance).
+- Building our own OAuth server in PHP (see 7.3, decision recorded).
+
+**Prerequisites and gates:**
+- Stage 6 is DONE. Stage 7 reuses its connector interface, mirror models, sync worker,
+  `ToolKey` and `/lti/jwks/` (6.10). Dynamic Registration cannot advertise a `jwks_uri`
+  without them.
+- The stage 5 gates and `v0.1.0` are still closed and tagged. All migrations preserve data,
+  and the 6.0 upgrade job stays green.
+- Read-only spike (7.0) is complete, with the "unverified" items below resolved.
+
+**How this stage keeps the settled decisions:**
+
+| Decision | How stage 7 respects it |
+|---|---|
+| 2. One institution per install | Dynamic Registration is **invite-only**: each registration needs a single-use, staff-minted invite. Every new registration starts `enabled=False` until staff approve it. An open self-registration endpoint would let anyone attach an LMS to the institution's install. |
+| 5/6. "Log in with your LMS"; launches bind to the OAuth user | New `LoginProvider.kind="moodle"` against the `local_oauth2` OIDC endpoints. The Moodle LTI `sub` is `$USER->id`. The OIDC `sub` from `local_oauth2` is also the Moodle user id, and web-service rosters carry the same `id`. So one id namespace covers login, launch and roster. Linking still goes only through `ProviderAccount` or `LTIIdentity`. There is no email linking. |
+| 7. LTI-only fallback | Moodle sites without `local_oauth2` keep working as today, with launch-only users. Once a provider is paired, 2.4 adoption applies unchanged. Connector rows can link to LTI-only users through `LTIIdentity(registration, subject = external_user_id)` (7.4), because the subject *is* the Moodle user id on that registration. |
+| 8. New-tab launch | The tool configuration sent at registration asks for window placement where the platform supports it. Operators are still told to set "Launch container: New window". The framed deep-linking case is handled in 7.6. |
+| 11. Staff authority is manual | Unchanged. The Moodle role → `teaching_staff` mapping drives course-space officer status only, as in 6.7. |
+
+### Verified platform facts (Moodle, 1EdTech, Canvas)
+
+Verified 2026-11-02 from source on `github.com/moodle/moodle` (stable branches
+`MOODLE_405_STABLE` … `MOODLE_503_STABLE`; `main` is `6.0dev`) and from the specs.
+
+| Fact | Source |
+|---|---|
+| Current branches: 4.5.15+ (`MOODLE_405_STABLE`, LTS, security support to 4 Oct 2027), 5.0.11 (end of life 5 Oct 2026), 5.1.8+ (security only, to 19 Apr 2027), 5.2.4+ (general support to 19 Apr 2027), and **5.3 LTS** (released 5 Oct 2026; security support to 1 Oct 2029). PHP: 4.5 needs 8.1–8.3; 5.2 and 5.3 need 8.3–8.4. Since 5.1 the code root moved to `public/` (`MOODLE_500_STABLE/mod/lti/version.php` exists, while 5.1 has `public/mod/lti/version.php`). | `version.php` on each branch, e.g. [5.3](https://github.com/moodle/moodle/blob/MOODLE_503_STABLE/public/version.php), [4.5](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/version.php); [release calendar](https://moodledev.io/general/releases); [5.3 PHP](https://docs.moodle.org/503/en/PHP); [5.1 upgrade notes](https://docs.moodle.org/501/en/Upgrade) |
+| Moodle (`mod_lti`) supports LTI 1.3 Dynamic Registration **since 3.10**. `startltiadvregistration.php` appends `openid_configuration` and `registration_token` and requires `moodle/site:config`. `openid-configuration.php` sets `issuer = $CFG->wwwroot` and `product_family_code = 'moodle'`. The registration response includes `deployment_id = strval($typeid)` inside `lti-tool-configuration`. | [MDL-67301](https://moodle.atlassian.net/browse/MDL-67301) (fixVersion 3.10), [startltiadvregistration.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/lti/startltiadvregistration.php), [openid-configuration.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/lti/openid-configuration.php), [registration_helper.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/lti/classes/local/ltiopenid/registration_helper.php) |
+| Moodle LTI 1.3 claims: `user_id` → `sub` from `$USER->id`; `context_id` = `$course->id`; `ContentItemSelectionRequest` maps to `LtiDeepLinkingRequest`. | [mod/lti/locallib.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/lti/locallib.php) |
+| These web-service functions exist in `lib/db/services.php` on 4.5 and `main`: `core_course_get_courses`, `core_course_get_courses_by_field`, `core_enrol_get_enrolled_users`, `core_enrol_get_users_courses`, `core_group_get_course_groups`, `core_group_get_course_groupings`, `core_group_get_group_members`, `core_group_get_groupings`, `core_cohort_get_cohorts`, `core_cohort_search_cohorts`, `core_cohort_get_cohort_members`, `core_user_get_users_by_field`. `core_enrol_get_enrolled_users` accepts options `withcapability`, `groupid`, `onlyactive`, `userfields`, `limitfrom`, `limitnumber`, and returns `id`, `username`, `groups`, `roles`, …. Its code checks `moodle/site:accessallgroups`, `moodle/course:enrolreview` and `moodle/role:review` at course context, depending on options. | [lib/db/services.php (main)](https://github.com/moodle/moodle/blob/main/public/lib/db/services.php), [(4.5)](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/lib/db/services.php), [enrol/externallib.php](https://github.com/moodle/moodle/blob/main/public/enrol/externallib.php) |
+| Declared capabilities in `services.php`: `core_group_get_course_groups` / `core_group_get_group_members` → `moodle/course:managegroups`; `core_cohort_*` → `moodle/cohort:view`; `core_course_get_courses` → `moodle/course:view, moodle/course:update, moodle/course:viewhiddencourses`. | same `services.php` |
+| Token API: `\core_external\util::generate_token(int $tokentype, stdClass $service, int $userid, context $context, int $validuntil = 0, string $iprestriction = '', string $name = '')`. | [lib/external/classes/util.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/lib/external/classes/util.php) |
+| Hooks API: `\core\hook\navigation\primary_extend` exists on 4.5. Events exist: `\core\event\user_enrolment_created`, `user_enrolment_deleted`, `group_member_added`, `group_member_removed`, `cohort_member_added`, `cohort_member_removed`, `role_assigned`. | [primary_extend.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/lib/classes/hook/navigation/primary_extend.php), [lib/classes/event/](https://github.com/moodle/moodle/tree/MOODLE_405_STABLE/lib/classes/event) |
+| Plugin licensing: "All files that implement the interface between the Moodle core and the plugin must be licensed under GNU GPL v3 (or later)." The Privacy API is required for plugins that integrate with an external system. | [Plugin contribution checklist](https://moodledev.io/general/community/plugincontribution/checklist) |
+| **Moodle 5.3 core** adds OAuth 2 clients for its *new REST API*: Authorization Code (PKCE optional for confidential clients, required for public ones) and Client credentials (the client "acts as the main site administrator, limited only by the client's scopes"). Its docs mention **no OpenID Connect, `id_token` or userinfo**, and "only a few parts of Moodle are available through the REST API". Moodle 4.5 core has no OAuth provider. | [OAuth 2 clients (5.3)](https://docs.moodle.org/503/en/OAuth_2_clients), [REST API tokens (5.3)](https://docs.moodle.org/503/en/REST_API_tokens), [5.3 new features](https://docs.moodle.org/503/en/New_Features) |
+| The third-party **`local_oauth2`** ("OAuth2 Server"): maintained by Enovation; last release 20 Oct 2026 (`release = '5.3.0'`); branches `MOODLE_405_STABLE` … `MOODLE_503_STABLE`; supports Moodle 4.5–5.3; Authorization Code with **PKCE S256**; `openid` scope with `/local/oauth2/userinfo.php` returning `sub` = Moodle user id, plus `preferred_username`, `name`, `email` by scope; ships `openid_configuration.php` and `jwks.php`; built on `bshaffer/oauth2-server-php` (last upstream push 2025-03-28). | [Marketplace page](https://marketplace.moodle.com/plugins/local_oauth2), [enovation/moodle-local_oauth2](https://github.com/enovation/moodle-local_oauth2) (README, `version.php`, branches), [bshaffer/oauth2-server-php](https://github.com/bshaffer/oauth2-server-php) |
+| Dynamic Registration spec: initiation parameters `openid_configuration` (required) and `registration_token` (optional, short-lived, single use). The tool POSTs JSON to `registration_endpoint` with `Authorization: Bearer <registration_token>`. Required tool fields: `application_type: "web"`, `grant_types` ⊇ {`client_credentials`, `implicit`}, `response_types` ⊇ {`id_token`}, `redirect_uris`, `initiate_login_uri`, `client_name`, `jwks_uri`, `token_endpoint_auth_method: "private_key_jwt"`, `scope`, and `https://purl.imsglobal.org/spec/lti-tool-configuration` {`domain`, `target_link_uri`, `claims`, `messages`}. The platform returns `client_id`; `deployment_id` is optional. The tool closes with `(window.opener \|\| window.parent).postMessage({subject: 'org.imsglobal.lti.close'}, '*')`. The tool "must validate the OpenId Configuration URL … and reject the registration request if the validation fails" (§3.5.1). The §3.4 wording is garbled; the examples imply that scheme, host and port must equal the issuer's. | [LTI DR 1.0](https://www.imsglobal.org/spec/lti-dr/v1p0) §2.1–3.7 |
+| Other platforms: Canvas supports Dynamic Registration ("with two parameters added, openid_configuration, and registration_token"). Brightspace supports it and disables the new registration by default ([D2L KB 23662](https://community.d2l.com/brightspace/kb/articles/23662), reported by the research pass, URL slug unverified). Sakai support is unverified — confirm before relying on it. **Open edX `xblock-lti-consumer` does not** (no DR code in master), so Open edX keeps the Tutor-provisioned registration. | [Canvas registration](https://developerdocs.instructure.com/services/canvas/external-tools/lti/file.registration), [D2L KB 23730](https://community.d2l.com/brightspace/kb/articles/23730-about-lti-1-3-launch-and-authentication), [xblock-lti-consumer README](https://github.com/openedx/xblock-lti-consumer/blob/master/README.rst) |
+| PyLTI1p3 has no Dynamic Registration support (no DR code in 2.0.0, its last release, 2022-11-20). | [pylti1.3](https://github.com/dmitry-viskov/pylti1.3), [PyPI JSON](https://pypi.org/pypi/pylti1p3/json) |
+| Dev/CI tooling: moodle-docker (`MOODLE_DOCKER_WWWROOT`, `MOODLE_DOCKER_DB=pgsql`, `bin/moodle-docker-compose up -d`, `admin/cli/install_database.php --agree-license …`); `moodle-plugin-ci` latest release 4.5.11 (2026-08-07). | [moodle-docker README](https://github.com/moodlehq/moodle-docker), [moodle-plugin-ci releases](https://github.com/moodlehq/moodle-plugin-ci/releases) |
+
+**Unverified, so confirm in the 7.0 spike before coding:**
+- Whether Moodle opens the deep-linking "Select content" flow in a framed modal or a new
+  window.
+- Whether a dynamically registered tool lands as "pending" and needs the admin to activate it.
+- That `core_enrol_get_enrolled_users` with `userfields=id,username,roles,groups` returns
+  only those fields.
+- The *actual* capability checks in `core_group_get_course_groups` and
+  `core_group_get_group_members` (whether read-only access is possible without
+  `moodle/course:managegroups`).
+- `local_oauth2`:
+  - its client-creation API or table, for scripted provisioning (it ships only
+    `cli/generate_keys.php`);
+  - whether its token response includes an `id_token`;
+  - its licence file (the repo shows no SPDX licence).
+- **Moodle 5.3's core REST API**: whether it exposes a current-user identity endpoint, and
+  enrolment, group or cohort reads. If both exist, a 5.3+ install could use core OAuth instead
+  of `local_oauth2` for login, and a scoped client-credentials client instead of a WS token.
+  This is checked on a 5.3 site via Site administration › Development › Moodle REST API.
+- Whether moodle-docker serves `public/` as the docroot for 5.1+.
+- How a `primary_extend` node can request a new tab.
+
+### Step overview
+
+| Step | Title | Size | Planned commits |
+|---|---|---|---|
+| 7.0 | Spike against moodle-docker 4.5 and 5.3 | S | `docs: record moodle integration findings` |
+| 7.1 | Dynamic Registration, tool side | L | `feat: add lti registration invites`, `feat: implement lti dynamic registration`, `feat: approve dynamic registrations in admin` |
+| 7.2 | Moodle login provider adapter | M | `feat: add moodle oidc login adapter` |
+| 7.3 | `local_engage` companion plugin | L | `feat: scaffold local_engage moodle plugin`, `feat: provision engage connector from moodle cli`, `feat: add engage navigation link`, `feat: add moodle privacy provider` |
+| 7.4 | Moodle connector adapter | L | `feat: add moodle connector adapter`, `feat: add site groups mirror for moodle cohorts`, `feat: link moodle roster rows to lti identities` |
+| 7.5 | Optional: Moodle change nudges | S | `feat: send sync nudges from moodle events` |
+| 7.6 | Deep Linking on Moodle (framed case) | M | `feat: support framed deep link picker` (only if 7.0 confirms framing) |
+| 7.7 | Packaging, CI and install docs | M | `ci: test local_engage with moodle-plugin-ci`, `ci: run moodle e2e nightly`, `docs: add moodle install guide` |
+| 7.8 | Frontend | S | `feat: show moodle provider on login`, `feat: show cohort spaces` |
+| 7.9 | Real Moodle acceptance and review | M | — |
+
+### 7.0 Spike (S)
+
+Start moodle-docker with Moodle 4.5 (LTS) and 5.3 on PostgreSQL. Install `local_oauth2` from
+its matching branch, manually register Engage through Moodle's own LTI Advantage URL flow, and
+answer every "unverified" item above with recorded evidence. Store response samples with
+personal data stripped, the deep-linking framing behaviour (screenshot), and the pending/active
+state. Put the results in the `connectors/adapters/moodle.py` and `identity/adapters/moodle.py`
+module docstrings, and in `moodle-plugin/local_engage/README.md`. No product code.
+
+### 7.1 LTI Advantage Dynamic Registration — tool side (L)
+
+Generic. Nothing in it is Moodle-specific except the tests.
+
+**Models** (all additive, with defaults):
+
+```
+lti.RegistrationInvite
+  id                UUID pk
+  token_hash        CharField(64, unique)            # sha256 of a 256-bit token
+  created_by        FK accounts.User (PROTECT)       # campus staff only
+  note              CharField(200, blank)            # "Moodle production"
+  login_provider    FK identity.LoginProvider (null, PROTECT)   # pair on approval (optional)
+  expires_at        DateTimeField                    # now + 24 h
+  consumed_at       DateTimeField(null)
+  registration      FK lti.LTIRegistration (null, SET_NULL)    # result
+
+lti.LTIRegistration (new fields)
+  source            CharField(choices=["manual","dynamic"], default "manual")
+  platform_family   CharField(64, blank)             # product_family_code, e.g. "moodle"
+  platform_version  CharField(64, blank)
+  registration_client_uri  URLField(1000, blank)     # if the platform returned one
+  # enabled already exists; dynamic registrations are created enabled=False
+```
+
+`registration_access_token` is **not** stored. Engage never updates a registration through
+RFC 7592; a re-registration creates a new one.
+
+**Endpoint:** `GET /lti/register/<invite-token>/?openid_configuration=…&registration_token=…`.
+This is a protocol page, server-rendered and minimal, like the LTI views. It may be framed by
+the platform, so its frame policy is `frame-ancestors` set to the openid configuration's origin
+once validated, and `'none'` before that.
+
+`lti/registration.py::register_platform(invite_token, openid_configuration_url,
+registration_token) -> LTIRegistration`, in order:
+1. Look up the invite by hash: unconsumed and unexpired. It is **not** consumed yet, so a
+   transient platform error can be retried.
+2. Validate `openid_configuration_url`:
+   - `https` (or `http` only with `DEBUG`);
+   - no fragment, no userinfo;
+   - resolve the host and refuse loopback, private, link-local and multicast addresses unless
+     `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1` (for moodle-docker CI only; refused unless `DEBUG`).
+     This is the SSRF guard.
+3. `GET` it with timeouts of 3 s connect and 10 s read, a 256 KB cap and **no redirects**.
+   Validate the JSON:
+   - `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri` and
+     `registration_endpoint` are absolute URLs;
+   - `token_endpoint_auth_methods_supported` ∋ `private_key_jwt`;
+   - `id_token_signing_alg_values_supported` ∋ `RS256`;
+   - the `https://purl.imsglobal.org/spec/lti-platform-configuration` object has
+     `product_family_code`, `version` and `messages_supported`.
+   - **Issuer match:** the scheme, host and port of `openid_configuration_url` must equal
+     those of `issuer`. Compare parsed components, never string prefixes:
+     `https://lms.example.edu.attacker.io` must fail.
+   - `registration_endpoint` must be on the issuer's origin. This is an Engage rule beyond
+     the spec, to keep the registration token on the same host.
+4. `POST` the client registration JSON to `registration_endpoint`, with
+   `Authorization: Bearer <registration_token>` when one was given, and the same network
+   guards:
+   ```json
+   {"application_type": "web",
+    "response_types": ["id_token"],
+    "grant_types": ["implicit", "client_credentials"],
+    "initiate_login_uri": "https://<host>/lti/login/",
+    "redirect_uris": ["https://<host>/lti/launch/"],
+    "client_name": "Engage",
+    "jwks_uri": "https://<host>/lti/jwks/",
+    "logo_uri": "https://<host>/static/engage-icon.png",
+    "token_endpoint_auth_method": "private_key_jwt",
+    "scope": "",
+    "https://purl.imsglobal.org/spec/lti-tool-configuration": {
+      "domain": "<host>",
+      "target_link_uri": "https://<host>/lti/launch/",
+      "claims": ["iss", "sub", "name", "given_name", "family_name", "email"],
+      "messages": [
+        {"type": "LtiResourceLinkRequest", "target_link_uri": "https://<host>/lti/launch/",
+         "label": "Engage"},
+        {"type": "LtiDeepLinkingRequest", "target_link_uri": "https://<host>/lti/launch/",
+         "label": "Add a club or event"}
+      ]}}
+   ```
+   `scope` stays empty until R3 adds NRPS/AGS. `<host>` comes from a new
+   `ENGAGE_PUBLIC_BASE_URL` setting, never from the request `Host` header. Placement names and
+   any platform-specific extras are added only where the 7.0 spike shows they are needed.
+5. Response: require `client_id`. In one transaction:
+   - create `LTIRegistration(issuer, client_id, auth_login_url=authorization_endpoint,
+     auth_token_url=token_endpoint, platform_jwks_url=jwks_uri, source="dynamic",
+     platform_family, platform_version, enabled=False, login_provider=invite.login_provider)`;
+   - create `LTIDeployment` if `deployment_id` was returned (Moodle returns it);
+   - consume the invite.
+
+   `(issuer, client_id)` is already unique, so a duplicate means a re-registration: refuse it
+   with a clear message.
+6. Render "Registered — waiting for approval by Engage staff". The page posts
+   `{subject: "org.imsglobal.lti.close"}` to `window.opener || window.parent` (script with a
+   CSP nonce) and has a close button.
+
+**Approval:** Django admin action "Approve and enable" (staff only, through
+`lti/services.py::approve_registration`). It shows the platform family and the issuer. Admin
+also gets an action "Create registration invite" that shows the URL **once**
+(`https://<host>/lti/register/<token>/`).
+
+**Missing deployment ids:** platforms that omit `deployment_id` need it added in admin, the
+same as manual registrations today. Engage does not auto-trust new deployment ids.
+
+**Errors:** stable codes (`invite_invalid`, `config_unreachable`, `config_invalid`,
+`issuer_mismatch`, `registration_rejected`, `duplicate_registration`) with a human message.
+Responses never include stack traces or upstream bodies.
+
+Tests (`test_dynamic_registration.py`, platform stubbed): the happy path with
+Moodle-shaped config from the spike samples, plus a Canvas-shaped config taken from its public
+docs; issuer mismatch (subdomain, different port, prefix attack); redirects refused; private-IP
+refusal and the dev override; oversize config; missing `private_key_jwt`; a `registration_token`
+forwarded as a Bearer header; no token → no `Authorization` header; invite expiry, reuse and
+single consumption; the platform returning 400; `deployment_id` present or absent; the
+registration starts disabled and the admin approval enables it; the close message is in the
+page; the request `Host` header is ignored.
+
+### 7.2 Moodle login provider (M)
+
+- Add `("moodle", "Moodle")` to `LoginProvider.PROVIDER_KINDS`. This is a data-preserving
+  migration (choices only).
+- `identity/adapters/moodle.py::MoodleOAuthAdapter` implements the 2.2 `OAuthAdapter`
+  protocol against `local_oauth2`:
+  - authorize: `{base}/local/oauth2/login.php` with `client_id`, `response_type=code`,
+    `redirect_uri`, `state`, `scope="openid profile email"`, `code_challenge`,
+    `code_challenge_method=S256`;
+  - token: `POST {base}/local/oauth2/token.php` (`grant_type=authorization_code`, `code`,
+    `client_id`, `client_secret`, `code_verifier`);
+  - profile: `GET {base}/local/oauth2/userinfo.php` with the Bearer token → `Profile(
+    external_user_id=sub, username=preferred_username, email, name)`. If the spike shows an
+    `id_token` is returned, verify it against `{base}/local/oauth2/jwks.php` instead, and
+    record which path is used, as 2.2 does.
+  - The token is discarded after `exchange`, and the `.php` paths are recorded in the module
+    docstring.
+- `identity/adapters/__init__.py::get_adapter` dispatches on `kind`.
+- Pairing: the `LoginProvider` is created by `local_engage`'s provisioning output (7.3) or by
+  hand in admin, then attached to the dynamically created `LTIRegistration`. Existing LTI-only
+  Moodle users are **adopted** on their next launch (2.4 rule 2), with no new code.
+
+Tests: adapter against stubbed endpoints (happy path, PKCE parameters present, state
+mismatch, `sub` missing, a non-numeric `sub` accepted as an opaque string); adoption of an
+LTI-only Moodle user through the full continue → OAuth → callback path.
+
+### 7.3 `local_engage` companion plugin (L)
+
+**Location and licence:** `moodle-plugin/local_engage/` in this repository, with its own
+`LICENSE` (GPL-3.0-or-later) and SPDX headers on every PHP file.
+
+The Engage service stays AGPL-3.0. The two programs communicate only over HTTP/LTI and share no
+code, so the plugin's licence is independent. The repo `README.md` explains the split. Released
+as `local_engage-<version>.zip` (top folder `engage/`, installed to `local/engage` on 4.5–5.0
+and `public/local/engage` on 5.1+), attached to the GitHub release.
+
+**Supported Moodle versions:** 4.5 LTS, 5.2 and 5.3 LTS. 5.0 is end-of-life, and 5.1 is in
+security-only support until April 2027. `version.php`: `$plugin->component = 'local_engage'`,
+`requires` = the 4.5 version number, `supported = [405, 503]`, `maturity`, `release`.
+
+**OAuth2/OIDC provider: depend on `local_oauth2`, do not build one.**
+
+| Option | For | Against |
+|---|---|---|
+| Depend on Enovation `local_oauth2` | Maintained (Oct 2026 release, branches for 4.5–5.3); already does auth code + PKCE S256, `openid` scope, userinfo, JWKS; a security-sensitive OAuth server stays someone else's maintained code; institutions may already run it | A third-party dependency; built on `bshaffer/oauth2-server-php`, whose upstream is quiet (last push 2025-03); no scripted client creation (spike) |
+| Build our own in `local_engage` | Full control, single plugin | Writing and maintaining an OAuth/OIDC server in PHP for one maintainer; much larger review and security surface; duplicates a maintained plugin |
+| Moodle 5.3 core OAuth 2 | First-party; scopes; client credentials | 5.3+ only (not 4.5 LTS); no documented OIDC or userinfo; the new REST API covers "only a few parts of Moodle" |
+
+**Decision:** depend on `local_oauth2` as an **optional** dependency. It is the only option
+that works on 4.5 LTS. If the 7.0 spike shows Moodle 5.3 core exposes a current-user endpoint,
+add a `moodle_core` login adapter for 5.3+ as a follow-up. It would plug into the same
+`OAuthAdapter` protocol, and `local_oauth2` remains the 4.5 path. It is not listed in
+`$plugin->dependencies`, so sites without it still get registration, navigation and the
+connector, with LTI-only users. Revisit only if `local_oauth2` becomes unmaintained. The fallback
+then is a minimal provider (auth code + PKCE + userinfo) in `local_engage`, planned separately.
+
+**Features:**
+1. **Admin settings** (`settings.php`, `moodle/site:config`): Engage base URL, the Engage
+   registration invite URL (pasted once), and a "show Engage in navigation" toggle.
+2. **Registration helper:** a page `local/engage/register.php` (`moodle/site:config` +
+   `sesskey`). It links the admin to Moodle's own LTI Advantage "Tool URL" registration
+   (`mod/lti/startltiadvregistration.php`), pre-filled with the invite URL. **Moodle's core
+   flow does the protocol work**; the plugin never re-implements Dynamic Registration. After
+   registration it reminds the admin to set "Launch container: New window" and to activate the
+   tool if Moodle leaves it pending (spike).
+3. **Provisioning CLI** `local/engage/cli/provision.php --engage-url=… [--oauth]
+   [--ip-restriction=…]`. It is idempotent and prints a JSON block for the Engage operator:
+   - creates a system role `engage_connector` with only the capabilities 7.0 proved necessary.
+     Starting set to confirm: `webservice/rest:use`, `moodle/course:view`,
+     `moodle/course:viewhiddencourses`, `moodle/course:viewparticipants`,
+     `moodle/course:enrolreview`, `moodle/role:review`, `moodle/site:accessallgroups`,
+     `moodle/cohort:view`, `moodle/user:viewdetails`, and `moodle/course:managegroups` only if
+     the group functions cannot work without it;
+   - creates user `engage_connector` (auth `nologin`), assigns the role at system context and
+     authorises it on the plugin's external service;
+   - the external service `local_engage_connector` is declared in `db/services.php` (`$services`
+     with exactly the functions in 7.4, `restrictedusers => 1`, `enabled => 1`);
+   - generates a permanent token through `\core_external\util::generate_token(...)` with
+     optional `$iprestriction` (Engage's egress IP). Rerunning rotates it;
+   - with `--oauth` and `local_oauth2` installed, creates the OAuth client (redirect URI
+     `https://<engage>/auth/callback/<provider-id>/`, PKCE required, scopes
+     `openid profile email`) through `local_oauth2`'s API if 7.0 finds one; otherwise it prints
+     the exact admin-UI steps;
+   - output: `{"connector": {"base_url", "token"}, "login_provider": {"client_id",
+     "client_secret"}}`. The secrets go into Engage env vars named in admin (`client_secret_env`),
+     never into Engage's DB.
+4. **Navigation link:** a `db/hooks.php` callback for `\core\hook\navigation\primary_extend`
+   adds "Engage" for logged-in users (when the toggle is on). It points to
+   `https://<engage>/auth/login/<provider-id>/?next=/` when OAuth is configured, otherwise to
+   Engage's home. It opens in a new tab if the hook node supports it (spike), otherwise as a
+   same-tab link (Engage is a separate site, which is acceptable).
+5. **Privacy API:** `classes/privacy/provider.php`. It declares an external location
+   (`link_external_location('engage', [userid, username, roles, groups, cohorts], …)`) because
+   the connector exports these to Engage. The plugin stores no personal data itself
+   (token/user rows belong to core).
+6. **Optional event observers** (7.5).
+
+**Plugin tests:** PHPUnit for provisioning idempotency (role caps exact, the token rotates, the
+service function list exact), the hook output and the privacy provider (`provider_testcase`).
+Behat for the settings page and the registration helper link. Run through `moodle-plugin-ci`
+(7.7).
+
+### 7.4 Moodle connector adapter (L)
+
+`Connector.kind` gains `"moodle"`. For Moodle connectors, `client_id` may be blank and
+`client_secret_env` names the env var holding the WS token (for example
+`ENGAGE_CONNECTOR_MOODLE_TOKEN`). `connectors/adapters/moodle.py::MoodleConnectorAdapter`:
+- Transport: `POST {base}/webservice/rest/server.php` (form fields `wstoken`, `wsfunction`,
+  `moodlewsrestformat=json`). Moodle reports errors as HTTP 200 with
+  `{"exception", "errorcode"}`, so these map to the 6.2 stable codes (`invalidtoken` →
+  `auth_failed`, `nopermissions`/`required_capability_exception` → `forbidden`). The
+  allowlist is the exact `wsfunction` set below, and the token goes in the body, never in a
+  logged URL.
+
+| Interface method | Moodle function | Notes |
+|---|---|---|
+| `get_course` | `core_course_get_courses_by_field(field=id, value=…)` | empty → `None` |
+| `iter_courses` | `core_course_get_courses_by_field()` (no filter) | admin picker; confirm the payload size on large sites in the spike |
+| `iter_enrollments` | `core_enrol_get_enrolled_users(courseid, options: userfields=id,username,roles,groups; limitfrom/limitnumber=500)` | role shortname mapping: `editingteacher`, `teacher` → `teaching_staff`; `student` → `learner`; others ignored; override via `ENGAGE_MOODLE_STAFF_ROLES` / `ENGAGE_MOODLE_LEARNER_ROLES`. Active and inactive handling via `onlyactive` (two passes or `onlysuspended`; decide in the spike). |
+| `iter_groups` | groups and members come from the same `core_enrol_get_enrolled_users` rows (`groups`), plus `core_group_get_course_groups(courseid)` for names | avoids N calls; `core_group_get_group_members` only as a fallback |
+| site groups | `core_cohort_get_cohorts` / `core_cohort_search_cohorts`, `core_cohort_get_cohort_members(cohortids)` | only cohorts staff mark as tracked (below) |
+| `resolve_user_ids` | not needed | `USER_IDS_IN_ROSTER` capability; the roster `id` is the external user id |
+
+Groupings are not mirrored (no spaces are ever made for them, see 6.7). Re-add them only on
+demand.
+
+**New LMS-neutral mirror for site-level groups** (Moodle cohorts are site-wide, not
+per-course):
+
+```
+connectors.SiteGroup
+  id, connector FK (PROTECT), external_id CharField(255), name CharField(255),
+  tracked BooleanField(default=False),          # staff opt-in per cohort (data minimisation)
+  space OneToOne organizations.Organization (null, PROTECT), synced_at
+  unique: (connector, external_id)
+connectors.SiteGroupMembership
+  id, site_group FK (CASCADE), external_user FK ExternalUser (CASCADE)
+  unique: (site_group, external_user)
+```
+
+Site groups get spaces through the same `ensure_space` / `reconcile_space_memberships` path as
+6.7 (never officers). Retention and deletion rules from 6.12 extend to them.
+
+**LTI-only linking (decision 7):** a new capability `LTI_SUBJECT_IS_USER_ID`, which Moodle
+declares because the Moodle LTI `sub` is `$USER->id`. When the connector has it, sync links
+`ExternalUser.user` either through `ProviderAccount(login_provider, external_user_id)` or,
+when there is none, through `LTIIdentity(registration=connector.registration,
+subject=external_user_id)`. This requires `connector.registration` to be set. It is the same
+issuer and the same id namespace, so it is not email or username linking. When a provider
+appears later, 2.4 adoption moves the identity and the link follows the user. With this
+change, `Connector.login_provider` becomes nullable: a migration preserving data, with a
+model `clean()` that requires a provider unless the adapter declares
+`LTI_SUBJECT_IS_USER_ID`.
+
+Tests: transport error mapping (200 with an exception body); pagination via
+`limitfrom`/`limitnumber`; role mapping and overrides; group membership from roster rows;
+cohort sync for tracked cohorts only; LTI-identity linking and ProviderAccount precedence; the
+allowlist; constant queries (reusing the 6.4 harness with Moodle-shaped fixtures).
+
+### 7.5 Optional: Moodle change nudges (S)
+
+Only if freshness proves insufficient, as with 6.14. `local_engage` adds `db/events.php`
+observers for `\core\event\user_enrolment_created`, `user_enrolment_deleted`,
+`group_member_added`, `group_member_removed`, `cohort_member_added`, `cohort_member_removed`
+and `role_assigned`. Each queues an **ad-hoc task**, so no HTTP runs in the user's request. The
+task posts `{"course": "<id>"}` or `{"site_group": "<id>"}` to the 6.14
+`/api/v1/connectors/{id}/nudge/` with the same HMAC scheme. There is no user data in the
+payload.
+
+### 7.6 Deep Linking on Moodle (M, only if 7.0 shows framing)
+
+If Moodle runs "Select content" inside a framed modal, the 6.11 top-level picker breaks the
+return path: Moodle's return page expects to run in that frame. Two reasons:
+- a new tab cannot hand the result back to the editing form;
+- a `SameSite=Lax` Engage session is not sent inside the iframe (decision 8).
+
+Plan for this case:
+- a deep-linking launch whose `launch_presentation.document_target` is `iframe` (or that the
+  framed detector from 2.5 catches) skips the session/OAuth step entirely;
+- `continue_view` resolves the user **only from an existing `LTIIdentity`** (no session is
+  written) and creates the `DeepLinkSession` with a single-use 256-bit token (hashed, 30 min);
+- it navigates the frame to `/lti/deep-link/<token>/picker`. That LTI view is frameable only by
+  the registration's issuer origin (the existing `_lms_frame_policy` mechanism) and serves the
+  SPA shell with the picker route;
+- the picker API accepts `X-Engage-Deep-Link: <token>` *only* on the three
+  `/api/v1/deep-links/…` endpoints from 6.11. The token gives no other API access.
+  Candidates are limited to what that identity's user may see, or to listed clubs and campus
+  events when the identity is new.
+
+This is a deliberate, narrow exception to "no app framing": one single-purpose screen,
+token-scoped, with no session. It is recorded here and in the README. If 7.0 shows that
+Moodle uses a new window, skip this step.
+
+Tests: token scoping (any other API → 401); frame-ancestors equal to the issuer origin; no
+session cookie set; single use; expiry.
+
+### 7.7 Packaging, CI and install docs (M)
+
+- **Plugin CI** (`.github/workflows/moodle-plugin.yml`, path-filtered to `moodle-plugin/**`):
+  `moodle-plugin-ci` 4.x matrix `MOODLE_405_STABLE` (PHP 8.1, 8.3), `MOODLE_502_STABLE` and
+  `MOODLE_503_STABLE` (PHP 8.3, 8.4) × PostgreSQL. It runs `phplint`, `phpcs` (moodle standard), `phpdoc`, `validate`, `savepoints`,
+  `mustache`, `phpunit` and `behat`. Re-check the PHP ranges against docs.moodle.org when a
+  branch is added.
+- **Nightly e2e** (`.github/workflows/moodle-e2e.yml`, scheduled plus manual, not on every
+  PR):
+  - start moodle-docker (`MOODLE_DOCKER_DB=pgsql`, 4.5 and 5.3), the Engage container and
+    PostgreSQL;
+  - `install_database.php`;
+  - install `local_oauth2` and `local_engage`, run `provision.php --oauth`, and create a
+    course with a teacher, 3 students, 2 groups and a cohort;
+  - create an invite in Engage, then drive Moodle's Tool URL registration with Playwright;
+  - approve in Engage and run `engage_sync --once`;
+  - run the Playwright flows from 7.9.
+  - `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1` and `DEBUG` are set only in this job.
+- **Release:** the release workflow (5.1) also zips `moodle-plugin/local_engage` and attaches
+  `local_engage-<version>.zip`. `verify_version_sync.py` learns the plugin's `$plugin->release`.
+- **Docs:** a README "Moodle" section covering:
+  - prerequisites (Moodle 4.5+, HTTPS, optional `local_oauth2`);
+  - install `local_engage`, then create an invite in Engage, register in Moodle, approve in
+    Engage;
+  - run `provision.php` and set the env vars;
+  - "Launch container: New window";
+  - the capability list and the token IP restriction;
+  - the privacy notes, extending 6.12.
+
+### 7.8 Frontend (S)
+
+- `/login`: providers already list from `/auth/providers/`. Add a Moodle icon and name, with
+  no layout change.
+- Cohort (site-group) spaces use the course-space presentation from 6.13, with the badge
+  "Cohort" and the line "Members come from your Moodle cohort *<name>*".
+- Run impeccable `critique` on the login page with two providers, at 375 px and 1280 px, light
+  and dark.
+
+### 7.9 Stage 7 acceptance
+
+**Automated:** all 7.x tests pass on SQLite and PostgreSQL. `make qa`, CI, the 6.0 upgrade job
+and the plugin CI matrix are green. The nightly Moodle e2e passes twice in a row on 4.5 and 5.3.
+
+**Real Moodle runs (manual, recorded here with versions and dates).** These use moodle-docker
+4.5 LTS and 5.3, plus one HTTPS Moodle (any real or staging host) for Deep Linking.
+1. Engage staff creates an invite. The Moodle admin pastes the URL into Moodle's LTI Advantage
+   registration. The registration appears in Engage disabled, staff approves it, and the tool
+   is active in Moodle. No keys or URLs were copied by hand.
+2. Without `local_oauth2`: a student launches from a course → new tab → an LTI-only Engage user
+   is created, and the course space shows them as a member after sync (LTI-identity linking).
+3. Install `local_oauth2` and run `provision.php --oauth`, set the env vars, pair the provider.
+   The same student launches again → OAuth with Moodle (silent if logged in) → **the same
+   Engage user is adopted**, memberships kept. Direct "Log in with Moodle" from `/login` works.
+4. The teacher (`editingteacher`) is an officer of the course space only. They create a
+   members-only event and a student checks in. A student in another course cannot see it.
+5. Group and tracked-cohort spaces have exactly the right members. Removing a student from a
+   group in Moodle removes them from the group space after the next sync (or a nudge, if 7.5
+   shipped).
+6. Deep Linking from the Moodle activity chooser places an Engage club. The resulting
+   activity launches to that club, in a new tab, on the HTTPS Moodle.
+7. The Engage DB has no Moodle WS token, OAuth secret or access token (`psql` grep). The WS
+   token and OAuth secret exist only in env.
+8. Optional: register the same Engage install with a Canvas test instance through Dynamic
+   Registration (smoke test only; not a gate).
+
+Sonnet 5.5 review of the stage diff (Engage and `local_engage`) plus test evidence. Findings
+verified, fixed or recorded before the stage is marked DONE.
+
+**Risks (stage 7):**
+- **Moodle's own OAuth 2 in 5.3** may make `local_oauth2` unnecessary on newer sites. Watch
+  the core REST API and revisit after the spike.
+- **Third-party OAuth dependency.** Moodle login relies on `local_oauth2`, which sits on a
+  quiet upstream library. Mitigation: it is optional (LTI-only fallback), version-pinned in the
+  docs, and has a planned fallback.
+- **Self-registration abuse.** Mitigated by single-use invites, disabled-until-approved
+  registrations, the SSRF guard and the issuer-origin match.
+- **WS role breadth.** `core_group_get_course_groups` may require `moodle/course:managegroups`,
+  a write capability, on a read-only integration user. The 7.0 spike decides. If it is needed,
+  it is documented and the token is IP-restricted.
+- **Framed content selection** (7.6) is a narrow framing exception. If 7.0 confirms framing,
+  it needs specific review attention.
+- **Moodle path layout change in 5.1** (`public/`). Install docs and CI must handle both
+  layouts.
+- **Dynamic Registration spec ambiguity** (§3.4 issuer rule). Engage chooses the strict
+  origin match, which may reject unusual platform setups. The error message says why.
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
-**R1 — Course-aware layer.** Connector interface in `engage.connectors`:
-`capabilities()`, `sync_courses()`, `sync_enrollments(course)`, `sync_groups(course)`.
-LMS-neutral mirror models `Course`, `Section`, `CourseGroup`, `Enrollment` keyed by
-`(provider, external_id)`; no Open edX vocabulary in core models. Open edX adapter:
-enrollments, cohorts, teams over REST; event bus where available. Features: automatic
-cohort/program spaces, "people in your program joined…", instructor events with attendance,
-Deep Linking to place clubs/events in course content. Data minimisation and deletion on
-unenrolment are part of the design.
+**R1 — Course-aware layer.** Planned in detail as **Stage 6** above (Open edX connector, mirror
+models, course spaces, recommendations, instructor events, Deep Linking).
 
-**R2 — Moodle.** LTI Dynamic Registration (also used by Canvas); GPL-3.0 companion plugin:
-dynamic registration, navigation link, and an OAuth2 provider endpoint so Moodle users leave
-the LTI-only fallback; groups/cohorts connector.
+**R2 — Moodle.** Planned in detail as **Stage 7** above (Dynamic Registration, `local_engage`
+companion plugin, Moodle connector).
 
 **R3 — Portable LTI Advantage.** NRPS rosters for platforms without a connector; AGS for
 attendance or co-curricular credit.
@@ -623,6 +2051,6 @@ attendance or co-curricular credit.
 - No demand validation yet; clubs-first competes with incumbents on their strongest features.
 - First binding costs one OAuth redirect; it is silent only while the LMS session is live.
 - Open edX JWT claim names and management-command flags must be confirmed on Verawood (2.2, 2.7).
-- Moodle has no built-in OAuth2 provider; R2 must ship one in the companion plugin.
+- Moodle 4.5 has no built-in OIDC provider; Stage 7 depends on the third-party `local_oauth2` plugin (core OAuth 2 in 5.3+ is a follow-up).
 - LTI-only fallback users have no standalone login until their platform gets a provider.
 - Single maintainer: hold the scope line in the product decisions.
