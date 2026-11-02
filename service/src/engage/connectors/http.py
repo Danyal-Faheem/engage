@@ -25,6 +25,38 @@ DEFAULT_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
 DEFAULT_MAX_PAGES = 2000
 DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_BACKOFF_FACTOR = 0.5
+MAX_RETRY_AFTER_SECONDS = 60.0  # an upstream Retry-After must not park a worker for hours
+
+
+def _origin_of(url: str) -> tuple[str, str, int | None]:
+    """Return the (scheme, host, port) origin of an absolute URL, with default ports filled in.
+
+    Args:
+        url: Absolute http or https URL.
+
+    Returns:
+        Lower-cased scheme and host, and the explicit or default port.
+
+    Raises:
+        ValueError: If the URL has an invalid port.
+    """
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port or {"http": 80, "https": 443}.get(scheme)
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def _log_target(url: str) -> str:
+    """Return a URL without its query string, so usernames in query parameters stay out of logs.
+
+    Args:
+        url: Full request URL.
+
+    Returns:
+        The URL with query and fragment removed.
+    """
+    parts = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 class ConnectorHttpError(Exception):
@@ -142,23 +174,22 @@ class ConnectorHttpClient:
         """Exit context manager."""
         self.close()
 
-    def _is_allowed(self, method: str, path: str, query: str = "") -> bool:
-        """Check if method and path match any rule in the allowlist.
+    def _is_allowed(self, method: str, path: str) -> bool:
+        """Check if method and path fully match a rule in the allowlist.
+
+        Only the path is matched. Query strings never widen what a rule allows.
 
         Args:
             method: HTTP method.
-            path: URL path.
-            query: URL query string if present.
+            path: URL path without query string.
 
         Returns:
             True if permitted by allowlist, False otherwise.
         """
         method_upper = method.upper()
-        full_path = f"{path}?{query}" if query else path
         for allowed_method, pattern in self.allowlist:
-            if allowed_method.upper() == method_upper:
-                if pattern.search(path) or pattern.search(full_path):
-                    return True
+            if allowed_method.upper() == method_upper and pattern.fullmatch(path):
+                return True
         return False
 
     def _verify_allowlist(self, method: str, path_or_url: str) -> None:
@@ -173,7 +204,7 @@ class ConnectorHttpClient:
         """
         parsed = urllib.parse.urlsplit(path_or_url)
         path = parsed.path
-        if not self._is_allowed(method, path, parsed.query):
+        if not self._is_allowed(method, path):
             logger.warning(
                 "Connector allowlist rejected request: %s %s",
                 method.upper(),
@@ -187,21 +218,37 @@ class ConnectorHttpClient:
     def _resolve_url(self, path_or_url: str) -> str:
         """Resolve full target URL using internal or public base URL.
 
+        Absolute URLs (for example pagination `next` links) are accepted only when their origin
+        is the connector's public or internal origin. Anything else would receive the bearer
+        token, so it is refused before a token is attached.
+
         Args:
             path_or_url: Path or full URL.
 
         Returns:
             Fully-qualified target URL.
+
+        Raises:
+            ConnectorHttpError: If an absolute URL points outside the connector origin.
         """
         target_base = (self.connector.internal_base_url or self.connector.base_url).rstrip("/")
         if path_or_url.startswith(("http://", "https://")):
-            public_base = self.connector.base_url.rstrip("/")
-            if public_base and path_or_url.startswith(public_base):
-                subpath = path_or_url[len(public_base) :]
-                if not subpath.startswith("/"):
-                    subpath = "/" + subpath
-                return f"{target_base}{subpath}"
-            return path_or_url
+            try:
+                origin = _origin_of(path_or_url)
+                allowed = {
+                    _origin_of(self.connector.base_url),
+                    _origin_of(self.connector.internal_base_url or self.connector.base_url),
+                }
+            except ValueError as err:
+                raise ConnectorHttpError("forbidden", message="Invalid absolute URL") from err
+            if origin not in allowed:
+                raise ConnectorHttpError(
+                    "forbidden",
+                    message="Absolute URL is outside the connector origin",
+                )
+            parts = urllib.parse.urlsplit(path_or_url)
+            subpath = parts.path + (f"?{parts.query}" if parts.query else "")
+            return f"{target_base}{subpath}"
         if not path_or_url.startswith("/"):
             path_or_url = "/" + path_or_url
         return f"{target_base}{path_or_url}"
@@ -379,7 +426,7 @@ class ConnectorHttpClient:
             logger.debug(
                 "Connector HTTP %s %s (attempt %d/%d, headers: %s)",
                 method.upper(),
-                full_url,
+                _log_target(full_url),
                 attempt,
                 self.max_attempts,
                 _sanitize_headers(req_headers),
@@ -396,13 +443,14 @@ class ConnectorHttpClient:
                     auth=auth,
                     timeout=self.timeout,
                     stream=True,
+                    allow_redirects=False,
                 )
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
                 logger.warning(
                     "Network error on %s %s: %s (attempt %d/%d)",
                     method.upper(),
-                    full_url,
-                    err,
+                    _log_target(full_url),
+                    type(err).__name__,
                     attempt,
                     self.max_attempts,
                 )
@@ -423,7 +471,7 @@ class ConnectorHttpClient:
             if resp.status_code == 401 and use_bearer and effective_fetcher and not refreshed_token:
                 logger.info(
                     "Received 401 from %s, clearing token cache and retrying",
-                    full_url,
+                    _log_target(full_url),
                 )
                 refreshed_token = True
                 self.invalidate_token_cache()
@@ -437,10 +485,11 @@ class ConnectorHttpClient:
                     backoff = self._parse_retry_after(resp.headers.get("Retry-After"))
                     if backoff is None:
                         backoff = self._calculate_backoff(attempt)
+                    backoff = min(backoff, MAX_RETRY_AFTER_SECONDS)
                     logger.warning(
                         "Retryable status %d from %s; backing off for %.2fs (attempt %d/%d)",
                         resp.status_code,
-                        full_url,
+                        _log_target(full_url),
                         backoff,
                         attempt,
                         self.max_attempts,
@@ -458,6 +507,13 @@ class ConnectorHttpClient:
                     "upstream_error",
                     status_code=resp.status_code,
                     message=f"Upstream server error HTTP {resp.status_code}",
+                )
+
+            if 300 <= resp.status_code < 400:
+                raise ConnectorHttpError(
+                    "upstream_error",
+                    status_code=resp.status_code,
+                    message="Upstream redirect refused; redirects are not followed",
                 )
 
             # Check status codes

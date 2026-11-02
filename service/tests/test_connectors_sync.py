@@ -792,7 +792,8 @@ def test_note_launch_efficiency(
     # First launch: creates course, enqueues launch job
     with CaptureQueriesContext(connection) as ctx_create:
         note_launch(context)
-    assert len(ctx_create) <= 4
+    # connector, course lookup, savepoint pair, insert, job: the savepoint is counted
+    assert len(ctx_create) <= 6
 
     created_course = Course.objects.get(connector=connector, external_id="course-canvas-999")
     assert created_course.tracked is True
@@ -1077,10 +1078,44 @@ def test_handle_job_failure_collision_with_duplicate_queued(
 
 
 @pytest.mark.django_db
-def test_note_launch_concurrent_race_handling(
+def test_note_launch_context_linked_to_other_course_does_not_crash(
+    connector: Connector,
+) -> None:
+    """A launch whose context already belongs to another course is ignored, never a 500."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-client",
+        auth_login_url="https://lms.example.edu/auth",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = reg
+    connector.save(update_fields=["registration"])
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-linked-elsewhere",
+        title="Linked Elsewhere",
+        label="LNK",
+    )
+    Course.objects.create(
+        connector=connector,
+        external_id="course-other-key",
+        tracked=True,
+        lti_context=ctx,
+    )
+
+    note_launch(ctx)
+
+    assert not Course.objects.filter(external_id="course-linked-elsewhere").exists()
+    assert not SyncJob.objects.filter(reason=SyncJob.Reason.LAUNCH).exists()
+
+
+@pytest.mark.django_db
+def test_note_launch_insert_race_is_silent(
     connector: Connector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify note_launch recovers from concurrent creation race without error."""
+    """If the insert loses a race and no row is visible afterwards, the launch still succeeds."""
     from django.db import IntegrityError
 
     reg = LTIRegistration.objects.create(
@@ -1092,11 +1127,7 @@ def test_note_launch_concurrent_race_handling(
     )
     connector.registration = reg
     connector.save(update_fields=["registration"])
-
-    dep = LTIDeployment.objects.create(
-        registration=reg,
-        deployment_id="dep-1",
-    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
     ctx = LTIContext.objects.create(
         deployment=dep,
         context_id="course-concurrent-race-101",
@@ -1104,27 +1135,20 @@ def test_note_launch_concurrent_race_handling(
         label="RACE101",
     )
 
-    original_create = Course.objects.create
-
     def racing_create(*args: Any, **kwargs: Any) -> Course:
-        original_create(*args, **kwargs)
         raise IntegrityError("duplicate key value violates unique constraint")
 
     monkeypatch.setattr(Course.objects, "create", racing_create)
 
     note_launch(ctx)
-
-    course = Course.objects.get(connector=connector, external_id=ctx.context_id)
-    assert course.tracked is True
-    assert course.title == "Concurrent Race Course"
-    assert SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).exists()
+    assert not SyncJob.objects.filter(reason=SyncJob.Reason.LAUNCH).exists()
 
 
 @pytest.mark.django_db
 def test_permanent_failure_backoff_no_infinite_enqueue(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify permanent failure (suspicious_shrink) sets synced_at to prevent re-enqueue."""
+    """A failed shrink does not mark the course synced, but enqueue skips it until retry time."""
     from engage.connectors.services import enqueue_due
 
     now = timezone.now()
@@ -1174,8 +1198,7 @@ def test_permanent_failure_backoff_no_infinite_enqueue(
     assert result.error_code == "suspicious_shrink"
 
     course.refresh_from_db()
-    assert course.synced_at is not None
-    assert course.synced_at <= timezone.now()
+    assert course.synced_at is None
 
     enqueued = enqueue_due(now=now)
     assert not any(j.course_id == course.id for j in enqueued)
@@ -1478,3 +1501,597 @@ def test_stale_group_detection_duplicate_external_id_different_kind(
     assert not CourseGroup.objects.filter(id=cohort.id).exists()
     cohort_space = Organization.objects.get(pk=cohort.space_id)
     assert cohort_space.status == Organization.Status.ARCHIVED
+
+
+def _running_job(connector: Connector, course: Course) -> SyncJob:
+    """Create a RUNNING sync job for a course, as the worker would have claimed it."""
+    return SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+
+def _remote_course(course: Course, **overrides: Any) -> RemoteCourse:
+    """Build the upstream view of a course, with optional field overrides."""
+    values: dict[str, Any] = {
+        "external_id": course.external_id,
+        "title": course.title,
+        "short_code": course.short_code,
+        "starts_at": None,
+        "ends_at": None,
+    }
+    values.update(overrides)
+    return RemoteCourse(**values)
+
+
+def _learners(prefix: str, count: int) -> list[RemoteEnrollment]:
+    """Build active learner enrolments with predictable usernames and ids."""
+    return [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"{prefix}{i}", external_user_id=f"{prefix}-id-{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(count)
+    ]
+
+
+def _mirror_write_statements(captured: CaptureQueriesContext) -> list[str]:
+    """Return write statements that touch mirror, membership or space tables.
+
+    The ProviderAccount link UPDATE runs on every sync and matches no rows once linked, so it
+    is not counted as a write.
+
+    Args:
+        captured: Queries captured while a sync ran.
+
+    Returns:
+        SQL of each INSERT, UPDATE or DELETE that changes a mirror table.
+    """
+    from engage.organizations.models import Membership, Organization
+
+    tables = [
+        ExternalUser,
+        Enrollment,
+        CourseGroup,
+        CourseGroupMembership,
+        Organization,
+        Membership,
+    ]
+    names = [f'"{model._meta.db_table}"' for model in tables]
+    writes: list[str] = []
+    for query in captured.captured_queries:
+        sql = query["sql"].lstrip()
+        if not sql.upper().startswith(("INSERT", "UPDATE", "DELETE")):
+            continue
+        if not any(name in sql for name in names):
+            continue
+        if sql.upper().startswith("UPDATE") and 'SET "user_id"' in sql:
+            continue
+        writes.append(sql)
+    return writes
+
+
+@pytest.mark.django_db
+def test_unchanged_rerun_writes_no_mirror_or_membership_rows(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rerun of an unchanged snapshot writes no mirror, membership or space rows."""
+    adapter = FakeConnectorAdapter(
+        course=_remote_course(course),
+        enrollments=_learners("idem", 5),
+        groups=[
+            RemoteGroup(
+                kind="cohort",
+                external_id="cohort-1",
+                name="Cohort A",
+                members=(RemoteMember(username="idem0", external_user_id="idem-id-0"),),
+            )
+        ],
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    assert sync_course(_running_job(connector, course)).status == "succeeded"
+
+    with CaptureQueriesContext(connection) as captured:
+        result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    assert _mirror_write_statements(captured) == []
+
+
+@pytest.mark.django_db
+def test_already_inactive_enrollment_keeps_its_ended_at(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale rerun of an inactive enrolment refreshes last_seen_at but keeps ended_at."""
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("end", 1))
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    sync_course(_running_job(connector, course))
+
+    adapter._enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username="end0", external_user_id="end-id-0"),
+            role="learner",
+            is_active=False,
+        )
+    ]
+    sync_course(_running_job(connector, course))
+    ended_at = Enrollment.objects.get(course=course).ended_at
+    assert ended_at is not None
+
+    Enrollment.objects.filter(course=course).update(
+        last_seen_at=timezone.now() - datetime.timedelta(days=2)
+    )
+    sync_course(_running_job(connector, course))
+
+    assert Enrollment.objects.get(course=course).ended_at == ended_at
+
+
+@pytest.mark.django_db
+def test_active_to_inactive_transition_is_counted_and_queues_program_job(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An enrolment arriving inactive counts as a deactivation and re-syncs its program."""
+    from engage.connectors.models import Program
+
+    program = Program.objects.create(name="Pathway")
+    program.courses.add(course)
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("tr", 1))
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    sync_course(_running_job(connector, course))
+
+    adapter._enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username="tr0", external_user_id="tr-id-0"),
+            role="learner",
+            is_active=False,
+        )
+    ]
+    result = sync_course(_running_job(connector, course))
+
+    assert result.counters["enrollments_deactivated"] == 1
+    assert SyncJob.objects.filter(
+        program=program, status=SyncJob.Status.QUEUED, course__isnull=True
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_too_large_course_is_not_refetched_on_every_tick(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A too-large failure leaves synced_at alone and waits one sync interval before retrying."""
+    from engage.connectors.services import enqueue_due
+
+    monkeypatch.setattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 5, raising=False)
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("big", 10))
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    now = timezone.now()
+    job = next(j for j in enqueue_due(now=now) if j.course_id == course.id)
+    assert sync_course(job).error_code == "too_large"
+
+    course.refresh_from_db()
+    assert course.synced_at is None
+    assert not any(
+        j.course_id == course.id for j in enqueue_due(now=now + datetime.timedelta(minutes=5))
+    )
+    assert any(j.course_id == course.id for j in enqueue_due(now=now + datetime.timedelta(hours=7)))
+
+
+@pytest.mark.django_db
+def test_archived_course_missing_upstream_stays_archived_and_retention_fires(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A miss on an archived course keeps it archived and its updated_at, so retention runs."""
+    from io import StringIO
+
+    Course.objects.filter(pk=course.pk).update(status=Course.Status.ARCHIVED)
+    course.refresh_from_db()
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter",
+        lambda conn: FakeConnectorAdapter(course=None),
+    )
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.status == Course.Status.ARCHIVED
+    archived_at = course.updated_at
+
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.status == Course.Status.ARCHIVED
+    assert course.updated_at == archived_at
+
+    Course.objects.filter(pk=course.pk).update(
+        updated_at=timezone.now() - datetime.timedelta(days=60)
+    )
+    call_command("engage_purge_expired", stdout=StringIO())
+    assert not Course.objects.filter(pk=course.pk).exists()
+
+
+@pytest.mark.django_db
+def test_archived_course_rerun_keeps_status_and_updated_at(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archived course stays archived on every sync and its updated_at does not move."""
+    now = timezone.now()
+    adapter = FakeConnectorAdapter(
+        course=_remote_course(course, ends_at=now - datetime.timedelta(days=400)),
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.status == Course.Status.ARCHIVED
+    archived_at = course.updated_at
+
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+
+    assert course.status == Course.Status.ARCHIVED
+    assert course.updated_at == archived_at
+
+
+@pytest.mark.django_db
+def test_archive_needs_consecutive_misses_over_seven_days(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A miss streak is cleared by any successful sync, so one later miss only marks missing."""
+    now = timezone.now()
+    course.status = Course.Status.MISSING
+    course.missing_since = now - datetime.timedelta(days=8)
+    course.save(update_fields=["status", "missing_since"])
+
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter",
+        lambda conn: FakeConnectorAdapter(course=_remote_course(course), enrollments=[]),
+    )
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.missing_since is None
+    assert course.status == Course.Status.ACTIVE
+
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter",
+        lambda conn: FakeConnectorAdapter(course=None),
+    )
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.status == Course.Status.MISSING
+    assert course.missing_since is not None
+
+
+@pytest.mark.django_db
+def test_space_is_reactivated_when_archived_course_returns(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A course that comes back from ARCHIVED gets its archived space back."""
+    space = ensure_space(course)
+    course.status = Course.Status.ARCHIVED
+    course.missing_since = timezone.now() - datetime.timedelta(days=8)
+    course.save(update_fields=["status", "missing_since"])
+    Organization.objects.filter(pk=space.pk).update(status=Organization.Status.ARCHIVED)
+
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter",
+        lambda conn: FakeConnectorAdapter(course=_remote_course(course), enrollments=[]),
+    )
+    sync_course(_running_job(connector, course))
+
+    space.refresh_from_db()
+    assert space.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_claim_skips_queued_job_while_its_course_is_running(
+    connector: Connector, course: Course
+) -> None:
+    """A second job for a course waits while the first is RUNNING; other jobs still claim."""
+    from engage.connectors.models import Program
+
+    other = Course.objects.create(connector=connector, external_id="course-other", tracked=True)
+    program = Program.objects.create(name="Busy pathway")
+    now = timezone.now()
+    _running_job(connector, course)
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.LAUNCH,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    queued_other = SyncJob.objects.create(
+        connector=connector,
+        course=other,
+        reason=SyncJob.Reason.LAUNCH,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    # A program job has no course, so the NOT IN exclusion must not hide it (NULL semantics).
+    program_job = SyncJob.objects.create(
+        connector=connector,
+        program=program,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+
+    first = claim_next_job("worker-1", now=now)
+    second = claim_next_job("worker-1", now=now)
+    assert first is not None and second is not None
+    assert {first.pk, second.pk} == {queued_other.pk, program_job.pk}
+    assert claim_next_job("worker-1", now=now) is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_sync_query_count_is_constant_for_10_and_2000_rows(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL: the same number of statements syncs 10 and 2,000 enrolments."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL: SQLite splits bulk writes by its parameter limit")
+    small = Course.objects.create(connector=connector, external_id="course-small", tracked=True)
+    large = Course.objects.create(connector=connector, external_id="course-large", tracked=True)
+    group_members = lambda n: tuple(  # noqa: E731
+        RemoteMember(username=f"{n}{i}", external_user_id=f"{n}-id-{i}") for i in range(3)
+    )
+    counts: dict[str, int] = {}
+    for course_obj, size, prefix in ((small, 10, "s"), (large, 2000, "l")):
+        adapter = FakeConnectorAdapter(
+            course=_remote_course(course_obj),
+            enrollments=_learners(prefix, size),
+            groups=[
+                RemoteGroup(
+                    kind="cohort",
+                    external_id="cohort-1",
+                    name="Cohort",
+                    members=group_members(prefix),
+                )
+            ],
+        )
+        monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn, a=adapter: a)
+        with CaptureQueriesContext(connection) as captured:
+            sync_course(_running_job(connector, course_obj))
+        counts[prefix] = len(captured)
+
+    assert counts["s"] == counts["l"], counts
+
+
+class _MultiCourseAdapter:
+    """Serve several courses from one adapter, for concurrent syncs of different courses."""
+
+    def __init__(self, courses: dict[str, tuple[RemoteCourse, list[RemoteEnrollment]]]) -> None:
+        self._courses = courses
+
+    def capabilities(self) -> frozenset[Capability]:
+        return frozenset({Capability.ENROLLMENTS, Capability.GROUPS, Capability.COURSE_STAFF})
+
+    def get_course(self, external_id: str) -> RemoteCourse | None:
+        entry = self._courses.get(external_id)
+        return entry[0] if entry else None
+
+    def iter_enrollments(self, external_id: str) -> Any:
+        yield from self._courses[external_id][1]
+
+    def iter_groups(self, external_id: str) -> Any:
+        yield from ()
+
+    def resolve_user_ids(self, usernames: Any) -> dict[str, str]:
+        return {}
+
+    def check(self) -> list[str]:
+        return []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_course_syncs_sharing_a_program_do_not_deadlock(
+    connector: Connector, race: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two course syncs that share a program run concurrently with no deadlock and a correct
+    program membership."""
+    from django.db import connection
+
+    from engage.connectors.models import Program
+    from engage.connectors.services import reconcile_program_space
+    from engage.organizations.models import Membership
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    program = Program.objects.create(name="Shared pathway")
+    course_a = Course.objects.create(connector=connector, external_id="course-a", tracked=True)
+    course_b = Course.objects.create(connector=connector, external_id="course-b", tracked=True)
+    program.courses.add(course_a, course_b)
+
+    shared = _learners("sh", 5)
+    only_a = _learners("aa", 2)
+    only_b = _learners("bb", 2)
+    linked_users = []
+    for enrollment in shared + only_a + only_b:
+        user = User.objects.create_user(email=f"{enrollment.member.external_user_id}@example.edu")
+        ExternalUser.objects.create(
+            connector=connector,
+            external_user_id=enrollment.member.external_user_id,
+            username=enrollment.member.username,
+            user=user,
+        )
+        linked_users.append(user)
+
+    adapter = _MultiCourseAdapter(
+        {
+            "course-a": (_remote_course(course_a), shared + only_a),
+            "course-b": (_remote_course(course_b), shared + only_b),
+        }
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job_a = _running_job(connector, course_a)
+    job_b = _running_job(connector, course_b)
+
+    outcomes = race(lambda: sync_course(job_a), lambda: sync_course(job_b))
+
+    assert outcomes == [None, None]
+    reconcile_program_space(program)
+    members = set(
+        Membership.objects.filter(
+            organization_id=program.space_id, state=Membership.State.ACTIVE
+        ).values_list("user_id", flat=True)
+    )
+    assert members == {user.pk for user in linked_users}
+
+
+@pytest.mark.django_db
+def test_doctor_warns_when_a_due_job_waits_past_the_threshold(connector: Connector) -> None:
+    """A due queued job that nobody claimed for 2 sync intervals means no worker is running."""
+    from io import StringIO
+
+    now = timezone.now()
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now - 3 * connector.sync_interval,
+    )
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    assert "sync worker not running" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_doctor_does_not_alarm_on_a_retry_parked_by_backoff(connector: Connector) -> None:
+    """A retry that is not due yet is not a stale queue, however old its row is."""
+    from io import StringIO
+
+    now = timezone.now()
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now + datetime.timedelta(hours=2),
+    )
+    SyncJob.objects.filter(pk=job.pk).update(created_at=now - 3 * connector.sync_interval)
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    assert "sync worker not running" not in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_engage_sync_loop_finishes_current_job_then_exits_on_sigterm(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SIGTERM during a job lets that job finish, starts no new one, and ends the loop."""
+    import os
+    import signal
+    import time
+    from io import StringIO
+
+    first_course = Course.objects.create(connector=connector, external_id="loop-1", tracked=True)
+    second_course = Course.objects.create(connector=connector, external_id="loop-2", tracked=True)
+    now = timezone.now()
+    first = SyncJob.objects.create(
+        connector=connector,
+        course=first_course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    second = SyncJob.objects.create(
+        connector=connector,
+        course=second_course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+
+    class SignalDuringFirstJob(FakeConnectorAdapter):
+        """Delivers SIGTERM to this process while the first job is in flight."""
+
+        sent = False
+
+        def get_course(self, external_id: str) -> RemoteCourse | None:
+            if not SignalDuringFirstJob.sent:
+                SignalDuringFirstJob.sent = True
+                os.kill(os.getpid(), signal.SIGTERM)
+            return _remote_course(first_course)
+
+    adapter = SignalDuringFirstJob(course=None)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    out = StringIO()
+    try:
+        call_command("engage_sync", "--loop", "--interval", "1", stdout=out)
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.status == SyncJob.Status.SUCCEEDED
+    assert second.status == SyncJob.Status.QUEUED
+    assert "Sync worker stopped." in out.getvalue()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_workers_never_claim_the_same_job(connector: Connector, race: Any) -> None:
+    """Two workers racing for one queued job: exactly one claims it."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    now = timezone.now()
+    course = Course.objects.create(connector=connector, external_id="claim-race", tracked=True)
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    claimed: list[SyncJob | None] = []
+
+    def claim(worker: str) -> Any:
+        def run() -> None:
+            claimed.append(claim_next_job(worker, now=now))
+
+        return run
+
+    outcomes = race(claim("worker-a"), claim("worker-b"))
+
+    assert outcomes == [None, None]
+    winners = [job for job in claimed if job is not None]
+    assert len(winners) == 1
+    assert SyncJob.objects.get(pk=winners[0].pk).status == SyncJob.Status.RUNNING
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_workers_claim_two_courses_in_parallel(
+    connector: Connector, race: Any
+) -> None:
+    """Two workers and two courses: each worker claims a different job."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    now = timezone.now()
+    for index in range(2):
+        course = Course.objects.create(
+            connector=connector, external_id=f"claim-pair-{index}", tracked=True
+        )
+        SyncJob.objects.create(
+            connector=connector,
+            course=course,
+            reason=SyncJob.Reason.SCHEDULE,
+            status=SyncJob.Status.QUEUED,
+            not_before=now,
+        )
+    claimed: list[SyncJob | None] = []
+
+    def claim(worker: str) -> Any:
+        def run() -> None:
+            claimed.append(claim_next_job(worker, now=now))
+
+        return run
+
+    outcomes = race(claim("worker-a"), claim("worker-b"))
+
+    assert outcomes == [None, None]
+    winners = [job for job in claimed if job is not None]
+    assert len(winners) == 2
+    assert len({job.pk for job in winners}) == 2

@@ -7,6 +7,7 @@
 ## Features
 
 - **Automated Service Management**: Runs Engage and its dedicated PostgreSQL database within the Tutor environment (`dev` and `local`).
+- **Course Sync Worker**: Runs `engage_sync --loop` as an `engage-worker` service in `dev` and `local`, processing the course sync jobs that Engage queues against Open edX.
 - **Zero-Touch LTI 1.3 Auto-Configuration**: Automatically generates Open edX RSA 2048 keys, configures `Lti1p3Passport` in LMS, and registers Open edX as a trusted platform in Engage during platform initialization.
 - **Demo Course Import CLI**: Provides a single CLI command (`tutor engage import-demo-course`) to bundle, upload, and import an Engage showcase course directly into Open edX Studio and LMS.
 
@@ -37,15 +38,22 @@ tutor plugins enable engage
 tutor config save
 ```
 
-For live development with source mounting in `tutor dev`, configure `ENGAGE_SOURCE_DIR`:
+### 3. Choose the Engage Image
+
+By default Tutor uses the published image, `ENGAGE_DOCKER_IMAGE`. To run your own checkout, set `ENGAGE_SOURCE_DIR` and build the image from it:
 
 ```bash
 tutor config save --set ENGAGE_SOURCE_DIR=/path/to/engage
+tutor images build engage
 ```
 
-With `ENGAGE_SOURCE_DIR` set, `tutor dev` mounts the checkout's `service/` and `frontend/` into the `engage` container. To serve your frontend changes, run `make frontend-build` in the checkout; the container then serves `frontend/dist` instead of the SPA baked into the image. Restart the `engage` service if the page does not pick up the new build.
+`tutor images build engage` builds `service/Dockerfile` with the checkout as the build context and tags the result as `ENGAGE_DOCKER_IMAGE`. Add `--no-registry-cache` when the registry cache cannot be reached.
 
-### 3. Launch Open edX
+- Launch does not build Engage. Run `tutor images build engage` before `tutor dev launch` or `tutor local launch`, and again after changing Python dependencies.
+- Without `ENGAGE_SOURCE_DIR`, Engage cannot be built. Use `tutor images pull engage` to fetch the published image.
+- With `ENGAGE_SOURCE_DIR` set, `tutor dev` also mounts the checkout's `service/` and `frontend/` into the `engage` container. To serve frontend changes, run `make frontend-build` in the checkout; the container then serves `frontend/dist` instead of the SPA baked into the image. Restart the `engage` service if the page does not pick up the new build.
+
+### 4. Launch Open edX
 
 Launch the development or production stack:
 
@@ -61,6 +69,20 @@ During initialization tasks (`do init`), the plugin automatically:
 1. Bootstraps the `engage_app` role on PostgreSQL and applies all Engage Django migrations.
 2. Creates an `Lti1p3Passport` in Open edX with an RSA 2048 keypair.
 3. Registers the Open edX platform and default deployment in Engage's database with container-internal network fallback (`http://lms:8000/...`).
+4. Sets the passport's tool keyset URL to `http://engage:8000/lti/jwks/`, the internal service address, and resets it on every init.
+
+---
+
+## Course Sync Worker
+
+`tutor dev` and `tutor local` both run an `engage-worker` service. It executes `engage_sync --loop`, which polls for queued course sync jobs every `ENGAGE_WORKER_INTERVAL` seconds.
+
+- **Published image:** the `0.1.0` image does not include `engage_sync`, so the worker would restart in a loop. Set `ENGAGE_SYNC_ENABLED=false` until you run an image built from source or a release that includes it.
+- **Startup order:** `do init` runs as a separate job that migrates the database, and Compose cannot wait for it. The worker starts after `engage-postgres` is healthy and restarts until `do init` has run. Restarts before that are expected.
+- **Dev override:** the dev `engage-worker` mirrors the dev `engage` service, with the source mounts, `DJANGO_DEBUG=1` and `PYTHONPATH=/app/service/src`, so it runs the checkout's code.
+- **Kubernetes is not supported.** The plugin adds no Kubernetes resources, so `tutor k8s` deploys neither Engage nor the worker. `tutor engage import-demo-course` also runs only with Docker Compose.
+
+To drain the queue once by hand, run `tutor local exec engage python service/manage.py engage_sync --once` (use `tutor dev exec` in dev).
 
 ---
 
@@ -96,15 +118,18 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |
 | `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | LTI 1.3 deployment ID. Fixed: Open edX sends `1` for passport-based tools. |
-| `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Docker image for Engage service. |
+| `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Image name for the Engage service. `tutor images build engage` tags the source build with it. |
 | `ENGAGE_POSTGRES_IMAGE` | `postgres:16.4-bookworm` | Docker image for Engage database. |
+| `ENGAGE_SOURCE_DIR` | empty | Path to an Engage checkout. Enables source mounts in `dev` and source builds with `tutor images build engage`. |
+| `ENGAGE_SYNC_ENABLED` | `true` | Renders the `engage-worker` service in `dev` and `local`. Set `false` for images that predate `engage_sync`. |
+| `ENGAGE_WORKER_INTERVAL` | `30` | Seconds between the worker's polls for queued sync jobs. |
 
 ---
 
 ## Running Plugin Tests
 
-Run the test suite from the repository root:
+Run the test suite from the repository root. This is the same command CI uses, after `uv sync --locked --all-packages --group dev`:
 
 ```bash
-DJANGO_DEBUG=1 DJANGO_SECRET_KEY=testing uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests/
+DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci ENGAGE_ALLOW_INSECURE_DEV=1 uv run --locked --package tutor-contrib-engage --with pytest python -m pytest tutor-plugin/tests
 ```

@@ -17,7 +17,7 @@ from engage.connectors.adapters.openedx import (
     OpenEdxConnectorAdapter,
 )
 from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
-from engage.connectors.models import Connector
+from engage.connectors.models import Connector, Course
 from engage.identity.models import LoginProvider
 
 
@@ -427,3 +427,84 @@ def test_check_api_failure(adapter: OpenEdxConnectorAdapter, mock_session: Magic
     findings = adapter.check()
     assert len(findings) == 1
     assert "Courses API check failed" in findings[0]
+
+
+def test_check_reports_enrolment_403_for_tracked_course(
+    connector: Connector, adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """check() fetches one enrolment page for a tracked course and reports a lost permission."""
+    cache.clear()
+    Course.objects.create(connector=connector, external_id="course-v1:Org+C101+2026", tracked=True)
+    mock_session.request.side_effect = [
+        make_mock_response(200, json_data={"access_token": "token-123", "expires_in": 3600}),
+        make_mock_response(200, json_data={"results": []}),
+        make_mock_response(403),
+    ]
+    findings = adapter.check()
+    assert len(findings) == 1
+    assert "Enrollments API check failed: [forbidden" in findings[0]
+    enrolment_call = mock_session.request.call_args_list[2].kwargs
+    assert enrolment_call["url"] == "http://lms:8000/api/enrollment/v1/enrollments"
+    assert enrolment_call["params"] == {"course_id": "course-v1:Org+C101+2026", "page_size": 1}
+
+
+def test_iter_enrollments_forbidden_when_staff_roster_refused(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A 403 on the staff roster surfaces as forbidden, so the job fails instead of guessing."""
+    mock_session.request.return_value = make_mock_response(403)
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(adapter.iter_enrollments("course-v1:Org+C101+2026"))
+    assert exc_info.value.error_code == "forbidden"
+
+
+def test_iter_enrollments_forbidden_when_enrolment_list_refused(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A 403 on the enrolment list (global staff lost) surfaces as forbidden."""
+    mock_session.request.side_effect = [
+        make_mock_response(200, json_data={"users": []}),
+        make_mock_response(200, json_data={"users": []}),
+        make_mock_response(403),
+    ]
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(adapter.iter_enrollments("course-v1:Org+C101+2026"))
+    assert exc_info.value.error_code == "forbidden"
+
+
+def test_iter_courses_page_cap_stops_pagination(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A pagination loop that never ends is stopped at max_pages."""
+    adapter.client.max_pages = 2
+    mock_session.request.return_value = make_mock_response(
+        200,
+        json_data={
+            "results": [],
+            "pagination": {"next": "https://lms.example.edu/api/courses/v1/courses/?page=2"},
+        },
+    )
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(adapter.iter_courses())
+    assert exc_info.value.error_code == "too_large"
+    assert mock_session.request.call_count == 2
+
+
+def test_next_link_to_foreign_host_never_receives_token(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A malicious or misconfigured next link is refused before the bearer token is sent."""
+    mock_session.request.return_value = make_mock_response(
+        200,
+        json_data={
+            "results": [],
+            "pagination": {"next": "https://evil.example.net/api/courses/v1/courses/?page=2"},
+        },
+    )
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(adapter.iter_courses())
+    assert exc_info.value.error_code == "forbidden"
+    assert mock_session.request.call_count == 1
+    assert all(
+        "evil.example.net" not in c.kwargs["url"] for c in mock_session.request.call_args_list
+    )

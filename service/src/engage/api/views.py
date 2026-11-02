@@ -14,7 +14,6 @@ from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import Http404, HttpResponse, StreamingHttpResponse
-from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -30,7 +29,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
-from engage.connectors.models import Course, CourseGroup, ExternalUser
+from engage.connectors.models import Course, ExternalUser
+from engage.connectors.services import course_data_for
 from engage.events.calendar import events_calendar
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.events.services import (
@@ -78,6 +78,7 @@ from .serializers import (
     AttendanceSerializer,
     CalendarTokenResponseSerializer,
     CourseAttendanceSummarySerializer,
+    CourseDataCourseSerializer,
     DeepLinkCandidateSerializer,
     DeepLinkRespondRequestSerializer,
     DeepLinkRespondResponseSerializer,
@@ -531,13 +532,8 @@ class CourseAttendanceSummaryView(APIView):
                     "You do not have permission to view attendance summary for this course."
                 )
 
-        space_ids: list[Any] = []
-        if course.space_id:
-            space_ids.append(course.space_id)
-        group_space_ids = CourseGroup.objects.filter(
-            course=course, space__isnull=False
-        ).values_list("space_id", flat=True)
-        space_ids.extend(group_space_ids)
+        # The course space's own events only: group spaces are separate organizations.
+        space_ids: list[Any] = [course.space_id] if course.space_id else []
 
         events = (
             Event.objects.filter(organization_id__in=space_ids)
@@ -585,6 +581,30 @@ class UserRecommendationsView(APIView):
         recommendations = recommended_organizations_for(user)
         serializer = RecommendationSerializer(recommendations, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class MyCourseDataView(APIView):
+    """Return the course and group data Engage mirrors for the current user."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        responses={status.HTTP_200_OK: CourseDataCourseSerializer(many=True)},
+    )
+    def get(self, request: Request) -> Response:
+        """List the courses and groups Engage holds about the caller, with last sync times.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with one entry per enrolment, without LMS usernames or identifiers.
+        """
+        user = cast(User, request.user)
+        return Response(
+            CourseDataCourseSerializer(course_data_for(user), many=True).data,
+            status=status.HTTP_200_OK,
+        )
 
 
 class UserPreferencesView(APIView):
@@ -1332,7 +1352,7 @@ class EventViewSet(viewsets.ModelViewSet):
             description=data.get("description", ""),
             category=data.get("category", Event.Category.WORKSHOP),
             status=data.get("status", Event.Status.DRAFT),
-            audience=data.get("audience", Event.Audience.CAMPUS),
+            audience=data.get("audience"),
             event_timezone=data.get("timezone", "UTC"),
             location=data.get("location", ""),
             capacity=data.get("capacity"),
@@ -1958,12 +1978,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
             session.consumed_at = timezone.now()
             session.signed_jwt = signed_jwt
             session.save(update_fields=["consumed_at", "signed_jwt"])
-            return_url = reverse("lti:deep_link_return", kwargs={"session_id": session.id})
             return Response(
-                {
-                    "form_action": session.return_url,
-                    "jwt": signed_jwt,
-                    "return_url": return_url,
-                },
+                {"form_action": session.return_url, "jwt": signed_jwt},
                 status=status.HTTP_200_OK,
             )

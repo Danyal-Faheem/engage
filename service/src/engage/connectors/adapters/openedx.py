@@ -72,18 +72,21 @@ from engage.connectors.adapters.base import (
     RemoteMember,
 )
 from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
-from engage.connectors.models import Connector
+from engage.connectors.models import Connector, Course
 
 logger = logging.getLogger(__name__)
 
+# Each pattern is matched with fullmatch against the path only (no query string). Course keys
+# are quote_plus-encoded, so a key cannot add a "/" segment. Topics and detail endpoints the
+# adapter never calls are not listed.
 OPENEDX_ALLOWLIST: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("POST", re.compile(r"^/oauth2/access_token/?$")),
-    ("GET", re.compile(r"^/api/courses/v1/courses/.*$")),
-    ("GET", re.compile(r"^/api/enrollment/v1/enrollments.*$")),
-    ("POST", re.compile(r"^/courses/.*/instructor/api/list_course_role_members/?$")),
-    ("GET", re.compile(r"^/api/cohorts/v1/courses/.*$")),
-    ("GET", re.compile(r"^/api/team/v0/.*$")),
-    ("GET", re.compile(r"^/api/user/v1/accounts.*$")),
+    ("POST", re.compile(r"/oauth2/access_token/?")),
+    ("GET", re.compile(r"/api/courses/v1/courses/(?:[^/]+/?)?")),
+    ("GET", re.compile(r"/api/enrollment/v1/enrollments/?")),
+    ("POST", re.compile(r"/courses/[^/]+/instructor/api/list_course_role_members/?")),
+    ("GET", re.compile(r"/api/cohorts/v1/courses/[^/]+/cohorts/(?:\d+/users/)?")),
+    ("GET", re.compile(r"/api/team/v0/(?:teams|team_membership)/?")),
+    ("GET", re.compile(r"/api/user/v1/accounts/?")),
 )
 
 
@@ -738,6 +741,23 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
             findings.append(f"Courses API check failed: [{err.error_code}] {err.message}")
         except Exception as err:
             findings.append(f"Courses API check failed: {err}")
+
+        # 3. Prove the enrolment permission: the staff credential is refused without it (403)
+        course_id = (
+            Course.objects.filter(connector=self.connector, tracked=True)
+            .values_list("external_id", flat=True)
+            .first()
+        )
+        if course_id:
+            try:
+                self.client.get(
+                    "/api/enrollment/v1/enrollments",
+                    params={"course_id": course_id, "page_size": 1},
+                )
+            except ConnectorHttpError as err:
+                findings.append(f"Enrollments API check failed: [{err.error_code}] {err.message}")
+            except Exception as err:
+                findings.append(f"Enrollments API check failed: {err}")
 
         return findings
 
