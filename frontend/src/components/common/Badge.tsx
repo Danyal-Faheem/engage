@@ -10,7 +10,8 @@ export type BadgeVariant =
   | "officer"
   | "admin"
   | "success"
-  | "danger";
+  | "danger"
+  | "course_space";
 
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   variant?: BadgeVariant;
@@ -58,6 +59,8 @@ export const Badge: React.FC<BadgeProps> = ({
       "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border-rose-200/50 dark:border-rose-800/50",
     success:
       "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200/60 dark:border-emerald-800/60",
+    course_space:
+      "bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-200/60 dark:border-teal-800/60 font-semibold",
   };
 
   const selectedVariantStyle = variantStyles[variant] ?? variantStyles.default;

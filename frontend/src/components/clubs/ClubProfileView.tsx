@@ -41,6 +41,7 @@ import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { ClubEditModal } from "./ClubEditModal";
+import { CourseSpaceEvents, CourseSpaceMembership } from "./CourseSpaceSections";
 
 /**
  * Safely extracts the display name from a member record, supporting both
@@ -83,6 +84,8 @@ export const ClubProfileView: React.FC = () => {
   const isOfficer = Boolean(organization?.is_officer || organization?.can_manage || isStaff);
   const canManage = Boolean(organization?.can_manage || isOfficer);
   const isApprovalRequired = organization?.membership_policy === "approval";
+  // Course spaces take their members from enrolment, so they never get a Join button.
+  const isCourseSpace = organization?.kind === "course_space";
 
   // Fetch pending members if manager and membership policy requires approval
   const { data: pendingMembers, isLoading: isLoadingPending } = useOrganizationMembers(
@@ -235,31 +238,33 @@ export const ClubProfileView: React.FC = () => {
                 </Button>
               )}
 
-              <Button
-                size="sm"
-                variant={isMember ? "secondary" : isPendingApproval ? "outline" : "primary"}
-                isLoading={isPending}
-                disabled={isPendingApproval}
-                onClick={handleToggleMembership}
-                className="gap-1.5 text-xs"
-              >
-                {isMember ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Joined</span>
-                  </>
-                ) : isPendingApproval ? (
-                  <>
-                    <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    <span>Request Pending</span>
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Join Club</span>
-                  </>
-                )}
-              </Button>
+              {!isCourseSpace && (
+                <Button
+                  size="sm"
+                  variant={isMember ? "secondary" : isPendingApproval ? "outline" : "primary"}
+                  isLoading={isPending}
+                  disabled={isPendingApproval}
+                  onClick={handleToggleMembership}
+                  className="gap-1.5 text-xs"
+                >
+                  {isMember ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Joined</span>
+                    </>
+                  ) : isPendingApproval ? (
+                    <>
+                      <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <span>Request Pending</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Join Club</span>
+                    </>
+                  )}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -272,6 +277,7 @@ export const ClubProfileView: React.FC = () => {
               <Badge variant={organization.category}>
                 {organizationCategoryLabel(organization.category)}
               </Badge>
+              {isCourseSpace && <Badge variant="course_space">Course space</Badge>}
               {isOfficer && <Badge variant="officer">Officer Access</Badge>}
               {organization.status === "archived" && <Badge variant="danger">Archived</Badge>}
             </div>
@@ -312,6 +318,8 @@ export const ClubProfileView: React.FC = () => {
             )}
           </div>
 
+          {isCourseSpace && <CourseSpaceMembership organization={organization} />}
+
           {/* Description Body */}
           {organization.description && (
             <div className="mt-6 pt-6 border-t border-stone-100 dark:border-stone-800">
@@ -323,6 +331,8 @@ export const ClubProfileView: React.FC = () => {
               </p>
             </div>
           )}
+
+          {isCourseSpace && <CourseSpaceEvents organization={organization} canCreate={canManage} />}
 
           {/* Pending Member Requests Section (Approval Required Policy) */}
           {canManage && isApprovalRequired && (
@@ -466,7 +476,7 @@ export const ClubProfileView: React.FC = () => {
                       className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                         rosterTab === "active"
                           ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
-                          : "text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
+                          : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
                       }`}
                     >
                       Active ({regularMembers.length})
@@ -477,7 +487,7 @@ export const ClubProfileView: React.FC = () => {
                       className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                         rosterTab === "removed"
                           ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
-                          : "text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
+                          : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
                       }`}
                     >
                       Removed ({removedMembers?.length ?? 0})
