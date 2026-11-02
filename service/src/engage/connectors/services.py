@@ -6,6 +6,7 @@ import datetime
 import logging
 import uuid
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 from django.conf import settings
@@ -50,7 +51,7 @@ class SyncResult:
 
 
 @transaction.atomic
-def reconcile_spaces(course: Course) -> SpaceChanges:
+def reconcile_spaces(course: Course, *, reactivate: bool = False) -> SpaceChanges:
     """Reconcile organization spaces associated with a course.
 
     Creates and synchronizes dedicated spaces for the course and any eligible
@@ -59,15 +60,16 @@ def reconcile_spaces(course: Course) -> SpaceChanges:
 
     Args:
         course: Mirrored Course model instance.
+        reactivate: True when the course has just returned from ARCHIVED to ACTIVE. Archived
+            spaces of this course are then made active again. Staff-archived spaces of a
+            course that never left ACTIVE are not passed here, so they stay archived.
 
     Returns:
         SpaceChanges instance summarizing all membership modifications applied.
     """
     now = timezone.now()
-    archive_after_days = getattr(settings, "ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", 180)
-    is_archived = course.status == Course.Status.ARCHIVED or (
-        course.ends_at is not None
-        and now > course.ends_at + datetime.timedelta(days=archive_after_days)
+    is_archived = course.status == Course.Status.ARCHIVED or _past_archive_window(
+        course.ends_at, now
     )
 
     if is_archived:
@@ -144,6 +146,13 @@ def reconcile_spaces(course: Course) -> SpaceChanges:
             .order_by("pk")
         )
         locked_spaces_by_pk = {s.pk: s for s in locked_spaces}
+        if reactivate:
+            # shortcut: reactivates every archived space of the course, including a group space
+            # staff archived before the course itself was archived.
+            for space in locked_spaces_by_pk.values():
+                if space.status == Organization.Status.ARCHIVED:
+                    space.status = Organization.Status.ACTIVE
+                    space.save(update_fields=["status", "updated_at"])
 
     if course.space_id is not None and course.space_id in locked_spaces_by_pk:
         course.space = locked_spaces_by_pk[course.space_id]
@@ -353,6 +362,20 @@ def track_course(
     return course
 
 
+def _past_archive_window(ends_at: datetime.datetime | None, now: datetime.datetime) -> bool:
+    """Return True when a course ended more than ENGAGE_SPACE_ARCHIVE_AFTER_DAYS ago.
+
+    Args:
+        ends_at: Course end timestamp, or None when the LMS has no end date.
+        now: Reference timestamp.
+
+    Returns:
+        True when the course and its spaces are archived by age.
+    """
+    days = int(getattr(settings, "ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", 180))
+    return ends_at is not None and now > ends_at + datetime.timedelta(days=days)
+
+
 def _failed_since(cutoff: datetime.datetime) -> Exists:
     """Return a subquery flag that is true for a course whose sync job failed after cutoff.
 
@@ -445,10 +468,12 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     Executes in three distinct phases:
     1. Fetch: External HTTP requests to retrieve course details, enrollments,
        groups, and unmapped usernames. Guarantees no database transaction is active.
+       At most ENGAGE_SYNC_MAX_ENROLLMENTS + 1 enrollments are read, so an oversize roster
+       stops early.
     2. Shrink guard: Aborts with 'suspicious_shrink' if active enrollments drop
        by more than 50% on a course with >= 20 enrollments, unless allow_shrink is True.
-    3. Apply: Single database transaction performing bulk upserts, deactivations,
-       identity linking, and space reconciliation with constant query efficiency.
+    3. Apply: Single database transaction. It writes only rows whose content changed, so an
+       unchanged rerun writes no mirror or membership rows.
 
     Args:
         job: Claimed SyncJob instance.
@@ -472,11 +497,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         job.save(update_fields=["status", "finished_at"])
         return SyncResult(status="succeeded")
 
-    # 1. Fetch phase
+    # 1. Fetch phase (no database writes)
     course = job.course
     adapter = get_adapter(job.connector)
 
-    # 1. Fetch phase
     try:
         remote_course = adapter.get_course(course.external_id)
     except ConnectorHttpError as exc:
@@ -486,6 +510,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         return _handle_job_failure(job, "upstream_error")
 
     if remote_course is None:
+        # Archived only after a second miss over 7 days: any successful sync clears missing_since.
         now = timezone.now()
         if course.missing_since is None:
             course.missing_since = now
@@ -507,20 +532,23 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         job.save(update_fields=["status", "finished_at", "counters"])
         return SyncResult(status="succeeded", counters={"missing": 1})
 
+    max_enrollments = int(getattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 50000))
     try:
-        raw_enrollments = list(adapter.iter_enrollments(course.external_id))
+        # Read one row past the ceiling, then stop: an oversize roster is never fully fetched.
+        raw_enrollments = list(
+            islice(adapter.iter_enrollments(course.external_id), max_enrollments + 1)
+        )
     except ConnectorHttpError as exc:
         return _handle_job_failure(job, exc.error_code)
     except Exception:
         logger.exception("Unexpected error fetching enrollments for %s", course.external_id)
         return _handle_job_failure(job, "upstream_error")
 
-    max_enrollments = getattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 50000)
     if len(raw_enrollments) > max_enrollments:
         return _handle_job_failure(
             job,
             "too_large",
-            counters={"enrollments_count": len(raw_enrollments)},
+            counters={"enrollments_limit": max_enrollments},
         )
 
     try:
@@ -618,34 +646,37 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             },
         )
 
-    # 3. Apply phase (transaction.atomic)
+    # 3. Apply phase (transaction.atomic). Writes only what changed.
     with transaction.atomic():
         now = timezone.now()
+        stale_before = now - datetime.timedelta(days=1)
 
-        # Update course metadata
-        course.status = Course.Status.ACTIVE
-        course.missing_since = None
-        if remote_course.title:
-            course.title = remote_course.title
-        if remote_course.short_code:
-            course.short_code = remote_course.short_code
-        course.starts_at = remote_course.starts_at
-        course.ends_at = remote_course.ends_at
-        course.synced_at = now
-        course.save(
-            update_fields=[
-                "status",
-                "missing_since",
-                "title",
-                "short_code",
-                "starts_at",
-                "ends_at",
-                "synced_at",
-                "updated_at",
-            ]
+        # Course: status is computed once, so an archived course is not flipped to active and back
+        was_archived = course.status == Course.Status.ARCHIVED
+        new_status = (
+            Course.Status.ARCHIVED
+            if _past_archive_window(remote_course.ends_at, now)
+            else Course.Status.ACTIVE
         )
+        course_values: dict[str, Any] = {
+            "status": new_status,
+            "missing_since": None,
+            "title": remote_course.title or course.title,
+            "short_code": remote_course.short_code or course.short_code,
+            "starts_at": remote_course.starts_at,
+            "ends_at": remote_course.ends_at,
+        }
+        changed_course_fields = [f for f, v in course_values.items() if getattr(course, f) != v]
+        for field_name in changed_course_fields:
+            setattr(course, field_name, course_values[field_name])
+        course.synced_at = now
+        if changed_course_fields:
+            course.save(update_fields=[*changed_course_fields, "synced_at", "updated_at"])
+        else:
+            # An unchanged course keeps updated_at, so archived-course retention can fire.
+            Course.objects.filter(pk=course.pk).update(synced_at=now)
 
-        # Upsert ExternalUser rows
+        # ExternalUser: upsert only new or renamed rows, and refresh last_seen_at at most daily
         all_external_users: dict[str, str] = {}
         for ext_id, (uname, _, _) in snapshot_enrollments.items():
             all_external_users[ext_id] = uname
@@ -655,19 +686,38 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 if ext_id:
                     all_external_users[str(ext_id)] = m.username
 
-        ext_users_to_upsert = [
-            ExternalUser(
+        existing_ext_users = {
+            row["external_user_id"]: row
+            for row in ExternalUser.objects.filter(
                 connector=job.connector,
-                external_user_id=ext_id,
-                username=uname,
-                last_seen_at=now,
+                external_user_id__in=list(all_external_users),
+            ).values("id", "external_user_id", "username", "last_seen_at")
+        }
+        # shortcut: last_seen_at moves at most once a day, so an unchanged rerun writes nothing;
+        # retention deletes after 30 days, so a day of lag is harmless.
+        ext_users_to_upsert: list[ExternalUser] = []
+        for ext_id in sorted(all_external_users):
+            uname = all_external_users[ext_id]
+            prior = existing_ext_users.get(ext_id)
+            if (
+                prior is not None
+                and prior["username"] == uname
+                and prior["last_seen_at"] is not None
+                and prior["last_seen_at"] > stale_before
+            ):
+                continue
+            ext_users_to_upsert.append(
+                ExternalUser(
+                    id=prior["id"] if prior is not None else uuid.uuid4(),
+                    connector=job.connector,
+                    external_user_id=ext_id,
+                    username=uname,
+                    last_seen_at=now,
+                )
             )
-            for ext_id, uname in all_external_users.items()
-        ]
         if ext_users_to_upsert:
             ExternalUser.objects.bulk_create(
                 ext_users_to_upsert,
-                batch_size=1000,
                 update_conflicts=True,
                 unique_fields=["connector", "external_user_id"],
                 update_fields=["username", "last_seen_at"],
@@ -680,7 +730,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             ).values_list("external_user_id", "id")
         )
 
-        # Existing Enrollments for this course
+        # Enrollments: write only added, changed, or stale rows
         existing_enrollment_rows = list(
             Enrollment.objects.filter(course=course).values(
                 "id",
@@ -688,6 +738,8 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 "role",
                 "is_active",
                 "first_seen_at",
+                "last_seen_at",
+                "ended_at",
             )
         )
         existing_by_ext_id = {
@@ -698,15 +750,15 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         enrollments_added = 0
         enrollments_updated = 0
         enrollments_reactivated = 0
+        enrollments_deactivated = 0
 
         for ext_id, (_, role, is_active) in snapshot_enrollments.items():
             ext_user_pk = ext_user_id_to_pk.get(ext_id)
             if not ext_user_pk:
                 continue
-            existing_record = existing_by_ext_id.get(ext_id)
-            if existing_record is None:
+            prior = existing_by_ext_id.get(ext_id)
+            if prior is None:
                 enrollments_added += 1
-                ended_at = None if is_active else now
                 enrollments_to_upsert.append(
                     Enrollment(
                         course=course,
@@ -715,55 +767,63 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                         is_active=is_active,
                         first_seen_at=now,
                         last_seen_at=now,
-                        ended_at=ended_at,
+                        ended_at=None if is_active else now,
                     )
                 )
-            else:
-                was_active = existing_record["is_active"]
-                old_role = existing_record["role"]
-                if not was_active and is_active:
-                    enrollments_reactivated += 1
-                elif was_active and not is_active:
-                    pass
-                elif old_role != role:
-                    enrollments_updated += 1
+                continue
 
-                ended_at = None if is_active else now
-                enrollments_to_upsert.append(
-                    Enrollment(
-                        id=existing_record["id"],
-                        course=course,
-                        external_user_id=ext_user_pk,
-                        role=role,
-                        is_active=is_active,
-                        first_seen_at=existing_record["first_seen_at"],
-                        last_seen_at=now,
-                        ended_at=ended_at,
-                    )
+            was_active = prior["is_active"]
+            if was_active and not is_active:
+                enrollments_deactivated += 1
+            elif not was_active and is_active:
+                enrollments_reactivated += 1
+            elif prior["role"] != role:
+                enrollments_updated += 1
+
+            changed = prior["role"] != role or was_active != is_active
+            stale = prior["last_seen_at"] is None or prior["last_seen_at"] <= stale_before
+            if not changed and not stale:
+                continue
+
+            if is_active:
+                ended_at = None
+            elif was_active or prior["ended_at"] is None:
+                ended_at = now
+            else:
+                ended_at = prior["ended_at"]  # already inactive: keep the original end time
+            enrollments_to_upsert.append(
+                Enrollment(
+                    id=prior["id"],
+                    course=course,
+                    external_user_id=ext_user_pk,
+                    role=role,
+                    is_active=is_active,
+                    first_seen_at=prior["first_seen_at"],
+                    last_seen_at=now,
+                    ended_at=ended_at,
                 )
+            )
 
         if enrollments_to_upsert:
             Enrollment.objects.bulk_create(
                 enrollments_to_upsert,
-                batch_size=1000,
                 update_conflicts=True,
                 unique_fields=["course", "external_user"],
                 update_fields=["role", "is_active", "last_seen_at", "ended_at"],
             )
 
-        # Deactivate missing enrollments
-        missing_ext_user_ids = [
+        # Deactivate enrollments that left the snapshot (only rows that are still active)
+        missing_enrollment_ids = [
             row["id"]
             for ext_id, row in existing_by_ext_id.items()
             if ext_id not in snapshot_enrollments and row["is_active"]
         ]
-        enrollments_deactivated = 0
-        if missing_ext_user_ids:
-            enrollments_deactivated = Enrollment.objects.filter(id__in=missing_ext_user_ids).update(
-                is_active=False, ended_at=now
-            )
+        if missing_enrollment_ids:
+            enrollments_deactivated += Enrollment.objects.filter(
+                id__in=missing_enrollment_ids
+            ).update(is_active=False, ended_at=now)
 
-        # Sync CourseGroup and CourseGroupMembership
+        # CourseGroup: write new and renamed groups only
         seen_group_keys: set[tuple[str, str]] = set()
         deduped_raw_groups = []
         for rg in raw_groups:
@@ -772,20 +832,27 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 seen_group_keys.add(group_key)
                 deduped_raw_groups.append(rg)
 
-        groups_to_upsert = [
-            CourseGroup(
-                course=course,
-                kind=rg.kind,
-                external_id=rg.external_id,
-                name=rg.name,
-                synced_at=now,
+        existing_groups = {
+            (g.kind, g.external_id): g for g in CourseGroup.objects.filter(course=course)
+        }
+        groups_to_upsert = []
+        for rg in deduped_raw_groups:
+            prior_group = existing_groups.get((rg.kind, rg.external_id))
+            if prior_group is not None and prior_group.name == rg.name:
+                continue
+            groups_to_upsert.append(
+                CourseGroup(
+                    id=prior_group.id if prior_group is not None else uuid.uuid4(),
+                    course=course,
+                    kind=rg.kind,
+                    external_id=rg.external_id,
+                    name=rg.name,
+                    synced_at=now,
+                )
             )
-            for rg in deduped_raw_groups
-        ]
         if groups_to_upsert:
             CourseGroup.objects.bulk_create(
                 groups_to_upsert,
-                batch_size=1000,
                 update_conflicts=True,
                 unique_fields=["course", "kind", "external_id"],
                 update_fields=["name", "synced_at"],
@@ -811,9 +878,8 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             )
         )
 
-        memberships_to_create: list[CourseGroupMembership] = []
-        all_snapshot_membership_pairs: set[tuple[Any, Any]] = set()
-
+        # CourseGroupMembership: create the missing pairs, delete the stale ones
+        snapshot_pairs: set[tuple[Any, Any]] = set()
         for rg in raw_groups:
             group_pk = groups_map.get((rg.kind, rg.external_id))
             if not group_pk:
@@ -825,33 +891,27 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 enrollment_pk = course_enrollments_map.get(str(m_ext_id))
                 if not enrollment_pk:
                     continue
-                pair = (group_pk, enrollment_pk)
-                all_snapshot_membership_pairs.add(pair)
-                memberships_to_create.append(
-                    CourseGroupMembership(group_id=group_pk, enrollment_id=enrollment_pk)
-                )
-
-        if memberships_to_create:
-            CourseGroupMembership.objects.bulk_create(
-                memberships_to_create,
-                batch_size=1000,
-                ignore_conflicts=True,
-            )
+                snapshot_pairs.add((group_pk, enrollment_pk))
 
         current_memberships = list(
             CourseGroupMembership.objects.filter(group__course=course).values_list(
                 "id", "group_id", "enrollment_id"
             )
         )
+        current_pairs = {(g_id, e_id) for _, g_id, e_id in current_memberships}
+        memberships_to_create = [
+            CourseGroupMembership(group_id=g_id, enrollment_id=e_id)
+            for g_id, e_id in snapshot_pairs - current_pairs
+        ]
+        if memberships_to_create:
+            CourseGroupMembership.objects.bulk_create(memberships_to_create, ignore_conflicts=True)
         stale_membership_ids = [
-            m_id
-            for m_id, g_id, e_id in current_memberships
-            if (g_id, e_id) not in all_snapshot_membership_pairs
+            m_id for m_id, g_id, e_id in current_memberships if (g_id, e_id) not in snapshot_pairs
         ]
         if stale_membership_ids:
             CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
 
-        # Constant query: Link ExternalUser.user from ProviderAccount
+        # Link ExternalUser.user from ProviderAccount, scoped to this course's snapshot only
         provider_id = job.connector.login_provider_id
         pa_subquery = ProviderAccount.objects.filter(
             provider_id=provider_id,
@@ -865,11 +925,11 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         ExternalUser.objects.filter(
             connector=job.connector,
             user__isnull=True,
-            external_user_id__in=Subquery(matching_pa),
-        ).update(user=Subquery(pa_subquery))
+            external_user_id__in=list(all_external_users),
+        ).filter(external_user_id__in=Subquery(matching_pa)).update(user=Subquery(pa_subquery))
 
-        # Reconcile spaces
-        reconcile_spaces(course)
+        # Reconcile spaces. Spaces come back only when the course returns from archive.
+        reconcile_spaces(course, reactivate=was_archived and new_status == Course.Status.ACTIVE)
 
         # Enqueue program sync jobs if enrollments changed
         enrollments_changed = bool(
@@ -1188,7 +1248,6 @@ def note_launch(context: LTIContext) -> None:
             ],
             ignore_conflicts=True,
         )
-
 
 __all__ = [
     "SpaceChanges",
