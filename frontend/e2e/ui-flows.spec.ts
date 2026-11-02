@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { reseedDemoData } from "./support/demo";
 
 /**
  * Signs in through the fake Campus edX provider as the seeded learner and waits for the shell.
@@ -34,6 +35,12 @@ async function expectNoSeriousViolations(page: Page, label: string) {
 }
 
 test.describe("Engage E2E Automation Suite", () => {
+  // Joins, requests, RSVPs, check-ins and token rotations change the demo data. Every flow starts
+  // from the seeded facts, so the result does not depend on test order, projects or retries.
+  test.beforeEach(() => {
+    reseedDemoData();
+  });
+
   test("Flow 1: Anonymous visitors are sent to login from product routes", async ({ page }) => {
     // Club directory and private views render nothing anonymously; both redirect to login.
     await page.goto("/");
@@ -61,77 +68,58 @@ test.describe("Engage E2E Automation Suite", () => {
   });
 
   test("Flow 3: Club Join (Open Policy)", async ({ page }) => {
-    // Log in as learner
-    await page.goto("/login?next=/clubs/robotics-society");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
-      await page.getByRole("button", { name: "Sign In as Learner" }).click();
-    }
-
+    await signInAsLearner(page, "/clubs/robotics-society");
     await expect(
       page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
     ).toBeVisible();
 
-    const joinBtn = page.getByRole("button", { name: /Join Club/i });
-    if (await joinBtn.isVisible()) {
-      await joinBtn.click();
-      await expect(page.getByRole("button", { name: /Joined/i })).toBeVisible();
-    }
+    await page.getByRole("button", { name: /Join Club/i }).click();
+    await expect(page.getByRole("button", { name: /Joined/i })).toBeVisible();
   });
 
-  test("Flow 4: Club Join (Approval Required Policy)", async ({ page }) => {
-    // Log in as learner
-    await page.goto("/login?next=/clubs/culinary-guild");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
-      await page.getByRole("button", { name: "Sign In as Learner" }).click();
-    }
-
+  test("Flow 4: Club Join (Approval Required Policy) leaves the request pending", async ({
+    page,
+  }) => {
+    await signInAsLearner(page, "/clubs/culinary-guild");
     await expect(
       page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
 
-    const joinBtn = page.getByRole("button", { name: /Join Club/i });
-    if (await joinBtn.isVisible()) {
-      await joinBtn.click();
-      await page.waitForTimeout(500);
-    }
+    await page.getByRole("button", { name: /Join Club/i }).click();
+    await expect(page.getByRole("button", { name: "Request Pending" })).toBeDisabled();
   });
 
-  test("Flow 5: Officer Member Request Approval", async ({ page }) => {
-    // Log out first
-    await page.goto("/");
-    const userMenuBtn = page.getByTestId("user-menu");
-    if (await userMenuBtn.isVisible()) {
-      await userMenuBtn.click();
-      await page.getByRole("button", { name: /Log out/i }).click();
-    }
+  test("Flow 5: Officer approves a member request", async ({ browser }) => {
+    // The request is made in this flow, so the approval never depends on another flow's state.
+    const learnerContext = await browser.newContext();
+    const learner = await learnerContext.newPage();
+    await signInAsLearner(learner, "/clubs/culinary-guild");
+    await learner.getByRole("button", { name: /Join Club/i }).click();
+    await expect(learner.getByRole("button", { name: "Request Pending" })).toBeDisabled();
 
-    // Log in as Officer
-    await page.goto("/login?next=/clubs/culinary-guild");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-    await page.getByRole("button", { name: "Sign In as Officer" }).click();
+    const officerContext = await browser.newContext();
+    const officer = await officerContext.newPage();
+    await officer.goto("/login?next=/clubs/culinary-guild");
+    await officer.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await officer.getByRole("button", { name: "Sign In as Officer" }).click();
 
-    await expect(page.getByTestId("user-menu")).toContainText("Alex Officer");
+    await expect(officer.getByTestId("user-menu")).toContainText("Alex Officer");
     await expect(
-      page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
+      officer.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
+    const approve = officer.getByRole("button", { name: "Approve request from Jane Student" });
+    await approve.click();
+    await expect(approve).toHaveCount(0);
 
-    // Check for pending requests
-    const approveBtn = page.getByRole("button", { name: /Approve request from Jane Student/i });
-    if (await approveBtn.isVisible()) {
-      await approveBtn.click();
-      await expect(approveBtn).not.toBeVisible();
-    }
+    await learner.reload();
+    await expect(learner.getByRole("button", { name: /Joined/i })).toBeVisible();
+    await learnerContext.close();
+    await officerContext.close();
   });
 
   test("Flow 6: Events RSVP & Tabs", async ({ page }) => {
     // Log in as learner
-    await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
-      await page.getByRole("button", { name: "Sign In as Learner" }).click();
-    }
+    await signInAsLearner(page, "/events");
 
     await expect(page.getByRole("heading", { name: "Campus Events & Activities" })).toBeVisible();
 
@@ -161,12 +149,7 @@ test.describe("Engage E2E Automation Suite", () => {
   });
 
   test("Flow 7: Event Self Check-In with 6-Digit PIN", async ({ page }) => {
-    // Log in as learner
-    await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-    if (await page.getByRole("button", { name: "Sign In as Learner" }).isVisible()) {
-      await page.getByRole("button", { name: "Sign In as Learner" }).click();
-    }
+    await signInAsLearner(page, "/events");
 
     // Open Autonomous Rover Showcase
     await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
@@ -189,15 +172,6 @@ test.describe("Engage E2E Automation Suite", () => {
   });
 
   test("Flow 8: Officer Event Roster & PIN Rotation", async ({ page }) => {
-    // Log out learner
-    await page.goto("/");
-    const userMenuBtn = page.getByTestId("user-menu");
-    if (await userMenuBtn.isVisible()) {
-      await userMenuBtn.click();
-      await page.getByRole("button", { name: /Log out/i }).click();
-    }
-
-    // Log in as Officer
     await page.goto("/login?next=/events");
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
@@ -205,40 +179,30 @@ test.describe("Engage E2E Automation Suite", () => {
     // Open Autonomous Rover Showcase
     await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
 
-    // Verify officer management controls
+    // Verify officer management controls, and the seeded PIN the officer can read
     await expect(page.getByText("Officer Event & Attendance Controls")).toBeVisible();
+    await expect(page.getByText("482913", { exact: true })).toBeVisible();
 
     // Open live roster
     await page.getByRole("button", { name: "View Full Roster" }).click();
     await expect(page.getByText("Officer Attendance Management")).toBeVisible();
     await page.getByRole("button", { name: /Close/i }).click();
+    await expect(page.getByText("Officer Attendance Management")).toHaveCount(0);
 
-    // Rotate PIN
-    const rotatePinBtn = page.getByRole("button", { name: /Rotate PIN/i });
-    await expect(rotatePinBtn).toBeVisible();
-    await rotatePinBtn.click();
-    await page.waitForTimeout(500);
+    // Rotating replaces the seeded PIN, so the old value is no longer shown
+    await page.getByRole("button", { name: "Rotate PIN code" }).click();
+    await expect(page.getByText("482913", { exact: true })).toHaveCount(0);
   });
 
   test("Flow 9: Calendar Subscription & Token Rotation", async ({ page }) => {
-    // Log out officer, log in as learner
-    await page.goto("/");
-    const userMenuBtn = page.getByTestId("user-menu");
-    if (await userMenuBtn.isVisible()) {
-      await userMenuBtn.click();
-      await page.getByRole("button", { name: /Log out/i }).click();
-    }
-
     await page.goto("/login?next=/me");
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     await expect(page.getByRole("heading", { name: "My Campus Involvement" })).toBeVisible();
 
-    const subscribeBtn = page.getByRole("button", { name: /Subscribe to Calendar/i });
-    if (await subscribeBtn.isVisible()) {
-      await subscribeBtn.click();
-    }
+    // The server keeps only a hash of the feed token, so the feed URL appears on subscribing.
+    await page.getByRole("button", { name: /Subscribe to Calendar/i }).click();
 
     // Verify feed URL format
     const feedUrlElement = page.locator(
@@ -252,11 +216,8 @@ test.describe("Engage E2E Automation Suite", () => {
     const rotateBtn = page.getByRole("button", { name: /Rotate Token/ });
     await expect(rotateBtn).toBeVisible();
     await rotateBtn.click();
-    await page.waitForTimeout(500);
-
-    const rotatedFeedUrl = await feedUrlElement.textContent();
-    expect(rotatedFeedUrl).toContain(".ics?token=");
-    expect(rotatedFeedUrl).not.toEqual(feedUrl);
+    await expect(feedUrlElement).not.toHaveText(feedUrl ?? "");
+    await expect(feedUrlElement).toContainText(".ics?token=");
   });
 
   test("Flow 10: 404 Route Recovery", async ({ page }) => {

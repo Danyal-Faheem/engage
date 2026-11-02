@@ -225,13 +225,10 @@ test.describe("manage access", () => {
   });
 
   test("learners never see the Manage trigger", async ({ page }) => {
-    const involvementLoaded = page.waitForResponse(
-      (response) => response.url().includes("/api/v1/me/involvement/") && response.ok(),
-    );
     await signInAs(page, "Learner", "/");
     await expect(page.getByTestId("user-menu")).toContainText("Jane Student");
-    // The trigger depends on the involvement lookup, so wait for it before asserting absence.
-    await involvementLoaded;
+    // The trigger and the user menu are both decided by the same auth/me answer, so once the user
+    // menu shows, the absence of the trigger is already settled.
     await expect(page.getByRole("button", { name: "Manage", exact: true })).toHaveCount(0);
   });
 
