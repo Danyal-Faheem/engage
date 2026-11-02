@@ -311,6 +311,23 @@ class Command(BaseCommand):
                 },
             )
 
+            # Event 5: Draft, visible only to the hosting club's officers and staff
+            Event.objects.update_or_create(
+                organization=robotics,
+                title="Robotics Hackathon Planning",
+                defaults={
+                    "category": Event.Category.COMPETITION,
+                    "status": Event.Status.DRAFT,
+                    "starts_at": now + timedelta(days=14),
+                    "ends_at": now + timedelta(days=14, hours=4),
+                    "timezone": "UTC",
+                    "location": "Engineering Quad Lab 101",
+                    "checkin_pin": "735091",
+                    "creator": officer,
+                    "description": "Planning session for the spring hackathon. Not yet published.",
+                },
+            )
+
             self.stdout.write("5. Seeding Calendar Token...")
             rotate_calendar_feed_token(learner)
 

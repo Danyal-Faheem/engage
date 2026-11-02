@@ -303,4 +303,27 @@ test.describe("Engage E2E Automation Suite", () => {
       );
     }
   });
+
+  test("Flow 15: Officers see draft events labelled, with no RSVP or check-in", async ({
+    page,
+  }) => {
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Officer" }).click();
+
+    const draftCard = page.locator("article", { hasText: "Robotics Hackathon Planning" });
+    await expect(draftCard).toBeVisible();
+    await expect(draftCard.getByText("Draft", { exact: true })).toBeVisible();
+    await expect(draftCard.getByRole("button", { name: /RSVP/ })).toHaveCount(0);
+    await expect(draftCard.getByRole("button", { name: /Check In/ })).toHaveCount(0);
+  });
+
+  test("Flow 16: Students never see draft events", async ({ page }) => {
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+
+    await expect(page.getByText("Autonomous Rover Showcase")).toBeVisible();
+    await expect(page.getByText("Robotics Hackathon Planning")).toHaveCount(0);
+  });
 });

@@ -142,7 +142,11 @@ export const EventCard: React.FC<EventCardProps> = ({
             </div>
           </div>
 
-          <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
+          <div className="flex items-center gap-1.5">
+            {event.status === "draft" && <Badge variant="default">Draft</Badge>}
+            {event.status === "cancelled" && <Badge variant="danger">Cancelled</Badge>}
+            <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
+          </div>
         </div>
 
         {/* Title & Description */}
@@ -232,51 +236,53 @@ export const EventCard: React.FC<EventCardProps> = ({
         </div>
       </div>
 
-      {/* Footer Actions */}
-      <div className="mt-5 pt-4 border-t border-stone-100 dark:border-stone-800/80 flex items-center justify-between gap-2">
-        {/* Check-In Keypad Button */}
-        <motion.div whileTap={microTapScale}>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenCheckIn(event);
-            }}
-            className="text-xs px-3 py-1.5 rounded-lg gap-1.5"
-            aria-label={`Open check-in keypad for ${event.title}`}
-          >
-            <KeyRound className="w-3.5 h-3.5 text-amber-500" />
-            <span>Check In</span>
-          </Button>
-        </motion.div>
+      {/* Footer Actions: RSVP and check-in only apply to published events */}
+      {event.status === "published" && (
+        <div className="mt-5 pt-4 border-t border-stone-100 dark:border-stone-800/80 flex items-center justify-between gap-2">
+          {/* Check-In Keypad Button */}
+          <motion.div whileTap={microTapScale}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenCheckIn(event);
+              }}
+              className="text-xs px-3 py-1.5 rounded-lg gap-1.5"
+              aria-label={`Open check-in keypad for ${event.title}`}
+            >
+              <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+              <span>Check In</span>
+            </Button>
+          </motion.div>
 
-        {/* RSVP Primary Button */}
-        <motion.div whileTap={microTapScale}>
-          <Button
-            size="sm"
-            variant={isRegistered ? "secondary" : "primary"}
-            isLoading={isPending}
-            onClick={handleToggleRsvp}
-            className="text-xs px-3.5 py-1.5 rounded-lg"
-            aria-label={
-              isRegistered ? `Cancel RSVP for ${event.title}` : `RSVP to attend ${event.title}`
-            }
-          >
-            {isRegistered ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>RSVP'd</span>
-              </>
-            ) : (
-              <>
-                <Plus className="w-3.5 h-3.5" />
-                <span>RSVP</span>
-              </>
-            )}
-          </Button>
-        </motion.div>
-      </div>
+          {/* RSVP Primary Button */}
+          <motion.div whileTap={microTapScale}>
+            <Button
+              size="sm"
+              variant={isRegistered ? "secondary" : "primary"}
+              isLoading={isPending}
+              onClick={handleToggleRsvp}
+              className="text-xs px-3.5 py-1.5 rounded-lg"
+              aria-label={
+                isRegistered ? `Cancel RSVP for ${event.title}` : `RSVP to attend ${event.title}`
+              }
+            >
+              {isRegistered ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>RSVP'd</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>RSVP</span>
+                </>
+              )}
+            </Button>
+          </motion.div>
+        </div>
+      )}
     </motion.article>
   );
 };
