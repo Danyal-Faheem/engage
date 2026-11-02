@@ -56,6 +56,29 @@ and per-stage open items; this file records where work stands and how to pick it
 6. **Docs**: PyPI install commands, restart-on-unhealthy and `compose pull` claims.
 7. Then the 5.5 gates, tag `v0.1.0`, and only then R1.
 
+## Pause point (2026-11-03)
+
+Work paused here at the owner's request. Merged on `main` since the audit:
+- Login required for all product data (only the token calendar feed, auth, LTI and health are public).
+- Staff/officer **Manage** menu with React create-club and create-event screens.
+- Stage 6 chunks A–D: source-built Tutor image and dev worker, upgrade CI job, backend hardening
+  (connectors, sync, spaces, tool keys, deep linking, course data endpoint), Stage 6 frontend screens,
+  seeded course data, a test-only LTI platform (`ENGAGE_TEST_FAKE_LMS=1`) for real signed launches,
+  e2e on Chromium and WebKit, an e2e CI job, README course-aware section, `docs/privacy-course-data.md`.
+- UI audit and revamp plan: `docs/UI_REVAMP_PLAN.md` (LMS-native look, Apple Fluid feel).
+
+Checks at pause: lint and mypy clean, 520 passed / 10 skipped (SQLite), frontend QA and API drift
+check pass; e2e 69/69 Chromium and WebKit. Firefox could not launch inside the agent sandbox.
+
+Open before Stage 6 is DONE:
+- Suspected bug: course-context links (hero "Open space", in-course recommendations) may 404 because
+  detail requests are filtered by course context — verify with a Playwright test first.
+- Run Firefox e2e outside the sandbox; live `tutor dev` Stage 6 acceptance; Sonnet stage review.
+- `engage_seed_demo --flush` fails when a demo user created a club (`Organization.created_by` PROTECT).
+- 6.15 flows 1, 5, 6 not covered by e2e.
+- UI revamp: owner decisions O1–O7 in `docs/UI_REVAMP_PLAN.md`, then phases 0–10.
+- Stage 5 release gates and the `v0.1.0` tag remain open.
+
 ## How to work on it
 
 ```bash
