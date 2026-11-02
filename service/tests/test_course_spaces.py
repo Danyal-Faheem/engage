@@ -25,8 +25,10 @@ from engage.connectors.models import (
 )
 from engage.connectors.services import (
     SpaceChanges,
+    delete_program,
     reconcile_program_space,
     reconcile_spaces,
+    save_program,
     sync_course,
 )
 from engage.events.models import Event
@@ -839,6 +841,36 @@ def test_program_save_creates_and_renames_space_without_enrolment_change(
         request, SimpleNamespace(instance=program, save_m2m=lambda: None), [], change=True
     )
     assert Organization.objects.get(pk=program.space_id).name == "Pathway B"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", ["service", "admin_delete_model", "admin_delete_queryset"])
+def test_deleting_program_archives_its_space(staff_user: User, path: str) -> None:
+    """Deleting a program archives its space on the service and on both admin delete paths."""
+    from django.contrib.admin.sites import AdminSite
+    from django.test import RequestFactory
+
+    from engage.connectors.admin import ProgramAdmin
+
+    program = Program.objects.create(name=f"Pathway {path}")
+    save_program(program)
+    program.refresh_from_db()
+    space_pk = program.space_id
+    assert space_pk is not None
+
+    if path == "service":
+        delete_program(program)
+    else:
+        request = RequestFactory().post("/admin/")
+        request.user = staff_user
+        model_admin = ProgramAdmin(Program, AdminSite())
+        if path == "admin_delete_model":
+            model_admin.delete_model(request, program)
+        else:
+            model_admin.delete_queryset(request, Program.objects.filter(pk=program.pk))
+
+    assert not Program.objects.filter(pk=program.pk).exists()
+    assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
 
 
 @pytest.mark.django_db(transaction=True)

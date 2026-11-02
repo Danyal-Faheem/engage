@@ -1327,6 +1327,23 @@ def save_program(program: Program) -> None:
 
 
 @transaction.atomic
+def delete_program(program: Program) -> None:
+    """Archive a program's space, then delete the program.
+
+    The space is archived rather than left active, so its members stop seeing it. Its
+    memberships and events stay, as for any archived organisation.
+
+    Args:
+        program: Program to delete.
+    """
+    if program.space_id is not None:
+        space = Organization.objects.select_for_update().get(pk=program.space_id)
+        space.status = Organization.Status.ARCHIVED
+        space.save(update_fields=["status", "updated_at"])
+    program.delete()
+
+
+@transaction.atomic
 def save_connector(connector: Connector) -> None:
     """Validate and save a connector, so every admin save runs through the service layer.
 

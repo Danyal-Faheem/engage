@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from django.contrib import admin
+from django.db.models import QuerySet
 from django.http import HttpRequest
 
 from engage.accounts.models import User
@@ -20,7 +21,13 @@ from .models import (
     Program,
     SyncJob,
 )
-from .services import request_sync, save_connector, save_program, set_course_tracked
+from .services import (
+    delete_program,
+    request_sync,
+    save_connector,
+    save_program,
+    set_course_tracked,
+)
 
 
 @admin.register(Connector)
@@ -295,7 +302,7 @@ class ProgramAdmin(ServiceErrorAdminMixin):
                 "fields": ("name", "courses"),
                 "description": (
                     "Saving creates the program's space and lists the enrolled members of its "
-                    "courses. Deleting a program leaves its space in place."
+                    "courses. Deleting a program archives its space, so members stop seeing it."
                 ),
             },
         ),
@@ -329,6 +336,25 @@ class ProgramAdmin(ServiceErrorAdminMixin):
         """
         super().save_related(request, form, formsets, change)
         save_program(form.instance)
+
+    def delete_model(self, request: HttpRequest, obj: Program) -> None:
+        """Archive the program's space, then delete the program.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The Program being deleted.
+        """
+        delete_program(obj)
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[Program]) -> None:
+        """Delete programs chosen in bulk through the same path as a single delete.
+
+        Args:
+            request: The incoming HTTP request.
+            queryset: The Programs selected for deletion.
+        """
+        for program in list(queryset):
+            delete_program(program)
 
 
 @admin.register(SyncJob)
