@@ -997,3 +997,51 @@ def test_organization_payloads_expose_kind_and_the_linked_course(
         "chess-club": "club",
     }
     assert all("course" not in row for row in listing)
+
+
+@pytest.mark.django_db
+def test_auth_me_names_the_course_space_only_for_viewers_who_can_see_it(
+    connector: Connector, course: Course
+) -> None:
+    """A launch context names its course's space to members, and not to outsiders."""
+    from rest_framework.test import APIClient
+
+    from test_api import auth_header_for_user
+
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage-lti",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = registration
+    connector.save(update_fields=["registration"])
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="dep-1")
+    lti_ctx = LTIContext.objects.create(deployment=deployment, context_id=course.external_id)
+    space = ensure_space(course)
+    reconcile_spaces(course)
+
+    member = User.objects.create_user(email="ctx-member@example.edu")
+    Membership.objects.create(
+        organization=space,
+        user=member,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    outsider = User.objects.create_user(email="ctx-outsider@example.edu")
+    client = APIClient()
+
+    member_me = client.get(
+        "/api/v1/auth/me/", **auth_header_for_user(member, context=lti_ctx)
+    ).json()
+    assert member_me["contexts"][0]["course_space"] == {
+        "id": str(space.pk),
+        "slug": space.slug,
+        "name": space.name,
+    }
+
+    outsider_me = client.get(
+        "/api/v1/auth/me/", **auth_header_for_user(outsider, context=lti_ctx)
+    ).json()
+    assert outsider_me["contexts"][0]["course_space"] is None

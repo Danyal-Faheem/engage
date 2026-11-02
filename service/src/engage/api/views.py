@@ -76,6 +76,7 @@ from engage.organizations.services import (
 
 from .serializers import (
     AttendanceSerializer,
+    AuthMeSerializer,
     CalendarTokenResponseSerializer,
     CourseAttendanceSummarySerializer,
     CourseDataCourseSerializer,
@@ -118,13 +119,45 @@ class SchemaAccessPermission(BasePermission):
         return bool(user and user.is_authenticated and user.is_staff)
 
 
+def _visible_course_spaces(user: User, context_ids: list[str]) -> dict[str, dict[str, str]]:
+    """Map each launch context to its course's space when the viewer can see that space.
+
+    Args:
+        user: Viewer whose visibility decides which spaces are named.
+        context_ids: Primary keys of the session's launch contexts, as strings.
+
+    Returns:
+        Context id to {id, slug, name} of the course space. Contexts without a visible space
+        are absent. Two queries at most, whatever the number of contexts.
+    """
+    if not context_ids:
+        return {}
+    spaces: dict[str, Organization] = {}
+    for course in Course.objects.filter(
+        lti_context_id__in=context_ids, space__isnull=False
+    ).select_related("space"):
+        if course.space is not None and course.lti_context_id is not None:
+            spaces[str(course.lti_context_id)] = course.space
+    visible = set(
+        visible_organizations_for(user)
+        .filter(pk__in=[space.pk for space in spaces.values()])
+        .values_list("pk", flat=True)
+    )
+    return {
+        context_id: {"id": str(space.pk), "slug": space.slug, "name": space.name}
+        for context_id, space in spaces.items()
+        if space.pk in visible
+    }
+
+
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class AuthMeView(APIView):
     """Return currently authenticated user and active launch context."""
 
     permission_classes = [IsAuthenticated]
-    serializer_class = UserMeSerializer
+    serializer_class = AuthMeSerializer
 
+    @extend_schema(responses=AuthMeSerializer)
     def get(self, request: Request) -> Response:
         """Retrieve profile data and all active LTI launch contexts for current session.
 
@@ -173,6 +206,9 @@ class AuthMeView(APIView):
                     }
                 )
 
+        spaces = _visible_course_spaces(user, [str(c["id"]) for c in contexts_data])
+        for context in contexts_data:
+            context["course_space"] = spaces.get(str(context["id"]))
         data["contexts"] = contexts_data
         if contexts_data:
             data["context_id"] = contexts_data[0]["id"]

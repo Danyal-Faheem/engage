@@ -22,6 +22,38 @@ class UserMeSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class CourseSpaceLinkSerializer(serializers.ModelSerializer):
+    """Course space of a launch context's course, shown only when the viewer can see it."""
+
+    class Meta:
+        model = Organization
+        fields = ("id", "slug", "name")
+        read_only_fields = fields
+
+
+class UserContextSerializer(serializers.Serializer):
+    """One LTI launch context active in the current session."""
+
+    id = serializers.UUIDField(read_only=True)
+    title = serializers.CharField(read_only=True)
+    label = serializers.CharField(read_only=True)  # type: ignore[assignment]
+    elevated_until = serializers.DateTimeField(read_only=True, allow_null=True)
+    course_space = CourseSpaceLinkSerializer(read_only=True, allow_null=True)
+
+
+class AuthMeSerializer(UserMeSerializer):
+    """Current user with the session's LTI launch contexts (GET /api/v1/auth/me/)."""
+
+    context_id = serializers.UUIDField(read_only=True, allow_null=True)
+    context_title = serializers.CharField(read_only=True, allow_null=True)
+    contexts = UserContextSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = User
+        fields = (*UserMeSerializer.Meta.fields, "context_id", "context_title", "contexts")
+        read_only_fields = fields
+
+
 class OrganizationShortSerializer(serializers.ModelSerializer):
     """Compact summary serializer for nested organization references."""
 

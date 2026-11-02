@@ -1186,6 +1186,21 @@ export interface components {
      * @enum {string}
      */
     AudienceEnum: "campus" | "member";
+    /** @description Current user with the session's LTI launch contexts (GET /api/v1/auth/me/). */
+    AuthMe: {
+      /** Format: uuid */
+      readonly id: string;
+      /** Format: email */
+      readonly email: string | null;
+      readonly display_name: string;
+      readonly is_staff: boolean;
+      /** Format: date-time */
+      readonly date_joined: string;
+      /** Format: uuid */
+      readonly context_id: string | null;
+      readonly context_title: string | null;
+      readonly contexts: components["schemas"]["UserContext"][];
+    };
     /** @enum {unknown} */
     BlankEnum: "";
     /** @description Response payload for external calendar subscription feed token generation. */
@@ -1220,6 +1235,13 @@ export interface components {
     CourseDataGroup: {
       kind: string;
       name: string;
+    };
+    /** @description Course space of a launch context's course, shown only when the viewer can see it. */
+    CourseSpaceLink: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly slug: string;
+      readonly name: string;
     };
     /** @description Synced course that a course space mirrors. The code is the LMS course code. */
     CourseSummary: {
@@ -1788,6 +1810,16 @@ export interface components {
      * @enum {string}
      */
     TypeEnum: "org" | "event";
+    /** @description One LTI launch context active in the current session. */
+    UserContext: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly title: string;
+      readonly label: string;
+      /** Format: date-time */
+      readonly elevated_until: string | null;
+      readonly course_space: components["schemas"]["CourseSpaceLink"] | null;
+    };
     /** @description Serializer for current authenticated user profile. */
     UserMe: {
       /** Format: uuid */
@@ -1832,7 +1864,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["UserMe"];
+          "application/json": components["schemas"]["AuthMe"];
         };
       };
     };
