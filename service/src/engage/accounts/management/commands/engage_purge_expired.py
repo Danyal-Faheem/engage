@@ -100,8 +100,8 @@ class Command(BaseCommand):
             ("LaunchGrant", LaunchGrant, launch_grant_qs),
             ("DeepLinkSession", DeepLinkSession, deeplink_qs),
             ("SyncJob", SyncJob, sync_job_qs),
-            ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Enrollment", Enrollment, enrollment_qs),
+            ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Course", Course, course_qs),
         ]
 
@@ -117,7 +117,7 @@ class Command(BaseCommand):
             else:
                 model_count = 0
                 while True:
-                    pks = list(qs.values_list("pk", flat=True)[:BATCH_SIZE])
+                    pks = list(qs.order_by("pk").values_list("pk", flat=True)[:BATCH_SIZE])
                     if not pks:
                         break
                     with transaction.atomic():
@@ -134,7 +134,9 @@ class Command(BaseCommand):
         else:
             clear_count = 0
             while True:
-                pks = list(ext_user_clear_qs.values_list("pk", flat=True)[:BATCH_SIZE])
+                pks = list(
+                    ext_user_clear_qs.order_by("pk").values_list("pk", flat=True)[:BATCH_SIZE]
+                )
                 if not pks:
                     break
                 with transaction.atomic():
@@ -145,4 +147,8 @@ class Command(BaseCommand):
             )
 
         summary = "would be purged" if dry_run else "purged"
-        self.stdout.write(f"{prefix}Total: {total_count} row(s) {summary}.")
+        clear_summary = "would be cleared" if dry_run else "cleared"
+        self.stdout.write(
+            f"{prefix}Total: {total_count} row(s) {summary}"
+            + (f", {clear_count} row(s) {clear_summary}." if clear_count else ".")
+        )

@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from django.conf import settings
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -914,11 +915,11 @@ def test_doctor_connector_checks(
     # Run doctor with --skip-network
     call_command("engage_doctor", "--skip-network")
 
-    # If connector secret env is missing, doctor fails with SystemExit(1)
+    # If connector secret env is missing, doctor fails with CommandError
     monkeypatch.delenv(connector.client_secret_env, raising=False)
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", "--skip-network")
-    assert exc_info.value.code == 1
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
 
 
 @pytest.mark.django_db(transaction=True)

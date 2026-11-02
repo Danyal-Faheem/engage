@@ -109,7 +109,6 @@ else:
     connector.internal_base_url = "http://lms:8000"
     connector.client_id = "{{ ENGAGE_CONNECTOR_CLIENT_ID }}"
     connector.client_secret_env = "ENGAGE_CONNECTOR_OPENEDX_SECRET"
-    connector.enabled = True
     connector.save()
 
 print(f"Engage connector configured: {connector.id}")

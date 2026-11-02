@@ -7,6 +7,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
+from django.utils import timezone
 
 from engage.connectors.models import (
     Connector,
@@ -79,7 +80,8 @@ class Command(BaseCommand):
 
         course_spaces = Organization.objects.filter(course__connector=connector)
         group_spaces = Organization.objects.filter(course_group__course__connector=connector)
-        connector_spaces = (course_spaces | group_spaces).distinct()
+        program_spaces = Organization.objects.filter(program__courses__connector=connector)
+        connector_spaces = (course_spaces | group_spaces | program_spaces).distinct()
 
         enrollments = Enrollment.objects.filter(external_user=external_user)
         group_memberships = CourseGroupMembership.objects.filter(
@@ -117,7 +119,13 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             if sync_memberships_count > 0:
-                sync_memberships.update(state=Membership.State.REMOVED)
+                now = timezone.now()
+                sync_memberships.update(
+                    state=Membership.State.REMOVED,
+                    role=Membership.Role.MEMBER,
+                    removed_at=now,
+                    updated_at=now,
+                )
             group_memberships.delete()
             enrollments.delete()
             external_user.delete()

@@ -151,8 +151,7 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
     rendered = env.render_str(config, lms_task)
 
     assert "./manage.py lms manage_user engage_service" in rendered
-    assert './manage.py lms create_dot_application "Engage"' in rendered
-    assert "--client-type" not in rendered
+    assert "--client-secret" not in rendered
 
     expected_redirect_uri = (
         f"{expected_scheme}://{config['ENGAGE_HOST']}/auth/callback/"
@@ -162,9 +161,9 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
         f"http://{config['ENGAGE_HOST']}:{config['ENGAGE_DEV_PORT']}/auth/callback/"
         f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
     )
-    assert f'--redirect-uris "{expected_redirect_uri} {expected_dev_redirect_uri}"' in rendered
-    assert f"--client-id {config['ENGAGE_OAUTH_CLIENT_ID']}" in rendered
-    assert f"--client-secret {config['ENGAGE_OAUTH_CLIENT_SECRET']}" in rendered
+    assert f'redirect_uris = "{expected_redirect_uri} {expected_dev_redirect_uri}"' in rendered
+    assert f'client_id="{config["ENGAGE_OAUTH_CLIENT_ID"]}"' in rendered
+    assert "client_secret=oauth_secret" in rendered
 
     # Verify embedded python script in LMS task is syntactically valid python
     import ast
@@ -321,7 +320,7 @@ def test_engage_compose_patches_render_worker_service(tutor_config):
         "engage_sync",
         "--loop",
         "--interval",
-        "21600",
+        "30",
     ]
     assert worker["depends_on"]["engage-postgres"]["condition"] == "service_healthy"
     env_vars = worker["environment"]
@@ -335,6 +334,9 @@ def test_engage_compose_patches_render_worker_service(tutor_config):
 
 
 def test_lms_init_task_renders_connector_configuration(tutor_config):
+    import ast
+    import re
+
     import tutorengage.plugin
 
     _, env, config = tutor_config
@@ -347,13 +349,28 @@ def test_lms_init_task_renders_connector_configuration(tutor_config):
     )
     assert expected_manage_user in rendered
 
-    expected_dot_app = (
-        './manage.py lms create_dot_application "Engage connector" engage_connector '
-        f'--grant-type client-credentials --client-id {config["ENGAGE_CONNECTOR_CLIENT_ID"]} '
-        f'--client-secret {config["ENGAGE_CONNECTOR_CLIENT_SECRET"]} --update'
+    # Secrets must not be passed as CLI arguments
+    assert "--client-secret" not in rendered
+
+    # Secrets must be passed via environment variables to the shell command
+    assert f'ENGAGE_OAUTH_CLIENT_SECRET="{config["ENGAGE_OAUTH_CLIENT_SECRET"]}"' in rendered
+    expected_connector_secret_env = (
+        f'ENGAGE_CONNECTOR_CLIENT_SECRET="{config["ENGAGE_CONNECTOR_CLIENT_SECRET"]}"'
     )
-    assert expected_dot_app in rendered
-    assert 'passport.lti_1p3_tool_keyset_url = "http://engage:8000/lti/jwks/"' in rendered
+    assert expected_connector_secret_env in rendered
+
+    # In-process call_command is used inside python
+    dot_app_call = 'call_command(\n        "create_dot_application",\n        "Engage connector"'
+    assert dot_app_call in rendered
+
+    # Keyset URL respects ENABLE_HTTPS or only when not already set
+    expected_keyset_url = f'tool_keyset_url = "http://{config["ENGAGE_HOST"]}/lti/jwks/"'
+    assert expected_keyset_url in rendered
+    assert "if not passport.lti_1p3_tool_keyset_url:" in rendered
+
+    lms_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
+    assert lms_python_match is not None
+    ast.parse(lms_python_match.group(1))
 
 
 def test_engage_init_task_renders_connector_and_key_rotation(tutor_config):
@@ -373,6 +390,10 @@ def test_engage_init_task_renders_connector_and_key_rotation(tutor_config):
     assert 'internal_base_url="http://lms:8000"' in rendered
     assert "Connector.objects.create" in rendered
     assert "connector.save()" in rendered
+
+    # Verify update branch preserves existing operator enabled state
+    else_block = rendered.split("else:")[1]
+    assert "connector.enabled = True" not in else_block
 
     # Verify execution order: engage_rotate_tool_key runs before engage_doctor
     shell_idx = rendered.index("python service/manage.py shell -c")

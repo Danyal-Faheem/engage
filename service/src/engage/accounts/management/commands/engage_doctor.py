@@ -9,7 +9,7 @@ import urllib.request
 from typing import Any
 
 from django.conf import settings
-from django.core.management.base import BaseCommand, CommandParser
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
@@ -179,6 +179,10 @@ class Command(BaseCommand):
             self._ok("Static files manifest check skipped (DEBUG=True).")
             return
 
+        if getattr(settings, "STATIC_STORAGE_BACKEND", "") == "s3":
+            self._ok("Static files check skipped (STATIC_STORAGE_BACKEND=s3).")
+            return
+
         static_root = getattr(settings, "STATIC_ROOT", None)
         if not static_root or not os.path.isdir(str(static_root)):
             self._fail(f"STATIC_ROOT directory does not exist: {static_root}")
@@ -300,14 +304,15 @@ class Command(BaseCommand):
                 except Exception as exc:
                     self._warn(f"Connector '{connector.name}' upstream probe failed: {exc}")
 
+            now = timezone.now()
+            threshold = 2 * connector.sync_interval
             oldest_queued = (
                 SyncJob.objects.filter(connector=connector, status=SyncJob.Status.QUEUED)
                 .order_by("created_at")
                 .first()
             )
             if oldest_queued:
-                age = timezone.now() - oldest_queued.created_at
-                threshold = 2 * connector.sync_interval
+                age = now - oldest_queued.created_at
                 if age > threshold:
                     self._warn(
                         f"Connector '{connector.name}': oldest queued SyncJob ({oldest_queued.id}) "
@@ -318,6 +323,24 @@ class Command(BaseCommand):
                     self._ok(f"Connector '{connector.name}': job queue healthy.")
             else:
                 self._ok(f"Connector '{connector.name}': job queue healthy.")
+
+            stale_running = (
+                SyncJob.objects.filter(
+                    connector=connector,
+                    status=SyncJob.Status.RUNNING,
+                    claimed_at__lte=now - threshold,
+                )
+                .order_by("claimed_at")
+                .first()
+            )
+            if stale_running:
+                claimed = stale_running.claimed_at or stale_running.created_at
+                age = now - claimed
+                self._warn(
+                    f"Connector '{connector.name}': stale RUNNING SyncJob ({stale_running.id}) "
+                    f"claimed longer than 2 * sync_interval ({age} > {threshold}); "
+                    "sync worker may have crashed."
+                )
 
     def check_proxy_ssl(self) -> None:
         """Verify reverse proxy SSL header configuration."""
@@ -354,6 +377,6 @@ class Command(BaseCommand):
         )
 
         if self.fail_count > 0:
-            sys.exit(1)
+            raise CommandError(f"Doctor diagnostics found {self.fail_count} failure(s).")
         if strict and self.warn_count > 0:
             sys.exit(1)

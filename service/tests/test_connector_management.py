@@ -18,6 +18,7 @@ from engage.connectors.models import (
     CourseGroupMembership,
     Enrollment,
     ExternalUser,
+    Program,
     SyncJob,
 )
 from engage.identity.models import LoginProvider
@@ -184,10 +185,26 @@ def test_purge_dry_run_preserves_records(
 
 
 @pytest.mark.django_db
+def test_purge_fails_when_sync_job_running(
+    connector: Connector, connector_hierarchy: dict[str, Any]
+) -> None:
+    """Test purge command aborts with CommandError if connector has active running sync jobs."""
+    SyncJob.objects.create(
+        connector=connector,
+        course=connector_hierarchy["course"],
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+    )
+    with pytest.raises(CommandError, match="has active running sync jobs"):
+        call_command("engage_connector_purge", str(connector.id))
+
+
+@pytest.mark.django_db
 def test_purge_execution_archives_spaces_and_purges_mirror_rows(
     connector: Connector, connector_hierarchy: dict[str, Any]
 ) -> None:
     """Test live execution archives spaces and removes mirror rows while preserving spaces."""
+    assert connector.enabled is True
     out = io.StringIO()
     call_command("engage_connector_purge", str(connector.id), stdout=out)
     output = out.getvalue()
@@ -217,7 +234,9 @@ def test_purge_execution_archives_spaces_and_purges_mirror_rows(
     assert not ExternalUser.objects.filter(id=connector_hierarchy["external_user"].id).exists()
     assert not SyncJob.objects.filter(id=connector_hierarchy["sync_job"].id).exists()
 
-    # Check connector itself and user remain
+    # Check connector itself and user remain, and connector was disabled
+    connector.refresh_from_db()
+    assert connector.enabled is False
     assert Connector.objects.filter(id=connector.id).exists()
     assert User.objects.filter(id=connector_hierarchy["external_user"].user.id).exists()
 
@@ -320,9 +339,12 @@ def test_forget_execution_linked_user(
         id=connector_hierarchy["group_membership"].id
     ).exists()
 
-    # Check sync membership transitioned to REMOVED
+    # Check sync membership transitioned to REMOVED with audit fields
     sync_mem = Membership.objects.get(id=connector_hierarchy["sync_membership"].id)
     assert sync_mem.state == Membership.State.REMOVED
+    assert sync_mem.role == Membership.Role.MEMBER
+    assert sync_mem.removed_at is not None
+    assert sync_mem.updated_at is not None
 
     # Check manual membership in same course space was NOT touched
     manual_mem = Membership.objects.get(id=connector_hierarchy["manual_membership"].id)
@@ -370,3 +392,46 @@ def test_forget_execution_unlinked_user(
     assert "- 0 sync membership(s) removed." in output
     assert not ExternalUser.objects.filter(id=unlinked_ext_user.id).exists()
     assert not Enrollment.objects.filter(id=enrollment.id).exists()
+
+
+@pytest.mark.django_db
+def test_forget_revokes_program_space_sync_membership(
+    connector: Connector, connector_hierarchy: dict[str, Any]
+) -> None:
+    """Test forget command revokes sync memberships in Program spaces."""
+    ext_user = connector_hierarchy["external_user"]
+    program_space = Organization.objects.create(
+        name="CS Honours Program",
+        slug="cs-honours-prog",
+        created_by=ext_user.user,
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    program = Program.objects.create(
+        name="CS Honours",
+        space=program_space,
+    )
+    program.courses.add(connector_hierarchy["course"])
+
+    prog_membership = Membership.objects.create(
+        organization=program_space,
+        user=ext_user.user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+        origin=Membership.Origin.SYNC,
+    )
+
+    out = io.StringIO()
+    call_command(
+        "engage_forget_lms_user",
+        str(connector.id),
+        ext_user.external_user_id,
+        stdout=out,
+    )
+    output = out.getvalue()
+    assert "- 2 sync membership(s) removed." in output
+
+    prog_membership.refresh_from_db()
+    assert prog_membership.state == Membership.State.REMOVED
+    assert prog_membership.role == Membership.Role.MEMBER
+    assert prog_membership.removed_at is not None
+    assert prog_membership.updated_at is not None

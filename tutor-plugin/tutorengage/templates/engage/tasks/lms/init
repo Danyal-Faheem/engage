@@ -1,15 +1,47 @@
 ./manage.py lms manage_user engage_service engage-service@{{ LMS_HOST }} --unusable-password
-./manage.py lms create_dot_application "Engage" engage_service --grant-type authorization-code --redirect-uris "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/ http://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/" --scopes user_id,profile,email --skip-authorization --client-id {{ ENGAGE_OAUTH_CLIENT_ID }} --client-secret {{ ENGAGE_OAUTH_CLIENT_SECRET }} --update
 ./manage.py lms manage_user engage_connector engage-connector@{{ LMS_HOST }} --staff --unusable-password
-./manage.py lms create_dot_application "Engage connector" engage_connector --grant-type client-credentials --client-id {{ ENGAGE_CONNECTOR_CLIENT_ID }} --client-secret {{ ENGAGE_CONNECTOR_CLIENT_SECRET }} --update
 
+ENGAGE_OAUTH_CLIENT_SECRET="{{ ENGAGE_OAUTH_CLIENT_SECRET }}" \
+ENGAGE_CONNECTOR_CLIENT_SECRET="{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}" \
 ./manage.py lms shell -c '
 import base64
 import json
+import os
 import uuid
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from django.core.management import call_command
 from lti_consumer.models import Lti1p3Passport
+
+oauth_secret = os.environ.get("ENGAGE_OAUTH_CLIENT_SECRET")
+connector_secret = os.environ.get("ENGAGE_CONNECTOR_CLIENT_SECRET")
+
+redirect_uris = "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/ http://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/"
+
+if oauth_secret:
+    call_command(
+        "create_dot_application",
+        "Engage",
+        "engage_service",
+        grant_type="authorization-code",
+        redirect_uris=redirect_uris,
+        scopes="user_id,profile,email",
+        skip_authorization=True,
+        client_id="{{ ENGAGE_OAUTH_CLIENT_ID }}",
+        client_secret=oauth_secret,
+        update=True,
+    )
+
+if connector_secret:
+    call_command(
+        "create_dot_application",
+        "Engage connector",
+        "engage_connector",
+        grant_type="client-credentials",
+        client_id="{{ ENGAGE_CONNECTOR_CLIENT_ID }}",
+        client_secret=connector_secret,
+        update=True,
+    )
 
 passport_uuid = uuid.UUID("{{ ENGAGE_LTI_PASSPORT_ID }}")
 client_id = "{{ ENGAGE_LTI_CLIENT_ID }}"
@@ -27,8 +59,10 @@ if passport.lti_1p3_client_id != client_id or passport.name != "Engage Campus Co
     passport.lti_1p3_client_id = client_id
     passport.save()
 
-passport.lti_1p3_tool_keyset_url = "http://engage:8000/lti/jwks/"
-passport.save()
+tool_keyset_url = "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/lti/jwks/"
+if not passport.lti_1p3_tool_keyset_url:
+    passport.lti_1p3_tool_keyset_url = tool_keyset_url
+    passport.save()
 
 if not passport.lti_1p3_internal_private_key:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

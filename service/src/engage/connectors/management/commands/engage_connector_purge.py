@@ -7,6 +7,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
+from django.utils import timezone
 
 from engage.connectors.models import (
     Connector,
@@ -65,6 +66,12 @@ class Command(BaseCommand):
         if connector is None:
             raise CommandError(f"Connector '{connector_id_str}' not found.")
 
+        if SyncJob.objects.filter(connector=connector, status=SyncJob.Status.RUNNING).exists():
+            raise CommandError(
+                f"Connector '{connector.name}' has active running sync jobs. "
+                "Stop the sync worker or wait for active jobs to finish before purging."
+            )
+
         course_spaces = Organization.objects.filter(course__connector=connector)
         group_spaces = Organization.objects.filter(course_group__course__connector=connector)
         all_spaces = (course_spaces | group_spaces).distinct()
@@ -102,7 +109,9 @@ class Command(BaseCommand):
             return
 
         with transaction.atomic():
-            all_spaces.update(status=Organization.Status.ARCHIVED)
+            connector.enabled = False
+            connector.save(update_fields=["enabled", "updated_at"])
+            all_spaces.update(status=Organization.Status.ARCHIVED, updated_at=timezone.now())
             group_memberships.delete()
             course_groups.delete()
             enrollments.delete()

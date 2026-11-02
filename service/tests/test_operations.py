@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from django.conf import settings
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection
 from django.utils import timezone
 
@@ -134,9 +135,9 @@ def test_doctor_unapplied_migrations_fails(monkeypatch: pytest.MonkeyPatch) -> N
     )
 
     out = io.StringIO()
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
-    assert exc_info.value.code == 1
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
     assert (
         "[FAIL] Unapplied database migrations detected (1): test_app.0002_migration"
         in out.getvalue()
@@ -166,9 +167,9 @@ def test_doctor_missing_secret_env_fails(
     monkeypatch.delenv(test_login_provider.client_secret_env, raising=False)
 
     out = io.StringIO()
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
-    assert exc_info.value.code == 1
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
     output = out.getvalue()
     assert "[FAIL] LoginProvider 'Test Open edX'" in output
     assert "missing or empty environment secret 'TEST_LOGIN_PROVIDER_SECRET'" in output
@@ -226,9 +227,9 @@ def test_doctor_secret_key_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "DEBUG", False)
     monkeypatch.setattr(settings, "SECRET_KEY", "CHANGE_ME")
     out = io.StringIO()
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
-    assert exc_info.value.code == 1
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
     assert "[FAIL] SECRET_KEY is insecure or unset while DEBUG=False" in out.getvalue()
 
     monkeypatch.setattr(settings, "DEBUG", True)
@@ -406,9 +407,9 @@ def test_doctor_staticfiles_check_debug_false(
     monkeypatch.setattr(settings, "STATIC_ROOT", non_existent)
 
     out = io.StringIO()
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
-    assert exc_info.value.code == 1
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
     assert "[FAIL] STATIC_ROOT directory does not exist" in out.getvalue()
 
     static_dir = tmp_path / "static_dir"
@@ -416,9 +417,9 @@ def test_doctor_staticfiles_check_debug_false(
     monkeypatch.setattr(settings, "STATIC_ROOT", static_dir)
 
     out = io.StringIO()
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
-    assert exc_info.value.code == 1
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
     assert "Staticfiles manifest missing at" in out.getvalue()
 
     manifest_file = static_dir / "staticfiles.json"
@@ -1039,10 +1040,11 @@ def test_purge_expired_connector_retention_rules(
 
     assert "[DRY-RUN] DeepLinkSession: 1 row(s) would be purged." in output_dry
     assert "[DRY-RUN] SyncJob: 1 row(s) would be purged." in output_dry
-    assert "[DRY-RUN] ExternalUser: 1 row(s) would be purged." in output_dry
     assert "[DRY-RUN] Enrollment: 1 row(s) would be purged." in output_dry
+    assert "[DRY-RUN] ExternalUser: 1 row(s) would be purged." in output_dry
     assert "[DRY-RUN] Course: 1 row(s) would be purged." in output_dry
     assert "[DRY-RUN] ExternalUser (clear username): 1 row(s) would be cleared." in output_dry
+    assert "[DRY-RUN] Total: 5 row(s) would be purged, 1 row(s) would be cleared." in output_dry
 
     # Confirm rows still exist in DB after dry run
     assert Course.objects.filter(id=c_stale_archived.id).exists()
@@ -1058,10 +1060,11 @@ def test_purge_expired_connector_retention_rules(
 
     assert "DeepLinkSession: 1 row(s) purged." in output_live
     assert "SyncJob: 1 row(s) purged." in output_live
-    assert "ExternalUser: 1 row(s) purged." in output_live
     assert "Enrollment: 1 row(s) purged." in output_live
+    assert "ExternalUser: 1 row(s) purged." in output_live
     assert "Course: 1 row(s) purged." in output_live
     assert "ExternalUser (clear username): 1 row(s) cleared." in output_live
+    assert "Total: 5 row(s) purged, 1 row(s) cleared." in output_live
 
     # Course: stale archived deleted, space remains; recent archived & active kept
     assert not Course.objects.filter(id=c_stale_archived.id).exists()
@@ -1148,3 +1151,101 @@ def test_purge_expired_custom_retention_days(
 
     assert not Enrollment.objects.filter(id=enr_15d.id).exists()
     assert Enrollment.objects.filter(id=enr_5d.id).exists()
+
+
+@pytest.mark.django_db
+def test_purge_expired_deletes_enrollment_before_external_user_in_same_run(
+    test_login_provider: LoginProvider,
+) -> None:
+    """Test enrollment is purged before external user so both are purged in a single run."""
+    now = timezone.now()
+    past_stale = now - timedelta(days=35)
+
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Purge Order Connector",
+        login_provider=test_login_provider,
+        base_url="https://purge-order.example.edu",
+        client_id="purge-order-client",
+        client_secret_env="PURGE_ORDER_SECRET",
+    )
+    course = Course.objects.create(
+        connector=connector,
+        external_id="course-purge-order",
+        title="Purge Order Course",
+        status=Course.Status.ACTIVE,
+    )
+    ext_user = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="order-learner",
+        username="order_learner",
+        user=None,
+        last_seen_at=past_stale,
+    )
+    enr = Enrollment.objects.create(
+        course=course,
+        external_user=ext_user,
+        role=Enrollment.Role.LEARNER,
+        is_active=False,
+        ended_at=past_stale,
+    )
+
+    out = io.StringIO()
+    call_command("engage_purge_expired", stdout=out)
+    output = out.getvalue()
+
+    # Both must be purged in the same single invocation
+    assert "Enrollment: 1 row(s) purged." in output
+    assert "ExternalUser: 1 row(s) purged." in output
+    assert not Enrollment.objects.filter(id=enr.id).exists()
+    assert not ExternalUser.objects.filter(id=ext_user.id).exists()
+
+
+@pytest.mark.django_db
+def test_doctor_warns_on_stale_running_sync_job(
+    test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test doctor warns if a connector has a stale RUNNING sync job."""
+    monkeypatch.setenv(test_login_provider.client_secret_env, "secret123")
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Stale Job LMS",
+        login_provider=test_login_provider,
+        base_url="https://stale.example.edu",
+        client_id="stale-client",
+        client_secret_env="STALE_SECRET",
+        sync_interval=timedelta(hours=1),
+    )
+    monkeypatch.setenv("STALE_SECRET", "secret456")
+
+    stale_time = timezone.now() - timedelta(hours=3)
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+    )
+    SyncJob.objects.filter(id=job.id).update(claimed_at=stale_time)
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+    assert "[WARN] Connector 'Stale Job LMS': stale RUNNING SyncJob" in output
+    assert "claimed longer than 2 * sync_interval" in output
+
+
+@pytest.mark.django_db
+def test_doctor_staticfiles_skipped_for_s3(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test staticfiles check is skipped when STATIC_STORAGE_BACKEND is s3."""
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(settings, "SECRET_KEY", "a-secure-secret-key-for-static-testing-12345")
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
+    monkeypatch.setattr(settings, "STATIC_STORAGE_BACKEND", "s3")
+    # Non-existent static root should not cause failure
+    monkeypatch.setattr(settings, "STATIC_ROOT", tmp_path / "does_not_exist")
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert "[OK]   Static files check skipped (STATIC_STORAGE_BACKEND=s3)." in out.getvalue()
