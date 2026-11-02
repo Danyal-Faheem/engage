@@ -411,7 +411,7 @@ export const CreateEventPage: React.FC = () => {
                 variant="primary"
                 size="sm"
                 isLoading={createMutation.isPending}
-                disabled={clubs.isPending}
+                disabled={clubs.isPending || clubs.isError}
                 className="gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" aria-hidden="true" />
