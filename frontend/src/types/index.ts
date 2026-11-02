@@ -356,26 +356,11 @@ export interface CourseSpaceLink {
   name: string;
 }
 
-/** pending: a course the viewer is enrolled in, as Engage mirrors it (plan 6.12). */
-export interface CourseDataCourse {
-  id: string;
-  title: string;
-  code: string;
-  role: string;
-  last_synced_at: string | null;
-}
+/**
+ * One course the viewer is enrolled in, as Engage mirrors it (GET /api/v1/me/course-data/).
+ * Each entry lists the course groups the viewer belongs to.
+ */
+export type CourseDataCourse = components["schemas"]["CourseDataCourse"];
 
-/** pending: a course group (cohort, team, section) the viewer belongs to (plan 6.12). */
-export interface CourseDataGroup {
-  id: string;
-  name: string;
-  course_title: string;
-  last_synced_at: string | null;
-}
-
-/** pending: GET /api/v1/me/course-data/, what Engage mirrors for the viewer (plan 6.12). */
-export interface CourseData {
-  last_synced_at: string | null;
-  courses: CourseDataCourse[];
-  groups: CourseDataGroup[];
-}
+/** A course group (cohort, team, section, ...) inside a course data entry. */
+export type CourseDataGroup = components["schemas"]["CourseDataGroup"];

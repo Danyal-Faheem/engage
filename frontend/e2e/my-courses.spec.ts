@@ -88,36 +88,24 @@ test.describe("my involvement: your courses", () => {
   test("the course data disclosure lists what Engage mirrors, without personal fields", async ({
     page,
   }) => {
-    await serveCourseData(page, 200, {
-      last_synced_at: "2026-11-02T06:00:00Z",
-      courses: [
-        {
-          id: "7d2c0a1e-5b3f-4a7e-9c1d-2f4e6a8b0c11",
-          title: "CS101 Introduction to Computing",
-          code: "CS101",
-          role: "student",
-          last_synced_at: "2026-11-02T06:00:00Z",
-        },
-      ],
-      groups: [
-        {
-          id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
-          name: "Team Blue",
-          course_title: "CS101 Introduction to Computing",
-          last_synced_at: "2026-11-02T06:00:00Z",
-        },
-      ],
-    });
+    await serveCourseData(page, 200, [
+      {
+        course_id: "7d2c0a1e-5b3f-4a7e-9c1d-2f4e6a8b0c11",
+        title: "CS101 Introduction to Computing",
+        role: "student",
+        is_active: true,
+        synced_at: "2026-11-02T06:00:00Z",
+        groups: [{ kind: "cohort", name: "Team Blue" }],
+      },
+    ]);
     await openInvolvementAsLearner(page);
 
     await page.getByText("Course data Engage holds", { exact: true }).click();
     await expect(
       page.getByText("It does not keep your email address, name, grades or progress."),
     ).toBeVisible();
-    await expect(
-      page.getByText("CS101 Introduction to Computing", { exact: false }).first(),
-    ).toBeVisible();
-    await expect(page.getByText("Team Blue in CS101 Introduction to Computing")).toBeVisible();
+    await expect(page.getByText("CS101 Introduction to Computing", { exact: true })).toBeVisible();
+    await expect(page.getByText("Team Blue (cohort)", { exact: true })).toBeVisible();
   });
 
   test("the course-signal switch saves its state and survives a reload", async ({ page }) => {
@@ -153,11 +141,7 @@ test.describe("my involvement: your courses", () => {
     page,
   }) => {
     await withCourseSpace(page);
-    await serveCourseData(page, 200, {
-      last_synced_at: null,
-      courses: [],
-      groups: [],
-    });
+    await serveCourseData(page, 200, []);
     await openInvolvementAsLearner(page);
 
     const results = await new AxeBuilder({ page })

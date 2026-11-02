@@ -7,7 +7,7 @@ import type {
   CalendarTokenResponse,
   CampusEvent,
   CourseAttendanceSummary,
-  CourseData,
+  CourseDataCourse,
   DeepLinkCandidate,
   DeepLinkRespondRequest,
   DeepLinkRespondResponse,
@@ -535,11 +535,11 @@ export const api = {
 
   /**
    * What Engage mirrors from the LMS about the signed-in learner.
-   * pending: the endpoint lands with plan 6.12. Until then it answers 404 and the UI hides it.
+   * The UI hides this section on 404, so an older backend without the endpoint shows nothing.
    */
   courseData: {
-    get: async (): Promise<CourseData> => {
-      return request<CourseData>("/api/v1/me/course-data/");
+    get: async (): Promise<CourseDataCourse[]> => {
+      return request<CourseDataCourse[]>("/api/v1/me/course-data/");
     },
   },
 

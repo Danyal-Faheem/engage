@@ -117,7 +117,13 @@ const CourseDataDisclosure: React.FC = () => {
     return <Skeleton className="h-10 w-full rounded-xl" />;
   }
 
-  const { courses, groups, last_synced_at } = courseData.data;
+  const courses = courseData.data;
+  // ISO timestamps in UTC compare correctly as strings, so the newest sync is the largest one.
+  const lastSyncedAt = courses.reduce<string | null>(
+    (latest, course) =>
+      course.synced_at && (!latest || course.synced_at > latest) ? course.synced_at : latest,
+    null,
+  );
 
   return (
     <details className="group rounded-xl border border-stone-200/80 dark:border-stone-800 bg-stone-50/60 dark:bg-stone-800/30 open:bg-white dark:open:bg-stone-900">
@@ -132,30 +138,34 @@ const CourseDataDisclosure: React.FC = () => {
         <p>
           For the courses you are enrolled in, Engage keeps your LMS username, enrolment role and
           group memberships. It does not keep your email address, name, grades or progress. Last
-          synced {syncedLabel(last_synced_at)}.
+          synced {syncedLabel(lastSyncedAt)}.
         </p>
         {courses.length > 0 ? (
-          <ul className="space-y-1.5">
+          <ul className="space-y-3">
             {courses.map((course) => (
-              <li key={course.id}>
+              <li key={course.course_id}>
                 <span className="font-semibold text-stone-900 dark:text-stone-100">
                   {course.title}
-                </span>{" "}
-                ({course.code}), {course.role}, synced {syncedLabel(course.last_synced_at)}
+                </span>
+                <span>
+                  {" "}
+                  · {course.role} · {course.is_active ? "enrolled" : "no longer enrolled"} · synced{" "}
+                  {syncedLabel(course.synced_at)}
+                </span>
+                {course.groups.length > 0 && (
+                  <ul className="mt-1 space-y-0.5 pl-3 border-l border-stone-200 dark:border-stone-700">
+                    {course.groups.map((group, index) => (
+                      <li key={`${group.kind}-${group.name}-${index}`}>
+                        {group.name} ({group.kind})
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ul>
         ) : (
           <p>No courses are mirrored for you yet.</p>
-        )}
-        {groups.length > 0 && (
-          <ul className="space-y-1.5">
-            {groups.map((group) => (
-              <li key={group.id}>
-                {group.name} in {group.course_title}
-              </li>
-            ))}
-          </ul>
         )}
       </div>
     </details>

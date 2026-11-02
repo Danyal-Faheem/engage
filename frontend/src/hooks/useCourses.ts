@@ -5,7 +5,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { CourseAttendanceSummary, CourseData } from "../types";
+import type { CourseAttendanceSummary, CourseDataCourse } from "../types";
 
 /**
  * Registered and attended counts for each event in a course space. Only course-space officers
@@ -31,7 +31,7 @@ export function useCourseAttendanceSummary(courseId?: string | null) {
  * @returns Query for the learner's course data.
  */
 export function useCourseData() {
-  return useQuery<CourseData>({
+  return useQuery<CourseDataCourse[]>({
     queryKey: ["me", "course-data"],
     queryFn: () => api.courseData.get(),
     retry: false,
