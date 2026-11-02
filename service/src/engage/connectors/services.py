@@ -482,6 +482,14 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     Returns:
         SyncResult holding execution status, error code, and metrics.
     """
+    if not job.connector.enabled:
+        # Defence in depth: a job claimed before its connector was disabled never reaches the LMS.
+        job.status = SyncJob.Status.SKIPPED
+        job.error_code = "connector_disabled"
+        job.finished_at = timezone.now()
+        job.save(update_fields=["status", "error_code", "finished_at"])
+        return SyncResult(status="skipped", error_code="connector_disabled")
+
     if job.course is None:
         if job.program:
             reconcile_program_space(job.program)
@@ -1159,9 +1167,14 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
         running_courses = SyncJob.objects.filter(
             status=SyncJob.Status.RUNNING, course__isnull=False
         ).values("course_id")
+        # A disabled connector's queued jobs wait unclaimed until it is enabled again.
         job = (
             SyncJob.objects.select_for_update(skip_locked=True)
-            .filter(status=SyncJob.Status.QUEUED, not_before__lte=now)
+            .filter(
+                status=SyncJob.Status.QUEUED,
+                not_before__lte=now,
+                connector__enabled=True,
+            )
             .exclude(course_id__in=running_courses)
             .order_by("not_before", "created_at")
             .first()

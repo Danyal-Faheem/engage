@@ -2095,3 +2095,43 @@ def test_postgres_two_workers_claim_two_courses_in_parallel(
     winners = [job for job in claimed if job is not None]
     assert len(winners) == 2
     assert len({job.pk for job in winners}) == 2
+
+
+@pytest.mark.django_db
+def test_claim_and_sync_skip_disabled_connector(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disabled connector's queued job is never claimed, and a claimed one skips the LMS."""
+    from engage.connectors import services
+
+    now = timezone.now()
+    queued_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    connector.enabled = False
+    connector.save(update_fields=["enabled"])
+    assert claim_next_job("worker-test", now=now) is None
+    queued_job.refresh_from_db()
+    assert queued_job.status == SyncJob.Status.QUEUED
+
+    # A job claimed before the disable is skipped without any upstream call.
+    queued_job.status = SyncJob.Status.RUNNING
+    queued_job.claimed_at = now
+    queued_job.save(update_fields=["status", "claimed_at"])
+
+    def _no_adapter(_connector: Connector) -> None:
+        raise AssertionError("a disabled connector must not reach its LMS adapter")
+
+    monkeypatch.setattr(services, "get_adapter", _no_adapter)
+    result = sync_course(queued_job)
+
+    queued_job.refresh_from_db()
+    assert result.status == "skipped"
+    assert result.error_code == "connector_disabled"
+    assert queued_job.status == SyncJob.Status.SKIPPED
+    assert queued_job.error_code == "connector_disabled"
+    assert queued_job.finished_at is not None
