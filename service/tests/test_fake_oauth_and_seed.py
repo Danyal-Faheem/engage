@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
@@ -17,13 +18,24 @@ from django.core.management.base import CommandError
 from django.test import Client, override_settings
 from django.urls import include, path
 from django.utils import timezone
+from rest_framework.test import APIClient
 
+from engage.accounts.management.commands.engage_seed_demo import (
+    DEMO_COURSE_KEY,
+    DEMO_DEEP_LINK_SESSION_ID,
+    DEMO_LMS_URL,
+    DEMO_PEERS,
+)
 from engage.accounts.models import User
+from engage.connectors.models import Connector, Course, CourseGroup, ExternalUser
+from engage.connectors.services import course_data_for
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
+from engage.lti.models import DeepLinkSession, LTIContext
 from engage.organizations.models import Membership, Organization
+from test_api import auth_header_for_user
 
 # The fake provider is opt-in and its routes are fixed at URLconf import time, so these
 # tests mount it on their own URLconf instead of depending on ENGAGE_TEST_FAKE_OAUTH.
@@ -161,6 +173,7 @@ def test_fake_oauth_views(client: Client) -> None:
     assert page_res.status_code == 200
     assert "Sign In as Learner" in page_res.content.decode("utf-8")
     assert "Sign In as Officer" in page_res.content.decode("utf-8")
+    assert "Sign In as Instructor" in page_res.content.decode("utf-8")
     assert "Deny Authorization" in page_res.content.decode("utf-8")
 
     # 4. Token exchange without token_type -> opaque Bearer token equal to the code
@@ -352,3 +365,71 @@ def test_oauth_adapter_user_api_fallback_through_fake_provider(client: Client) -
     # Not verifiable without JWKS, so the request must not ask for an asymmetric token.
     assert "token_type=jwt" in calls[0][2]
     assert "asymmetric_jwt" not in calls[0][2]
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_links_course_space_and_recommendations() -> None:
+    """The demo course reaches the app through real linking, reconcile and recommendations."""
+    call_command("engage_seed_demo", flush=True)
+    learner = User.objects.get(email="learner@campus.edu")
+    instructor = User.objects.get(email="instructor@campus.edu")
+    peers = list(User.objects.filter(email__in=[email for _, email, _, _ in DEMO_PEERS]))
+
+    course = Course.objects.get(external_id=DEMO_COURSE_KEY)
+    space = course.space
+    assert space is not None
+    assert space.kind == Organization.Kind.COURSE_SPACE
+    assert course.lti_context is not None
+    assert course.lti_context.label == DEMO_COURSE_KEY
+    assert (
+        ExternalUser.objects.get(connector=course.connector, external_user_id="1").user == learner
+    )
+
+    assert Membership.objects.get(organization=space, user=learner).role == Membership.Role.MEMBER
+    assert Membership.objects.get(organization=space, user=instructor).role == (
+        Membership.Role.OFFICER
+    )
+    assert Membership.objects.filter(
+        organization=space, user__in=peers, state=Membership.State.ACTIVE
+    ).count() == len(DEMO_PEERS)
+    assert Event.objects.get(organization=space).audience == Event.Audience.MEMBER
+
+    cohort = CourseGroup.objects.get(course=course, kind=CourseGroup.Kind.COHORT)
+    assert cohort.space is not None
+    assert Membership.objects.filter(
+        organization=cohort.space, user=learner, state=Membership.State.ACTIVE
+    ).exists()
+    assert not Membership.objects.filter(organization=cohort.space, user=instructor).exists()
+
+    session = DeepLinkSession.objects.get(id=DEMO_DEEP_LINK_SESSION_ID)
+    assert session.user == instructor
+    assert session.consumed_at is None
+    assert session.expires_at > timezone.now() + timedelta(days=29)
+
+    assert [row["title"] for row in course_data_for(learner)] == ["Intro to Robotics"]
+    res = APIClient().get("/api/v1/me/recommendations/", **auth_header_for_user(learner))
+    assert res.status_code == 200
+    assert [
+        (item["organization"]["slug"], item["peer_bucket"], item["reason"]) for item in res.json()
+    ] == [("robotics-society", "3+", "course")]
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_reruns_keep_one_copy_of_the_demo_course() -> None:
+    """Re-seeding and flushing again never duplicates the connector, course, spaces or session."""
+    call_command("engage_seed_demo", flush=True)
+    call_command("engage_seed_demo")
+    call_command("engage_seed_demo", flush=True)
+
+    assert Connector.objects.filter(base_url=DEMO_LMS_URL).count() == 1
+    assert Course.objects.filter(external_id=DEMO_COURSE_KEY).count() == 1
+    assert LTIContext.objects.filter(context_id=DEMO_COURSE_KEY).count() == 1
+    assert DeepLinkSession.objects.count() == 1
+    assert Organization.objects.filter(kind=Organization.Kind.COURSE_SPACE).count() == 2
+    # Course space: learner, instructor and four classmates. Cohort space: learner and four.
+    assert (
+        Membership.objects.filter(organization__kind=Organization.Kind.COURSE_SPACE).count() == 11
+    )
+    assert Event.objects.filter(organization__kind=Organization.Kind.COURSE_SPACE).count() == 1

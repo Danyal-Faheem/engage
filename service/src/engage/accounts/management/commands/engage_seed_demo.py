@@ -11,13 +11,47 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
-from engage.events.services import rotate_calendar_feed_token
+from engage.connectors.models import (
+    Connector,
+    Course,
+    CourseGroup,
+    CourseGroupMembership,
+    Enrollment,
+    ExternalUser,
+)
+from engage.connectors.services import link_external_users_for, reconcile_spaces
+from engage.events.models import Attendance, CalendarFeedToken, ContextEvent, Event, Registration
+from engage.events.services import create_event, publish_event, rotate_calendar_feed_token
 from engage.identity.models import LoginProvider, ProviderAccount
-from engage.organizations.models import Membership, Organization
+from engage.lti.models import (
+    DeepLinkSession,
+    LaunchGrant,
+    LTIContext,
+    LTIDeployment,
+    LTIRegistration,
+)
+from engage.lti.tool_keys import rotate_tool_key
+from engage.organizations.models import ContextOrganization, Membership, Organization
+
+# The demo LMS host is reserved (.invalid) and never contacted. The course is mirrored by hand,
+# and the long sync interval below keeps a running worker away from it.
+DEMO_LMS_URL = "https://lms.demo.invalid"
+DEMO_COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
+# Fixed id, so the picker can be opened directly and the e2e suite can name it.
+DEMO_DEEP_LINK_SESSION_ID = uuid.UUID("e3a1c5d7-2b4f-4c6e-8a9b-0d1e2f3a4b5c")
+# (display name, email, LMS user id, username) of the classmates who joined the robotics club.
+DEMO_PEERS = (
+    ("Priya Shah", "peer1@campus.edu", "11", "peer-1"),
+    ("Mateo Ruiz", "peer2@campus.edu", "12", "peer-2"),
+    ("Leila Haddad", "peer3@campus.edu", "13", "peer-3"),
+    ("Kenji Mori", "peer4@campus.edu", "14", "peer-4"),
+)
+DEMO_USERNAMES = ["instructor", *(username for _, _, _, username in DEMO_PEERS)]
+DEMO_EMAILS = ["instructor@campus.edu", *(email for _, email, _, _ in DEMO_PEERS)]
 
 
 class Command(BaseCommand):
@@ -74,8 +108,9 @@ class Command(BaseCommand):
                     slug__in=["robotics-society", "culinary-guild"]
                 ).delete()
                 CalendarFeedToken.objects.all().delete()
+                self._flush_course_data()
                 ProviderAccount.objects.filter(
-                    username__in=["learner", "officer", "admin"]
+                    username__in=["learner", "officer", "admin", *DEMO_USERNAMES]
                 ).delete()
                 LoginProvider.objects.filter(
                     id=uuid.UUID("00000000-0000-4000-a000-000000000001")
@@ -85,6 +120,7 @@ class Command(BaseCommand):
                         "learner@campus.edu",
                         "officer@campus.edu",
                         "admin@campus.edu",
+                        *DEMO_EMAILS,
                     ]
                 ).delete()
 
@@ -346,7 +382,195 @@ class Command(BaseCommand):
                 },
             )
 
-            self.stdout.write("5. Seeding Calendar Token...")
+            self.stdout.write("5. Seeding Open edX course data...")
+            self._seed_course_data(provider, learner, robotics)
+
+            self.stdout.write("6. Seeding Calendar Token...")
             rotate_calendar_feed_token(learner)
 
         self.stdout.write(self.style.SUCCESS("Engage demo seed completed successfully."))
+
+    def _flush_course_data(self) -> None:
+        """Delete the demo connector, its course mirror, its spaces and its LTI records.
+
+        Runs in dependency order: a space goes only after the course that owns it, and the LTI
+        registration only after the connector that points at it.
+        """
+        registrations = LTIRegistration.objects.filter(issuer=DEMO_LMS_URL)
+        contexts = LTIContext.objects.filter(deployment__registration__in=registrations)
+        connectors = Connector.objects.filter(base_url=DEMO_LMS_URL)
+        space_pks = list(
+            Organization.objects.filter(
+                Q(course__connector__in=connectors)
+                | Q(course_group__course__connector__in=connectors)
+            ).values_list("pk", flat=True)
+        )
+        DeepLinkSession.objects.filter(registration__in=registrations).delete()
+        LaunchGrant.objects.filter(context__in=contexts).delete()
+        ContextOrganization.objects.filter(context__in=contexts).delete()
+        ContextEvent.objects.filter(context__in=contexts).delete()
+        Event.objects.filter(organization__pk__in=space_pks).delete()
+        Membership.objects.filter(organization__pk__in=space_pks).delete()
+        Course.objects.filter(connector__in=connectors).delete()
+        Organization.objects.filter(pk__in=space_pks).delete()
+        ExternalUser.objects.filter(connector__in=connectors).delete()
+        connectors.delete()
+        contexts.delete()
+        LTIDeployment.objects.filter(registration__in=registrations).delete()
+        registrations.delete()
+
+    def _seed_course_data(
+        self, provider: LoginProvider, learner: User, robotics: Organization
+    ) -> None:
+        """Seed the Open edX demo course: connector, mirror rows, spaces, LTI context and picker.
+
+        The mirror rows are written directly, because a sync needs the live LMS. Account linking,
+        space reconciliation, the course event and the tool key go through the real services.
+        Every row is updated in place, so running the command again is safe.
+
+        Args:
+            provider: Fake Campus edX login provider that the connector authenticates against.
+            learner: Learner persona, enrolled as a learner in the demo course.
+            robotics: Robotics club that the classmates join.
+        """
+        now = timezone.now()
+        registration, _ = LTIRegistration.objects.update_or_create(
+            issuer=DEMO_LMS_URL,
+            client_id="engage-demo-lti",
+            defaults={
+                "auth_login_url": f"{DEMO_LMS_URL}/auth/login/",
+                "auth_token_url": f"{DEMO_LMS_URL}/login/oauth2/token/",
+                "platform_jwks_url": f"{DEMO_LMS_URL}/api/lti_consumer/v1/public_keysets/",
+                "login_provider": provider,
+                "enabled": True,
+            },
+        )
+        deployment, _ = LTIDeployment.objects.get_or_create(
+            registration=registration, deployment_id="demo-deployment"
+        )
+        lti_context, _ = LTIContext.objects.update_or_create(
+            deployment=deployment,
+            context_id=DEMO_COURSE_KEY,
+            defaults={"title": "Intro to Robotics", "label": DEMO_COURSE_KEY},
+        )
+        connector, _ = Connector.objects.update_or_create(
+            kind=Connector.Kind.OPENEDX,
+            base_url=DEMO_LMS_URL,
+            defaults={
+                "name": "Demo Open edX",
+                "login_provider": provider,
+                "registration": registration,
+                "client_id": "engage-demo-connector",
+                "client_secret_env": "ENGAGE_DEMO_CONNECTOR_SECRET",
+                "enabled": True,
+                "sync_interval": timedelta(days=3650),
+            },
+        )
+        course, _ = Course.objects.update_or_create(
+            connector=connector,
+            external_id=DEMO_COURSE_KEY,
+            defaults={
+                "title": "Intro to Robotics",
+                "short_code": "ROBO101",
+                "starts_at": now - timedelta(days=30),
+                "ends_at": now + timedelta(days=120),
+                "tracked": True,
+                "status": Course.Status.ACTIVE,
+                "missing_since": None,
+                # Set before linking, so link_external_users_for queues no launch sync.
+                "synced_at": now,
+            },
+        )
+
+        instructor, _ = User.objects.update_or_create(
+            email="instructor@campus.edu",
+            defaults={"display_name": "Riley Instructor", "is_staff": False, "is_active": True},
+        )
+        ProviderAccount.objects.update_or_create(
+            provider=provider,
+            user=instructor,
+            defaults={"external_user_id": "4", "username": "instructor"},
+        )
+        peers: list[User] = []
+        for name, email, lms_id, username in DEMO_PEERS:
+            peer, _ = User.objects.update_or_create(
+                email=email,
+                defaults={"display_name": name, "is_staff": False, "is_active": True},
+            )
+            ProviderAccount.objects.update_or_create(
+                provider=provider,
+                user=peer,
+                defaults={"external_user_id": lms_id, "username": username},
+            )
+            peers.append(peer)
+
+        cohort, _ = CourseGroup.objects.update_or_create(
+            course=course,
+            kind=CourseGroup.Kind.COHORT,
+            external_id="cohort-a",
+            defaults={"name": "Cohort A", "synced_at": now},
+        )
+        members = [
+            (learner, Enrollment.Role.LEARNER),
+            (instructor, Enrollment.Role.TEACHING_STAFF),
+            *((peer, Enrollment.Role.LEARNER) for peer in peers),
+        ]
+        for user, role in members:
+            account = ProviderAccount.objects.get(provider=provider, user=user)
+            external_user, _ = ExternalUser.objects.update_or_create(
+                connector=connector,
+                external_user_id=account.external_user_id,
+                defaults={"username": account.username, "last_seen_at": now},
+            )
+            link_external_users_for(account)
+            enrollment, _ = Enrollment.objects.update_or_create(
+                course=course,
+                external_user=external_user,
+                defaults={"role": role, "is_active": True, "ended_at": None, "last_seen_at": now},
+            )
+            if role == Enrollment.Role.LEARNER:
+                CourseGroupMembership.objects.get_or_create(group=cohort, enrollment=enrollment)
+
+        reconcile_spaces(course)
+        course.refresh_from_db()
+
+        for peer in peers:
+            Membership.objects.update_or_create(
+                organization=robotics,
+                user=peer,
+                defaults={"role": Membership.Role.MEMBER, "state": Membership.State.ACTIVE},
+            )
+
+        if (
+            course.space is not None
+            and not Event.objects.filter(organization=course.space).exists()
+        ):
+            lab = create_event(
+                instructor,
+                course.space,
+                title="Robotics Lab 1: Sensors and State",
+                starts_at=now + timedelta(days=3),
+                ends_at=now + timedelta(days=3, hours=2),
+                category=Event.Category.WORKSHOP,
+                location="Robotics Lab, Engineering Hall 2",
+                description="First hands-on lab: wiring range sensors to a mobile base.",
+            )
+            publish_event(instructor, lab)
+
+        # Expiry is 30 days from each run, and re-seeding renews it. The picker needs only the
+        # owner and an unexpired session. Its response is signed with the active tool key.
+        DeepLinkSession.objects.update_or_create(
+            id=DEMO_DEEP_LINK_SESSION_ID,
+            defaults={
+                "user": instructor,
+                "registration": registration,
+                "deployment": deployment,
+                "context": lti_context,
+                "return_url": f"{DEMO_LMS_URL}/lti_consumer/v1/deep_linking/return/",
+                "data": "",
+                "accept_multiple": False,
+                "expires_at": now + timedelta(days=30),
+                "consumed_at": None,
+            },
+        )
+        rotate_tool_key(if_missing=True)

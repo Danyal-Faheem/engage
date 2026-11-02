@@ -41,6 +41,12 @@ USER_PROFILES: dict[str, dict[str, Any]] = {
         "name": "Dean Smith",
         "email": "admin@campus.edu",
     },
+    "instructor": {
+        "id": 4,
+        "username": "instructor",
+        "name": "Riley Instructor",
+        "email": "instructor@campus.edu",
+    },
 }
 
 AUTHORIZE_HTML = """<!DOCTYPE html>
@@ -93,6 +99,7 @@ AUTHORIZE_HTML = """<!DOCTYPE html>
     .btn-learner {{ background: #0284c7; color: white; }}
     .btn-officer {{ background: #0d9488; color: white; }}
     .btn-admin {{ background: #4f46e5; color: white; }}
+    .btn-instructor {{ background: #b45309; color: white; }}
     .btn-deny {{ background: #ef4444; color: white; }}
     .btn:hover {{ opacity: 0.9; }}
   </style>
@@ -115,6 +122,9 @@ AUTHORIZE_HTML = """<!DOCTYPE html>
       </button>
       <button type="submit" name="user" value="admin" class="btn btn-admin">
         Sign In as Admin
+      </button>
+      <button type="submit" name="user" value="instructor" class="btn btn-instructor">
+        Sign In as Instructor
       </button>
       <button type="submit" name="error" value="access_denied" class="btn btn-deny">
         Deny Authorization
