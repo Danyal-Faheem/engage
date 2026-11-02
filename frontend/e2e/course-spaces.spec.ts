@@ -114,7 +114,13 @@ test.describe("course space profile", () => {
     await signInAs(page, "Officer", "/clubs/robotics-society");
     const create = page.getByRole("link", { name: "Create event" });
     await expect(create).toBeVisible();
-    await expect(create).toHaveAttribute("href", /\/manage\/events\/new\?organization=/);
+    await expect(create).toHaveAttribute(
+      "href",
+      /\/manage\/events\/new\?organization=.*&audience=member$/,
+    );
+    // The shortcut opens the form with this space and the members-only audience chosen.
+    await create.click();
+    await expect(page.getByLabel("Who can attend")).toHaveValue("member");
   });
 
   test("officers see per-event attendance counts; learners do not get the section", async ({

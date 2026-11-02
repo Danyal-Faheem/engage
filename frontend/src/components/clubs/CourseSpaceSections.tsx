@@ -122,7 +122,7 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
         </h2>
         {canCreate && (
           <Link
-            to={`/manage/events/new?organization=${organization.id}`}
+            to={`/manage/events/new?organization=${organization.id}&audience=member`}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />

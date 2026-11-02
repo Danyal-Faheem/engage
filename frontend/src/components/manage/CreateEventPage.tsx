@@ -7,7 +7,7 @@
 import { Calendar, MoveLeft, Save } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { useCreateEvent } from "../../hooks/useEvents";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
@@ -96,10 +96,19 @@ function initialValues(zone: string): EventFormValues {
 export const CreateEventPage: React.FC = () => {
   const navigate = useNavigate();
   const formRef = useRef<HTMLFormElement>(null);
+  const [searchParams] = useSearchParams();
   const { user } = useAuth();
   const isStaff = Boolean(user?.is_staff);
   const zones = useMemo(() => listTimeZones(), []);
-  const [values, setValues] = useState<EventFormValues>(() => initialValues(browserTimeZone()));
+  // A course space's "Create event" link preselects its club and the members-only audience.
+  const [values, setValues] = useState<EventFormValues>(() => {
+    const defaults = initialValues(browserTimeZone());
+    return {
+      ...defaults,
+      organization: searchParams.get("organization") ?? defaults.organization,
+      audience: searchParams.get("audience") === "member" ? "member" : defaults.audience,
+    };
+  });
   const [clientErrors, setClientErrors] = useState<Partial<Record<EventFormKey, string>>>({});
   const clubs = useManageableOrganizations({ isStaff, enabled: true });
   const createMutation = useCreateEvent();
