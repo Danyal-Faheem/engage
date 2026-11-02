@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Page } from "@playwright/test";
+import { type BrowserContext, expect, type Page } from "@playwright/test";
 
 /*
  * Drives real LTI launches through the test platform (service/src/engage/fake_lms). The course page

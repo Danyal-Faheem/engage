@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { type ExecSyncOptions, execSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,12 +36,23 @@ export function djangoEnv(): NodeJS.ProcessEnv {
 }
 
 /**
- * Flushes and reseeds the demo data. Space slugs and ids change on every run, so specs locate
- * them by name. Specs that change state call this so they start from the seeded facts.
+ * Resets the throwaway database to the seeded facts. Specs that change state call this, so each
+ * one starts from the same data whatever ran before it. Space slugs and ids change on every reset,
+ * so specs locate them by name.
+ *
+ * The reset is Django's own `flush`, not the seed's `--flush`: specs create clubs and events under
+ * the demo users, and those rows block the seed from deleting the users. The database is a
+ * disposable e2e file, so emptying every table is safe here.
  */
 export function reseedDemoData(): void {
+  const options: ExecSyncOptions = {
+    cwd: projectRoot,
+    env: djangoEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  };
+  execSync("uv run --package engage-service python service/manage.py flush --noinput", options);
   execSync(
-    `uv run --package engage-service python service/manage.py engage_seed_demo --flush --backend-url ${FRONTEND_URL}`,
-    { cwd: projectRoot, env: djangoEnv(), stdio: ["ignore", "pipe", "pipe"] },
+    `uv run --package engage-service python service/manage.py engage_seed_demo --backend-url ${FRONTEND_URL}`,
+    options,
   );
 }

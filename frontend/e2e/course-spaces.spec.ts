@@ -118,9 +118,9 @@ test.describe("course space profile", () => {
     await officer.goto(spacePath);
 
     await expect(officer.getByText("Club not found", { exact: true })).toBeVisible();
-    await expect(
-      officer.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME }),
-    ).toHaveCount(0);
+    await expect(officer.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toHaveCount(
+      0,
+    );
     await learnerContext.close();
     await officerContext.close();
   });
