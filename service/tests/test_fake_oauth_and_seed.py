@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
+from typing import Any
+from unittest.mock import patch
+from urllib.parse import urlencode, urlsplit
 
+import jwt
 import pytest
+import requests
+from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import Client, override_settings
@@ -13,6 +20,7 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
+from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
 from engage.organizations.models import Membership, Organization
@@ -123,7 +131,7 @@ def test_engage_seed_demo_without_flush_keeps_existing_rows() -> None:
 @pytest.mark.django_db
 @override_settings(DEBUG=True, ROOT_URLCONF=__name__)
 def test_fake_oauth_views(client: Client) -> None:
-    """Test fake oauth authorize, token, jwks, and user_me endpoints."""
+    """Test fake oauth endpoints mirror the Open edX shapes the adapter depends on."""
     # 1. Authorize with user param -> 302 redirect
     auth_res = client.get(
         "/fake_oauth/oauth2/authorize"
@@ -155,46 +163,192 @@ def test_fake_oauth_views(client: Client) -> None:
     assert "Sign In as Officer" in page_res.content.decode("utf-8")
     assert "Deny Authorization" in page_res.content.decode("utf-8")
 
-    # 4. Token exchange -> 200 JSON
+    # 4. Token exchange without token_type -> opaque Bearer token equal to the code
     token_res = client.post("/fake_oauth/oauth2/access_token", {"code": "officer"})
     assert token_res.status_code == 200
     assert token_res.json()["access_token"] == "officer"
     assert token_res.json()["token_type"] == "Bearer"
 
-    # 5. JWKS endpoint -> empty keys list
-    jwks_res = client.get("/fake_oauth/oauth2/jwks.json")
+    # 5. JWKS lives at the LMS path /auth/jwks.json (the LMS 404s on /oauth2/jwks.json)
+    jwks_res = client.get("/fake_oauth/auth/jwks.json")
     assert jwks_res.status_code == 200
-    assert jwks_res.json() == {"keys": []}
+    (key,) = jwks_res.json()["keys"]
+    assert key["alg"] == "RS512"
+    assert "d" not in key  # public half only
+    assert client.get("/fake_oauth/oauth2/jwks.json").status_code == 404
 
-    # 6. User API /me endpoint with Bearer tokens
+    # 6. token_type=jwt -> RS512 JWT whose claims match what the LMS emits
+    jwt_res = client.post(
+        "/fake_oauth/oauth2/access_token", {"code": "officer", "token_type": "jwt"}
+    )
+    assert jwt_res.status_code == 200
+    assert jwt_res.json()["token_type"] == "JWT"
+    jwt_token = jwt_res.json()["access_token"]
+    public_key = jwt.PyJWKSet.from_dict(jwks_res.json()).keys[0].key
+    claims = jwt.decode(jwt_token, public_key, algorithms=["RS512"], options={"verify_aud": False})
+    assert claims["iss"] == "http://testserver/fake_oauth/oauth2"
+    assert claims["aud"] == "openedx"
+    assert claims["preferred_username"] == "officer"
+    assert claims["user_id"] == 2
+    assert claims["email"] == "officer@campus.edu"
+    assert claims["name"] == "Alex Officer"
+
+    # 7. /me returns only the username, for both schemes
     learner_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer learner")
     assert learner_me.status_code == 200
-    assert learner_me.json()["username"] == "learner"
-    assert learner_me.json()["name"] == "Jane Student"
+    assert learner_me.json() == {"username": "learner"}
 
-    officer_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer officer")
-    assert officer_me.status_code == 200
-    assert officer_me.json()["username"] == "officer"
-    assert officer_me.json()["name"] == "Alex Officer"
+    officer_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION=f"JWT {jwt_token}")
+    assert officer_me.json() == {"username": "officer"}
 
-    admin_me = client.get("/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="Bearer admin")
-    assert admin_me.status_code == 200
-    assert admin_me.json()["username"] == "admin"
-    assert admin_me.json()["name"] == "Dean Smith"
+    # Bearer is not valid for a JWT, and vice versa; unknown credentials are rejected.
+    assert (
+        client.get(
+            "/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION=f"Bearer {jwt_token}"
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            "/fake_oauth/api/user/v1/me", HTTP_AUTHORIZATION="JWT forged.token.value"
+        ).status_code
+        == 401
+    )
+    assert client.get("/fake_oauth/api/user/v1/me").status_code == 401
+
+    # 8. Accounts API returns the fields the adapter reads; unknown users 404
+    account_res = client.get(
+        "/fake_oauth/api/user/v1/accounts/officer", HTTP_AUTHORIZATION="Bearer officer"
+    )
+    assert account_res.json() == {
+        "id": 2,
+        "username": "officer",
+        "name": "Alex Officer",
+        "email": "officer@campus.edu",
+    }
+    assert (
+        client.get(
+            "/fake_oauth/api/user/v1/accounts/nobody", HTTP_AUTHORIZATION="Bearer officer"
+        ).status_code
+        == 404
+    )
+    assert client.get("/fake_oauth/api/user/v1/accounts/officer").status_code == 401
 
 
-@pytest.mark.django_db
-@override_settings(DEBUG=True, ENABLE_FAKE_OAUTH=True)
-def test_oauth_adapter_exchange_with_fake_provider(client: Client) -> None:
-    """Verify OpenEdxOAuthAdapter retrieves normalized profile via fake oauth."""
+def _send_to_test_client(
+    client: Client, calls: list[tuple[str, str, str]]
+) -> Callable[..., requests.Response]:
+    """Return a requests.Session.request replacement that dispatches to the Django test client.
+
+    Args:
+        client: Test client bound to the fake provider URLconf.
+        calls: Receives (method, path, form body) for each outgoing request, in order.
+
+    Returns:
+        Callable with the requests.Session.request signature.
+    """
+
+    def request(self: requests.Session, method: str, url: str, **kwargs: Any) -> requests.Response:
+        method = method.upper()  # requests.get passes "get"
+        path = urlsplit(url).path
+        # authlib passes token request fields as a dict; send them as the form body a POST carries.
+        body = urlencode(kwargs.get("data") or {})
+        calls.append((method, path, body))
+        auth = (kwargs.get("headers") or {}).get("Authorization", "")
+        if method == "POST":
+            response = client.post(
+                path,
+                data=body,
+                content_type="application/x-www-form-urlencoded",
+                HTTP_AUTHORIZATION=auth,
+            )
+        else:
+            response = client.get(path, HTTP_AUTHORIZATION=auth)
+        out = requests.Response()
+        out.status_code = response.status_code
+        out._content = response.content
+        out.encoding = "utf-8"
+        out.url = url
+        return out
+
+    return request
+
+
+def _seed_fake_provider() -> OpenEdxOAuthAdapter:
+    """Seed demo data and point the fake Open edX provider at the test server.
+
+    Returns:
+        Adapter for the seeded provider.
+    """
     call_command("engage_seed_demo", flush=True)
     provider = LoginProvider.objects.get(id=uuid.UUID("00000000-0000-4000-a000-000000000001"))
     provider.base_url = "http://testserver/fake_oauth"
     provider.internal_base_url = "http://testserver/fake_oauth"
     provider.save()
+    return OpenEdxOAuthAdapter(provider)
 
-    adapter = OpenEdxOAuthAdapter(provider)
-    assert adapter.authorize_endpoint == "http://testserver/fake_oauth/oauth2/authorize"
-    assert adapter.token_endpoint == "http://testserver/fake_oauth/oauth2/access_token"
-    assert adapter.jwks_endpoint == "http://testserver/fake_oauth/oauth2/jwks.json"
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True, ENABLE_FAKE_OAUTH=True, ROOT_URLCONF=__name__)
+def test_oauth_adapter_jwt_exchange_through_fake_provider(client: Client) -> None:
+    """Verify the adapter sends token_type=jwt, verifies the JWT against JWKS, and skips /me."""
+    cache.clear()
+    adapter = _seed_fake_provider()
+    assert adapter.jwks_endpoint == "http://testserver/fake_oauth/auth/jwks.json"
     assert adapter.user_api_endpoint == "http://testserver/fake_oauth/api/user/v1/me"
+
+    calls: list[tuple[str, str, str]] = []
+    with patch.object(requests.Session, "request", new=_send_to_test_client(client, calls)):
+        profile = adapter.exchange(
+            code="officer",
+            code_verifier="verifier",
+            redirect_uri="http://testserver/callback",
+        )
+
+    assert profile == Profile(
+        external_user_id="2",
+        username="officer",
+        email="officer@campus.edu",
+        name="Alex Officer",
+    )
+    assert [(method, path) for method, path, _ in calls] == [
+        ("GET", "/fake_oauth/auth/jwks.json"),
+        ("POST", "/fake_oauth/oauth2/access_token"),
+    ]
+    token_body = calls[1][2]
+    assert "token_type=jwt" in token_body
+    assert "asymmetric_jwt=true" in token_body
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True, ENABLE_FAKE_OAUTH=True, ROOT_URLCONF=__name__)
+def test_oauth_adapter_user_api_fallback_through_fake_provider(client: Client) -> None:
+    """Verify with no JWKS the adapter reads /me with the JWT scheme, then accounts for the id."""
+    cache.clear()
+    adapter = _seed_fake_provider()
+
+    calls: list[tuple[str, str, str]] = []
+    with (
+        patch.object(OpenEdxOAuthAdapter, "_get_jwks", return_value=None),
+        patch.object(requests.Session, "request", new=_send_to_test_client(client, calls)),
+    ):
+        profile = adapter.exchange(
+            code="officer",
+            code_verifier="verifier",
+            redirect_uri="http://testserver/callback",
+        )
+
+    assert profile == Profile(
+        external_user_id="2",
+        username="officer",
+        email="officer@campus.edu",
+        name="Alex Officer",
+    )
+    assert [(method, path) for method, path, _ in calls] == [
+        ("POST", "/fake_oauth/oauth2/access_token"),
+        ("GET", "/fake_oauth/api/user/v1/me"),
+        ("GET", "/fake_oauth/api/user/v1/accounts/officer"),
+    ]
+    # Not verifiable without JWKS, so the request must not ask for an asymmetric token.
+    assert "token_type=jwt" in calls[0][2]
+    assert "asymmetric_jwt" not in calls[0][2]

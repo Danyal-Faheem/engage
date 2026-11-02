@@ -533,7 +533,7 @@ def test_openedx_oauth_adapter_backend_base_url(login_provider: LoginProvider) -
     assert adapter.backend_base_url == "http://lms:8000"
     assert adapter.authorize_endpoint == "https://lms.public.edu/oauth2/authorize"
     assert adapter.token_endpoint == "http://lms:8000/oauth2/access_token"
-    assert adapter.jwks_endpoint == "http://lms:8000/oauth2/jwks.json"
+    assert adapter.jwks_endpoint == "http://lms:8000/auth/jwks.json"
     assert adapter.user_api_endpoint == "http://lms:8000/api/user/v1/me"
 
 
@@ -561,7 +561,7 @@ def _generate_rsa_key_pair() -> tuple[rsa.RSAPrivateKey, dict[str, str]]:
     jwk_dict = RSAAlgorithm.to_jwk(public_key, as_dict=True)
     jwk_dict["kid"] = "test-key-id-1"
     jwk_dict["use"] = "sig"
-    jwk_dict["alg"] = "RS256"
+    jwk_dict["alg"] = "RS512"
     return private_key, jwk_dict
 
 
@@ -607,7 +607,8 @@ def test_openedx_adapter_exchange_with_verified_jwt(
     now = datetime.now(tz=UTC)
     claims = {
         "iss": "https://lms.example.edu/oauth2",
-        "aud": "engage-client-id",
+        # The LMS sets aud to its JWT_AUDIENCE, never the client id.
+        "aud": "openedx",
         "sub": "edx-user-12345",
         "user_id": 12345,
         "preferred_username": "janedoe",
@@ -619,19 +620,19 @@ def test_openedx_adapter_exchange_with_verified_jwt(
     encoded_jwt = jwt.encode(
         claims,
         private_key,
-        algorithm="RS256",
+        algorithm="RS512",
         headers={"kid": "test-key-id-1"},
     )
 
     adapter = OpenEdxOAuthAdapter(login_provider)
 
     with (
-        patch("requests.get", side_effect=mock_get),
+        patch("requests.get", side_effect=mock_get) as mock_http_get,
         patch.object(
             OAuth2Session,
             "fetch_token",
-            return_value={"access_token": encoded_jwt, "token_type": "Bearer"},
-        ),
+            return_value={"access_token": encoded_jwt, "token_type": "JWT"},
+        ) as mock_fetch,
     ):
         profile = adapter.exchange(
             code="test_code",
@@ -639,44 +640,72 @@ def test_openedx_adapter_exchange_with_verified_jwt(
             redirect_uri="https://engage.example.edu/auth/callback/",
         )
 
+    assert mock_fetch.call_args.kwargs["token_type"] == "jwt"
+    assert mock_fetch.call_args.kwargs["asymmetric_jwt"] == "true"
+    # Verified locally, so the User API is never called.
+    assert not any("/api/user/v1/" in call.args[0] for call in mock_http_get.call_args_list)
     assert profile.external_user_id == "12345"
     assert profile.username == "janedoe"
     assert profile.email == "jane@example.edu"
     assert profile.name == "Jane Doe"
 
 
-@pytest.mark.django_db
-def test_openedx_adapter_exchange_fallback_to_user_api(
-    login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify exchange falling back to user API when JWT verification fails or token is opaque."""
-    cache.clear()
-    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+def _user_api_mock_get(me_username: str, account: dict[str, object]) -> object:
+    """Build a requests.get stand-in: JWKS 404, /me returns only username, accounts the account.
+
+    Args:
+        me_username: Username returned by GET /api/user/v1/me.
+        account: JSON body returned by GET /api/user/v1/accounts/{username}.
+
+    Returns:
+        Callable suitable for patching requests.get.
+    """
 
     def mock_get(url: str, **kwargs: object) -> MagicMock:
         mock_resp = MagicMock()
         if "jwks.json" in url:
             mock_resp.status_code = 404
             return mock_resp
-        if "/api/user/v1/me" in url:
+        if url.endswith("/api/user/v1/me"):
             mock_resp.status_code = 200
-            mock_resp.json.return_value = {
-                "id": 9876,
-                "username": "api_user",
-                "email": "api@example.edu",
-                "name": "API User",
-            }
+            mock_resp.json.return_value = {"username": me_username}
+            return mock_resp
+        if "/api/user/v1/accounts/" in url:
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = account
             return mock_resp
         raise ValueError(f"Unexpected GET {url}")
+
+    return mock_get
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("token_type", "scheme"), [("Bearer", "Bearer"), ("JWT", "JWT")])
+def test_openedx_adapter_exchange_fallback_to_user_api(
+    login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    token_type: str,
+    scheme: str,
+) -> None:
+    """Verify fallback reads username from /me and id from accounts, using the token's scheme."""
+    cache.clear()
+    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+    account = {
+        "id": 9876,
+        "username": "api_user",
+        "email": "api@example.edu",
+        "name": "API User",
+    }
+    mock_get = _user_api_mock_get("api_user", account)
 
     adapter = OpenEdxOAuthAdapter(login_provider)
 
     with (
-        patch("requests.get", side_effect=mock_get),
+        patch("requests.get", side_effect=mock_get) as mock_http_get,
         patch.object(
             OAuth2Session,
             "fetch_token",
-            return_value={"access_token": "opaque_token_xyz", "token_type": "Bearer"},
+            return_value={"access_token": "token_xyz", "token_type": token_type},
         ),
     ):
         profile = adapter.exchange(
@@ -689,6 +718,41 @@ def test_openedx_adapter_exchange_fallback_to_user_api(
     assert profile.username == "api_user"
     assert profile.email == "api@example.edu"
     assert profile.name == "API User"
+    # Without a published JWKS the token is not asymmetric, so the request must not ask for it.
+    assert "asymmetric_jwt" not in mock_http_get.call_args_list[0].kwargs
+    user_api_calls = [c for c in mock_http_get.call_args_list if "/api/user/v1/" in c.args[0]]
+    assert [c.args[0] for c in user_api_calls] == [
+        "https://lms.example.edu/api/user/v1/me",
+        "https://lms.example.edu/api/user/v1/accounts/api_user",
+    ]
+    for call in user_api_calls:
+        assert call.kwargs["headers"] == {"Authorization": f"{scheme} token_xyz"}
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_fallback_rejects_account_for_other_user(
+    login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify an accounts response naming a different user than /me is rejected."""
+    cache.clear()
+    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+    mock_get = _user_api_mock_get("learner", {"id": 9999, "username": "someone_else"})
+
+    adapter = OpenEdxOAuthAdapter(login_provider)
+    with (
+        patch("requests.get", side_effect=mock_get),
+        patch.object(
+            OAuth2Session,
+            "fetch_token",
+            return_value={"access_token": "token_xyz", "token_type": "Bearer"},
+        ),
+        pytest.raises(OpenEdxOAuthError, match="different username than /me"),
+    ):
+        adapter.exchange(
+            code="test_code",
+            code_verifier="test_verifier",
+            redirect_uri="https://engage.example.edu/auth/callback/",
+        )
 
 
 @pytest.mark.django_db
@@ -696,6 +760,7 @@ def test_openedx_adapter_exchange_failure_raises_error(login_provider: LoginProv
     """Verify failed token exchange raises OpenEdxOAuthError."""
     adapter = OpenEdxOAuthAdapter(login_provider)
     with (
+        patch.object(OpenEdxOAuthAdapter, "_get_jwks", return_value=None),
         patch.object(OAuth2Session, "fetch_token", side_effect=Exception("Connection refused")),
         pytest.raises(OpenEdxOAuthError, match="Failed to exchange authorization code"),
     ):
@@ -778,30 +843,27 @@ def test_openedx_adapter_expired_jwt_rejected(
     private_key, jwk = _generate_rsa_key_pair()
     jwks_data = {"keys": [jwk]}
 
+    account = {"id": 555, "username": "expired_jwt_fallback"}
+    user_api_get = _user_api_mock_get("expired_jwt_fallback", account)
+
     def mock_get(url: str, **kwargs: object) -> MagicMock:
-        mock_resp = MagicMock()
         if "jwks.json" in url:
+            mock_resp = MagicMock()
             mock_resp.status_code = 200
             mock_resp.json.return_value = jwks_data
             return mock_resp
-        if "/api/user/v1/me" in url:
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {
-                "id": 555,
-                "username": "expired_jwt_fallback",
-            }
-            return mock_resp
-        raise ValueError(f"Unexpected GET {url}")
+        return user_api_get(url, **kwargs)
 
     now = datetime.now(tz=UTC)
     claims = {
         "iss": "https://lms.example.edu/oauth2",
+        "aud": "openedx",
         "sub": "edx-user-555",
         "user_id": 555,
         "exp": int((now - timedelta(minutes=10)).timestamp()),  # EXPIRED!
     }
     expired_jwt = jwt.encode(
-        claims, private_key, algorithm="RS256", headers={"kid": "test-key-id-1"}
+        claims, private_key, algorithm="RS512", headers={"kid": "test-key-id-1"}
     )
 
     adapter = OpenEdxOAuthAdapter(login_provider)

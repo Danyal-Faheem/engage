@@ -1,15 +1,26 @@
-"""Fake OAuth2 provider views for testing and Playwright E2E automation."""
+"""Fake Open edX OAuth2 provider for testing and Playwright E2E automation.
+
+Mirrors the Verawood endpoints the Open edX adapter calls: /oauth2/authorize, /oauth2/access_token
+(a JWT access token when token_type=jwt), /auth/jwks.json, /api/user/v1/me (username only) and
+/api/user/v1/accounts/{username}.
+"""
 
 from __future__ import annotations
 
+import functools
+import time
 from html import escape
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
+from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
+from jwt.algorithms import RSAAlgorithm
 
 USER_PROFILES: dict[str, dict[str, Any]] = {
     "learner": {
@@ -186,57 +197,139 @@ def authorize_view(request: HttpRequest) -> HttpResponse:
     return HttpResponse(html, content_type="text/html; charset=utf-8")
 
 
+@functools.cache
+def _signing_key() -> tuple[rsa.RSAPrivateKey, dict[str, Any]]:
+    """Return the throwaway RSA key that signs fake JWTs, with its public JWK.
+
+    Generated once per process. Runserver is single-process, so the token and JWKS views always
+    see the same key.
+
+    Returns:
+        Tuple of (private key, public JWK with kid and alg).
+    """
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk: dict[str, Any] = RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+    jwk.update({"kid": "fake-oauth-test-key", "use": "sig", "alg": "RS512"})
+    return private_key, jwk
+
+
+def _issuer(request: HttpRequest) -> str:
+    """Return this provider's issuer, {public base}/oauth2, as seen by the request.
+
+    Args:
+        request: Request whose host the issuer is derived from.
+
+    Returns:
+        Issuer URL, equal to the adapter's base_url + "/oauth2" when it calls this provider.
+    """
+    return request.build_absolute_uri(reverse("fake_oauth:authorize")).removesuffix("/authorize")
+
+
+def _authenticated_username(request: HttpRequest) -> str | None:
+    """Resolve the user behind the Authorization header the way the LMS does.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        Username, or None when credentials are missing or invalid.
+    """
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    token = token.strip()
+    if scheme == "Bearer":
+        # Opaque access tokens are the authorization code, which is the username.
+        return token if token in USER_PROFILES else None
+    if scheme == "JWT":
+        try:
+            claims = jwt.decode(
+                token,
+                _signing_key()[0].public_key(),
+                algorithms=["RS512"],
+                options={"verify_aud": False},
+            )
+        except jwt.PyJWTError:
+            return None
+        username = claims.get("preferred_username")
+        return username if isinstance(username, str) else None
+    return None
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 def token_view(request: HttpRequest) -> JsonResponse:
-    """Exchange authorization code for an OAuth2 bearer access token.
+    """Exchange authorization code for an access token, as JWT when token_type=jwt.
 
     Args:
         request: Incoming HTTP POST request containing code parameter.
 
     Returns:
-        JsonResponse containing bearer token payload.
+        JsonResponse containing the access token payload.
     """
-    code = request.POST.get("code", "learner").strip()
-    if not code:
-        code = "learner"
+    code = request.POST.get("code", "learner").strip() or "learner"
+    if request.POST.get("token_type", "").lower() != "jwt":
+        return JsonResponse({"access_token": code, "token_type": "Bearer", "expires_in": 3600})
 
-    return JsonResponse(
-        {
-            "access_token": code,
-            "token_type": "Bearer",
-            "expires_in": 3600,
-        }
-    )
+    profile = USER_PROFILES.get(code, USER_PROFILES["learner"])
+    now = int(time.time())
+    claims = {
+        "iss": _issuer(request),
+        # Upstream sets aud to the platform JWT_AUDIENCE, not the client id.
+        "aud": "openedx",
+        "iat": now,
+        "exp": now + 3600,
+        "preferred_username": profile["username"],
+        "user_id": profile["id"],
+        "email": profile["email"],
+        "name": profile["name"],
+    }
+    # No kid header, as upstream (JWT_AUTH_ADD_KID_HEADER is off): the adapter must match by key.
+    token = jwt.encode(claims, _signing_key()[0], algorithm="RS512")
+    return JsonResponse({"access_token": token, "token_type": "JWT", "expires_in": 3600})
 
 
 @require_GET
 def jwks_view(request: HttpRequest) -> JsonResponse:
-    """Return empty JWKS to cause OpenEdxOAuthAdapter to fall back to User API.
+    """Serve the public half of the fake signing key at the LMS path, /auth/jwks.json.
 
     Args:
         request: Incoming HTTP GET request.
 
     Returns:
-        JsonResponse with empty keys array.
+        JsonResponse with a single RS512 public key.
     """
-    return JsonResponse({"keys": []})
+    return JsonResponse({"keys": [_signing_key()[1]]})
 
 
 @require_GET
 def user_me_view(request: HttpRequest) -> JsonResponse:
-    """Return Open edX user profile corresponding to the bearer token code.
+    """Return only the username for the caller, as Open edX GET /api/user/v1/me does.
 
     Args:
         request: Incoming HTTP GET request with Authorization header.
 
     Returns:
-        JsonResponse with user profile payload.
+        JsonResponse with {"username": ...}, or 401 without valid credentials.
     """
-    auth_header = request.headers.get("Authorization", "")
-    token = ""
-    if auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
+    username = _authenticated_username(request)
+    if username is None:
+        return JsonResponse({"detail": "Invalid or missing credentials."}, status=401)
+    return JsonResponse({"username": username})
 
-    profile = USER_PROFILES.get(token, USER_PROFILES["learner"])
+
+@require_GET
+def user_account_view(request: HttpRequest, username: str) -> JsonResponse:
+    """Return an account by username, as Open edX GET /api/user/v1/accounts/{username} does.
+
+    Args:
+        request: Incoming HTTP GET request with Authorization header.
+        username: Account username from the URL path.
+
+    Returns:
+        JsonResponse with id, username, name and email; 401 without credentials; 404 if unknown.
+    """
+    if _authenticated_username(request) is None:
+        return JsonResponse({"detail": "Invalid or missing credentials."}, status=401)
+    profile = USER_PROFILES.get(username)
+    if profile is None:
+        return JsonResponse({"detail": "Not found."}, status=404)
     return JsonResponse(profile)

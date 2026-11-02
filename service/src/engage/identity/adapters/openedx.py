@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import jwt
 import requests
@@ -25,11 +26,11 @@ class OpenEdxOAuthError(Exception):
 class OpenEdxOAuthAdapter:
     """OAuth2 adapter for Open edX platforms supporting PKCE, JWKS, and API fallback.
 
-    This adapter performs authorization code exchange with an Open edX LMS. It attempts
-    to decode and verify the JWT access token against the platform JWKS endpoint
-    ({base_url}/oauth2/jwks.json) with a 10-minute cache and 60-second negative cache.
-    If JWT verification is unavailable or the platform returns an opaque token, it falls
-    back to GET {base_url}/api/user/v1/me.
+    The token request asks for a JWT access token (token_type=jwt). If that JWT verifies
+    against the platform JWKS ({base_url}/auth/jwks.json, 10-minute cache with 60-second negative
+    cache), its claims give the profile. Otherwise the profile comes from the User API:
+    GET /api/user/v1/me returns only the username, so the numeric id, email and name are read
+    from GET /api/user/v1/accounts/{username}.
     """
 
     JWKS_CACHE_TIMEOUT = 600
@@ -63,8 +64,12 @@ class OpenEdxOAuthAdapter:
 
     @property
     def jwks_endpoint(self) -> str:
-        """Return the platform JWKS URL."""
-        return f"{self.backend_base_url}/oauth2/jwks.json"
+        """Return the platform JWKS URL.
+
+        Open edX serves its signing keys at /auth/jwks.json on the LMS root; /oauth2/jwks.json
+        is a 404 there.
+        """
+        return f"{self.backend_base_url}/auth/jwks.json"
 
     @property
     def user_api_endpoint(self) -> str:
@@ -114,6 +119,9 @@ class OpenEdxOAuthAdapter:
             client_id=self.provider.client_id,
             client_secret=self.provider.client_secret,
         )
+        # Without asymmetric_jwt (and unless the client is restricted) the LMS signs the JWT with an
+        # HMAC secret that is not in the JWKS. Request RS512 only when a JWKS exists to verify it.
+        asymmetric = {"asymmetric_jwt": "true"} if self._get_jwks() else {}
         try:
             token_data = session.fetch_token(
                 self.token_endpoint,
@@ -121,7 +129,9 @@ class OpenEdxOAuthAdapter:
                 code=code,
                 redirect_uri=redirect_uri,
                 code_verifier=code_verifier,
+                token_type="jwt",
                 timeout=10,
+                **asymmetric,
             )
         except Exception as exc:
             logger.warning("Open edX token exchange failed: %s", exc)
@@ -136,9 +146,9 @@ class OpenEdxOAuthAdapter:
         if profile is not None:
             return profile
 
-        # Attempt 2: Fall back to Open edX User API endpoint
-        logger.info("Falling back to Open edX /api/user/v1/me profile retrieval")
-        return self._fetch_user_api_profile(access_token)
+        # Attempt 2: Fall back to Open edX User API endpoints
+        logger.info("Falling back to Open edX User API profile retrieval")
+        return self._fetch_user_api_profile(access_token, token_data.get("token_type", ""))
 
     def _cache_key(self) -> str:
         """Compute safe cache key for this provider's JWKS."""
@@ -223,11 +233,14 @@ class OpenEdxOAuthAdapter:
                 return None
 
             expected_issuer = f"{self.base_url}/oauth2"
-            # Whitelist strictly asymmetric algorithms (prevent algorithm confusion attacks)
+            # Whitelist strictly asymmetric algorithms (prevent algorithm confusion attacks).
+            # RS512 is the LMS default (JWT_SIGNING_ALGORITHM).
+            # aud is the platform-wide JWT_AUDIENCE (e.g. "openedx"), not this client's id, so it
+            # cannot be checked here; the issuer, signature and exp checks carry the trust.
             claims = jwt.decode(
                 token_str,
                 signing_key.key,
-                algorithms=["RS256", "ES256"],
+                algorithms=["RS256", "RS512", "ES256"],
                 issuer=expected_issuer,
                 options={"verify_aud": False, "require": ["exp"]},
             )
@@ -250,42 +263,66 @@ class OpenEdxOAuthAdapter:
             logger.info("JWT verification failed, falling back to API: %s", exc)
             return None
 
-    def _fetch_user_api_profile(self, access_token: str) -> Profile:
-        """Fetch profile from Open edX REST User API.
+    def _get_user_api_json(self, url: str, headers: dict[str, str]) -> dict[str, Any]:
+        """GET a User API endpoint and return its JSON object.
 
         Args:
-            access_token: Bearer access token string.
+            url: Absolute User API URL.
+            headers: Request headers, including the Authorization header.
+
+        Returns:
+            Decoded JSON object.
+
+        Raises:
+            OpenEdxOAuthError: If the response status is not 200.
+        """
+        resp = requests.get(url, headers=headers, timeout=10)
+        if resp.status_code != 200:
+            detail = resp.text[:200].strip() if resp.text else "No response body"
+            raise OpenEdxOAuthError(f"User API returned status {resp.status_code}: {detail}")
+        data: dict[str, Any] = resp.json()
+        return data
+
+    def _fetch_user_api_profile(self, access_token: str, token_type: str) -> Profile:
+        """Fetch profile from Open edX REST User API.
+
+        /api/user/v1/me returns only {"username": ...}. The numeric id, email and name come from
+        /api/user/v1/accounts/{username}, which is accepted only if it names the same user.
+
+        Args:
+            access_token: Access token issued by the token endpoint.
+            token_type: token_type from the token response ("JWT" or "Bearer").
 
         Returns:
             Profile with resolved user attributes.
 
         Raises:
-            OpenEdxOAuthError: If user API request fails.
+            OpenEdxOAuthError: If a User API request fails or the account does not match.
         """
-        me_url = self.user_api_endpoint
+        # The LMS accepts JWT access tokens only under the "JWT" scheme; "Bearer" is for opaque
+        # tokens.
+        scheme = "JWT" if token_type.upper() == "JWT" else "Bearer"
+        headers = {"Authorization": f"{scheme} {access_token}"}
         try:
-            resp = requests.get(
-                me_url,
-                headers={"Authorization": f"Bearer {access_token}"},
-                timeout=10,
-            )
-            if resp.status_code != 200:
-                detail = resp.text[:200].strip() if resp.text else "No response body"
-                raise OpenEdxOAuthError(f"User API returned status {resp.status_code}: {detail}")
-            data = resp.json()
-            external_user_id = str(data.get("id") or data.get("user_id") or "").strip()
-            if not external_user_id:
-                raise OpenEdxOAuthError("User API response missing id/user_id.")
+            me = self._get_user_api_json(self.user_api_endpoint, headers)
+            username = str(me.get("username") or "")
+            if not username:
+                raise OpenEdxOAuthError("User API /me response missing username.")
 
-            username = data.get("username", "")
-            email = data.get("email") or None
-            name = data.get("name") or username
+            account_url = f"{self.backend_base_url}/api/user/v1/accounts/{quote(username, safe='')}"
+            account = self._get_user_api_json(account_url, headers)
+            if account.get("username") != username:
+                raise OpenEdxOAuthError("Account API returned a different username than /me.")
+
+            external_user_id = str(account.get("id") or "").strip()
+            if not external_user_id:
+                raise OpenEdxOAuthError("Account API response missing id.")
 
             return Profile(
                 external_user_id=external_user_id,
                 username=username,
-                email=email,
-                name=name,
+                email=account.get("email") or None,
+                name=account.get("name") or username,
             )
         except OpenEdxOAuthError:
             raise
