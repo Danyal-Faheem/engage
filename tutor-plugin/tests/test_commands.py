@@ -101,7 +101,7 @@ def test_import_demo_course_success(monkeypatch):
     )
     assert result.exit_code == 0
     assert (
-        "Courseware URL: https://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
+        "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
         in result.output
     )
     assert mock_runner.docker_compose.call_count == 2
@@ -271,6 +271,45 @@ def test_import_demo_course_warns_insecure_http(monkeypatch):
         "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
         in result.output
     )
+
+
+def test_import_demo_course_dev_courseware_url_and_lti_urls_use_ports(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+
+    # Real dev config: LMS_HOST has no port; Tutor dev serves the LMS on :8000 over http.
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.local.openedx.io",
+            "LMS_HOST": "local.openedx.io",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code == 0
+    assert (
+        "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
+        in result.output
+    )
+    # LTI launch/OIDC URLs are built from the Engage dev URL, which carries the dev port.
+    cms_script = mock_runner.docker_compose.call_args_list[0].args[-1]
+    assert "ENGAGE_BASE_URL=https://engage.local.openedx.io:8010" in cms_script
 
 
 def test_import_demo_course_dynamic_lms_host(monkeypatch):

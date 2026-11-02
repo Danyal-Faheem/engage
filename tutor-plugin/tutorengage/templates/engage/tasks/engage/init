@@ -1,9 +1,10 @@
 python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py shell -c '
+import os
 import uuid
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, LTIDeployment
 
-issuer = "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ LMS_HOST }}"
+issuer = os.environ.get("ENGAGE_LMS_ROOT_URL") or "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ LMS_HOST }}"
 client_id = "{{ ENGAGE_LTI_CLIENT_ID }}"
 passport_id = "{{ ENGAGE_LTI_PASSPORT_ID }}"
 deployment_id = "{{ ENGAGE_LTI_DEPLOYMENT_ID }}"
