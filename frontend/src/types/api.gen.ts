@@ -581,6 +581,31 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/me/course-data/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List the courses and groups Engage holds about the caller, with last sync times.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with one entry per enrolment, without LMS usernames or identifiers.
+     */
+    get: operations["me_course_data_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me/involvement/": {
     parameters: {
       query?: never;
@@ -1180,6 +1205,22 @@ export interface components {
       registered_count: number;
       attended_count: number;
     };
+    /** @description A course the viewer is enrolled in, as Engage mirrors it. No LMS identifiers. */
+    CourseDataCourse: {
+      /** Format: uuid */
+      course_id: string;
+      title: string;
+      role: string;
+      is_active: boolean;
+      /** Format: date-time */
+      synced_at: string | null;
+      groups: components["schemas"]["CourseDataGroup"][];
+    };
+    /** @description A course group the viewer belongs to, as Engage mirrors it. */
+    CourseDataGroup: {
+      kind: string;
+      name: string;
+    };
     /** @description Candidate organization or event item available for deep link selection. */
     DeepLinkCandidate: {
       /** Format: uuid */
@@ -1213,7 +1254,6 @@ export interface components {
     DeepLinkRespondResponse: {
       form_action: string;
       jwt: string;
-      return_url: string;
     };
     /** @description Serializer for deep linking session metadata. */
     DeepLinkSession: {
@@ -2420,6 +2460,25 @@ export interface operations {
         };
         content: {
           "text/calendar": string;
+        };
+      };
+    };
+  };
+  me_course_data_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CourseDataCourse"][];
         };
       };
     };
