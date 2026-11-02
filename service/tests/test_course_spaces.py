@@ -17,6 +17,7 @@ from engage.connectors.models import (
     Connector,
     Course,
     CourseGroup,
+    CourseGroupMembership,
     Enrollment,
     ExternalUser,
     Program,
@@ -174,15 +175,15 @@ def test_ensure_space_naming_and_fallbacks(connector: Connector) -> None:
 
 
 @pytest.mark.django_db
-def test_ensure_space_reactivates_archived_space(course: Course) -> None:
-    """Verify ensure_space reactivates an archived space if the course is active."""
+def test_ensure_space_does_not_reactivate_archived_space(course: Course) -> None:
+    """Verify ensure_space does not reactivate an archived space even if the course is active."""
     space = ensure_space(course)
     space.status = Organization.Status.ARCHIVED
     space.save(update_fields=["status", "updated_at"])
 
-    reactivated = ensure_space(course)
-    assert reactivated.pk == space.pk
-    assert reactivated.status == Organization.Status.ACTIVE
+    res = ensure_space(course)
+    assert res.pk == space.pk
+    assert res.status == Organization.Status.ARCHIVED
 
 
 @pytest.mark.django_db
@@ -218,9 +219,7 @@ def test_reconcile_spaces_role_updates_learner_to_staff(
 ) -> None:
     """Verify teaching staff gets officer role when enabled, and member when disabled."""
     u1 = User.objects.create_user(email="alice@example.edu")
-    ext_u1 = ExternalUser.objects.create(
-        connector=connector, external_user_id="alice-ext", user=u1
-    )
+    ext_u1 = ExternalUser.objects.create(connector=connector, external_user_id="alice-ext", user=u1)
     enrollment = Enrollment.objects.create(
         course=course,
         external_user=ext_u1,
@@ -260,9 +259,7 @@ def test_reconcile_spaces_removes_and_restores_membership(
 ) -> None:
     """Verify deactivating and reactivating enrollment removes and restores membership."""
     u1 = User.objects.create_user(email="bob@example.edu")
-    ext_u1 = ExternalUser.objects.create(
-        connector=connector, external_user_id="bob-ext", user=u1
-    )
+    ext_u1 = ExternalUser.objects.create(connector=connector, external_user_id="bob-ext", user=u1)
     enrollment = Enrollment.objects.create(
         course=course,
         external_user=ext_u1,
@@ -298,10 +295,8 @@ def test_reconcile_spaces_removes_and_restores_membership(
 def test_reconcile_spaces_sticky_left(connector: Connector, course: Course) -> None:
     """Verify that a user who voluntarily leaves a course space is not re-added by sync."""
     u1 = User.objects.create_user(email="carol@example.edu")
-    ext_u1 = ExternalUser.objects.create(
-        connector=connector, external_user_id="carol-ext", user=u1
-    )
-    Enrollment.objects.create(
+    ext_u1 = ExternalUser.objects.create(connector=connector, external_user_id="carol-ext", user=u1)
+    enrollment = Enrollment.objects.create(
         course=course,
         external_user=ext_u1,
         role=Enrollment.Role.LEARNER,
@@ -326,6 +321,24 @@ def test_reconcile_spaces_sticky_left(connector: Connector, course: Course) -> N
     m.refresh_from_db()
     assert m.state == Membership.State.LEFT
 
+    # When enrollment ends, sticky LEFT transitions to REMOVED
+    enrollment.is_active = False
+    enrollment.save(update_fields=["is_active"])
+
+    changes_unenroll = reconcile_spaces(course)
+    assert changes_unenroll.removed == 1
+    m.refresh_from_db()
+    assert m.state == Membership.State.REMOVED
+
+    # When student re-enrolls, restore to ACTIVE
+    enrollment.is_active = True
+    enrollment.save(update_fields=["is_active"])
+
+    changes_reenroll = reconcile_spaces(course)
+    assert changes_reenroll.restored == 1
+    m.refresh_from_db()
+    assert m.state == Membership.State.ACTIVE
+
 
 @pytest.mark.django_db
 def test_reconcile_spaces_manual_override_preserved(
@@ -333,9 +346,7 @@ def test_reconcile_spaces_manual_override_preserved(
 ) -> None:
     """Verify manual override by staff flips origin to manual and is preserved by sync."""
     u1 = User.objects.create_user(email="dan@example.edu")
-    ext_u1 = ExternalUser.objects.create(
-        connector=connector, external_user_id="dan-ext", user=u1
-    )
+    ext_u1 = ExternalUser.objects.create(connector=connector, external_user_id="dan-ext", user=u1)
     Enrollment.objects.create(
         course=course,
         external_user=ext_u1,
@@ -630,8 +641,7 @@ def test_course_space_constant_queries(connector: Connector) -> None:
     queries_50 = len(ctx_50)
 
     assert queries_10 == queries_50, (
-        f"Query count must be constant: 10 enrollments took {queries_10}, "
-        f"50 took {queries_50}"
+        f"Query count must be constant: 10 enrollments took {queries_10}, 50 took {queries_50}"
     )
 
 
@@ -662,3 +672,110 @@ def test_reconcile_spaces_links_lti_context(connector: Connector, course: Course
     reconcile_spaces(course)
     course.refresh_from_db()
     assert course.lti_context == lti_ctx
+
+
+@pytest.mark.django_db
+def test_staff_archived_space_not_reactivated_and_memberships_not_reconciled(
+    connector: Connector, course: Course
+) -> None:
+    """Verify staff-archived course space is NOT reactivated by sync.
+
+    Also verifies that memberships are not reconciled for archived spaces.
+    """
+    u1 = User.objects.create_user(email="alice@example.edu")
+    u2 = User.objects.create_user(email="bob@example.edu")
+    ext_u1 = ExternalUser.objects.create(connector=connector, external_user_id="e1", user=u1)
+    ext_u2 = ExternalUser.objects.create(connector=connector, external_user_id="e2", user=u2)
+
+    Enrollment.objects.create(
+        course=course, external_user=ext_u1, role=Enrollment.Role.LEARNER, is_active=True
+    )
+    reconcile_spaces(course)
+
+    space = course.space
+    assert space is not None
+    assert space.status == Organization.Status.ACTIVE
+    assert Membership.objects.filter(
+        organization=space, user=u1, state=Membership.State.ACTIVE
+    ).exists()
+
+    # Staff archives the space
+    space.status = Organization.Status.ARCHIVED
+    space.save(update_fields=["status", "updated_at"])
+
+    # Now a new enrollment is added for bob
+    Enrollment.objects.create(
+        course=course, external_user=ext_u2, role=Enrollment.Role.LEARNER, is_active=True
+    )
+
+    # Next sync should not reactivate space and should not reconcile memberships
+    changes = reconcile_spaces(course)
+    assert changes.added == 0
+    assert changes.restored == 0
+
+    space.refresh_from_db()
+    assert space.status == Organization.Status.ARCHIVED
+    assert not Membership.objects.filter(organization=space, user=u2).exists()
+
+    # Verify group space archiving behavior as well
+    group = CourseGroup.objects.create(
+        course=course,
+        kind=CourseGroup.Kind.SECTION,
+        external_id="sec-archived",
+        name="Section Archived",
+    )
+    ensure_space(group)
+    group.refresh_from_db()
+    assert group.space is not None
+    assert group.space.status == Organization.Status.ACTIVE
+
+    # Staff archives group space
+    group.space.status = Organization.Status.ARCHIVED
+    group.space.save(update_fields=["status", "updated_at"])
+
+    # Add enrollment to group
+    e2 = Enrollment.objects.get(course=course, external_user=ext_u2)
+    CourseGroupMembership.objects.create(group=group, enrollment=e2)
+
+    changes2 = reconcile_spaces(course)
+    assert changes2.added == 0
+    group.space.refresh_from_db()
+    assert group.space.status == Organization.Status.ARCHIVED
+    assert not Membership.objects.filter(organization=group.space, user=u2).exists()
+
+
+@pytest.mark.django_db
+def test_reconcile_spaces_lti_context_already_claimed(connector: Connector, course: Course) -> None:
+    """Verify reconcile_spaces does not claim an LTIContext already attached to another course."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage-lti-2",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = registration
+    connector.save(update_fields=["registration"])
+
+    deployment = LTIDeployment.objects.create(
+        registration=registration,
+        deployment_id="dep-2",
+    )
+    lti_ctx = LTIContext.objects.create(
+        deployment=deployment,
+        context_id=course.external_id,
+        title="LTI Course Context 2",
+    )
+
+    # Another course already linked to this context
+    other_course = Course.objects.create(
+        connector=connector,
+        external_id="other-course-ext",
+        lti_context=lti_ctx,
+    )
+    assert other_course.lti_context == lti_ctx
+
+    # reconcile_spaces on course should not crash and should not steal or overwrite lti_context
+    reconcile_spaces(course)
+    course.refresh_from_db()
+    assert course.lti_context is None

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
@@ -274,27 +274,21 @@ class SpaceChanges:
 
 @transaction.atomic
 def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
-    """Create or reactivate the organization space associated with an owner.
+    """Create or retrieve the organization space associated with an owner.
 
     Args:
         owner: Mirrored Course, CourseGroup, or Program instance.
 
     Returns:
-        The active Organization space associated with the owner.
+        The Organization space associated with the owner.
+
+    Raises:
+        RuntimeError: If a unique slug cannot be generated after multiple attempts.
     """
     if owner.space_id is not None:
-        space = Organization.objects.select_for_update().get(pk=owner.space_id)
-        owner_active = getattr(owner, "status", Course.Status.ACTIVE) == Course.Status.ACTIVE
-        if space.status == Organization.Status.ARCHIVED and owner_active:
-            space.status = Organization.Status.ACTIVE
-            space.save(update_fields=["status", "updated_at"])
+        space = Organization.objects.get(pk=owner.space_id)
         owner.space = space
         return space
-
-    while True:
-        slug = f"space-{secrets.token_hex(4)}"
-        if not Organization.objects.filter(slug=slug).exists():
-            break
 
     if isinstance(owner, Course):
         name = owner.title or owner.short_code or f"Course Space {owner.external_id}"
@@ -306,24 +300,39 @@ def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
     else:
         name = getattr(owner, "name", f"Space {secrets.token_hex(4)}")
 
-    space = Organization(
-        slug=slug,
-        name=name,
-        kind=Organization.Kind.COURSE_SPACE,
-        visibility=Organization.Visibility.UNLISTED,
-        membership_policy=Organization.MembershipPolicy.CLOSED,
-        category=Organization.Category.ACADEMIC,
-        status=Organization.Status.ACTIVE,
-    )
-    space.full_clean()
-    space.save()
+    created_space: Organization | None = None
+    for attempt in range(3):
+        slug = f"space-{secrets.token_hex(4)}"
+        if Organization.objects.filter(slug=slug).exists():
+            continue
+        try:
+            with transaction.atomic():
+                candidate = Organization(
+                    slug=slug,
+                    name=name,
+                    kind=Organization.Kind.COURSE_SPACE,
+                    visibility=Organization.Visibility.UNLISTED,
+                    membership_policy=Organization.MembershipPolicy.CLOSED,
+                    category=Organization.Category.ACADEMIC,
+                    status=Organization.Status.ACTIVE,
+                )
+                candidate.full_clean()
+                candidate.save()
+                created_space = candidate
+                break
+        except IntegrityError:
+            if attempt == 2:
+                raise
 
-    owner.space = space
+    if created_space is None:
+        raise RuntimeError("Failed to generate unique slug for space after 3 attempts.")
+
+    owner.space = created_space
     if isinstance(owner, CourseGroup):
         owner.save(update_fields=["space"])
     else:
         owner.save(update_fields=["space", "updated_at"])
-    return space
+    return created_space
 
 
 @transaction.atomic
@@ -339,8 +348,6 @@ def reconcile_space_memberships(
     Returns:
         SpaceChanges instance summarizing changes applied.
     """
-    Organization.objects.select_for_update().get(pk=space.pk)
-
     now = timezone.now()
     desired_normalized: dict[uuid.UUID, str] = {
         uuid.UUID(str(uid)): role for uid, role in desired.items()
@@ -398,7 +405,9 @@ def reconcile_space_memberships(
 
     for uid, m in existing_memberships.items():
         if uid not in desired_normalized:
-            if m.origin == Membership.Origin.SYNC and m.state == Membership.State.ACTIVE:
+            if m.origin == Membership.Origin.SYNC and (
+                m.state == Membership.State.ACTIVE or m.state == Membership.State.LEFT
+            ):
                 m.state = Membership.State.REMOVED
                 m.role = Membership.Role.MEMBER
                 m.removed_at = now

@@ -65,26 +65,35 @@ def reconcile_spaces(course: Course) -> SpaceChanges:
     """
     now = timezone.now()
     archive_after_days = getattr(settings, "ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", 180)
-    is_archived = (
-        course.status == Course.Status.ARCHIVED
-        or (
-            course.ends_at is not None
-            and now > course.ends_at + datetime.timedelta(days=archive_after_days)
-        )
+    is_archived = course.status == Course.Status.ARCHIVED or (
+        course.ends_at is not None
+        and now > course.ends_at + datetime.timedelta(days=archive_after_days)
     )
 
     if is_archived:
         if course.status != Course.Status.ARCHIVED:
             course.status = Course.Status.ARCHIVED
             course.save(update_fields=["status", "updated_at"])
-        if course.space is not None:
-            if course.space.status == Organization.Status.ACTIVE:
+        spaces_to_archive_pks = [
+            pk
+            for pk in [
+                course.space_id,
+                *course.groups.filter(space__isnull=False).values_list("space_id", flat=True),
+            ]
+            if pk is not None
+        ]
+        if spaces_to_archive_pks:
+            locked_spaces = list(
+                Organization.objects.select_for_update()
+                .filter(pk__in=sorted(spaces_to_archive_pks))
+                .order_by("pk")
+            )
+            for space in locked_spaces:
+                if space.status == Organization.Status.ACTIVE:
+                    space.status = Organization.Status.ARCHIVED
+                    space.save(update_fields=["status", "updated_at"])
+            if course.space is not None and course.space.status != Organization.Status.ARCHIVED:
                 course.space.status = Organization.Status.ARCHIVED
-                course.space.save(update_fields=["status", "updated_at"])
-        for group in course.groups.filter(space__isnull=False).select_related("space"):
-            if group.space and group.space.status == Organization.Status.ACTIVE:
-                group.space.status = Organization.Status.ARCHIVED
-                group.space.save(update_fields=["status", "updated_at"])
         return SpaceChanges()
 
     # Course ↔ LTIContext link
@@ -92,10 +101,15 @@ def reconcile_spaces(course: Course) -> SpaceChanges:
         ctx = LTIContext.objects.filter(
             deployment__registration=course.connector.registration,
             context_id=course.external_id,
+            course__isnull=True,
         ).first()
         if ctx is not None:
             course.lti_context = ctx
-            course.save(update_fields=["lti_context", "updated_at"])
+            try:
+                with transaction.atomic():
+                    course.save(update_fields=["lti_context", "updated_at"])
+            except IntegrityError:
+                course.lti_context = None
 
     # Space creation
     if course.connector.create_course_spaces:
@@ -122,25 +136,27 @@ def reconcile_spaces(course: Course) -> SpaceChanges:
         ]
         if pk is not None
     ]
+    locked_spaces_by_pk: dict[uuid.UUID, Organization] = {}
     if all_space_ids:
-        list(
+        locked_spaces = list(
             Organization.objects.select_for_update()
             .filter(pk__in=sorted(all_space_ids))
             .order_by("pk")
         )
+        locked_spaces_by_pk = {s.pk: s for s in locked_spaces}
+
+    if course.space_id is not None and course.space_id in locked_spaces_by_pk:
+        course.space = locked_spaces_by_pk[course.space_id]
 
     changes = SpaceChanges()
 
     # Reconcile Course Space
-    if course.space is not None:
-        enrollments = (
-            Enrollment.objects.filter(
-                course=course,
-                is_active=True,
-                external_user__user__isnull=False,
-            )
-            .select_related("external_user")
-        )
+    if course.space is not None and course.space.status != Organization.Status.ARCHIVED:
+        enrollments = Enrollment.objects.filter(
+            course=course,
+            is_active=True,
+            external_user__user__isnull=False,
+        ).select_related("external_user")
         desired: dict[uuid.UUID, str] = {}
         for e in enrollments:
             user_id = e.external_user.user_id
@@ -162,29 +178,25 @@ def reconcile_spaces(course: Course) -> SpaceChanges:
         changes.untouched += course_changes.untouched
 
     # Reconcile Group Spaces
-    group_spaces = (
-        course.groups.filter(
-            kind__in=[
-                CourseGroup.Kind.SECTION,
-                CourseGroup.Kind.COHORT,
-                CourseGroup.Kind.TEAM,
-                CourseGroup.Kind.GROUP,
-            ],
-            space__isnull=False,
-        )
-        .select_related("space")
-    )
+    group_spaces = course.groups.filter(
+        kind__in=[
+            CourseGroup.Kind.SECTION,
+            CourseGroup.Kind.COHORT,
+            CourseGroup.Kind.TEAM,
+            CourseGroup.Kind.GROUP,
+        ],
+        space__isnull=False,
+    ).select_related("space")
     for group in group_spaces:
-        if group.space is None:
+        if group.space_id is not None and group.space_id in locked_spaces_by_pk:
+            group.space = locked_spaces_by_pk[group.space_id]
+        if group.space is None or group.space.status == Organization.Status.ARCHIVED:
             continue
-        group_enrollments = (
-            Enrollment.objects.filter(
-                group_memberships__group=group,
-                is_active=True,
-                external_user__user__isnull=False,
-            )
-            .select_related("external_user")
-        )
+        group_enrollments = Enrollment.objects.filter(
+            group_memberships__group=group,
+            is_active=True,
+            external_user__user__isnull=False,
+        ).select_related("external_user")
         desired_group: dict[uuid.UUID, str] = {}
         for e in group_enrollments:
             user_id = e.external_user.user_id
@@ -222,7 +234,9 @@ def reconcile_program_space(program: Program) -> SpaceChanges:
         SpaceChanges instance summarizing membership modifications.
     """
     space = ensure_space(program)
-    Organization.objects.select_for_update().get(pk=space.pk)
+    locked_space = Organization.objects.select_for_update().get(pk=space.pk)
+    if locked_space.status == Organization.Status.ARCHIVED:
+        return SpaceChanges()
 
     enrollments = (
         Enrollment.objects.filter(
@@ -239,7 +253,7 @@ def reconcile_program_space(program: Program) -> SpaceChanges:
         if user_id is not None:
             desired[user_id] = Membership.Role.MEMBER
 
-    return reconcile_space_memberships(space, desired)
+    return reconcile_space_memberships(locked_space, desired)
 
 
 def discover_courses(connector: Connector) -> list[Course]:
@@ -456,13 +470,19 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
 
     if remote_course is None:
         now = timezone.now()
-        course.status = Course.Status.MISSING
         if course.missing_since is None:
             course.missing_since = now
+            course.status = Course.Status.MISSING
         elif (now - course.missing_since).days >= 7:
             course.status = Course.Status.ARCHIVED
+        else:
+            course.status = Course.Status.MISSING
         course.synced_at = now
-        course.save(update_fields=["status", "missing_since", "synced_at", "updated_at"])
+
+        with transaction.atomic():
+            course.save(update_fields=["status", "missing_since", "synced_at", "updated_at"])
+            if course.status == Course.Status.ARCHIVED:
+                reconcile_spaces(course)
 
         job.status = SyncJob.Status.SUCCEEDED
         job.finished_at = now
@@ -514,9 +534,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         if e.member.username and e.member.external_user_id
     }
     unresolved: list[str] = [
-        u
-        for u in roster_usernames
-        if u not in known_ext_users and u not in known_ids
+        u for u in roster_usernames if u not in known_ext_users and u not in known_ids
     ]
     resolved: dict[str, str] = {}
     if unresolved and Capability.USER_IDS_IN_ROSTER not in adapter.capabilities():
@@ -756,12 +774,9 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 update_fields=["name", "synced_at"],
             )
 
-        active_group_ext_ids = [rg.external_id for rg in deduped_raw_groups]
-        stale_groups = (
-            CourseGroup.objects.filter(course=course)
-            .exclude(external_id__in=active_group_ext_ids)
-            .select_related("space")
-        )
+        seen_keys = {(rg.kind, rg.external_id) for rg in deduped_raw_groups}
+        all_groups = list(CourseGroup.objects.filter(course=course).select_related("space"))
+        stale_groups = [g for g in all_groups if (g.kind, g.external_id) not in seen_keys]
         for group in stale_groups:
             if group.space:
                 group.space.status = Organization.Status.ARCHIVED
@@ -911,8 +926,9 @@ def link_external_users_for(account: ProviderAccount) -> int:
     )
 
     jobs_to_create: list[SyncJob] = []
+    debounce_threshold = now - datetime.timedelta(minutes=5)
     for course in tracked_courses:
-        if course.synced_at is None or course.synced_at <= now - course.connector.sync_interval:
+        if course.synced_at is None or course.synced_at <= debounce_threshold:
             jobs_to_create.append(
                 SyncJob(
                     connector=course.connector,
@@ -1034,24 +1050,18 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
                 hung_job.status = SyncJob.Status.SKIPPED
                 hung_job.error_code = "superseded_while_hung"
                 hung_job.finished_at = now
-                hung_job.save(
-                    update_fields=["status", "error_code", "finished_at", "attempts"]
-                )
+                hung_job.save(update_fields=["status", "error_code", "finished_at", "attempts"])
             elif hung_job.attempts >= 5:
                 hung_job.status = SyncJob.Status.FAILED
                 hung_job.error_code = "hung_timeout"
                 hung_job.finished_at = now
-                hung_job.save(
-                    update_fields=["status", "error_code", "finished_at", "attempts"]
-                )
+                hung_job.save(update_fields=["status", "error_code", "finished_at", "attempts"])
             else:
                 delay_minutes = min(2**hung_job.attempts, 360)
                 hung_job.status = SyncJob.Status.QUEUED
                 hung_job.claimed_at = None
                 hung_job.not_before = now + datetime.timedelta(minutes=delay_minutes)
-                hung_job.save(
-                    update_fields=["status", "claimed_at", "not_before", "attempts"]
-                )
+                hung_job.save(update_fields=["status", "claimed_at", "not_before", "attempts"])
                 newly_queued_targets.add(target_key)
 
         job = (

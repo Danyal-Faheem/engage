@@ -32,6 +32,7 @@ from engage.connectors.models import (
 )
 from engage.connectors.services import (
     claim_next_job,
+    link_external_users_for,
     note_launch,
     sync_course,
     track_course,
@@ -40,6 +41,8 @@ from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import resolve_provider_user
 from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
+from engage.organizations.models import Organization
+from engage.organizations.services import ensure_space
 
 
 class FakeConnectorAdapter:
@@ -447,9 +450,21 @@ def test_too_large_ceiling(
 def test_course_missing_upstream(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify course missing upstream marks course missing and later archived."""
+    """Verify course missing upstream marks course missing and later archived along with spaces."""
     adapter = FakeConnectorAdapter(course=None)
     monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    # Initialize space for course and a group space
+    ensure_space(course)
+    group = CourseGroup.objects.create(
+        course=course,
+        kind=CourseGroup.Kind.SECTION,
+        external_id="sec-missing",
+        name="Section Missing",
+    )
+    ensure_space(group)
+    assert course.space.status == Organization.Status.ACTIVE
+    assert group.space.status == Organization.Status.ACTIVE
 
     job = SyncJob.objects.create(
         connector=connector,
@@ -464,6 +479,12 @@ def test_course_missing_upstream(
     course.refresh_from_db()
     assert course.status == Course.Status.MISSING
     assert course.missing_since is not None
+
+    # Spaces remain active while merely missing (< 7 days)
+    course.space.refresh_from_db()
+    group.space.refresh_from_db()
+    assert course.space.status == Organization.Status.ACTIVE
+    assert group.space.status == Organization.Status.ACTIVE
 
     # Simulate 8 days later
     course.missing_since = timezone.now() - datetime.timedelta(days=8)
@@ -480,6 +501,12 @@ def test_course_missing_upstream(
     assert res2.status == "succeeded"
     course.refresh_from_db()
     assert course.status == Course.Status.ARCHIVED
+
+    # Spaces must be transitioned to ARCHIVED status
+    course.space.refresh_from_db()
+    group.space.refresh_from_db()
+    assert course.space.status == Organization.Status.ARCHIVED
+    assert group.space.status == Organization.Status.ARCHIVED
 
 
 @pytest.mark.django_db
@@ -965,9 +992,7 @@ def test_claim_next_job_hung_recovery_with_duplicate_queued(
 
 
 @pytest.mark.django_db
-def test_claim_next_job_hung_recovery_max_attempts(
-    connector: Connector, course: Course
-) -> None:
+def test_claim_next_job_hung_recovery_max_attempts(connector: Connector, course: Course) -> None:
     """Verify hung job fails with hung_timeout when attempts reach 5."""
     now = timezone.now()
     hung_time = now - datetime.timedelta(minutes=45)
@@ -991,9 +1016,7 @@ def test_claim_next_job_hung_recovery_max_attempts(
 
 
 @pytest.mark.django_db
-def test_claim_next_job_hung_recovery_requeues(
-    connector: Connector, course: Course
-) -> None:
+def test_claim_next_job_hung_recovery_requeues(connector: Connector, course: Course) -> None:
     """Verify hung job transitions to queued with backoff when no duplicate exists."""
     now = timezone.now()
     hung_time = now - datetime.timedelta(minutes=45)
@@ -1208,9 +1231,7 @@ def test_sync_course_duplicate_groups_deduplication(
     assert res.status == "succeeded"
     assert res.counters["groups_synced"] == 1
     assert (
-        CourseGroup.objects.filter(
-            course=course, kind="cohort", external_id="group-dup-1"
-        ).count()
+        CourseGroup.objects.filter(course=course, kind="cohort", external_id="group-dup-1").count()
         == 1
     )
 
@@ -1242,9 +1263,7 @@ def test_reconcile_spaces_evaluates_lock_queryset(
 
     assert isinstance(result, SpaceChanges)
     org_queries = [
-        q["sql"]
-        for q in ctx.captured_queries
-        if "organizations_organization" in q["sql"].lower()
+        q["sql"] for q in ctx.captured_queries if "organizations_organization" in q["sql"].lower()
     ]
     assert len(org_queries) > 0
 
@@ -1269,9 +1288,7 @@ def test_reconcile_program_space_evaluates_lock_queryset(
 
     assert isinstance(result, SpaceChanges)
     org_queries = [
-        q["sql"]
-        for q in ctx.captured_queries
-        if "organizations_organization" in q["sql"].lower()
+        q["sql"] for q in ctx.captured_queries if "organizations_organization" in q["sql"].lower()
     ]
     assert len(org_queries) > 0
 
@@ -1339,3 +1356,124 @@ def test_doctor_connector_empty_queue_ok(
     call_command("engage_doctor", "--skip-network", stdout=out)
     output = out.getvalue()
     assert f"Connector '{connector.name}': job queue healthy." in output
+
+
+@pytest.mark.django_db
+def test_link_external_users_for_enqueues_launch_job(connector: Connector, course: Course) -> None:
+    """Verify link_external_users_for enqueues launch job even if synced_at was recent."""
+    user = User.objects.create_user(email="newuser@example.edu")
+    account = ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        user=user,
+        external_user_id="ext-user-1",
+    )
+    ext_user = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="ext-user-1",
+        user=None,
+    )
+    Enrollment.objects.create(
+        course=course,
+        external_user=ext_user,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+
+    now = timezone.now()
+    # Course was synced 15 min ago (well within 6h interval, but past 5m debounce)
+    course.synced_at = now - datetime.timedelta(minutes=15)
+    course.save(update_fields=["synced_at"])
+
+    updated = link_external_users_for(account)
+    assert updated == 1
+    ext_user.refresh_from_db()
+    assert ext_user.user == user
+
+    # A LAUNCH SyncJob should be queued
+    job = SyncJob.objects.filter(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.LAUNCH,
+        status=SyncJob.Status.QUEUED,
+    ).first()
+    assert job is not None
+
+    # Calling again within 5 min debounce threshold does not enqueue a duplicate job
+    course.synced_at = now - datetime.timedelta(minutes=2)
+    course.save(update_fields=["synced_at"])
+    SyncJob.objects.filter(id=job.id).delete()
+
+    link_external_users_for(account)
+    assert not SyncJob.objects.filter(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.LAUNCH,
+        status=SyncJob.Status.QUEUED,
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_stale_group_detection_duplicate_external_id_different_kind(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify stale group detection matches on (kind, external_id) instead of just external_id."""
+    sec = CourseGroup.objects.create(
+        course=course,
+        kind=CourseGroup.Kind.SECTION,
+        external_id="group-42",
+        name="Section 42",
+    )
+    cohort = CourseGroup.objects.create(
+        course=course,
+        kind=CourseGroup.Kind.COHORT,
+        external_id="group-42",
+        name="Cohort 42",
+    )
+    ensure_space(sec)
+    ensure_space(cohort)
+    assert sec.space is not None
+    assert cohort.space is not None
+    assert sec.space.status == Organization.Status.ACTIVE
+    assert cohort.space.status == Organization.Status.ACTIVE
+
+    # Upstream only returns Section 42; Cohort 42 was deleted upstream
+    remote_sec = RemoteGroup(
+        external_id="group-42",
+        kind="section",
+        name="Section 42",
+        members=[],
+    )
+    remote_course = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code="CS101",
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter = FakeConnectorAdapter(
+        course=remote_course,
+        enrollments=[],
+        groups=[remote_sec],
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res = sync_course(job)
+    assert res.status == "succeeded"
+
+    # Section 42 should still exist
+    assert CourseGroup.objects.filter(id=sec.id).exists()
+    sec.refresh_from_db()
+    assert sec.space is not None
+    assert sec.space.status == Organization.Status.ACTIVE
+
+    # Cohort 42 should have been deleted, and its space archived
+    assert not CourseGroup.objects.filter(id=cohort.id).exists()
+    cohort_space = Organization.objects.get(pk=cohort.space_id)
+    assert cohort_space.status == Organization.Status.ARCHIVED
