@@ -1539,6 +1539,21 @@ No `if (await …isVisible())` guards (3.9 lesson).
    Studio → enable deep linking on the Engage block → the picker opens in a new tab → choose an
    event → Studio shows the selection → the learner launch lands on that event.
 
+**Evidence (Playwright, 2026-11-03, worktree branch `worktree-agent-ad349f2fc5e69063a`):**
+- The test-only LTI platform (`engage.fake_lms`, gated by `ENGAGE_TEST_FAKE_LMS` and DEBUG)
+  signs real id_tokens and verifies Deep Linking responses against `/lti/jwks/`. Commits
+  `7e31bda`, `93e6151`, `5a2809e`, `7e91775`.
+- Course context, course spaces, My Involvement, recommendations, the deep-link picker and the
+  Manage menu run from real seeded data and real launches. The remaining route mocks are the
+  attendance-export 403 and the manage-page club-list 500, both error states the seed cannot
+  produce.
+- Counts: Chromium 69/69, WebKit 69/69. Firefox: 10 browser-free specs pass and 59 fail at
+  `browserType.launch` in this sandbox (the Firefox binary cannot start under the agent sandbox), so
+  Firefox is not verified here.
+- Not covered by e2e: plan flow 1 (the sync is seeded directly, not run), flow 5 (deep-link
+  resource launch landing on the club), flow 6 (roster removal then sync), and the opt-out causing
+  a rail to disappear (the switch only changes what peers see; covered by the backend test).
+
 ### 6.16 Stage 6 acceptance
 
 - All 6.x tests pass on SQLite and PostgreSQL. `make qa` and CI are green, including the
