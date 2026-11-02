@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { type Page, expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 /**
  * Signs in through the fake Campus edX provider as the seeded learner and waits for the shell.
@@ -11,7 +11,7 @@ async function signInAsLearner(page: Page, next = "/") {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
   await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
   await page.getByRole("button", { name: "Sign In as Learner" }).click();
-  await expect(page.getByRole("button", { name: /User menu for/i })).toBeVisible();
+  await expect(page.getByTestId("user-menu")).toBeVisible();
 }
 
 /**
@@ -19,12 +19,10 @@ async function signInAsLearner(page: Page, next = "/") {
  *
  * @param page - Page to scan.
  * @param label - Path named in the failure message.
- * @param disabledRules - axe rule ids to skip for this page.
  */
-async function expectNoSeriousViolations(page: Page, label: string, disabledRules: string[]) {
+async function expectNoSeriousViolations(page: Page, label: string) {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .disableRules(disabledRules)
     .analyze();
   const serious = results.violations.filter(
     (v) => v.impact === "critical" || v.impact === "serious",
@@ -103,7 +101,7 @@ test.describe("Engage E2E Automation Suite", () => {
   test("Flow 5: Officer Member Request Approval", async ({ page }) => {
     // Log out first
     await page.goto("/");
-    const userMenuBtn = page.getByRole("button", { name: /User menu for/i });
+    const userMenuBtn = page.getByTestId("user-menu");
     if (await userMenuBtn.isVisible()) {
       await userMenuBtn.click();
       await page.getByRole("button", { name: /Log out/i }).click();
@@ -114,7 +112,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
 
-    await expect(page.getByRole("button", { name: "User menu for Alex Officer" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Alex Officer");
     await expect(
       page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
@@ -139,15 +137,15 @@ test.describe("Engage E2E Automation Suite", () => {
 
     // Switch to Past Events tab
     await page.getByRole("button", { name: "Past Events" }).click();
-    await expect(page.getByText("ROS2 Navigation Workshop")).toBeVisible();
+    await expect(page.getByText("ROS2 Navigation Workshop", { exact: true })).toBeVisible();
 
     // Switch to Upcoming Events tab
     await page.getByRole("button", { name: "Upcoming Events" }).click();
-    await expect(page.getByText("Future of AI in Space Robotics")).toBeVisible();
+    await expect(page.getByText("Future of AI in Space Robotics", { exact: true })).toBeVisible();
 
     // Open event detail and RSVP. The learner has no registration for this event in the seed,
     // so the detail page always starts in the "RSVP to Attend" state.
-    await page.getByText("Future of AI in Space Robotics").click();
+    await page.getByText("Future of AI in Space Robotics", { exact: true }).click();
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]+$/);
     // Wait for the detail page heading; the list cards are still unmounting until then.
     await expect(
@@ -159,7 +157,7 @@ test.describe("Engage E2E Automation Suite", () => {
     // Switch to My RSVPs tab
     await page.getByRole("link", { name: /Campus Events/i }).click();
     await page.getByRole("button", { name: "My RSVPs" }).click();
-    await expect(page.getByText("Future of AI in Space Robotics")).toBeVisible();
+    await expect(page.getByText("Future of AI in Space Robotics", { exact: true })).toBeVisible();
   });
 
   test("Flow 7: Event Self Check-In with 6-Digit PIN", async ({ page }) => {
@@ -171,10 +169,13 @@ test.describe("Engage E2E Automation Suite", () => {
     }
 
     // Open Autonomous Rover Showcase
-    await page.getByText("Autonomous Rover Showcase").click();
+    await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Autonomous Rover Showcase" }),
+    ).toBeVisible();
 
-    // Click Check In button
-    const checkInBtn = page.getByRole("button", { name: "Check In" });
+    // Click Check In button on the detail page
+    const checkInBtn = page.getByRole("button", { name: "Check In", exact: true });
     await expect(checkInBtn).toBeVisible();
     await checkInBtn.click();
 
@@ -190,7 +191,7 @@ test.describe("Engage E2E Automation Suite", () => {
   test("Flow 8: Officer Event Roster & PIN Rotation", async ({ page }) => {
     // Log out learner
     await page.goto("/");
-    const userMenuBtn = page.getByRole("button", { name: /User menu for/i });
+    const userMenuBtn = page.getByTestId("user-menu");
     if (await userMenuBtn.isVisible()) {
       await userMenuBtn.click();
       await page.getByRole("button", { name: /Log out/i }).click();
@@ -202,7 +203,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
 
     // Open Autonomous Rover Showcase
-    await page.getByText("Autonomous Rover Showcase").click();
+    await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
 
     // Verify officer management controls
     await expect(page.getByText("Officer Event & Attendance Controls")).toBeVisible();
@@ -222,7 +223,7 @@ test.describe("Engage E2E Automation Suite", () => {
   test("Flow 9: Calendar Subscription & Token Rotation", async ({ page }) => {
     // Log out officer, log in as learner
     await page.goto("/");
-    const userMenuBtn = page.getByRole("button", { name: /User menu for/i });
+    const userMenuBtn = page.getByTestId("user-menu");
     if (await userMenuBtn.isVisible()) {
       await userMenuBtn.click();
       await page.getByRole("button", { name: /Log out/i }).click();
@@ -248,9 +249,7 @@ test.describe("Engage E2E Automation Suite", () => {
     expect(feedUrl).toContain(".ics?token=");
 
     // Rotate Token
-    const rotateBtn = page.getByRole("button", {
-      name: "Rotate calendar subscription token",
-    });
+    const rotateBtn = page.getByRole("button", { name: /Rotate Token/ });
     await expect(rotateBtn).toBeVisible();
     await rotateBtn.click();
     await page.waitForTimeout(500);
@@ -278,7 +277,7 @@ test.describe("Engage E2E Automation Suite", () => {
     // The login page is all an anonymous visitor sees, so it gets every rule.
     await page.goto("/login");
     await page.waitForLoadState("networkidle");
-    await expectNoSeriousViolations(page, "/login", []);
+    await expectNoSeriousViolations(page, "/login");
 
     await signInAsLearner(page);
     const urls = ["/", "/events", "/me", "/clubs/robotics-society"];
@@ -286,9 +285,7 @@ test.describe("Engage E2E Automation Suite", () => {
     for (const url of urls) {
       await page.goto(url);
       await page.waitForLoadState("networkidle");
-      // Known gap: aria-labels that replace visible text, e.g. EventCard's "Cancel RSVP for X"
-      // over the visible "RSVP'd", and the user-menu trigger. Fix the labels, then drop this.
-      await expectNoSeriousViolations(page, url, ["label-content-name-mismatch"]);
+      await expectNoSeriousViolations(page, url);
     }
   });
 
@@ -356,8 +353,8 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    await expect(page.getByText("Autonomous Rover Showcase")).toBeVisible();
-    await expect(page.getByText("Robotics Hackathon Planning")).toHaveCount(0);
+    await expect(page.getByText("Autonomous Rover Showcase", { exact: true })).toBeVisible();
+    await expect(page.getByText("Robotics Hackathon Planning", { exact: true })).toHaveCount(0);
   });
 
   // Both check-in error flows use the seeded "PIN Retry Drill" event, whose failure cap is
@@ -370,7 +367,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.locator("article", { hasText: "PIN Retry Drill" });
-    await card.getByRole("button", { name: /Open check-in keypad for/ }).click();
+    await card.getByRole("button", { name: /Check In for/ }).click();
     const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
     await expect(dialog).toBeVisible();
 
@@ -395,7 +392,7 @@ test.describe("Engage E2E Automation Suite", () => {
 
     const card = page.locator("article", { hasText: "PIN Retry Drill" });
     const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
-    await card.getByRole("button", { name: /Open check-in keypad for/ }).click();
+    await card.getByRole("button", { name: /Check In for/ }).click();
     for (const digit of "111111") {
       await dialog.getByRole("button", { name: digit, exact: true }).click();
     }
@@ -404,7 +401,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
-    await card.getByRole("button", { name: /Open check-in keypad for/ }).click();
+    await card.getByRole("button", { name: /Check In for/ }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "Close modal" }).click();
     await expect(dialog).toHaveCount(0);

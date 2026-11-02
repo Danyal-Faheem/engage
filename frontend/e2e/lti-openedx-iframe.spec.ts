@@ -9,7 +9,7 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
     await page.goto("/login?next=/");
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
-    await expect(page.getByRole("button", { name: /User menu for/i })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toBeVisible();
 
     // 1. Simulate an Open edX LMS parent page hosting Engage inside an <iframe>
     await page.setContent(`

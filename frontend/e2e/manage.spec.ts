@@ -29,20 +29,16 @@ async function openManageMenu(page: Page) {
 }
 
 /**
- * Fails the test when the scoped region has serious or critical WCAG A/AA violations.
- * The scan covers the screen's `main` region, or the open Manage popover. The shared account
- * button is out of scope: its aria-label omits its visible initials (rule
- * label-content-name-mismatch), a pre-existing finding that affects every signed-in page.
+ * Fails the test when the page has serious or critical WCAG A/AA violations. The whole page is
+ * scanned, header included, unless a scope is given (the open Manage popover).
  *
  * @param page - Browser page to audit in its current state.
  * @param screen - Human-readable name used in the failure message.
- * @param scope - CSS selector for the region to audit.
+ * @param scope - Optional CSS selector for the one region to audit.
  */
-async function expectNoSeriousViolations(page: Page, screen: string, scope = "main") {
-  const results = await new AxeBuilder({ page })
-    .include(scope)
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .analyze();
+async function expectNoSeriousViolations(page: Page, screen: string, scope?: string) {
+  const builder = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
+  const results = await (scope ? builder.include(scope) : builder).analyze();
   const serious = results.violations.filter(
     (violation) => violation.impact === "critical" || violation.impact === "serious",
   );
@@ -55,7 +51,7 @@ async function expectNoSeriousViolations(page: Page, screen: string, scope = "ma
 test.describe("staff manage screens", () => {
   test("staff create a club from the Manage menu and land on its profile", async ({ page }) => {
     await signInAs(page, "Admin", "/");
-    await expect(page.getByRole("button", { name: "User menu for Dean Smith" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Dean Smith");
     await openManageMenu(page);
     await page.getByRole("menuitem", { name: /New club/ }).click();
     await expect(page.getByRole("heading", { level: 1, name: "New club" })).toBeVisible();
@@ -90,7 +86,7 @@ test.describe("staff manage screens", () => {
 
   test("staff schedule an event from the Manage menu and publish it", async ({ page }) => {
     await signInAs(page, "Admin", "/");
-    await expect(page.getByRole("button", { name: "User menu for Dean Smith" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Dean Smith");
     await openManageMenu(page);
     await page.getByRole("menuitem", { name: /New event/ }).click();
     await expect(page.getByRole("heading", { level: 1, name: "New event" })).toBeVisible();
@@ -126,7 +122,7 @@ test.describe("staff manage screens", () => {
     page,
   }) => {
     await signInAs(page, "Officer", "/");
-    await expect(page.getByRole("button", { name: "User menu for Alex Officer" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Alex Officer");
     await openManageMenu(page);
     await page.getByRole("menuitem", { name: /New event/ }).click();
     await expect(page.getByRole("heading", { level: 1, name: "New event" })).toBeVisible();
@@ -169,7 +165,7 @@ test.describe("staff manage screens", () => {
     page,
   }) => {
     await signInAs(page, "Admin", "/");
-    await expect(page.getByRole("button", { name: "User menu for Dean Smith" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Dean Smith");
     await page.route(/\/api\/v1\/organizations\/\?/, (route) =>
       route.fulfill({
         status: 500,
@@ -185,7 +181,7 @@ test.describe("staff manage screens", () => {
 
   test("the manage screens have no serious accessibility violations", async ({ page }) => {
     await signInAs(page, "Admin", "/");
-    await expect(page.getByRole("button", { name: "User menu for Dean Smith" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Dean Smith");
     await openManageMenu(page);
     await expect(page.getByRole("menuitem", { name: /New club/ })).toBeVisible();
     // The popover fades in; auditing mid-fade would measure blended, lighter text.
@@ -205,7 +201,7 @@ test.describe("staff manage screens", () => {
 test.describe("manage access", () => {
   test("a learner gets the access-denied screen on both manage URLs", async ({ page }) => {
     await signInAs(page, "Learner", "/");
-    await expect(page.getByRole("button", { name: "User menu for Jane Student" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Jane Student");
 
     await page.goto("/manage/clubs/new");
     await expect(
@@ -221,7 +217,7 @@ test.describe("manage access", () => {
 
   test("an officer's menu offers only the event entry", async ({ page }) => {
     await signInAs(page, "Officer", "/");
-    await expect(page.getByRole("button", { name: "User menu for Alex Officer" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Alex Officer");
 
     await openManageMenu(page);
     await expect(page.getByRole("menuitem", { name: /New event/ })).toBeVisible();
@@ -233,7 +229,7 @@ test.describe("manage access", () => {
       (response) => response.url().includes("/api/v1/me/involvement/") && response.ok(),
     );
     await signInAs(page, "Learner", "/");
-    await expect(page.getByRole("button", { name: "User menu for Jane Student" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Jane Student");
     // The trigger depends on the involvement lookup, so wait for it before asserting absence.
     await involvementLoaded;
     await expect(page.getByRole("button", { name: "Manage", exact: true })).toHaveCount(0);
@@ -241,7 +237,7 @@ test.describe("manage access", () => {
 
   test("Escape closes the menu and returns focus to its trigger", async ({ page }) => {
     await signInAs(page, "Admin", "/");
-    await expect(page.getByRole("button", { name: "User menu for Dean Smith" })).toBeVisible();
+    await expect(page.getByTestId("user-menu")).toContainText("Dean Smith");
 
     const trigger = page.getByRole("button", { name: "Manage", exact: true });
     await openManageMenu(page);
