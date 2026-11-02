@@ -1682,6 +1682,36 @@ def test_too_large_course_is_not_refetched_on_every_tick(
 
 
 @pytest.mark.django_db
+def test_archived_course_missing_upstream_stays_archived_and_retention_fires(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A miss on an archived course keeps it archived and its updated_at, so retention runs."""
+    from io import StringIO
+
+    Course.objects.filter(pk=course.pk).update(status=Course.Status.ARCHIVED)
+    course.refresh_from_db()
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter",
+        lambda conn: FakeConnectorAdapter(course=None),
+    )
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.status == Course.Status.ARCHIVED
+    archived_at = course.updated_at
+
+    sync_course(_running_job(connector, course))
+    course.refresh_from_db()
+    assert course.status == Course.Status.ARCHIVED
+    assert course.updated_at == archived_at
+
+    Course.objects.filter(pk=course.pk).update(
+        updated_at=timezone.now() - datetime.timedelta(days=60)
+    )
+    call_command("engage_purge_expired", stdout=StringIO())
+    assert not Course.objects.filter(pk=course.pk).exists()
+
+
+@pytest.mark.django_db
 def test_archived_course_rerun_keeps_status_and_updated_at(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1757,8 +1787,11 @@ def test_space_is_reactivated_when_archived_course_returns(
 def test_claim_skips_queued_job_while_its_course_is_running(
     connector: Connector, course: Course
 ) -> None:
-    """A second job for a course waits while the first is RUNNING; other courses still claim."""
+    """A second job for a course waits while the first is RUNNING; other jobs still claim."""
+    from engage.connectors.models import Program
+
     other = Course.objects.create(connector=connector, external_id="course-other", tracked=True)
+    program = Program.objects.create(name="Busy pathway")
     now = timezone.now()
     _running_job(connector, course)
     SyncJob.objects.create(
@@ -1775,10 +1808,19 @@ def test_claim_skips_queued_job_while_its_course_is_running(
         status=SyncJob.Status.QUEUED,
         not_before=now,
     )
+    # A program job has no course, so the NOT IN exclusion must not hide it (NULL semantics).
+    program_job = SyncJob.objects.create(
+        connector=connector,
+        program=program,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
 
-    claimed = claim_next_job("worker-1", now=now)
-    assert claimed is not None
-    assert claimed.pk == queued_other.pk
+    first = claim_next_job("worker-1", now=now)
+    second = claim_next_job("worker-1", now=now)
+    assert first is not None and second is not None
+    assert {first.pk, second.pk} == {queued_other.pk, program_job.pk}
     assert claim_next_job("worker-1", now=now) is None
 
 

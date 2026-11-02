@@ -510,8 +510,16 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         return _handle_job_failure(job, "upstream_error")
 
     if remote_course is None:
-        # Archived only after a second miss over 7 days: any successful sync clears missing_since.
         now = timezone.now()
+        if course.status == Course.Status.ARCHIVED:
+            # An archived course stays archived and keeps its updated_at, so retention can fire.
+            Course.objects.filter(pk=course.pk).update(synced_at=now)
+            job.status = SyncJob.Status.SUCCEEDED
+            job.finished_at = now
+            job.counters = {"missing": 1}
+            job.save(update_fields=["status", "finished_at", "counters"])
+            return SyncResult(status="succeeded", counters={"missing": 1})
+        # Archived only after a second miss over 7 days: a successful sync clears missing_since.
         if course.missing_since is None:
             course.missing_since = now
             course.status = Course.Status.MISSING
