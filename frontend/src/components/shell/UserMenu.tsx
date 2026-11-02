@@ -148,7 +148,7 @@ export const UserMenu: React.FC = () => {
 
         <ChevronDown
           className={cn(
-            "w-3.5 h-3.5 text-stone-400 transition-transform duration-200",
+            "hidden sm:block w-3.5 h-3.5 text-stone-400 transition-transform duration-200",
             isOpen && "rotate-180 text-stone-700 dark:text-stone-200",
           )}
         />
