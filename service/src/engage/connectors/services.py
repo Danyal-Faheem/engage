@@ -1249,6 +1249,87 @@ def note_launch(context: LTIContext) -> None:
             ignore_conflicts=True,
         )
 
+
+def request_sync(connector: Connector) -> int:
+    """Queue a manual sync for every tracked course of an enabled connector.
+
+    Args:
+        connector: Connector whose tracked courses should be synchronized now.
+
+    Returns:
+        Number of courses queued (zero for a disabled connector).
+    """
+    if not connector.enabled:
+        return 0
+    courses = list(Course.objects.filter(connector=connector, tracked=True))
+    SyncJob.objects.bulk_create(
+        [
+            SyncJob(
+                connector=connector,
+                course=course,
+                reason=SyncJob.Reason.MANUAL,
+                status=SyncJob.Status.QUEUED,
+                not_before=timezone.now(),
+            )
+            for course in courses
+        ],
+        ignore_conflicts=True,
+    )
+    return len(courses)
+
+
+def set_course_tracked(course: Course, *, tracked: bool, actor: User) -> Course:
+    """Turn synchronization of one course on or off.
+
+    Turning tracking on queues a manual sync through track_course. Turning it off only stops
+    future scheduled and launch syncs; the mirror rows stay until retention removes them.
+
+    Args:
+        course: Course to change.
+        tracked: Desired tracking state.
+        actor: Staff user making the change.
+
+    Returns:
+        The updated Course.
+    """
+    if tracked:
+        return track_course(course.connector, course.external_id, actor=actor)
+    course.tracked = False
+    course.save(update_fields=["tracked", "updated_at"])
+    return course
+
+
+@transaction.atomic
+def save_program(program: Program) -> None:
+    """Create or update a program's space and bring its members up to date.
+
+    Called after a program and its courses are saved, so a new program gets its space at
+    once rather than after the next enrolment change. A renamed program renames its space.
+
+    Args:
+        program: Saved Program instance, with its courses already set.
+    """
+    space = ensure_space(program)
+    Organization.objects.filter(pk=space.pk).exclude(name=program.name).update(
+        name=program.name, updated_at=timezone.now()
+    )
+    reconcile_program_space(program)
+
+
+@transaction.atomic
+def save_connector(connector: Connector) -> None:
+    """Validate and save a connector, so every admin save runs through the service layer.
+
+    Args:
+        connector: Connector to save.
+
+    Raises:
+        ValidationError: If the connector fails model validation.
+    """
+    connector.full_clean()
+    connector.save()
+
+
 __all__ = [
     "SpaceChanges",
     "SyncResult",

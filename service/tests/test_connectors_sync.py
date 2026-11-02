@@ -1634,7 +1634,7 @@ def test_already_inactive_enrollment_keeps_its_ended_at(
 def test_active_to_inactive_transition_is_counted_and_queues_program_job(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An enrolment that arrives as inactive is a deactivation: counted, and its program re-syncs."""
+    """An enrolment arriving inactive counts as a deactivation and re-syncs its program."""
     from engage.connectors.models import Program
 
     program = Program.objects.create(name="Pathway")
