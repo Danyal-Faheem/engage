@@ -20,16 +20,35 @@ from .services import (
     update_organization,
 )
 
+# Fields the LMS sync owns on a course space. They are read-only in admin, and update_organization
+# refuses them too.
+COURSE_SPACE_SYNC_FIELDS: tuple[str, ...] = (
+    "kind",
+    "name",
+    "slug",
+    "visibility",
+    "membership_policy",
+)
+
 
 class OrganizationAdminForm(forms.ModelForm):
     """Organization admin form that reports lifecycle rules as field errors."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Initialize form, allowing kind to default to club if omitted."""
+        """Initialize form, allowing kind to default to club if omitted.
+
+        Course spaces get a help note: sync owns their name and access rules.
+        """
         super().__init__(*args, **kwargs)
         if "kind" in self.fields:
             self.fields["kind"].required = False
             self.fields["kind"].initial = Organization.Kind.CLUB
+        if self.instance.kind == Organization.Kind.COURSE_SPACE and "description" in self.fields:
+            self.fields["description"].help_text = (
+                "Course spaces are managed by the LMS sync: name, access and membership come "
+                "from enrolments. Officers may edit this description. A membership you change "
+                "here overrides sync for that person."
+            )
 
     def clean(self) -> dict[str, Any]:
         """Reject reactivating an archived organization, which no service supports.
@@ -49,6 +68,22 @@ class OrganizationAdminForm(forms.ModelForm):
         return cleaned
 
 
+EDITABLE_ORGANIZATION_FIELDS: tuple[str, ...] = (
+    "slug",
+    "name",
+    "kind",
+    "description",
+    "category",
+    "tagline",
+    "logo_url",
+    "cover_image_url",
+    "contact_email",
+    "website_url",
+    "visibility",
+    "membership_policy",
+)
+
+
 @admin.register(Organization)
 class OrganizationAdmin(ServiceErrorAdminMixin):
     """Admin interface for Organization models."""
@@ -59,8 +94,28 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
     search_fields = ("name", "slug")
     readonly_fields = ("created_by", "created_at", "updated_at")
 
+    def get_readonly_fields(
+        self, request: HttpRequest, obj: Organization | None = None
+    ) -> tuple[str, ...]:
+        """Lock the sync-owned fields of a course space in the change form.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The Organization being edited, or None when adding.
+
+        Returns:
+            Read-only field names for this form.
+        """
+        base = tuple(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.kind == Organization.Kind.COURSE_SPACE:
+            return base + COURSE_SPACE_SYNC_FIELDS
+        return base
+
     def save_model(self, request: HttpRequest, obj: Organization, form: Any, change: bool) -> None:
-        """Save every editable field through the service layer, then archive if requested.
+        """Save the editable fields through the service layer, then archive if requested.
+
+        On an edit only the fields the admin actually changed are sent, so an unchanged
+        sync-owned field never trips the course-space guard.
 
         Args:
             request: The incoming HTTP request.
@@ -69,26 +124,18 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
             change: True if updating an existing record, False if adding a new one.
         """
         user = cast(User, request.user)
-        fields = {
-            "slug": obj.slug,
-            "name": obj.name,
-            "kind": obj.kind,
-            "description": obj.description,
-            "category": obj.category,
-            "tagline": obj.tagline,
-            "logo_url": obj.logo_url,
-            "cover_image_url": obj.cover_image_url,
-            "contact_email": obj.contact_email,
-            "website_url": obj.website_url,
-            "visibility": obj.visibility,
-            "membership_policy": obj.membership_policy,
-        }
         if change:
             current = Organization.objects.get(pk=obj.pk)
-            updated = update_organization(user, current, **fields)
+            changed = {
+                name: getattr(obj, name)
+                for name in form.changed_data
+                if name in EDITABLE_ORGANIZATION_FIELDS
+            }
+            updated = update_organization(user, current, **changed)
             if obj.status == Organization.Status.ARCHIVED and current.status != obj.status:
                 updated = archive_organization(user, updated)
         else:
+            fields = {name: getattr(obj, name) for name in EDITABLE_ORGANIZATION_FIELDS}
             updated = create_organization(user, **fields)
         obj.__dict__.update(updated.__dict__)
 

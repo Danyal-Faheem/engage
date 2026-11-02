@@ -779,3 +779,119 @@ def test_reconcile_spaces_lti_context_already_claimed(connector: Connector, cour
     reconcile_spaces(course)
     course.refresh_from_db()
     assert course.lti_context is None
+
+
+@pytest.mark.django_db
+def test_course_space_admin_saves_without_tripping_sync_guard(
+    connector: Connector, course: Course, staff_user: User
+) -> None:
+    """Saving a course space's description in admin succeeds; sync-owned fields are read-only."""
+    from django.contrib.admin.sites import AdminSite
+    from django.forms.models import model_to_dict
+    from django.test import RequestFactory
+
+    from engage.organizations.admin import OrganizationAdmin
+
+    space = ensure_space(course)
+    model_admin = OrganizationAdmin(Organization, AdminSite())
+    request = RequestFactory().post("/admin/")
+    request.user = staff_user
+
+    readonly = set(model_admin.get_readonly_fields(request, space))
+    assert {"name", "slug", "visibility", "membership_policy", "kind"} <= readonly
+
+    data = model_to_dict(space)
+    data["description"] = "Week 1 notes"
+    form = model_admin.get_form(request, space)(data=data, instance=space)
+    assert form.is_valid(), form.errors
+    model_admin.save_model(request, space, form, change=True)
+
+    space.refresh_from_db()
+    assert space.description == "Week 1 notes"
+
+
+@pytest.mark.django_db
+def test_program_save_creates_and_renames_space_without_enrolment_change(
+    staff_user: User,
+) -> None:
+    """Saving a program creates its space at once and renames the space when the name changes."""
+    from types import SimpleNamespace
+
+    from django.contrib.admin.sites import AdminSite
+    from django.test import RequestFactory
+
+    from engage.connectors.admin import ProgramAdmin
+
+    program = Program.objects.create(name="Pathway A")
+    request = RequestFactory().post("/admin/")
+    request.user = staff_user
+    model_admin = ProgramAdmin(Program, AdminSite())
+
+    model_admin.save_related(
+        request, SimpleNamespace(instance=program, save_m2m=lambda: None), [], change=False
+    )
+    program.refresh_from_db()
+    assert program.space_id is not None
+
+    program.name = "Pathway B"
+    program.save()
+    model_admin.save_related(
+        request, SimpleNamespace(instance=program, save_m2m=lambda: None), [], change=True
+    )
+    assert Organization.objects.get(pk=program.space_id).name == "Pathway B"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_reconcile_and_leave_do_not_deadlock_and_leave_stays_sticky(
+    connector: Connector, course: Course, race: Any
+) -> None:
+    """A reconcile racing a user leaving never deadlocks, and the leave is not undone."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    space = ensure_space(course)
+    user = User.objects.create_user(email="race-leaver@example.edu")
+    ext = ExternalUser.objects.create(connector=connector, external_user_id="race-eu", user=user)
+    Enrollment.objects.create(
+        course=course, external_user=ext, role=Enrollment.Role.LEARNER, is_active=True
+    )
+    reconcile_spaces(course)
+
+    def reconcile() -> None:
+        reconcile_spaces(Course.objects.get(pk=course.pk))
+
+    def leave() -> None:
+        leave_membership(user, Membership.objects.get(organization_id=space.pk, user=user))
+
+    outcomes = race(reconcile, leave)
+
+    assert outcomes == [None, None]
+    membership = Membership.objects.get(organization_id=space.pk, user=user)
+    assert membership.state == Membership.State.LEFT
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_reconcile_query_count_is_constant_for_10_and_2000_members(
+    connector: Connector,
+) -> None:
+    """PostgreSQL: reconcile takes the same number of statements for 10 and for 2,000 members."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL: SQLite splits bulk writes by its parameter limit")
+    counts: dict[str, int] = {}
+    for label, size in (("small", 10), ("large", 2000)):
+        target = Course.objects.create(
+            connector=connector, external_id=f"perf-{label}", tracked=True
+        )
+        for i in range(size):
+            user = User.objects.create_user(email=f"perf-{label}-{i}@example.edu")
+            ext = ExternalUser.objects.create(
+                connector=connector, external_user_id=f"perf-{label}-eu-{i}", user=user
+            )
+            Enrollment.objects.create(
+                course=target, external_user=ext, role=Enrollment.Role.LEARNER, is_active=True
+            )
+        ensure_space(target)
+        with CaptureQueriesContext(connection) as captured:
+            reconcile_spaces(target)
+        counts[label] = len(captured)
+
+    assert counts["small"] == counts["large"], counts
