@@ -348,6 +348,37 @@ def test_self_check_in_refusals_are_indistinguishable(staff, organization, monke
 
 
 @pytest.mark.django_db
+def test_unpublished_events_refuse_registration_and_self_check_in(
+    staff, organization, monkeypatch
+):
+    starts_at = timezone.now() + timedelta(hours=1)
+    monkeypatch.setattr(timezone, "now", lambda: starts_at)
+    draft = create_event(
+        staff,
+        organization,
+        title="Unpublished",
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(hours=2),
+    )
+    # Staff can view drafts, so the status rule (not visibility) is what refuses them here.
+    with pytest.raises(ValidationError, match="not open for registration"):
+        register_for_event(draft, staff)
+    with pytest.raises(ValidationError) as excinfo:
+        self_check_in(staff, draft, draft.checkin_pin)
+    assert excinfo.value.messages == [CHECKIN_REFUSED]
+    assert not Attendance.objects.filter(registration__event=draft).exists()
+
+    published = _publish_checkin_event(staff, organization, starts_at=starts_at)
+    learner = User.objects.create_user(email="cancelled-rsvp@example.edu")
+    register_for_event(published, learner)
+    cancel_event(staff, published)
+    with pytest.raises(ValidationError) as excinfo:
+        self_check_in(learner, published, published.checkin_pin)
+    assert excinfo.value.messages == [CHECKIN_REFUSED]
+    assert not Attendance.objects.filter(registration__event=published).exists()
+
+
+@pytest.mark.django_db
 def test_capped_event_needs_an_active_registration_but_uncapped_allows_walk_ins(
     staff, organization, monkeypatch
 ):

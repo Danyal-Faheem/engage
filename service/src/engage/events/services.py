@@ -484,7 +484,7 @@ def register_for_event(event: Event, user: User) -> Registration:
 
     Raises:
         PermissionDenied: If user is inactive or cannot view the event.
-        ValidationError: If event capacity is exhausted.
+        ValidationError: If the event is not published or its capacity is exhausted.
     """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot register for events.")
@@ -499,6 +499,8 @@ def register_for_event(event: Event, user: User) -> Registration:
     )
     if registration and registration.status == Registration.Status.REGISTERED:
         return registration
+    if locked_event.status != Event.Status.PUBLISHED:
+        raise ValidationError("This event is not open for registration.")
     if (
         locked_event.capacity is not None
         and _active_registration_count(locked_event) >= locked_event.capacity
@@ -648,7 +650,11 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     registration = Registration.objects.select_for_update().filter(event=locked, user=user).first()
     is_registered = registration is not None and registration.is_active
-    if not can_view_event(user, locked) or (locked.capacity is not None and not is_registered):
+    if (
+        locked.status != Event.Status.PUBLISHED
+        or not can_view_event(user, locked)
+        or (locked.capacity is not None and not is_registered)
+    ):
         return None
     now = timezone.now()
     if not locked.starts_at - CHECKIN_OPENS_BEFORE_START <= now < locked.ends_at:
