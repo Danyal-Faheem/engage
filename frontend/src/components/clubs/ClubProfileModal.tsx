@@ -11,6 +11,7 @@ import type { Organization } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
+import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 
 export interface ClubProfileModalProps {
@@ -69,10 +70,11 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
         {/* Floating Logo & Quick Actions */}
         <div className="flex items-end justify-between -mt-12 mb-4">
           <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white dark:bg-stone-900 border-2 border-white dark:border-stone-800 shadow-sm">
-            <img
-              src={organization.logo_url}
-              alt={organization.name}
-              className="w-full h-full object-cover"
+            <OrganizationLogo
+              name={organization.name}
+              logoUrl={organization.logo_url}
+              className="w-full h-full"
+              textClassName="text-lg"
             />
           </div>
 

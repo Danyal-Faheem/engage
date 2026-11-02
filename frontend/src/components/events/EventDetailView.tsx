@@ -38,6 +38,7 @@ import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Modal } from "../common/Modal";
+import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { CheckInModal } from "./CheckInModal";
 import { OfficerRosterModal } from "./OfficerRosterModal";
@@ -175,10 +176,10 @@ export const EventDetailView: React.FC = () => {
             className="flex items-center gap-2.5 group"
           >
             <div className="w-9 h-9 rounded-xl overflow-hidden bg-stone-100 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 flex-shrink-0">
-              <img
-                src={event.organization.logo_url}
-                alt={event.organization.name}
-                className="w-full h-full object-cover"
+              <OrganizationLogo
+                name={event.organization.name}
+                logoUrl={event.organization.logo_url}
+                className="w-full h-full"
               />
             </div>
             <div>
