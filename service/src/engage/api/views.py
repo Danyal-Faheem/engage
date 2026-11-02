@@ -1923,7 +1923,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
 
         with transaction.atomic():
             session = (
-                DeepLinkSession.objects.select_for_update()
+                DeepLinkSession.objects.select_for_update(of=("self",))
                 .select_related("context", "registration", "deployment")
                 .filter(pk=session_uuid, user=user)
                 .first()
