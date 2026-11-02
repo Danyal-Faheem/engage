@@ -19,6 +19,7 @@ import { ClubProfileView } from "./components/clubs/ClubProfileView";
 import { CourseContextHome } from "./components/clubs/CourseContextHome";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
+import { DeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
 import { EventDetailView } from "./components/events/EventDetailView";
 import { EventsFeed } from "./components/events/EventsFeed";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
@@ -116,6 +117,9 @@ export default function App() {
                 <Route path="/events" element={<EventsFeed />} />
                 <Route path="/events/:id" element={<EventDetailView />} />
                 <Route path="/me" element={<MyInvolvementView />} />
+
+                {/* LTI Deep Linking picker, opened in a new top-level window from the LMS */}
+                <Route path="/deep-link/:sessionId" element={<DeepLinkPicker />} />
 
                 {/* Course-Context Routes */}
                 <Route path="/c/:contextId">
