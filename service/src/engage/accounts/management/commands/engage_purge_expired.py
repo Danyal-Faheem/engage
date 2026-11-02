@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from engage.connectors.models import SyncJob
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt
 from engage.lti.models import LaunchGrant, OIDCLoginAttempt, PendingLaunch
@@ -63,6 +64,10 @@ class Command(BaseCommand):
             Q(expires_at__lte=now)
             | (Q(revoked_at__isnull=False) & Q(revoked_at__lte=consumed_cutoff))
         )
+        sync_job_qs = SyncJob.objects.filter(
+            finished_at__isnull=False,
+            finished_at__lte=now - timedelta(days=30),
+        )
 
         models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
             ("PendingLaunch", PendingLaunch, pending_qs),
@@ -70,6 +75,7 @@ class Command(BaseCommand):
             ("OAuthAttempt", OAuthAttempt, oauth_qs),
             ("CheckInAttempt", CheckInAttempt, checkin_qs),
             ("LaunchGrant", LaunchGrant, launch_grant_qs),
+            ("SyncJob", SyncJob, sync_job_qs),
         ]
 
         total_count = 0

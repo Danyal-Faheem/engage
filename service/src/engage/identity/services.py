@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.connectors.services import link_external_users_for
 from engage.events.models import Registration
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
@@ -61,6 +62,7 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
             account.username = profile.username
         account.last_login_at = timezone.now()
         account.save(update_fields=["username", "last_login_at"])
+        link_external_users_for(account)
         return user
 
     # Create new user; do not steal or link email if already taken by another account
@@ -76,13 +78,14 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
                 email=user_email,
                 display_name=display_name,
             )
-            ProviderAccount.objects.create(
+            account = ProviderAccount.objects.create(
                 provider=provider,
                 external_user_id=profile.external_user_id,
                 user=user,
                 username=profile.username,
                 last_login_at=timezone.now(),
             )
+            link_external_users_for(account)
             return user
     except IntegrityError as exc:
         # Concurrent create occurred; re-fetch existing account
@@ -94,16 +97,18 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
         if existing_account:
             if not existing_account.user.is_active:
                 raise InactiveUserError("User account is inactive.") from exc
+            link_external_users_for(existing_account)
             return existing_account.user
         with transaction.atomic():
             user = User.objects.create_user(email=None, display_name=display_name)
-            ProviderAccount.objects.create(
+            account = ProviderAccount.objects.create(
                 provider=provider,
                 external_user_id=profile.external_user_id,
                 user=user,
                 username=profile.username,
                 last_login_at=timezone.now(),
             )
+            link_external_users_for(account)
             return user
 
 

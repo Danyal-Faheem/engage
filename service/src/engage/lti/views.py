@@ -21,6 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from engage.connectors.services import note_launch
 from engage.identity.adapters import get_adapter
 from engage.identity.models import OAuthAttempt
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
@@ -337,6 +338,8 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 pending.consumed_at = timezone.now()
                 pending.save(update_fields=["consumed_at"])
                 issue_launch_grant(request, pending, request.user)
+                if pending.context:
+                    note_launch(pending.context)
                 target_url = f"/c/{pending.context.id}/" if pending.context else "/"
                 response = redirect(target_url)
                 response["X-Frame-Options"] = "DENY"
@@ -391,6 +394,8 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         pending.consumed_at = timezone.now()
         pending.save(update_fields=["consumed_at"])
         issue_launch_grant(request, pending, user)
+        if pending.context:
+            note_launch(pending.context)
         target_url = f"/c/{pending.context.id}/" if pending.context else "/"
         response = redirect(target_url)
         response["X-Frame-Options"] = "DENY"

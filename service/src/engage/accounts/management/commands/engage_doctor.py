@@ -12,7 +12,10 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandParser
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.utils import timezone
 
+from engage.connectors.adapters import get_adapter
+from engage.connectors.models import Connector, SyncJob
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration
 
@@ -221,13 +224,14 @@ class Command(BaseCommand):
             self._warn(f"{label} unreachable at {url} ({exc}).")
 
     def check_login_providers_and_lti(self, skip_network: bool) -> None:
-        """Validate LoginProvider secret env vars and LTI registration reachability.
+        """Validate LoginProvider, LTI, and Connector configuration and health.
 
         Args:
             skip_network: Whether to bypass network reachability probes.
         """
         providers = list(LoginProvider.objects.filter(enabled=True))
         registrations = list(LTIRegistration.objects.filter(enabled=True))
+        connectors = list(Connector.objects.filter(enabled=True))
 
         if not providers and not registrations:
             self._warn("No enabled login providers or LTI tools are configured.")
@@ -262,6 +266,46 @@ class Command(BaseCommand):
                         label=f"LTIRegistration '{reg}' JWKS endpoint",
                         is_jwks=True,
                     )
+
+        for connector in connectors:
+            env_name = connector.client_secret_env
+            secret_value = os.environ.get(env_name, "").strip() if env_name else ""
+            if not env_name or not secret_value:
+                self._fail(
+                    f"Connector '{connector.name}' ({connector.pk}): "
+                    f"missing or empty environment secret '{env_name}'."
+                )
+            else:
+                self._ok(f"Connector '{connector.name}': secret found in environment '{env_name}'.")
+
+            if not skip_network:
+                try:
+                    adapter = get_adapter(connector)
+                    findings = adapter.check()
+                    if findings:
+                        for finding in findings:
+                            self._warn(f"Connector '{connector.name}' check finding: {finding}")
+                    else:
+                        self._ok(f"Connector '{connector.name}' upstream probe passed.")
+                except Exception as exc:
+                    self._warn(f"Connector '{connector.name}' upstream probe failed: {exc}")
+
+            oldest_queued = (
+                SyncJob.objects.filter(connector=connector, status=SyncJob.Status.QUEUED)
+                .order_by("created_at")
+                .first()
+            )
+            if oldest_queued:
+                age = timezone.now() - oldest_queued.created_at
+                threshold = 2 * connector.sync_interval
+                if age > threshold:
+                    self._warn(
+                        f"Connector '{connector.name}': oldest queued SyncJob ({oldest_queued.id}) "
+                        f"is older than 2 * sync_interval ({age} > {threshold}); "
+                        "sync worker not running."
+                    )
+                else:
+                    self._ok(f"Connector '{connector.name}': job queue healthy.")
 
     def check_proxy_ssl(self) -> None:
         """Verify reverse proxy SSL header configuration."""

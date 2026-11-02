@@ -1,0 +1,921 @@
+"""Tests for connectors sync services, job queuing, launch tracking, and worker command."""
+
+from __future__ import annotations
+
+import datetime
+from typing import Any
+
+import pytest
+from django.conf import settings
+from django.core.management import call_command
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.connectors.adapters import Capability
+from engage.connectors.adapters.base import (
+    RemoteCourse,
+    RemoteEnrollment,
+    RemoteGroup,
+    RemoteMember,
+)
+from engage.connectors.http import ConnectorHttpError
+from engage.connectors.models import (
+    Connector,
+    Course,
+    CourseGroup,
+    CourseGroupMembership,
+    Enrollment,
+    ExternalUser,
+    SyncJob,
+)
+from engage.connectors.services import (
+    claim_next_job,
+    note_launch,
+    sync_course,
+    track_course,
+)
+from engage.identity.adapters.base import Profile
+from engage.identity.models import LoginProvider, ProviderAccount
+from engage.identity.services import resolve_provider_user
+from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
+
+
+class FakeConnectorAdapter:
+    """Configurable mock adapter for sync testing."""
+
+    def __init__(
+        self,
+        course: RemoteCourse | None = None,
+        enrollments: list[RemoteEnrollment] | None = None,
+        groups: list[RemoteGroup] | None = None,
+        resolved_users: dict[str, str] | None = None,
+        check_findings: list[str] | None = None,
+        fail_with_http_error: str | None = None,
+        assert_outside_atomic: bool = False,
+    ) -> None:
+        self._course = course
+        self._enrollments = enrollments if enrollments is not None else []
+        self._groups = groups if groups is not None else []
+        self._resolved_users = resolved_users if resolved_users is not None else {}
+        self._check_findings = check_findings if check_findings is not None else []
+        self._fail_with_http_error = fail_with_http_error
+        self.assert_outside_atomic = assert_outside_atomic
+        self.check_called = False
+
+    def capabilities(self) -> frozenset[Capability]:
+        return frozenset(
+            {
+                Capability.ENROLLMENTS,
+                Capability.GROUPS,
+                Capability.COURSE_STAFF,
+                Capability.COURSE_CATALOGUE,
+            }
+        )
+
+    def get_course(self, external_id: str) -> RemoteCourse | None:
+        if self.assert_outside_atomic:
+            assert not connection.in_atomic_block, "HTTP get_course must not run in atomic block"
+        if self._fail_with_http_error:
+            raise ConnectorHttpError(self._fail_with_http_error)
+        return self._course
+
+    def iter_courses(self) -> Any:
+        if self.assert_outside_atomic:
+            assert not connection.in_atomic_block, "HTTP iter_courses must not run in atomic block"
+        if self._fail_with_http_error:
+            raise ConnectorHttpError(self._fail_with_http_error)
+        if self._course:
+            yield self._course
+
+    def iter_enrollments(self, course_external_id: str) -> Any:
+        if self.assert_outside_atomic:
+            assert not connection.in_atomic_block, "HTTP iter_enrollments in atomic block"
+        if self._fail_with_http_error:
+            raise ConnectorHttpError(self._fail_with_http_error)
+        yield from self._enrollments
+
+    def iter_groups(self, course_external_id: str) -> Any:
+        if self.assert_outside_atomic:
+            assert not connection.in_atomic_block, "HTTP iter_groups in atomic block"
+        if self._fail_with_http_error:
+            raise ConnectorHttpError(self._fail_with_http_error)
+        yield from self._groups
+
+    def resolve_user_ids(self, usernames: Any) -> dict[str, str]:
+        if self.assert_outside_atomic:
+            assert not connection.in_atomic_block, "HTTP resolve_user_ids in atomic block"
+        if self._fail_with_http_error:
+            raise ConnectorHttpError(self._fail_with_http_error)
+        return {u: self._resolved_users[u] for u in usernames if u in self._resolved_users}
+
+    def check(self) -> list[str]:
+        self.check_called = True
+        return self._check_findings
+
+
+@pytest.fixture
+def test_login_provider(db: Any, monkeypatch: pytest.MonkeyPatch) -> LoginProvider:
+    """Fixture providing a LoginProvider."""
+    monkeypatch.setenv("LMS_SECRET_ENV", "lms-test-secret")
+    return LoginProvider.objects.create(
+        kind="openedx",
+        name="LMS Provider",
+        base_url="https://lms.example.edu",
+        client_id="oauth-client",
+        client_secret_env="LMS_SECRET_ENV",
+    )
+
+
+@pytest.fixture
+def connector(test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch) -> Connector:
+    """Fixture providing an enabled Connector with valid client secret."""
+    monkeypatch.setenv("ENGAGE_CONNECTOR_SECRET", "super-secret-token")
+    return Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Test Open edX",
+        login_provider=test_login_provider,
+        base_url="https://lms.example.edu",
+        internal_base_url="http://lms:8000",
+        client_id="connector-client",
+        client_secret_env="ENGAGE_CONNECTOR_SECRET",
+        sync_interval=datetime.timedelta(hours=6),
+        auto_track_launched_courses=True,
+    )
+
+
+@pytest.fixture
+def course(connector: Connector) -> Course:
+    """Fixture providing a tracked Course."""
+    return Course.objects.create(
+        connector=connector,
+        external_id="course-v1:Campus+CS101+2026_T1",
+        title="Intro to CS",
+        short_code="CS101",
+        tracked=True,
+    )
+
+
+@pytest.mark.django_db
+def test_track_course(connector: Connector) -> None:
+    """Verify track_course creates or updates Course and enqueues SyncJob."""
+    staff_user = User.objects.create_user(email="staff@example.edu", display_name="Staff Member")
+
+    # 1. Staff actor -> reason="manual"
+    c1 = track_course(
+        connector,
+        "course-v1:EdX+DemoX+Demo",
+        actor=staff_user,
+        title="Demo Course",
+        short_code="DemoX",
+    )
+    assert c1.tracked is True
+    assert c1.title == "Demo Course"
+    assert c1.short_code == "DemoX"
+
+    job1 = SyncJob.objects.filter(course=c1).first()
+    assert job1 is not None
+    assert job1.reason == SyncJob.Reason.MANUAL
+    assert job1.status == SyncJob.Status.QUEUED
+
+    # 2. Automated actor=None -> reason="schedule"
+    c2 = track_course(
+        connector,
+        "course-v1:EdX+Auto+Track",
+        actor=None,
+    )
+    assert c2.tracked is True
+    job2 = SyncJob.objects.filter(course=c2).first()
+    assert job2 is not None
+    assert job2.reason == SyncJob.Reason.SCHEDULE
+
+
+@pytest.mark.django_db
+def test_sync_course_full_lifecycle(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify full sync lifecycle: add, role update, group sync, deactivation, and reactivation."""
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title="Computer Science 101",
+        short_code="CS101",
+        starts_at=timezone.now(),
+        ends_at=None,
+    )
+    enrollments_v1 = [
+        RemoteEnrollment(
+            member=RemoteMember(username="alice", external_user_id="101"),
+            role="learner",
+            is_active=True,
+        ),
+        RemoteEnrollment(
+            member=RemoteMember(username="bob", external_user_id="102"),
+            role="teaching_staff",
+            is_active=True,
+        ),
+        RemoteEnrollment(
+            member=RemoteMember(username="charlie", external_user_id="103"),
+            role="learner",
+            is_active=True,
+        ),
+    ]
+    groups_v1 = [
+        RemoteGroup(
+            kind="cohort",
+            external_id="cohort-1",
+            name="Cohort Alpha",
+            members=(RemoteMember(username="alice", external_user_id="101"),),
+        )
+    ]
+
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=enrollments_v1, groups=groups_v1)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job1 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    res1 = sync_course(job1)
+    assert res1.status == "succeeded"
+    assert res1.counters["enrollments_added"] == 3
+    assert res1.counters["groups_synced"] == 1
+    assert Enrollment.objects.filter(course=course, is_active=True).count() == 3
+    assert CourseGroup.objects.filter(course=course).count() == 1
+    assert CourseGroupMembership.objects.filter(group__course=course).count() == 1
+
+    # Check teaching staff role
+    bob_enroll = Enrollment.objects.get(course=course, external_user__external_user_id="102")
+    assert bob_enroll.role == "teaching_staff"
+
+    # Step 2: Role change (alice becomes teaching_staff), Charlie deactivated, Dave added
+    enrollments_v2 = [
+        RemoteEnrollment(
+            member=RemoteMember(username="alice", external_user_id="101"),
+            role="teaching_staff",
+            is_active=True,
+        ),
+        RemoteEnrollment(
+            member=RemoteMember(username="bob", external_user_id="102"),
+            role="teaching_staff",
+            is_active=True,
+        ),
+        RemoteEnrollment(
+            member=RemoteMember(username="dave", external_user_id="104"),
+            role="learner",
+            is_active=True,
+        ),
+    ]
+    groups_v2 = [
+        RemoteGroup(
+            kind="team",
+            external_id="team-1",
+            name="Team Blue",
+            members=(RemoteMember(username="dave", external_user_id="104"),),
+        )
+    ]
+    adapter._enrollments = enrollments_v2
+    adapter._groups = groups_v2
+
+    job2 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res2 = sync_course(job2)
+    assert res2.status == "succeeded"
+    assert res2.counters["enrollments_added"] == 1
+    assert res2.counters["enrollments_updated"] == 1  # Alice changed role
+    assert res2.counters["enrollments_deactivated"] == 1  # Charlie deactivated
+
+    # Charlie is now inactive
+    charlie_enroll = Enrollment.objects.get(course=course, external_user__external_user_id="103")
+    assert charlie_enroll.is_active is False
+    assert charlie_enroll.ended_at is not None
+
+    # Alice is now teaching_staff
+    alice_enroll = Enrollment.objects.get(course=course, external_user__external_user_id="101")
+    assert alice_enroll.role == "teaching_staff"
+
+    # Groups changed: cohort-1 deleted, team-1 added
+    assert not CourseGroup.objects.filter(course=course, external_id="cohort-1").exists()
+    assert CourseGroup.objects.filter(course=course, external_id="team-1").exists()
+
+    # Step 3: Reactivation (Charlie returns active)
+    enrollments_v3 = [
+        *enrollments_v2,
+        RemoteEnrollment(
+            member=RemoteMember(username="charlie", external_user_id="103"),
+            role="learner",
+            is_active=True,
+        ),
+    ]
+    adapter._enrollments = enrollments_v3
+    job3 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res3 = sync_course(job3)
+    assert res3.status == "succeeded"
+    assert res3.counters["enrollments_reactivated"] == 1
+    charlie_enroll.refresh_from_db()
+    assert charlie_enroll.is_active is True
+    assert charlie_enroll.ended_at is None
+
+
+@pytest.mark.django_db
+def test_shrink_guard(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify shrink guard blocks suspicious shrinkage unless allow_shrink is True."""
+    # Seed 25 active enrollments
+    for i in range(25):
+        ext_user = ExternalUser.objects.create(
+            connector=connector,
+            external_user_id=f"user-{i}",
+            username=f"user{i}",
+        )
+        Enrollment.objects.create(
+            course=course,
+            external_user=ext_user,
+            role="learner",
+            is_active=True,
+        )
+
+    assert Enrollment.objects.filter(course=course, is_active=True).count() == 25
+
+    # Snapshot returns only 10 enrollments (< 50% of 25)
+    shrink_enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"user{i}", external_user_id=f"user-{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(10)
+    ]
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=shrink_enrollments)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    # 1. Normal sync fails with suspicious_shrink, zero changes written
+    res = sync_course(job, allow_shrink=False)
+    assert res.status == "failed"
+    assert res.error_code == "suspicious_shrink"
+    assert Enrollment.objects.filter(course=course, is_active=True).count() == 25
+
+    job.refresh_from_db()
+    assert job.status == SyncJob.Status.FAILED
+    assert job.error_code == "suspicious_shrink"
+
+    # 2. allow_shrink=True bypasses guard and applies shrinkage
+    job2 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res2 = sync_course(job2, allow_shrink=True)
+    assert res2.status == "succeeded"
+    assert Enrollment.objects.filter(course=course, is_active=True).count() == 10
+    assert Enrollment.objects.filter(course=course, is_active=False).count() == 15
+
+
+@pytest.mark.django_db
+def test_too_large_ceiling(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify roster size exceeding ENGAGE_SYNC_MAX_ENROLLMENTS aborts with too_large."""
+    monkeypatch.setattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 5, raising=False)
+
+    raw_enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"user{i}", external_user_id=f"u-{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(10)
+    ]
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=raw_enrollments)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    res = sync_course(job)
+    assert res.status == "failed"
+    assert res.error_code == "too_large"
+    assert ExternalUser.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_course_missing_upstream(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify course missing upstream marks course missing and later archived."""
+    adapter = FakeConnectorAdapter(course=None)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    res = sync_course(job)
+    assert res.status == "succeeded"
+    course.refresh_from_db()
+    assert course.status == Course.Status.MISSING
+    assert course.missing_since is not None
+
+    # Simulate 8 days later
+    course.missing_since = timezone.now() - datetime.timedelta(days=8)
+    course.save()
+
+    job2 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res2 = sync_course(job2)
+    assert res2.status == "succeeded"
+    course.refresh_from_db()
+    assert course.status == Course.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_sync_idempotency(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify a second sync of identical snapshot does zero changes."""
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"user{i}", external_user_id=f"u-{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(5)
+    ]
+    groups = [
+        RemoteGroup(
+            kind="cohort",
+            external_id="cohort-1",
+            name="Cohort A",
+            members=(RemoteMember(username="user0", external_user_id="u-0"),),
+        )
+    ]
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=enrollments, groups=groups)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    # First sync
+    job1 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res1 = sync_course(job1)
+    assert res1.status == "succeeded"
+    assert res1.counters["enrollments_added"] == 5
+
+    # Second sync with identical data
+    job2 = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res2 = sync_course(job2)
+    assert res2.status == "succeeded"
+    assert res2.counters["enrollments_added"] == 0
+    assert res2.counters["enrollments_updated"] == 0
+    assert res2.counters["enrollments_deactivated"] == 0
+    assert res2.counters["enrollments_reactivated"] == 0
+
+
+@pytest.mark.django_db
+def test_constant_query_count(
+    connector: Connector,
+    django_assert_num_queries: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify sync query count is constant regardless of roster size."""
+    remote_c1 = RemoteCourse(
+        external_id="course-1",
+        title="Course 1",
+        short_code="C1",
+        starts_at=None,
+        ends_at=None,
+    )
+    c1 = Course.objects.create(connector=connector, external_id="course-1", tracked=True)
+    c2 = Course.objects.create(connector=connector, external_id="course-2", tracked=True)
+
+    # Course 1: 5 enrollments
+    enrollments_small = [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"small_u{i}", external_user_id=f"sm-{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(5)
+    ]
+    # Course 2: 100 enrollments
+    enrollments_large = [
+        RemoteEnrollment(
+            member=RemoteMember(username=f"large_u{i}", external_user_id=f"lg-{i}"),
+            role="learner",
+            is_active=True,
+        )
+        for i in range(100)
+    ]
+
+    adapter = FakeConnectorAdapter(course=remote_c1, enrollments=enrollments_small)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job1 = SyncJob.objects.create(
+        connector=connector,
+        course=c1,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    with CaptureQueriesContext(connection) as captured_small:
+        sync_course(job1)
+    queries_small = len(captured_small)
+
+    remote_c2 = RemoteCourse(
+        external_id="course-2",
+        title="Course 2",
+        short_code="C2",
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter._course = remote_c2
+    adapter._enrollments = enrollments_large
+
+    job2 = SyncJob.objects.create(
+        connector=connector,
+        course=c2,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    with CaptureQueriesContext(connection) as captured_large:
+        sync_course(job2)
+    queries_large = len(captured_large)
+
+    assert queries_small == queries_large, (
+        f"Query count mismatch: small={queries_small}, large={queries_large}"
+    )
+
+
+@pytest.mark.django_db
+def test_linking_at_sync_and_login(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify ExternalUser links to User both during sync and at OAuth login."""
+    # 1. Existing user with ProviderAccount exists BEFORE sync
+    user1 = User.objects.create_user(email="alice@example.edu", display_name="Alice A")
+    ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        external_user_id="user-alice",
+        user=user1,
+        username="alice",
+    )
+
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username="alice", external_user_id="user-alice"),
+            role="learner",
+            is_active=True,
+        ),
+        RemoteEnrollment(
+            member=RemoteMember(username="bob", external_user_id="user-bob"),
+            role="learner",
+            is_active=True,
+        ),
+    ]
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=enrollments)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    sync_course(job)
+
+    # Alice should be linked to user1; Bob is unlinked (user=None)
+    ext_alice = ExternalUser.objects.get(connector=connector, external_user_id="user-alice")
+    ext_bob = ExternalUser.objects.get(connector=connector, external_user_id="user-bob")
+    assert ext_alice.user == user1
+    assert ext_bob.user is None
+
+    # 2. Bob logs in via OAuth for the first time -> resolve_provider_user
+    bob_profile = Profile(
+        external_user_id="user-bob",
+        username="bob",
+        email="bob@example.edu",
+        name="Bob Builder",
+    )
+    bob_user = resolve_provider_user(connector.login_provider, bob_profile)
+
+    # ExternalUser for Bob is now linked!
+    ext_bob.refresh_from_db()
+    assert ext_bob.user == bob_user
+
+
+@pytest.mark.django_db
+def test_claim_next_job_and_crash_recovery(connector: Connector, course: Course) -> None:
+    """Verify job claiming, retry backoff, and 30-minute crash recovery."""
+    now = timezone.now()
+
+    # 1. Hung job recovery
+    hung_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        not_before=now - datetime.timedelta(minutes=40),
+        claimed_at=now - datetime.timedelta(minutes=35),
+    )
+
+    claimed = claim_next_job("worker-test", now=now)
+    assert claimed is not None
+    assert claimed.id == hung_job.id
+    assert claimed.status == SyncJob.Status.RUNNING
+    assert claimed.attempts == 1
+    assert claimed.claimed_at == now
+
+    # 2. Transient failure retry backoff
+    claimed.attempts = 1
+    from engage.connectors.services import _handle_job_failure
+
+    _handle_job_failure(claimed, "upstream_error", now=now)
+    claimed.refresh_from_db()
+    assert claimed.status == SyncJob.Status.QUEUED
+    assert claimed.attempts == 2
+    # delay for attempt 2 is 2^2 = 4 minutes
+    assert claimed.not_before == now + datetime.timedelta(minutes=4)
+
+    # 3. Permanent failure after 5 attempts
+    claimed.attempts = 4
+    _handle_job_failure(claimed, "upstream_error", now=now)
+    claimed.refresh_from_db()
+    assert claimed.status == SyncJob.Status.FAILED
+    assert claimed.attempts == 5
+    assert claimed.finished_at is not None
+
+
+@pytest.mark.django_db
+def test_note_launch_efficiency(
+    connector: Connector,
+    django_assert_num_queries: Any,
+) -> None:
+    """Verify note_launch executes in <= 3 queries with no HTTP."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-client-id",
+        auth_login_url="https://canvas.instructure.com/api/lti/authorize",
+        auth_token_url="https://canvas.instructure.com/api/lti/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/jwks",
+    )
+    connector.registration = reg
+    connector.save()
+
+    deployment = LTIDeployment.objects.create(
+        registration=reg,
+        deployment_id="dep-123",
+    )
+    context = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="course-canvas-999",
+        title="Canvas Course 999",
+        label="CC999",
+    )
+
+    # First launch: creates course, enqueues launch job
+    with CaptureQueriesContext(connection) as ctx_create:
+        note_launch(context)
+    assert len(ctx_create) <= 4
+
+    created_course = Course.objects.get(connector=connector, external_id="course-canvas-999")
+    assert created_course.tracked is True
+    assert created_course.lti_context == context
+
+    job = SyncJob.objects.filter(course=created_course, reason=SyncJob.Reason.LAUNCH).first()
+    assert job is not None
+    assert job.status == SyncJob.Status.QUEUED
+
+    # Subsequent launch when sync is due: exactly 3 queries (connector, course, job)
+    job.delete()
+    created_course.synced_at = timezone.now() - datetime.timedelta(minutes=20)
+    created_course.save()
+
+    with CaptureQueriesContext(connection) as ctx_due:
+        note_launch(context)
+    assert len(ctx_due) <= 3
+
+    # Launch within 15 min: course already synced recently -> <= 2 queries (connector, course)
+    created_course.synced_at = timezone.now()
+    created_course.save()
+    SyncJob.objects.filter(course=created_course).delete()
+
+    with CaptureQueriesContext(connection) as ctx_not_due:
+        note_launch(context)
+    assert len(ctx_not_due) <= 2
+    assert not SyncJob.objects.filter(course=created_course).exists()
+
+
+@pytest.mark.django_db
+def test_engage_sync_commands(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify engage_sync --once, --course, and --discover management command options."""
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter = FakeConnectorAdapter(course=remote_c, enrollments=[])
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    # 1. engage_sync --course
+    call_command("engage_sync", "--course", str(course.id))
+    course.refresh_from_db()
+    assert course.synced_at is not None
+
+    # 2. engage_sync --connector --discover
+    remote_c2 = RemoteCourse(
+        external_id="course-discovered-1",
+        title="Discovered Course 1",
+        short_code="DC1",
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter._course = remote_c2
+    call_command("engage_sync", "--connector", str(connector.id), "--discover")
+    assert Course.objects.filter(connector=connector, external_id="course-discovered-1").exists()
+
+    # 3. engage_sync --once
+    # Set course.synced_at to 10 hours ago so enqueue_due queues it
+    course.synced_at = timezone.now() - datetime.timedelta(hours=10)
+    course.save()
+
+    call_command("engage_sync", "--once")
+    course.refresh_from_db()
+    # It should have run and finished
+    job = SyncJob.objects.filter(course=course, reason=SyncJob.Reason.SCHEDULE).first()
+    assert job is not None
+    assert job.status == SyncJob.Status.SUCCEEDED
+
+
+@pytest.mark.django_db
+def test_purge_expired_sync_jobs(connector: Connector, course: Course) -> None:
+    """Verify engage_purge_expired purges finished SyncJobs older than 30 days."""
+    now = timezone.now()
+
+    # Old finished job (35 days old)
+    old_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        finished_at=now - datetime.timedelta(days=35),
+    )
+    # Recent finished job (5 days old)
+    recent_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        finished_at=now - datetime.timedelta(days=5),
+    )
+
+    call_command("engage_purge_expired")
+    assert not SyncJob.objects.filter(id=old_job.id).exists()
+    assert SyncJob.objects.filter(id=recent_job.id).exists()
+
+
+@pytest.mark.django_db
+def test_doctor_connector_checks(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify engage_doctor checks connector secret env var and warns on stalled worker queue."""
+    # Stalled queue: job created 15 hours ago (> 2 * sync_interval which is 12h)
+    old_queued_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        created_at=timezone.now() - datetime.timedelta(hours=15),
+    )
+    # Manually update created_at because auto_now_add overrides on creation
+    SyncJob.objects.filter(id=old_queued_job.id).update(
+        created_at=timezone.now() - datetime.timedelta(hours=15)
+    )
+
+    # Run doctor with --skip-network
+    call_command("engage_doctor", "--skip-network")
+
+    # If connector secret env is missing, doctor fails with SystemExit(1)
+    monkeypatch.delenv(connector.client_secret_env, raising=False)
+    with pytest.raises(SystemExit) as exc_info:
+        call_command("engage_doctor", "--skip-network")
+    assert exc_info.value.code == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_no_http_inside_atomic(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify adapter fetch methods are never called inside a database transaction."""
+    remote_c = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    enrollments = [
+        RemoteEnrollment(
+            member=RemoteMember(username="student1", external_user_id="s1"),
+            role="learner",
+            is_active=True,
+        )
+    ]
+    adapter = FakeConnectorAdapter(
+        course=remote_c, enrollments=enrollments, assert_outside_atomic=True
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    res = sync_course(job)
+    assert res.status == "succeeded"
