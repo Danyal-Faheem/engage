@@ -1,5 +1,7 @@
 ./manage.py lms manage_user engage_service engage-service@{{ LMS_HOST }} --unusable-password
 ./manage.py lms create_dot_application "Engage" engage_service --grant-type authorization-code --redirect-uris "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/ http://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}/auth/callback/{{ ENGAGE_OAUTH_PROVIDER_ID }}/" --scopes user_id,profile,email --skip-authorization --client-id {{ ENGAGE_OAUTH_CLIENT_ID }} --client-secret {{ ENGAGE_OAUTH_CLIENT_SECRET }} --update
+./manage.py lms manage_user engage_connector engage-connector@{{ LMS_HOST }} --staff --unusable-password
+./manage.py lms create_dot_application "Engage connector" engage_connector --grant-type client-credentials --client-id {{ ENGAGE_CONNECTOR_CLIENT_ID }} --client-secret {{ ENGAGE_CONNECTOR_CLIENT_SECRET }} --update
 
 ./manage.py lms shell -c '
 import base64
@@ -24,6 +26,9 @@ if passport.lti_1p3_client_id != client_id or passport.name != "Engage Campus Co
     passport.name = "Engage Campus Community"
     passport.lti_1p3_client_id = client_id
     passport.save()
+
+passport.lti_1p3_tool_keyset_url = "http://engage:8000/lti/jwks/"
+passport.save()
 
 if not passport.lti_1p3_internal_private_key:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

@@ -28,6 +28,7 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_DEV_PORT", 8010),
         # Keep "1": Open edX lti_consumer hard-codes deployment_id 1 for passport tools.
         ("ENGAGE_LTI_DEPLOYMENT_ID", "1"),
+        ("ENGAGE_CONNECTOR_KIND", "openedx"),
     ]
 )
 
@@ -41,6 +42,9 @@ hooks.Filters.CONFIG_UNIQUE.add_items(
         ("ENGAGE_OAUTH_CLIENT_ID", "{{ 32|random_string }}"),
         ("ENGAGE_OAUTH_CLIENT_SECRET", "{{ 64|random_string }}"),
         ("ENGAGE_OAUTH_PROVIDER_ID", "{{ 4|uuid }}"),
+        ("ENGAGE_CONNECTOR_ID", "{{ 4|uuid }}"),
+        ("ENGAGE_CONNECTOR_CLIENT_ID", "{{ 32|random_string }}"),
+        ("ENGAGE_CONNECTOR_CLIENT_SECRET", "{{ 64|random_string }}"),
     ]
 )
 

@@ -231,7 +231,7 @@ class Command(BaseCommand):
         """
         providers = list(LoginProvider.objects.filter(enabled=True))
         registrations = list(LTIRegistration.objects.filter(enabled=True))
-        connectors = list(Connector.objects.filter(enabled=True))
+        connectors = list(Connector.objects.filter(enabled=True).select_related("login_provider"))
 
         if not providers and not registrations:
             self._warn("No enabled login providers or LTI tools are configured.")
@@ -277,6 +277,16 @@ class Command(BaseCommand):
                 )
             else:
                 self._ok(f"Connector '{connector.name}': secret found in environment '{env_name}'.")
+
+            if (
+                connector.login_provider_id is not None
+                and connector.client_id == connector.login_provider.client_id
+            ):
+                self._warn(
+                    f"Connector '{connector.name}' uses the same client_id as its "
+                    f"LoginProvider '{connector.login_provider.name}'; "
+                    "use separate client credentials for connector and login."
+                )
 
             if not skip_network:
                 try:

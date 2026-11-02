@@ -264,3 +264,122 @@ def test_engage_apps_not_in_env_template_targets(tutor_config):
     targets = list(hooks.Filters.ENV_TEMPLATE_TARGETS.iterate())
     assert ("engage/apps", "plugins") not in targets
     assert ("engage/build", "plugins") in targets
+
+
+def test_connector_identifiers_are_generated_per_render(tutor_config):
+    from tutor import config as tutor_config_module
+
+    def render() -> tuple[str, str, str, str]:
+        config = tutor_config_module.load_defaults()
+        tutor_config_module.update_with_base(config)
+        tutor_config_module.render_full(config)
+        return (
+            config["ENGAGE_CONNECTOR_ID"],
+            config["ENGAGE_CONNECTOR_CLIENT_ID"],
+            config["ENGAGE_CONNECTOR_CLIENT_SECRET"],
+            config["ENGAGE_CONNECTOR_KIND"],
+        )
+
+    first, second = render(), render()
+    assert first != second
+    assert first[0] != second[0]
+    assert first[1] != second[1]
+    assert first[2] != second[2]
+    assert uuid.UUID(first[0]).version == 4
+    assert uuid.UUID(second[0]).version == 4
+    assert first[3] == "openedx"
+
+
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.yml"), "engage-worker"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_engage_compose_patches_render_connector_secret(tutor_config, template, service):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+    assert env_vars["ENGAGE_CONNECTOR_OPENEDX_SECRET"] == config["ENGAGE_CONNECTOR_CLIENT_SECRET"]
+
+
+def test_engage_compose_patches_render_worker_service(tutor_config):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    services = document["services"]
+    assert "engage-worker" in services
+    worker = services["engage-worker"]
+    assert worker["image"] == config["ENGAGE_DOCKER_IMAGE"]
+    assert worker["restart"] == "unless-stopped"
+    assert worker["command"] == [
+        "python",
+        "service/manage.py",
+        "engage_sync",
+        "--loop",
+        "--interval",
+        "21600",
+    ]
+    assert worker["depends_on"]["engage-postgres"]["condition"] == "service_healthy"
+    env_vars = worker["environment"]
+    assert env_vars["DJANGO_SECRET_KEY"] == config["ENGAGE_SECRET_KEY"]
+    assert env_vars["DJANGO_DEBUG"] == "0"
+    assert env_vars["ENGAGE_TRUST_PROXY"] == "1"
+    assert (
+        env_vars["DATABASE_URL"]
+        == f"postgresql://{config['ENGAGE_DB_USER']}:{config['ENGAGE_DB_PASSWORD']}@engage-postgres:5432/{config['ENGAGE_DB_NAME']}"
+    )
+
+
+def test_lms_init_task_renders_connector_configuration(tutor_config):
+    import tutorengage.plugin
+
+    _, env, config = tutor_config
+    lms_task = tutorengage.plugin.LMS_INIT_PATH.read_text(encoding="utf-8")
+    rendered = env.render_str(config, lms_task)
+
+    expected_manage_user = (
+        f"./manage.py lms manage_user engage_connector engage-connector@{config['LMS_HOST']} "
+        "--staff --unusable-password"
+    )
+    assert expected_manage_user in rendered
+
+    expected_dot_app = (
+        './manage.py lms create_dot_application "Engage connector" engage_connector '
+        f'--grant-type client-credentials --client-id {config["ENGAGE_CONNECTOR_CLIENT_ID"]} '
+        f'--client-secret {config["ENGAGE_CONNECTOR_CLIENT_SECRET"]} --update'
+    )
+    assert expected_dot_app in rendered
+    assert 'passport.lti_1p3_tool_keyset_url = "http://engage:8000/lti/jwks/"' in rendered
+
+
+def test_engage_init_task_renders_connector_and_key_rotation(tutor_config):
+    import ast
+    import re
+
+    import tutorengage.plugin
+
+    _, env, config = tutor_config
+    engage_task = tutorengage.plugin.ENGAGE_INIT_PATH.read_text(encoding="utf-8")
+    rendered = env.render_str(config, engage_task)
+
+    assert "from engage.connectors.models import Connector" in rendered
+    assert f'connector_id = uuid.UUID("{config["ENGAGE_CONNECTOR_ID"]}")' in rendered
+    assert f'client_id="{config["ENGAGE_CONNECTOR_CLIENT_ID"]}"' in rendered
+    assert 'client_secret_env="ENGAGE_CONNECTOR_OPENEDX_SECRET"' in rendered
+    assert 'internal_base_url="http://lms:8000"' in rendered
+    assert "Connector.objects.create" in rendered
+    assert "connector.save()" in rendered
+
+    # Verify execution order: engage_rotate_tool_key runs before engage_doctor
+    shell_idx = rendered.index("python service/manage.py shell -c")
+    rotate_idx = rendered.index("python service/manage.py engage_rotate_tool_key --if-missing")
+    doctor_idx = rendered.index("python service/manage.py engage_doctor")
+    assert shell_idx < rotate_idx < doctor_idx
+
+    engage_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
+    assert engage_python_match is not None
+    ast.parse(engage_python_match.group(1))

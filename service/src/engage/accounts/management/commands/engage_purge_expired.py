@@ -5,15 +5,16 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandParser
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
-from engage.connectors.models import SyncJob
+from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt
-from engage.lti.models import LaunchGrant, OIDCLoginAttempt, PendingLaunch
+from engage.lti.models import DeepLinkSession, LaunchGrant, OIDCLoginAttempt, PendingLaunch
 
 BATCH_SIZE: int = 500
 
@@ -21,7 +22,7 @@ BATCH_SIZE: int = 500
 class Command(BaseCommand):
     """Purge expired or consumed transient records from database."""
 
-    help = "Purge expired or consumed transient records (OAuth, LTI, CheckIn)."
+    help = "Purge expired or consumed transient records (OAuth, LTI, CheckIn, Connectors)."
 
     def add_arguments(self, parser: CommandParser) -> None:
         """Register CLI options for dry-run execution.
@@ -47,6 +48,9 @@ class Command(BaseCommand):
         now = timezone.now()
         checkin_cutoff = now - timedelta(hours=24)
         consumed_cutoff = now - timedelta(hours=1)
+        retention_days: int = int(getattr(settings, "ENGAGE_SYNC_RETENTION_DAYS", 30))
+        retention_cutoff = now - timedelta(days=retention_days)
+        deeplink_cutoff = now - timedelta(days=1)
 
         pending_qs = PendingLaunch.objects.filter(
             Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
@@ -64,9 +68,28 @@ class Command(BaseCommand):
             Q(expires_at__lte=now)
             | (Q(revoked_at__isnull=False) & Q(revoked_at__lte=consumed_cutoff))
         )
+        deeplink_qs = DeepLinkSession.objects.filter(expires_at__lte=deeplink_cutoff)
         sync_job_qs = SyncJob.objects.filter(
             finished_at__isnull=False,
-            finished_at__lte=now - timedelta(days=30),
+            finished_at__lte=retention_cutoff,
+        )
+        ext_user_delete_qs = ExternalUser.objects.filter(
+            user__isnull=True,
+            enrollments__isnull=True,
+            last_seen_at__lte=retention_cutoff,
+        )
+        ext_user_clear_qs = ExternalUser.objects.filter(
+            user__isnull=False,
+            enrollments__isnull=True,
+            last_seen_at__lte=retention_cutoff,
+        ).exclude(username="")
+        enrollment_qs = Enrollment.objects.filter(
+            is_active=False,
+            ended_at__lte=retention_cutoff,
+        )
+        course_qs = Course.objects.filter(
+            status=Course.Status.ARCHIVED,
+            updated_at__lte=retention_cutoff,
         )
 
         models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
@@ -75,7 +98,11 @@ class Command(BaseCommand):
             ("OAuthAttempt", OAuthAttempt, oauth_qs),
             ("CheckInAttempt", CheckInAttempt, checkin_qs),
             ("LaunchGrant", LaunchGrant, launch_grant_qs),
+            ("DeepLinkSession", DeepLinkSession, deeplink_qs),
             ("SyncJob", SyncJob, sync_job_qs),
+            ("ExternalUser", ExternalUser, ext_user_delete_qs),
+            ("Enrollment", Enrollment, enrollment_qs),
+            ("Course", Course, course_qs),
         ]
 
         total_count = 0
@@ -98,6 +125,24 @@ class Command(BaseCommand):
                     model_count += len(pks)
                 total_count += model_count
                 self.stdout.write(f"{name}: {model_count} row(s) purged.")
+
+        if dry_run:
+            clear_count = ext_user_clear_qs.count()
+            self.stdout.write(
+                f"{prefix}ExternalUser (clear username): {clear_count} row(s) would be cleared."
+            )
+        else:
+            clear_count = 0
+            while True:
+                pks = list(ext_user_clear_qs.values_list("pk", flat=True)[:BATCH_SIZE])
+                if not pks:
+                    break
+                with transaction.atomic():
+                    ExternalUser.objects.filter(pk__in=pks).update(username="")
+                clear_count += len(pks)
+            self.stdout.write(
+                f"ExternalUser (clear username): {clear_count} row(s) cleared."
+            )
 
         summary = "would be purged" if dry_run else "purged"
         self.stdout.write(f"{prefix}Total: {total_count} row(s) {summary}.")

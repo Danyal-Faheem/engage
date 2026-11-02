@@ -131,6 +131,8 @@ class Membership(models.Model):
         LEFT = "left", "Left"
         REMOVED = "removed", "Removed"
 
+    Status = State
+
     class Origin(models.TextChoices):
         """Membership origin choices."""
 

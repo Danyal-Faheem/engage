@@ -77,4 +77,40 @@ dep, _ = LTIDeployment.objects.get_or_create(
 )
 
 print(f"Engage LTI registration configured: {reg.id} (deployment: {dep.deployment_id}, provider: {provider.id})")
-' && python service/manage.py engage_doctor
+
+from engage.connectors.models import Connector
+connector_id = uuid.UUID("{{ ENGAGE_CONNECTOR_ID }}")
+connector = Connector.objects.filter(id=connector_id).first()
+if connector is None:
+    connector = Connector.objects.filter(
+        kind="openedx",
+        base_url=issuer,
+        client_id="{{ ENGAGE_CONNECTOR_CLIENT_ID }}",
+    ).first()
+
+if connector is None:
+    connector = Connector.objects.create(
+        id=connector_id,
+        name="Open edX",
+        kind="openedx",
+        login_provider=provider,
+        registration=reg,
+        base_url=issuer,
+        internal_base_url="http://lms:8000",
+        client_id="{{ ENGAGE_CONNECTOR_CLIENT_ID }}",
+        client_secret_env="ENGAGE_CONNECTOR_OPENEDX_SECRET",
+        enabled=True,
+    )
+else:
+    connector.name = "Open edX"
+    connector.login_provider = provider
+    connector.registration = reg
+    connector.base_url = issuer
+    connector.internal_base_url = "http://lms:8000"
+    connector.client_id = "{{ ENGAGE_CONNECTOR_CLIENT_ID }}"
+    connector.client_secret_env = "ENGAGE_CONNECTOR_OPENEDX_SECRET"
+    connector.enabled = True
+    connector.save()
+
+print(f"Engage connector configured: {connector.id}")
+' && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor

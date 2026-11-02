@@ -15,9 +15,19 @@ from django.db import connection
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.connectors.models import (
+    Connector,
+    Course,
+    CourseGroup,
+    CourseGroupMembership,
+    Enrollment,
+    ExternalUser,
+    SyncJob,
+)
 from engage.events.models import CheckInAttempt, Event
 from engage.identity.models import LoginProvider, OAuthAttempt
 from engage.lti.models import (
+    DeepLinkSession,
     LaunchGrant,
     LTIDeployment,
     LTIRegistration,
@@ -433,6 +443,61 @@ def test_doctor_warns_when_no_providers_or_lti(
     assert "[WARN] No enabled login providers or LTI tools are configured." in output
 
 
+@pytest.mark.django_db
+def test_doctor_connector_same_client_id_warns(
+    test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test doctor emits warning when connector reuses same client_id as its LoginProvider."""
+    monkeypatch.setenv(test_login_provider.client_secret_env, "secret-login")
+    monkeypatch.setenv("TEST_CONNECTOR_SECRET", "secret-conn")
+
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Shared Credential Connector",
+        login_provider=test_login_provider,
+        base_url="https://lms.example.edu",
+        client_id=test_login_provider.client_id,
+        client_secret_env="TEST_CONNECTOR_SECRET",
+        enabled=True,
+    )
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+
+    expected_warning = (
+        f"Connector '{connector.name}' uses the same client_id as its "
+        f"LoginProvider '{test_login_provider.name}'; "
+        "use separate client credentials for connector and login."
+    )
+    assert f"[WARN] {expected_warning}" in output
+
+
+@pytest.mark.django_db
+def test_doctor_connector_distinct_client_id_no_warning(
+    test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test doctor does not emit warning when connector uses a distinct client_id."""
+    monkeypatch.setenv(test_login_provider.client_secret_env, "secret-login")
+    monkeypatch.setenv("TEST_CONNECTOR_SECRET", "secret-conn")
+
+    Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Distinct Credential Connector",
+        login_provider=test_login_provider,
+        base_url="https://lms.example.edu",
+        client_id="separate-client-id-999",
+        client_secret_env="TEST_CONNECTOR_SECRET",
+        enabled=True,
+    )
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+
+    assert "uses the same client_id as its LoginProvider" not in output
+
+
 # --- engage_purge_expired tests ---
 
 
@@ -803,3 +868,283 @@ def test_purge_expired_checkin_concluded_event(
 
     assert "CheckInAttempt: 1 row(s) purged." in output
     assert not CheckInAttempt.objects.filter(pk=attempt.pk).exists()
+
+
+@pytest.mark.django_db
+def test_purge_expired_connector_retention_rules(
+    test_user: User,
+    test_login_provider: LoginProvider,
+    test_lti_registration: LTIRegistration,
+    test_lti_deployment: LTIDeployment,
+) -> None:
+    """Test retention rules for Enrollment, ExternalUser, Course, DeepLinkSession, SyncJob."""
+    now = timezone.now()
+    past_stale = now - timedelta(days=35)
+    past_recent = now - timedelta(days=10)
+
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Retention Test Connector",
+        login_provider=test_login_provider,
+        base_url="https://retention.example.edu",
+        client_id="retention-client",
+        client_secret_env="RETENTION_SECRET",
+    )
+
+    # 1. Course
+    archived_space = Organization.objects.create(
+        name="Archived Space", slug="archived-space", created_by=test_user
+    )
+    c_stale_archived = Course.objects.create(
+        connector=connector,
+        external_id="course-archived-stale",
+        title="Stale Archived Course",
+        status=Course.Status.ARCHIVED,
+        space=archived_space,
+    )
+    Course.objects.filter(id=c_stale_archived.id).update(updated_at=past_stale)
+
+    active_space = Organization.objects.create(
+        name="Active Space", slug="active-space", created_by=test_user
+    )
+    c_recent_archived = Course.objects.create(
+        connector=connector,
+        external_id="course-archived-recent",
+        title="Recent Archived Course",
+        status=Course.Status.ARCHIVED,
+        space=active_space,
+    )
+    Course.objects.filter(id=c_recent_archived.id).update(updated_at=past_recent)
+
+    c_active = Course.objects.create(
+        connector=connector,
+        external_id="course-active",
+        title="Active Course",
+        status=Course.Status.ACTIVE,
+    )
+
+    # 2. Enrollment & CourseGroupMembership
+    cg_stale = CourseGroup.objects.create(
+        course=c_active,
+        kind=CourseGroup.Kind.SECTION,
+        external_id="sec-stale",
+        name="Section Stale",
+    )
+    ext_user_stale_enr = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="learner-stale",
+        username="learner_stale",
+        last_seen_at=now,
+    )
+    enr_stale_ended = Enrollment.objects.create(
+        course=c_active,
+        external_user=ext_user_stale_enr,
+        role=Enrollment.Role.LEARNER,
+        is_active=False,
+        ended_at=past_stale,
+    )
+    cgm_stale = CourseGroupMembership.objects.create(
+        group=cg_stale,
+        enrollment=enr_stale_ended,
+    )
+
+    ext_user_recent_enr = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="learner-recent",
+        username="learner_recent",
+        last_seen_at=now,
+    )
+    enr_recent_ended = Enrollment.objects.create(
+        course=c_active,
+        external_user=ext_user_recent_enr,
+        role=Enrollment.Role.LEARNER,
+        is_active=False,
+        ended_at=past_recent,
+    )
+
+    ext_user_active_enr = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="learner-active",
+        username="learner_active",
+        last_seen_at=now,
+    )
+    enr_active = Enrollment.objects.create(
+        course=c_active,
+        external_user=ext_user_active_enr,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+
+    # 3. ExternalUser (unlinked)
+    eu_unlinked_stale = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="unlinked-stale",
+        username="unlinked_stale",
+        user=None,
+        last_seen_at=past_stale,
+    )
+    eu_unlinked_recent = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="unlinked-recent",
+        username="unlinked_recent",
+        user=None,
+        last_seen_at=past_recent,
+    )
+
+    # 4. ExternalUser (linked with user, no enrollments)
+    eu_linked_stale = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="linked-stale",
+        username="linked_username",
+        user=test_user,
+        last_seen_at=past_stale,
+    )
+
+    # 5. DeepLinkSession
+    dl_stale = DeepLinkSession.objects.create(
+        user=test_user,
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        return_url="https://lms.example.edu/dl/return",
+        expires_at=now - timedelta(days=2),
+    )
+    dl_recent = DeepLinkSession.objects.create(
+        user=test_user,
+        registration=test_lti_registration,
+        deployment=test_lti_deployment,
+        return_url="https://lms.example.edu/dl/return",
+        expires_at=now + timedelta(hours=1),
+    )
+
+    # 6. SyncJob
+    sj_stale = SyncJob.objects.create(
+        connector=connector,
+        course=c_active,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        finished_at=past_stale,
+    )
+    sj_recent = SyncJob.objects.create(
+        connector=connector,
+        course=c_active,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        finished_at=past_recent,
+    )
+
+    # --- Dry run check ---
+    out_dry = io.StringIO()
+    call_command("engage_purge_expired", dry_run=True, stdout=out_dry)
+    output_dry = out_dry.getvalue()
+
+    assert "[DRY-RUN] DeepLinkSession: 1 row(s) would be purged." in output_dry
+    assert "[DRY-RUN] SyncJob: 1 row(s) would be purged." in output_dry
+    assert "[DRY-RUN] ExternalUser: 1 row(s) would be purged." in output_dry
+    assert "[DRY-RUN] Enrollment: 1 row(s) would be purged." in output_dry
+    assert "[DRY-RUN] Course: 1 row(s) would be purged." in output_dry
+    assert "[DRY-RUN] ExternalUser (clear username): 1 row(s) would be cleared." in output_dry
+
+    # Confirm rows still exist in DB after dry run
+    assert Course.objects.filter(id=c_stale_archived.id).exists()
+    assert Enrollment.objects.filter(id=enr_stale_ended.id).exists()
+    assert ExternalUser.objects.filter(id=eu_unlinked_stale.id).exists()
+    assert DeepLinkSession.objects.filter(id=dl_stale.id).exists()
+    assert SyncJob.objects.filter(id=sj_stale.id).exists()
+
+    # --- Live purge execution ---
+    out_live = io.StringIO()
+    call_command("engage_purge_expired", stdout=out_live)
+    output_live = out_live.getvalue()
+
+    assert "DeepLinkSession: 1 row(s) purged." in output_live
+    assert "SyncJob: 1 row(s) purged." in output_live
+    assert "ExternalUser: 1 row(s) purged." in output_live
+    assert "Enrollment: 1 row(s) purged." in output_live
+    assert "Course: 1 row(s) purged." in output_live
+    assert "ExternalUser (clear username): 1 row(s) cleared." in output_live
+
+    # Course: stale archived deleted, space remains; recent archived & active kept
+    assert not Course.objects.filter(id=c_stale_archived.id).exists()
+    assert Organization.objects.filter(id=archived_space.id).exists()
+    assert Course.objects.filter(id=c_recent_archived.id).exists()
+    assert Course.objects.filter(id=c_active.id).exists()
+
+    # Enrollment: stale ended deleted & cgm cascaded; recent ended & active kept
+    assert not Enrollment.objects.filter(id=enr_stale_ended.id).exists()
+    assert not CourseGroupMembership.objects.filter(id=cgm_stale.id).exists()
+    assert Enrollment.objects.filter(id=enr_recent_ended.id).exists()
+    assert Enrollment.objects.filter(id=enr_active.id).exists()
+
+    # ExternalUser unlinked: stale deleted, recent kept
+    assert not ExternalUser.objects.filter(id=eu_unlinked_stale.id).exists()
+    assert ExternalUser.objects.filter(id=eu_unlinked_recent.id).exists()
+
+    # ExternalUser linked: row kept, username cleared
+    eu_linked_stale.refresh_from_db()
+    assert eu_linked_stale.username == ""
+    assert eu_linked_stale.user == test_user
+
+    # DeepLinkSession: stale deleted, recent kept
+    assert not DeepLinkSession.objects.filter(id=dl_stale.id).exists()
+    assert DeepLinkSession.objects.filter(id=dl_recent.id).exists()
+
+    # SyncJob: stale deleted, recent kept
+    assert not SyncJob.objects.filter(id=sj_stale.id).exists()
+    assert SyncJob.objects.filter(id=sj_recent.id).exists()
+
+
+@pytest.mark.django_db
+def test_purge_expired_custom_retention_days(
+    test_user: User,
+    test_login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test engage_purge_expired respects custom ENGAGE_SYNC_RETENTION_DAYS."""
+    monkeypatch.setattr(settings, "ENGAGE_SYNC_RETENTION_DAYS", 10)
+
+    now = timezone.now()
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Custom Retention Connector",
+        login_provider=test_login_provider,
+        base_url="https://retention10.example.edu",
+        client_id="retention10-client",
+        client_secret_env="RETENTION10_SECRET",
+    )
+    course = Course.objects.create(
+        connector=connector,
+        external_id="course-retention-10",
+        title="Retention 10 Course",
+    )
+    ext_user1 = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="learner-retention10-1",
+        username="learner_retention10_1",
+    )
+    ext_user2 = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="learner-retention10-2",
+        username="learner_retention10_2",
+    )
+
+    # Ended 15 days ago (> 10 days) -> should be purged
+    enr_15d = Enrollment.objects.create(
+        course=course,
+        external_user=ext_user1,
+        role=Enrollment.Role.LEARNER,
+        is_active=False,
+        ended_at=now - timedelta(days=15),
+    )
+    # Ended 5 days ago (< 10 days) -> should be kept
+    enr_5d = Enrollment.objects.create(
+        course=course,
+        external_user=ext_user2,
+        role=Enrollment.Role.LEARNER,
+        is_active=False,
+        ended_at=now - timedelta(days=5),
+    )
+
+    call_command("engage_purge_expired")
+
+    assert not Enrollment.objects.filter(id=enr_15d.id).exists()
+    assert Enrollment.objects.filter(id=enr_5d.id).exists()

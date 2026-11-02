@@ -23,6 +23,21 @@ engage:
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
+    ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+  depends_on:
+    engage-postgres:
+      condition: service_healthy
+
+engage-worker:
+  image: {{ ENGAGE_DOCKER_IMAGE }}
+  restart: unless-stopped
+  environment:
+    DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
+    DJANGO_DEBUG: "0"
+    ENGAGE_TRUST_PROXY: "1"
+    DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
+    ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+  command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "21600"]
   depends_on:
     engage-postgres:
       condition: service_healthy
