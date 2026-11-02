@@ -88,7 +88,7 @@ export const DeepLinkPicker: React.FC = () => {
   }, [search]);
 
   useEffect(() => {
-    if (focusFooterAfterPick.current) {
+    if (focusFooterAfterPick.current && picked.length > 0) {
       focusFooterAfterPick.current = false;
       footerButtonRef.current?.focus();
     }
@@ -184,11 +184,8 @@ export const DeepLinkPicker: React.FC = () => {
       </header>
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-        <div
-          role="group"
-          aria-label="Kind of item"
-          className="inline-flex self-start rounded-xl bg-stone-100 dark:bg-stone-800 p-1"
-        >
+        <fieldset className="inline-flex self-start rounded-xl bg-stone-100 dark:bg-stone-800 p-1 m-0 min-w-0 border-0">
+          <legend className="sr-only">Kind of item</legend>
           {KINDS.map((option) => (
             <button
               key={option.value}
@@ -209,7 +206,7 @@ export const DeepLinkPicker: React.FC = () => {
               {option.label}
             </button>
           ))}
-        </div>
+        </fieldset>
         <div className="sm:flex-1 sm:max-w-xs">
           <SearchInput
             placeholder={kind === "org" ? "Search clubs" : "Search events"}
@@ -257,7 +254,7 @@ export const DeepLinkPicker: React.FC = () => {
         />
       ) : (
         <>
-          <ul
+          <div
             id={LISTBOX_ID}
             role="listbox"
             aria-label={`${listLabel} you can add`}
@@ -271,7 +268,7 @@ export const DeepLinkPicker: React.FC = () => {
                   ? [candidate.organization_name, candidate.text].filter(Boolean).join(" · ")
                   : candidate.text;
               return (
-                <motion.li
+                <motion.div
                   key={`${candidate.type}-${candidate.id}`}
                   role="option"
                   aria-selected={selected}
@@ -324,10 +321,10 @@ export const DeepLinkPicker: React.FC = () => {
                   >
                     <Check className="w-4 h-4" />
                   </motion.span>
-                </motion.li>
+                </motion.div>
               );
             })}
-          </ul>
+          </div>
 
           {candidates.hasNextPage && (
             <div className="flex justify-center">

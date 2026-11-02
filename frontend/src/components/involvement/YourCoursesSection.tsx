@@ -154,8 +154,8 @@ const CourseDataDisclosure: React.FC = () => {
                 </span>
                 {course.groups.length > 0 && (
                   <ul className="mt-1 space-y-0.5 pl-3 border-l border-stone-200 dark:border-stone-700">
-                    {course.groups.map((group, index) => (
-                      <li key={`${group.kind}-${group.name}-${index}`}>
+                    {course.groups.map((group) => (
+                      <li key={`${group.kind}-${group.name}`}>
                         {group.name} ({group.kind})
                       </li>
                     ))}
