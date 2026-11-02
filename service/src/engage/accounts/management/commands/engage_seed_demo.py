@@ -37,8 +37,9 @@ from engage.lti.models import (
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import ContextOrganization, Membership, Organization
 
-# The demo LMS host is reserved (.invalid) and never contacted. The course is mirrored by hand,
-# and the long sync interval below keeps a running worker away from it.
+# The demo LMS host is reserved (.invalid) and never answers. The long sync interval stops
+# scheduled syncs only: a learner's first sign-in after the course goes stale still queues a
+# launch sync, and that attempt fails harmlessly against the reserved host.
 DEMO_LMS_URL = "https://lms.demo.invalid"
 DEMO_COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
 # Fixed id, so the picker can be opened directly and the e2e suite can name it.
@@ -98,6 +99,8 @@ class Command(BaseCommand):
                 self.stdout.write("Flushing existing demo records...")
                 Attendance.objects.all().delete()
                 Registration.objects.all().delete()
+                # Before the clubs: a picker selection links the demo context to them (PROTECT).
+                self._flush_course_data()
                 Event.objects.filter(
                     organization__slug__in=["robotics-society", "culinary-guild"]
                 ).delete()
@@ -108,7 +111,6 @@ class Command(BaseCommand):
                     slug__in=["robotics-society", "culinary-guild"]
                 ).delete()
                 CalendarFeedToken.objects.all().delete()
-                self._flush_course_data()
                 ProviderAccount.objects.filter(
                     username__in=["learner", "officer", "admin", *DEMO_USERNAMES]
                 ).delete()
@@ -568,6 +570,7 @@ class Command(BaseCommand):
                 "context": lti_context,
                 "return_url": f"{DEMO_LMS_URL}/lti_consumer/v1/deep_linking/return/",
                 "data": "",
+                "signed_jwt": "",
                 "accept_multiple": False,
                 "expires_at": now + timedelta(days=30),
                 "consumed_at": None,

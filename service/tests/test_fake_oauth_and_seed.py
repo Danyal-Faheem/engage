@@ -29,12 +29,18 @@ from engage.accounts.management.commands.engage_seed_demo import (
 from engage.accounts.models import User
 from engage.connectors.models import Connector, Course, CourseGroup, ExternalUser
 from engage.connectors.services import course_data_for
-from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
+from engage.events.models import (
+    Attendance,
+    CalendarFeedToken,
+    ContextEvent,
+    Event,
+    Registration,
+)
 from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
 from engage.lti.models import DeepLinkSession, LTIContext
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import ContextOrganization, Membership, Organization
 from test_api import auth_header_for_user
 
 # The fake provider is opt-in and its routes are fixed at URLconf import time, so these
@@ -433,3 +439,33 @@ def test_engage_seed_demo_reruns_keep_one_copy_of_the_demo_course() -> None:
         Membership.objects.filter(organization__kind=Organization.Kind.COURSE_SPACE).count() == 11
     )
     assert Event.objects.filter(organization__kind=Organization.Kind.COURSE_SPACE).count() == 1
+
+    # A re-seed reopens a session that was used: the picker is single-use, and the old signature
+    # belongs to a response that has already been sent.
+    DeepLinkSession.objects.update(consumed_at=timezone.now(), signed_jwt="stale-jwt")
+    call_command("engage_seed_demo")
+    session = DeepLinkSession.objects.get(id=DEMO_DEEP_LINK_SESSION_ID)
+    assert session.consumed_at is None
+    assert session.signed_jwt == ""
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_flush_survives_a_picker_selection() -> None:
+    """A flush after the picker linked the demo context to a club and an event still succeeds."""
+    call_command("engage_seed_demo", flush=True)
+    session = DeepLinkSession.objects.get(id=DEMO_DEEP_LINK_SESSION_ID)
+    assert session.context is not None
+    robotics = Organization.objects.get(slug="robotics-society")
+    rover = Event.objects.get(organization=robotics, title="Autonomous Rover Showcase")
+    ContextOrganization.objects.create(
+        context=session.context, organization=robotics, created_by=session.user
+    )
+    ContextEvent.objects.create(context=session.context, event=rover, created_by=session.user)
+
+    call_command("engage_seed_demo", flush=True)
+
+    assert Organization.objects.filter(slug="robotics-society").exists()
+    assert not ContextEvent.objects.exists()
+    assert not ContextOrganization.objects.exists()
+    assert DeepLinkSession.objects.count() == 1
