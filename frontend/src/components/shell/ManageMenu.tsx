@@ -10,7 +10,6 @@ import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
-import { officerOrganizations, useInvolvement } from "../../hooks/useInvolvement";
 import { fluidSpring, tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 
@@ -62,8 +61,7 @@ export const ManageMenu: React.FC = () => {
   const { user } = useAuth();
   const location = useLocation();
   const isStaff = Boolean(user?.is_staff);
-  const involvement = useInvolvement({ enabled: Boolean(user) && !isStaff });
-  const isOfficer = officerOrganizations(involvement.data).length > 0;
+  const isOfficer = (user?.manages_organizations ?? []).length > 0;
 
   const [isOpen, setIsOpen] = useState(false);
   // Closing on navigation during render (rather than in an effect) keeps the menu from

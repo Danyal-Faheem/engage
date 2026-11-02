@@ -56,8 +56,9 @@ frontend-build:
 
 frontend-qa: frontend-lint frontend-typecheck frontend-build
 
+# E2E_ARGS passes Playwright options, e.g. make frontend-e2e E2E_ARGS="--project=chromium".
 frontend-e2e:
-	cd frontend && npx playwright test
+	cd frontend && npx playwright test $(E2E_ARGS)
 
 qa: lint typecheck test frontend-api-check frontend-qa
 

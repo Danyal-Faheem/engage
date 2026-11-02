@@ -3,8 +3,10 @@ import { expect, type Page, type Route, test } from "@playwright/test";
 
 /*
  * Officer attendance export (plan 6.8, 6.13). The success path downloads the real CSV from the
- * seeded event. The failure path refuses the request on the route, so the dialog must say why and
- * must not start a download.
+ * seeded event. The failure path stays a route mock on purpose: the seed has no officer whose
+ * export the server refuses, and the officer who can see the button is allowed to download it. The
+ * server's refusal is covered by the backend's attendance tests. This test checks that the dialog
+ * shows the refusal and starts no download.
  */
 
 /**

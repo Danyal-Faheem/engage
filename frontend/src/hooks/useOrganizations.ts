@@ -17,7 +17,7 @@ import type {
   PaginatedResponse,
   PublicMember,
 } from "../types";
-import { officerOrganizations, useInvolvement } from "./useInvolvement";
+import { useAuth } from "./useAuth";
 
 /**
  * Filter and search options for the organizations infinite query.
@@ -114,6 +114,8 @@ export function useJoinOrganization() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      // Officer clubs come from auth/me, so a change to membership refreshes that list too.
+      queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
     },
   });
 }
@@ -128,6 +130,8 @@ export function useLeaveOrganization() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      // Officer clubs come from auth/me, so a change to membership refreshes that list too.
+      queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
     },
   });
 }
@@ -143,6 +147,8 @@ export function useUpdateOrganization() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      // Officer clubs come from auth/me, so a change to membership refreshes that list too.
+      queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
     },
   });
 }
@@ -180,7 +186,8 @@ async function fetchEveryOrganization(): Promise<Organization[]> {
  */
 export function useManageableOrganizations(options: { isStaff: boolean; enabled: boolean }) {
   const { isStaff, enabled } = options;
-  const involvement = useInvolvement({ enabled: enabled && !isStaff });
+  // Officer clubs come from auth/me, the same list the Manage menu and the route guard read.
+  const auth = useAuth();
   const everyClub = useQuery<Organization[]>({
     queryKey: ["organizations", "manageable"],
     queryFn: fetchEveryOrganization,
@@ -192,8 +199,8 @@ export function useManageableOrganizations(options: { isStaff: boolean; enabled:
     const organizations: ManageableOrganization[] = everyClub.data ?? [];
     return { organizations, isPending: everyClub.isPending, isError: everyClub.isError };
   }
-  const organizations: ManageableOrganization[] = officerOrganizations(involvement.data);
-  return { organizations, isPending: involvement.isPending, isError: involvement.isError };
+  const organizations: ManageableOrganization[] = auth.user?.manages_organizations ?? [];
+  return { organizations, isPending: auth.isLoading, isError: auth.isError };
 }
 
 /**
@@ -244,6 +251,8 @@ export function useUpdateMemberStatus() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      // Officer clubs come from auth/me, so a change to membership refreshes that list too.
+      queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
     },
   });
 }
