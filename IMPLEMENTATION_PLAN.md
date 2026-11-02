@@ -651,10 +651,36 @@ at the same paths on the `release/verawood.1` ref.
 | openedx-events 11.2.0 ships `COURSE_ENROLLMENT_CREATED` (`org.openedx.learning.course.enrollment.created.v1`), `COURSE_ENROLLMENT_CHANGED`, `COURSE_UNENROLLMENT_COMPLETED` and `COHORT_MEMBERSHIP_CHANGED` (`org.openedx.learning.cohort_membership.changed.v1`). Tutor 22 configures the Redis-streams event bus (`EVENT_BUS_PRODUCER = 'edx_event_bus_redis.create_producer'`). In `EVENT_BUS_PRODUCER_CONFIG`, only unenrolment is listed, and it is `'enabled': False` by default. | [openedx_events/learning/signals.py](https://github.com/openedx/openedx-events/blob/main/openedx_events/learning/signals.py), [lms/envs/common.py "Event bus producing"](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/envs/common.py) |
 | `xblock-lti-consumer` 11.3.1: the `Lti1p3Passport` model has `lti_1p3_tool_keyset_url` / `lti_1p3_tool_public_key`. The block has `lti_advantage_deep_linking_enabled` and `lti_advantage_deep_linking_launch_url`. Studio renders the deep-link launch as `<a … target="_blank">`. Accepted content types are `ltiResourceLink`, `link`, `html` and `image`. Each response **replaces** the block's earlier selection. The response endpoint "needs the LMS session cookies to be Secure and SameSite=None". Content-item launches call `set_dl_content_launch_parameters(url=…, custom=…)`. The LTI `context_id` is the course key. | [lti_consumer/models.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/models.py), [lti_xblock.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/lti_xblock.py), [plugin/views.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/plugin/views.py), [lti_1p3/constants.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/lti_1p3/constants.py), [templates/html/lti_1p3_studio.html](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/templates/html/lti_1p3_studio.html) (read from the installed 11.3.1 package; `master` may differ) |
 
+**Token-type constraint:**
+- The Teams views authenticate only with `BearerAuthenticationAllowInactiveUser` and session.
+  They do **not** use `JwtAuthentication`.
+- Open edX sets `JWT_AUTH_HEADER_PREFIX = 'JWT'`.
+
+So the connector uses an **opaque DOT access token sent as `Authorization: Bearer`**, which
+every endpoint above accepts. It does not use a JWT. (Teams `TeamsListView` /
+`MembershipListView` `authentication_classes`, read in the image; `openedx/envs/common.py`.)
+
+**Other API facts:**
+- `team_membership/` with only `course_id` returns 400 ("username or (team_id or teamset_id)
+  must be specified").
+- The cohort *list* returns a bare JSON array, 10 per page by default (`page_size` ≤ 100), with
+  no `next`. Clients page until they get a short page.
+- `create_dot_application` logs the client secret at INFO, so treat init logs as sensitive.
+
+The research pass reported, from code reading:
+- the client-credentials token's user is the app owner (`dot_overrides/validators.py`);
+- `accounts?usernames=` (plural) is ignored and returns the *caller's* own account. The
+  adapter must use `username=` and check the returned usernames match the ones requested;
+- cohort `/users/` lists members who have since unenrolled, so the adapter intersects cohort
+  members with active enrolments;
+- the enrolment list paginates with a `cursor` parameter, not `page`;
+- the enrolment API throttle for staff is 120/min.
+
 Unverified, so confirm in the 6.3 spike before coding:
-- That `/oauth2/access_token` issues a JWT for `grant_type=client_credentials&token_type=jwt`, and that the token's user is the application's owner.
-- Whether `create_dot_application` needs `--scopes` for a client-credentials app.
-- Whether `team_membership?course_id=` alone lists every membership for global staff.
+- That an opaque client-credentials token issued for the `--staff` owner passes every endpoint
+  above.
+- Whether `create_dot_application` needs `--scopes` for a client-credentials app. Scopes are
+  not enforced by these endpoints, according to the research pass.
 - That global staff passes `list_course_role_members`'s `InstructorPermission` without a course role.
 - The batch limit for `accounts?username=`.
 - The exact `GET /api/courses/v1/courses/` parameters for listing all courses as staff.
@@ -890,7 +916,7 @@ refresh, no token in captured log output.
 ### 6.3 Open edX adapter (L)
 
 **Spike first (½ day, no product code):** against `tutor dev`, confirm each "unverified" item
-above with `curl` using a client-credentials JWT. Record the findings, with response samples
+above with `curl` using an opaque client-credentials Bearer token. Record the findings, with response samples
 stripped of personal data, in the `connectors/adapters/openedx.py` module docstring, in the
 same way 2.2 records the OAuth findings. Commit: `docs: record open edx connector api findings`.
 
@@ -899,14 +925,14 @@ same way 2.2 records the OAuth findings. Commit: `docs: record open edx connecto
 
 | Interface method | Open edX call | Notes |
 |---|---|---|
-| token | `POST /oauth2/access_token` `grant_type=client_credentials&token_type=jwt` | Basic auth with client id/secret; cached (6.2). |
+| token | `POST /oauth2/access_token` `grant_type=client_credentials` (no `token_type=jwt`) | Basic auth with client id/secret. The opaque token is sent as `Authorization: Bearer` (Teams rejects JWTs). Cached (6.2). |
 | `get_course` | `GET /api/courses/v1/courses/{course_key}` | 404 → `None`. Exact path unverified; confirm in the spike. |
 | `iter_courses` | `GET /api/courses/v1/courses/?page_size=100` | Admin picker only. Parameters confirmed in the spike. |
 | `iter_enrollments` | `GET /api/enrollment/v1/enrollments?course_id={key}&page_size=100`, following `next` | `user` is a username. `is_active` comes from the row. `mode` is **discarded** (minimisation). |
 | `iter_enrollments` (staff) | `POST /courses/{key}/instructor/api/list_course_role_members` for `rolename` ∈ {`instructor`, `staff`} | Both map to `teaching_staff`. `beta` and `ccx_coach` are ignored. Email and names in the response are discarded on parse. |
-| `iter_groups` (cohorts) | `GET /api/cohorts/v1/courses/{key}/cohorts/`, then `GET …/cohorts/{id}/users?page_size=100` per cohort | Only `username` is kept. |
-| `iter_groups` (teams) | `GET /api/team/v0/teams/?course_id={key}`, then `GET /api/team/v0/team_membership/?team_id={id}` | One call per team. Use `course_id` alone instead if the spike confirms that works. |
-| `resolve_user_ids` | `GET /api/user/v1/accounts?username=a,b,…` in batches (default 50) | Only `username` and `id` are kept. Every other field is dropped before the function returns. |
+| `iter_groups` (cohorts) | `GET /api/cohorts/v1/courses/{key}/cohorts/?page_size=100&page=N` until a short page (bare array), then `GET …/cohorts/{id}/users/?page_size=100` per cohort | Only `username` is kept. Members without an active enrolment are dropped. |
+| `iter_groups` (teams) | `GET /api/team/v0/teams/?course_id={key}&page_size=100`, then `GET /api/team/v0/team_membership/?team_id={id}&page_size=100` | One call per team. `course_id` alone is rejected (400). |
+| `resolve_user_ids` | `GET /api/user/v1/accounts?username=a,b,…` (singular `username`) in batches (default 50) | Only `username` and `id` are kept, and every other field is dropped before the function returns. Results are accepted only for requested usernames: a misspelt parameter silently returns the caller's own account. |
 
 Capabilities: `{ENROLLMENTS, COURSE_STAFF, GROUPS, COURSE_CATALOGUE}`. `USER_IDS_IN_ROSTER` is
 absent, because rosters carry usernames.
@@ -1431,7 +1457,10 @@ and `/me`.
 ### 6.14 Optional: LMS change nudges (M, only if 6-hour freshness proves insufficient)
 
 Consuming the Open edX event bus would make Engage depend on the LMS's Redis, so it is
-rejected. The alternative is a tiny **separate** Open edX plugin, `openedx-engage-nudge`
+rejected. The third-party `openedx-webhooks` plugin (aulasneo, AGPL-3.0, targets Verawood) was
+also considered and rejected. According to the research pass it posts synchronously inside the
+signal handler (10 s timeout, no retry), it does not sign requests, and its payloads include
+learner email. The alternative is a tiny **separate** Open edX plugin, `openedx-engage-nudge`
 (Apache-2.0 or AGPL, its own repo, installed through `OPENEDX_EXTRA_PIP_REQUIREMENTS` by the
 Tutor plugin when `ENGAGE_NUDGES_ENABLED`):
 - it subscribes in-process to `COURSE_ENROLLMENT_CREATED`, `COURSE_ENROLLMENT_CHANGED`,
@@ -1518,6 +1547,8 @@ No `if (await …isVisible())` guards (3.9 lesson).
 - **Instructor authority** in course spaces is new authority. It is scoped, can be turned off,
   and is documented. Reviewers should check that no path lets it reach clubs.
 - **Tool private key in the DB** makes database backups sensitive.
+- **`create_dot_application` logs the client secret at INFO.** Tutor init logs therefore contain
+  the connector secret. Document this and rotate the secret if the logs are shared.
 - **PyLTI1p3 is unmaintained** (last release 2.0.0, 2022-11-20). Engage still uses it for inbound
   launch validation. New code (Deep Linking, Dynamic Registration) avoids it. Replacing it with
   PyJWT-based validation is a candidate follow-up, not part of this stage.
