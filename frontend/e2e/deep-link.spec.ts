@@ -83,7 +83,6 @@ async function servePicker(page: Page, options: PickerOptions): Promise<unknown[
       json: {
         form_action: "https://lms.example.edu/lti/deep-link",
         jwt: "signed.jwt",
-        return_url: RETURN_URL,
       },
     });
   });

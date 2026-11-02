@@ -159,9 +159,10 @@ export const DeepLinkPicker: React.FC = () => {
     respond.mutate(
       { items: picked.map(({ type, id }) => ({ type, id })) },
       {
-        onSuccess: (result) => {
-          // The return page auto-posts the signed response to the LMS.
-          window.location.assign(result.return_url);
+        onSuccess: () => {
+          // The top-level return page auto-posts the signed response to the LMS. The respond
+          // endpoint returns only the signed form, so the return path is built from the session.
+          window.location.assign(`/lti/deep-link/${sessionId}/return/`);
         },
       },
     );
