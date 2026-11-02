@@ -398,3 +398,64 @@ def test_engage_plugin_registers_cli_and_init_tasks():
     services = [s for s, _ in init_tasks]
     assert "lms" in services
     assert "engage" in services
+
+
+@pytest.fixture
+def rendered_tutor_config(monkeypatch):
+    """Provide a fully rendered Tutor config and stub out loading it from disk."""
+    from tutor import config as tutor_config_module
+    from tutor import hooks
+
+    with hooks.Contexts.PLUGINS.enter():
+        with hooks.Contexts.app("engage").enter():
+            importlib.import_module("tutorengage.plugin")
+            hooks.Filters.PLUGINS_LOADED.add_item("engage")
+
+    config = tutor_config_module.load_defaults()
+    tutor_config_module.update_with_base(config)
+    tutor_config_module.update_with_defaults(config)
+    tutor_config_module.render_full(config)
+    monkeypatch.setattr("tutor.commands.images.tutor_config.load", lambda root: config)
+    return config
+
+
+def test_images_build_engage_passes_source_checkout_to_docker(
+    monkeypatch, tmp_path, rendered_tutor_config
+):
+    from tutor import images as tutor_images
+    from tutor.commands.context import Context
+    from tutor.commands.images import images_command
+
+    docker_builds: list[tuple[str, str, tuple[str, ...]]] = []
+    monkeypatch.setattr(
+        tutor_images,
+        "build",
+        lambda path, tag, *args: docker_builds.append((path, tag, args)),
+    )
+    source = str(tmp_path / "engage")
+    rendered_tutor_config["ENGAGE_SOURCE_DIR"] = source
+    tag = rendered_tutor_config["ENGAGE_DOCKER_IMAGE"]
+
+    result = CliRunner().invoke(images_command, ["build", "engage"], obj=Context("/tmp"))
+
+    assert result.exit_code == 0, result.output
+    # The absolute source path must survive pathjoin, and the build must use the service Dockerfile.
+    assert len(docker_builds) == 1
+    path, built_tag, args = docker_builds[0]
+    assert path == source
+    assert built_tag == tag
+    assert f"--file={source}/service/Dockerfile" in args
+
+
+def test_images_build_engage_without_source_dir_fails_clearly(monkeypatch, rendered_tutor_config):
+    from tutor import images as tutor_images
+    from tutor.commands.context import Context
+    from tutor.commands.images import images_command
+
+    monkeypatch.setattr(tutor_images, "build", lambda *args: pytest.fail("docker must not run"))
+    rendered_tutor_config["ENGAGE_SOURCE_DIR"] = ""
+
+    result = CliRunner().invoke(images_command, ["build", "engage"], obj=Context("/tmp"))
+
+    assert result.exit_code != 0
+    assert "Image 'engage' could not be found" in str(result.exception)

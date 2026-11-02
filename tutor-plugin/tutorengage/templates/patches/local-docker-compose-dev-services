@@ -41,3 +41,28 @@ engage:
     # Serves the checkout's frontend/dist once built; otherwise the image's SPA is used.
     - {{ ENGAGE_SOURCE_DIR }}/frontend:/app/frontend:ro
 {% endif %}
+
+{% if ENGAGE_SYNC_ENABLED %}
+# Merged over the local engage-worker by compose: the dev values here win for the scalars.
+engage-worker:
+  image: {{ ENGAGE_DOCKER_IMAGE }}
+  restart: unless-stopped
+  command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
+  environment:
+    DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
+    DJANGO_DEBUG: "1"
+    ENGAGE_ALLOW_INSECURE_DEV: "1"
+    DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
+    APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1,{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }},localhost:{{ ENGAGE_DEV_PORT }},127.0.0.1:{{ ENGAGE_DEV_PORT }}"
+    PYTHONPATH: "/app/service/src"
+    ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
+    ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+  depends_on:
+    engage-postgres:
+      condition: service_healthy
+{% if ENGAGE_SOURCE_DIR %}
+  volumes:
+    - {{ ENGAGE_SOURCE_DIR }}/service:/app/service
+    - {{ ENGAGE_SOURCE_DIR }}/frontend:/app/frontend:ro
+{% endif %}
+{% endif %}

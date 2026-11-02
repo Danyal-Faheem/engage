@@ -28,6 +28,8 @@ engage:
     engage-postgres:
       condition: service_healthy
 
+{% if ENGAGE_SYNC_ENABLED %}
+# Starts before `tutor local do init` has migrated the database and restarts until it has.
 engage-worker:
   image: {{ ENGAGE_DOCKER_IMAGE }}
   restart: unless-stopped
@@ -37,7 +39,8 @@ engage-worker:
     ENGAGE_TRUST_PROXY: "1"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
-  command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "30"]
+  command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
   depends_on:
     engage-postgres:
       condition: service_healthy
+{% endif %}
