@@ -286,27 +286,51 @@ def test_deep_linking_accept_types_missing_resource_link(
 
 
 @pytest.mark.django_db
-def test_deep_linking_doc_targets_optional_and_must_be_list(
+def test_deep_linking_doc_targets_must_include_window(
     registration: LTIRegistration, deployment: LTIDeployment
 ) -> None:
+    """Engage launches in a new window, so the picker must accept window; iframe alone is out."""
     attempt = _attempt(registration)
 
-    # 1. Non-window target is valid
     claims_iframe = _dl_claims(attempt, deployment, doc_targets=["iframe"])
-    launch_iframe = validate_launch_claims(claims_iframe, registration, attempt)
-    assert launch_iframe.deep_linking is not None
+    with pytest.raises(LTIValidationError, match="must include window"):
+        validate_launch_claims(claims_iframe, registration, attempt)
 
-    # 2. Omitted doc_targets is valid per LTI DL 2.0 spec
+    claims_both = _dl_claims(attempt, deployment, doc_targets=["iframe", "window"])
+    assert validate_launch_claims(claims_both, registration, attempt).deep_linking is not None
+
     claims_none = _dl_claims(attempt, deployment, doc_targets=None)
-    launch_none = validate_launch_claims(claims_none, registration, attempt)
-    assert launch_none.deep_linking is not None
+    with pytest.raises(LTIValidationError, match="must be a list"):
+        validate_launch_claims(claims_none, registration, attempt)
 
-    # 3. Non-list doc_targets is rejected
     claims_invalid = _dl_claims(attempt, deployment, doc_targets="not-a-list")
     with pytest.raises(
         LTIValidationError, match="accept_presentation_document_targets must be a list"
     ):
         validate_launch_claims(claims_invalid, registration, attempt)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("debug", "allow_insecure"), [(False, False), (False, True), (True, True), (True, False)]
+)
+def test_deep_linking_origin_check_never_waived(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    debug: bool,
+    allow_insecure: bool,
+    settings: Any,
+) -> None:
+    """A foreign return origin is refused under every DEBUG and insecure-dev combination."""
+    settings.DEBUG = debug
+    settings.ENGAGE_ALLOW_INSECURE_DEV = allow_insecure
+    attempt = _attempt(registration)
+    claims = _dl_claims(attempt, deployment, return_url="https://attacker.example.com/dl/return")
+
+    with pytest.raises(
+        LTIValidationError, match="deep_link_return_url origin must match registration issuer"
+    ):
+        validate_launch_claims(claims, registration, attempt)
 
 
 @pytest.mark.django_db
@@ -763,7 +787,7 @@ def test_deep_link_respond_single_use_and_jwt_verification(
     assert res.status_code == 200
     resp_data = res.json()
     assert resp_data["form_action"] == "https://lms.example.test/dl/return"
-    assert resp_data["return_url"] == f"/lti/deep-link/{session.id}/return/"
+    assert set(resp_data) == {"form_action", "jwt"}
     jwt_token = resp_data["jwt"]
 
     # Verify session is consumed and signed_jwt stored

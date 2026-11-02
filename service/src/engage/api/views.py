@@ -14,7 +14,6 @@ from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import Http404, HttpResponse, StreamingHttpResponse
-from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -1953,12 +1952,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
             session.consumed_at = timezone.now()
             session.signed_jwt = signed_jwt
             session.save(update_fields=["consumed_at", "signed_jwt"])
-            return_url = reverse("lti:deep_link_return", kwargs={"session_id": session.id})
             return Response(
-                {
-                    "form_action": session.return_url,
-                    "jwt": signed_jwt,
-                    "return_url": return_url,
-                },
+                {"form_action": session.return_url, "jwt": signed_jwt},
                 status=status.HTTP_200_OK,
             )

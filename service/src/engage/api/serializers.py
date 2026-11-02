@@ -514,4 +514,3 @@ class DeepLinkRespondResponseSerializer(serializers.Serializer):
 
     form_action = serializers.CharField()
     jwt = serializers.CharField()
-    return_url = serializers.CharField()
