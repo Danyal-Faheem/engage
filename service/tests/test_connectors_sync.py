@@ -1814,3 +1814,84 @@ def test_postgres_sync_query_count_is_constant_for_10_and_2000_rows(
         counts[prefix] = len(captured)
 
     assert counts["s"] == counts["l"], counts
+
+
+class _MultiCourseAdapter:
+    """Serve several courses from one adapter, for concurrent syncs of different courses."""
+
+    def __init__(self, courses: dict[str, tuple[RemoteCourse, list[RemoteEnrollment]]]) -> None:
+        self._courses = courses
+
+    def capabilities(self) -> frozenset[Capability]:
+        return frozenset({Capability.ENROLLMENTS, Capability.GROUPS, Capability.COURSE_STAFF})
+
+    def get_course(self, external_id: str) -> RemoteCourse | None:
+        entry = self._courses.get(external_id)
+        return entry[0] if entry else None
+
+    def iter_enrollments(self, external_id: str) -> Any:
+        yield from self._courses[external_id][1]
+
+    def iter_groups(self, external_id: str) -> Any:
+        yield from ()
+
+    def resolve_user_ids(self, usernames: Any) -> dict[str, str]:
+        return {}
+
+    def check(self) -> list[str]:
+        return []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_course_syncs_sharing_a_program_do_not_deadlock(
+    connector: Connector, race: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two course syncs that share a program run concurrently with no deadlock and a correct
+    program membership."""
+    from django.db import connection
+
+    from engage.connectors.models import Program
+    from engage.connectors.services import reconcile_program_space
+    from engage.organizations.models import Membership
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    program = Program.objects.create(name="Shared pathway")
+    course_a = Course.objects.create(connector=connector, external_id="course-a", tracked=True)
+    course_b = Course.objects.create(connector=connector, external_id="course-b", tracked=True)
+    program.courses.add(course_a, course_b)
+
+    shared = _learners("sh", 5)
+    only_a = _learners("aa", 2)
+    only_b = _learners("bb", 2)
+    linked_users = []
+    for enrollment in shared + only_a + only_b:
+        user = User.objects.create_user(email=f"{enrollment.member.external_user_id}@example.edu")
+        ExternalUser.objects.create(
+            connector=connector,
+            external_user_id=enrollment.member.external_user_id,
+            username=enrollment.member.username,
+            user=user,
+        )
+        linked_users.append(user)
+
+    adapter = _MultiCourseAdapter(
+        {
+            "course-a": (_remote_course(course_a), shared + only_a),
+            "course-b": (_remote_course(course_b), shared + only_b),
+        }
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job_a = _running_job(connector, course_a)
+    job_b = _running_job(connector, course_b)
+
+    outcomes = race(lambda: sync_course(job_a), lambda: sync_course(job_b))
+
+    assert outcomes == [None, None]
+    reconcile_program_space(program)
+    members = set(
+        Membership.objects.filter(
+            organization_id=program.space_id, state=Membership.State.ACTIVE
+        ).values_list("user_id", flat=True)
+    )
+    assert members == {user.pk for user in linked_users}
