@@ -23,12 +23,15 @@ from django.views.decorators.http import require_GET, require_POST
 from .signing import (
     CLIENT_ID,
     CONTENT_ITEMS_CLAIM,
+    COURSE_KEY,
+    COURSES,
     DEEP_LINKING_KIND,
     DEPLOYMENT_ID,
     KINDS,
     MESSAGE_TYPE_CLAIM,
     PERSONAS,
     RESOURCE_KIND,
+    UNMIRRORED_COURSE_KEY,
     LaunchSpec,
     build_id_token,
     platform_jwks,
@@ -103,19 +106,40 @@ def index_view(request: HttpRequest) -> HttpResponse:
         The course page.
     """
     base = reverse("fake_lms:launch")
+
+    def link(label: str, query: str) -> str:
+        """Render one launch link that opens Engage in a new tab, as an LMS does."""
+        return (
+            f'<li><a href="{base}?{query}" target="_blank" rel="noopener">{escape(label)}</a></li>'
+        )
+
+    robotics_links = "".join(
+        [
+            link(
+                "Open Intro to Robotics as learner",
+                f"persona=learner&kind={RESOURCE_KIND}",
+            ),
+            link(
+                "Add content to Intro to Robotics",
+                f"persona=instructor&kind={DEEP_LINKING_KIND}",
+            ),
+            link(
+                "Add several items to Intro to Robotics",
+                f"persona=instructor&kind={DEEP_LINKING_KIND}&accept_multiple=1",
+            ),
+        ]
+    )
+    unmirrored_links = link(
+        "Open CS101 Introduction to Computing as learner",
+        urlencode({"persona": "learner", "kind": RESOURCE_KIND, "course": UNMIRRORED_COURSE_KEY}),
+    )
     body = (
         "<h1>Campus edX (test platform)</h1>"
         "<p>A test-only LTI 1.3 platform. It is never enabled outside DJANGO_DEBUG.</p>"
         "<h2>Intro to Robotics (ROBO101)</h2>"
-        "<ul>"
-        f'<li><a href="{base}?persona=learner&amp;kind={RESOURCE_KIND}" target="_blank" '
-        'rel="noopener">Open Intro to Robotics as learner</a></li>'
-        f'<li><a href="{base}?persona=instructor&amp;kind={DEEP_LINKING_KIND}" target="_blank" '
-        'rel="noopener">Add content to Intro to Robotics</a></li>'
-        f'<li><a href="{base}?persona=instructor&amp;kind={DEEP_LINKING_KIND}'
-        '&amp;accept_multiple=1" target="_blank" rel="noopener">'
-        "Add several items to Intro to Robotics</a></li>"
-        "</ul>"
+        f"<ul>{robotics_links}</ul>"
+        "<h2>CS101 Introduction to Computing</h2>"
+        f"<ul>{unmirrored_links}</ul>"
     )
     return HttpResponse(_page("Campus edX (test platform)", body), content_type="text/html")
 
@@ -133,8 +157,9 @@ def launch_view(request: HttpRequest) -> HttpResponse:
     """
     persona = request.GET.get("persona", "")
     kind = request.GET.get("kind", "")
-    if persona not in PERSONAS or kind not in KINDS:
-        return HttpResponseBadRequest("Unknown persona or launch kind.")
+    course_key = request.GET.get("course", COURSE_KEY)
+    if persona not in PERSONAS or kind not in KINDS or course_key not in COURSES:
+        return HttpResponseBadRequest("Unknown persona, launch kind or course.")
 
     issuer = _issuer(request)
     spec = LaunchSpec(
@@ -144,6 +169,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
         kind=kind,
         accept_multiple=request.GET.get("accept_multiple") == "1",
         engage_target=request.GET.get("engage_target", ""),
+        course_key=course_key,
     )
     params = {
         "iss": issuer,

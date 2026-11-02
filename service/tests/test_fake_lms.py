@@ -35,6 +35,7 @@ from engage.fake_lms.signing import (
     DEPLOYMENT_ID,
     KEY_ID,
     MESSAGE_TYPE_CLAIM,
+    UNMIRRORED_COURSE_KEY,
     LaunchSpec,
     build_id_token,
     platform_jwks,
@@ -307,6 +308,18 @@ def test_launch_refuses_unknown_personas(client: Client) -> None:
     assert (
         client.get("/fake_lms/launch/", {"persona": "root", "kind": "resource"}).status_code == 400
     )
+
+
+@override_settings(ROOT_URLCONF=__name__)
+def test_launch_can_target_the_unmirrored_course(client: Client) -> None:
+    """The unmirrored course is launchable, so Engage can show its plain directory."""
+    response = client.get(
+        "/fake_lms/launch/",
+        {"persona": "learner", "kind": "resource", "course": UNMIRRORED_COURSE_KEY},
+    )
+    query = parse_qs(urlsplit(response["Location"]).query)
+    spec = LaunchSpec.from_hint(query["lti_message_hint"][0])
+    assert spec.course_key == UNMIRRORED_COURSE_KEY
 
 
 @override_settings(ROOT_URLCONF=__name__)

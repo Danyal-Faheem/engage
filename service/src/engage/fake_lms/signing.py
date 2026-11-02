@@ -25,8 +25,12 @@ KEY_ID = "fake-lms-test-key"
 CLIENT_ID = "engage-demo-lti"
 DEPLOYMENT_ID = "demo-deployment"
 COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
-COURSE_TITLE = "Intro to Robotics"
-COURSE_LABEL = "ROBO101"
+# A course that Engage does not mirror. Its launches show the plain directory, not a course space.
+UNMIRRORED_COURSE_KEY = "course-v1:Engage+CS101+2026_T1"
+COURSES: dict[str, tuple[str, str]] = {
+    COURSE_KEY: ("Intro to Robotics", "ROBO101"),
+    UNMIRRORED_COURSE_KEY: ("CS101 Introduction to Computing", "CS101"),
+}
 
 ID_TOKEN_TTL_SECONDS = 300
 RESOURCE_KIND = "resource"
@@ -86,6 +90,7 @@ class LaunchSpec:
         kind: RESOURCE_KIND or DEEP_LINKING_KIND.
         accept_multiple: Whether the Deep Linking picker may select several items.
         engage_target: Optional custom ``engage_target`` for a resource launch.
+        course_key: Course the launch belongs to, a key of COURSES.
     """
 
     issuer: str
@@ -94,6 +99,7 @@ class LaunchSpec:
     kind: str
     accept_multiple: bool = False
     engage_target: str = ""
+    course_key: str = COURSE_KEY
 
     def to_hint(self) -> str:
         """Encode the spec as an unpadded base64url JSON string.
@@ -125,6 +131,8 @@ class LaunchSpec:
             raise ValueError("The launch hint is malformed.") from exc
         if spec.persona not in PERSONAS or spec.kind not in KINDS:
             raise ValueError("The launch hint names an unknown persona or kind.")
+        if spec.course_key not in COURSES:
+            raise ValueError("The launch hint names an unknown course.")
         return spec
 
 
@@ -183,9 +191,9 @@ def build_id_token(spec: LaunchSpec, *, nonce: str, return_url: str, data: str) 
         TARGET_CLAIM: spec.target,
         ROLES_CLAIM: [persona.role],
         CONTEXT_CLAIM: {
-            "id": COURSE_KEY,
-            "title": COURSE_TITLE,
-            "label": COURSE_LABEL,
+            "id": spec.course_key,
+            "title": COURSES[spec.course_key][0],
+            "label": COURSES[spec.course_key][1],
             "type": [COURSE_TYPE],
         },
         LAUNCH_PRESENTATION_CLAIM: {"document_target": "window"},
