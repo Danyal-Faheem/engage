@@ -222,10 +222,10 @@ def test_external_user_models_and_constraints(connector: Connector) -> None:
                 username="another_username",
             )
 
-    # Protect on_delete for linked User account
-    with transaction.atomic():
-        with pytest.raises(IntegrityError):
-            user.delete()
+    # Deleting the linked Engage user unlinks the mirror row instead of blocking the delete
+    user.delete()
+    ext_user.refresh_from_db()
+    assert ext_user.user_id is None
 
 
 @pytest.mark.django_db
