@@ -1081,47 +1081,57 @@ def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[st
     ).values("organization_id")
 
     # Candidate organizations: active, listed clubs, non-closed, viewer not active member
-    candidates = (
-        Organization.objects.filter(
-            status=Organization.Status.ACTIVE,
-            visibility=Organization.Visibility.LISTED,
-            kind=Organization.Kind.CLUB,
+    matching_memberships = (
+        Membership.objects.filter(
+            state=Membership.State.ACTIVE,
+            user__in=all_peers,
+            organization__status=Organization.Status.ACTIVE,
+            organization__visibility=Organization.Visibility.LISTED,
+            organization__kind=Organization.Kind.CLUB,
         )
-        .exclude(membership_policy=Organization.MembershipPolicy.CLOSED)
-        .exclude(id__in=viewer_active_org_ids)
-        .annotate(
-            peer_score=Count(
-                "memberships__user",
-                filter=Q(
-                    memberships__state=Membership.State.ACTIVE,
-                    memberships__user__in=all_peers,
-                ),
-                distinct=True,
-            ),
-            course_peer_score=Count(
-                "memberships__user",
-                filter=Q(
-                    memberships__state=Membership.State.ACTIVE,
-                    memberships__user__in=course_peers,
-                ),
-                distinct=True,
-            ),
-        )
-        .filter(peer_score__gte=min_peers)
-        .order_by("-peer_score", "name")[:limit]
+        .exclude(organization__membership_policy=Organization.MembershipPolicy.CLOSED)
+        .exclude(organization_id__in=viewer_active_org_ids)
     )
 
+    org_scores = list(
+        matching_memberships.values("organization_id", "organization__name")
+        .annotate(peer_score=Count("user_id", distinct=True))
+        .filter(peer_score__gte=min_peers)
+        .order_by("-peer_score", "organization__name")[:limit]
+    )
+
+    if not org_scores:
+        return []
+
+    top_org_ids = [s["organization_id"] for s in org_scores]
+
+    course_scores = dict(
+        matching_memberships.filter(
+            organization_id__in=top_org_ids,
+            user__in=course_peers,
+        )
+        .values("organization_id")
+        .annotate(course_peer_score=Count("user_id", distinct=True))
+        .values_list("organization_id", "course_peer_score")
+    )
+
+    orgs_by_id = {org.id: org for org in Organization.objects.filter(id__in=top_org_ids)}
+
     results: list[dict[str, Any]] = []
-    for org in candidates:
-        peer_score = getattr(org, "peer_score", 0)
-        course_score = getattr(org, "course_peer_score", 0)
+    for score_info in org_scores:
+        org_id = score_info["organization_id"]
+        org = orgs_by_id.get(org_id)
+        if not org:
+            continue
+        peer_score = score_info["peer_score"]
+        course_score = course_scores.get(org_id, 0)
         if peer_score >= 10:
             peer_bucket = "10+"
         elif peer_score >= 5:
             peer_bucket = "5+"
         else:
             peer_bucket = "3+"
-        reason = "course" if course_score > 0 else "program"
+        reason = "course" if course_score >= min_peers else "program"
         results.append(
             {
                 "organization": org,

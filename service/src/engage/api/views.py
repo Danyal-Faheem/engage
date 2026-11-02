@@ -363,12 +363,15 @@ def _sanitize_csv_cell(value: Any) -> str:
         value: Any cell content to sanitize.
 
     Returns:
-        String with formula trigger characters (=, +, -, @) safely escaped.
+        String with formula trigger characters safely escaped.
     """
     if value is None:
         return ""
     text = str(value)
-    if text and text[0] in ("=", "+", "-", "@"):
+    stripped = text.lstrip()
+    if (stripped and stripped[0] in ("=", "+", "-", "@", "\t", "\r")) or (
+        text and text[0] in ("\t", "\r")
+    ):
         return f"'{text}"
     return text
 
@@ -410,6 +413,7 @@ class EventAttendanceCsvView(APIView):
                 "organization",
                 "organization__course__connector",
                 "organization__course_group__course__connector",
+                "organization__program",
             ),
             pk=event_id,
         )
@@ -432,12 +436,16 @@ class EventAttendanceCsvView(APIView):
             ]
             ext_user_qs = ExternalUser.objects.filter(user=OuterRef("user_id"))
             course = getattr(event.organization, "course", None)
+            course_group = getattr(event.organization, "course_group", None)
+            program = getattr(event.organization, "program", None)
             if course is not None:
                 ext_user_qs = ext_user_qs.filter(connector=course.connector)
-            else:
-                course_group = getattr(event.organization, "course_group", None)
-                if course_group is not None:
-                    ext_user_qs = ext_user_qs.filter(connector=course_group.course.connector)
+            elif course_group is not None:
+                ext_user_qs = ext_user_qs.filter(connector=course_group.course.connector)
+            elif program is not None:
+                ext_user_qs = ext_user_qs.filter(
+                    connector__courses__programs=program
+                ).distinct()
             lms_username_subquery = Subquery(ext_user_qs.values("username")[:1])
             registrations = (
                 event.registrations.select_related("user", "attendance")
@@ -461,7 +469,7 @@ class EventAttendanceCsvView(APIView):
             yield writer.writerow(columns)
             for reg in registrations.iterator():
                 u = reg.user
-                disp_name = u.display_name or u.email or str(u.id)
+                disp_name = u.display_name or str(u.id)
                 att = getattr(reg, "attendance", None)
                 if att and att.checked_in_at:
                     checked_in_str = att.checked_in_at.astimezone(tz).isoformat()
@@ -641,10 +649,11 @@ class UserPreferencesView(APIView):
             )
 
         user = request.user
-        serializer = UserPreferencesSerializer(data=request.data)
+        serializer = UserPreferencesSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        user.share_course_signals = serializer.validated_data["share_course_signals"]
-        user.save(update_fields=["share_course_signals"])
+        if "share_course_signals" in serializer.validated_data:
+            user.share_course_signals = serializer.validated_data["share_course_signals"]
+            user.save(update_fields=["share_course_signals"])
         return Response(
             {"share_course_signals": user.share_course_signals},
             status=status.HTTP_200_OK,

@@ -14,11 +14,13 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
+from engage.api.views import _sanitize_csv_cell
 from engage.connectors.models import (
     Connector,
     Course,
     CourseGroup,
     ExternalUser,
+    Program,
 )
 from engage.events.models import Event
 from engage.events.services import (
@@ -224,14 +226,25 @@ def test_formula_injection_guard(
     staff_user: User,
 ) -> None:
     """Verify formula injection characters (=, +, -, @) are escaped with a leading single quote."""
-    # Create attendees with dangerous display names
+    # Direct cell sanitizer unit tests
+    assert _sanitize_csv_cell(" =1+1") == "' =1+1"
+    assert _sanitize_csv_cell("\t=CMD") == "'\t=CMD"
+    assert _sanitize_csv_cell("\tCMD") == "'\tCMD"
+    assert _sanitize_csv_cell("\r+999") == "'\r+999"
+    assert _sanitize_csv_cell("Normal Name") == "Normal Name"
+    assert _sanitize_csv_cell("") == ""
+    assert _sanitize_csv_cell(None) == ""
+
+    # Create attendees with dangerous display names including leading whitespace/tabs
     u_equal = User.objects.create_user(email="eq@campus.edu", display_name="=CMD|' /C calc'!A0")
     u_plus = User.objects.create_user(email="pl@campus.edu", display_name="+123456789")
     u_minus = User.objects.create_user(email="min@campus.edu", display_name="-DangerFormula")
     u_at = User.objects.create_user(email="at@campus.edu", display_name="@SUM(1,2)")
+    u_space_equal = User.objects.create_user(email="speq@campus.edu", display_name=" =1+1")
+    u_tab_cmd = User.objects.create_user(email="tabcmd@campus.edu", display_name="\t=CMD")
     u_safe = User.objects.create_user(email="safe@campus.edu", display_name="Alice Safe")
 
-    for u in [u_equal, u_plus, u_minus, u_at, u_safe]:
+    for u in [u_equal, u_plus, u_minus, u_at, u_space_equal, u_tab_cmd, u_safe]:
         create_membership_for_staff(
             staff_user, club_event.organization, u, state=Membership.State.ACTIVE
         )
@@ -254,6 +267,8 @@ def test_formula_injection_guard(
     assert "'+123456789" in names
     assert "'-DangerFormula" in names
     assert "'@SUM(1,2)" in names
+    assert "' =1+1" in names
+    assert "'\t=CMD" in names
     assert "Alice Safe" in names
 
 
@@ -491,3 +506,126 @@ def test_course_attendance_summary(
     api_client.force_authenticate(user=staff_user)
     resp_staff = api_client.get(url)
     assert resp_staff.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.django_db
+def test_user_without_display_name_exports_uuid_not_email(
+    api_client: APIClient,
+    club_event: Event,
+    officer_user: User,
+    staff_user: User,
+) -> None:
+    """Verify that a user without display_name exports their UUID, never their email."""
+    secret_email = "very_private_email_12345@campus.edu"
+    u_no_name = User.objects.create_user(
+        email=secret_email,
+        display_name="",
+    )
+    create_membership_for_staff(
+        staff_user, club_event.organization, u_no_name, state=Membership.State.ACTIVE
+    )
+    reg = register_for_event(club_event, u_no_name)
+    check_in_registration(officer_user, reg)
+
+    api_client.force_authenticate(user=officer_user)
+    url = f"/api/v1/events/{club_event.id}/attendance.csv"
+    resp = api_client.get(url)
+    assert resp.status_code == status.HTTP_200_OK
+
+    content = b"".join(resp.streaming_content).decode("utf-8")
+    assert secret_email not in content
+    assert str(u_no_name.id) in content
+
+
+@pytest.mark.django_db
+def test_program_space_attendance_export_connector_scoping(
+    api_client: APIClient,
+    staff_user: User,
+    officer_user: User,
+    connector: Connector,
+    login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify attendance export on program spaces scopes LMS usernames through program courses."""
+    # Another connector
+    monkeypatch.setenv("OTHER_CONNECTOR_SECRET", "other-secret")
+    other_conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Other LMS",
+        login_provider=login_provider,
+        base_url="https://other.example.edu",
+        internal_base_url="http://other:8000",
+        client_id="other-conn-client",
+        client_secret_env="OTHER_CONNECTOR_SECRET",
+    )
+
+    course = Course.objects.create(
+        connector=connector,
+        external_id="course-v1:Engage+PROG101+Demo",
+        title="Program Course 101",
+        short_code="PROG101",
+        tracked=True,
+    )
+    program = Program.objects.create(name="Degree Program")
+    program.courses.add(course)
+    program_space = ensure_space(program)
+
+    # Officer in program space
+    m_officer = create_membership_for_staff(
+        staff_user, program_space, officer_user, state=Membership.State.ACTIVE
+    )
+    appoint_officer(staff_user, m_officer, title="Director")
+
+    # Event in program space
+    now = timezone.now()
+    event = create_event(
+        staff_user,
+        program_space,
+        title="Program Orientation",
+        starts_at=now + datetime.timedelta(days=1),
+        ends_at=now + datetime.timedelta(days=1, hours=2),
+    )
+    event = publish_event(staff_user, event)
+
+    # Student with ExternalUser on the program's connector, and another on other_conn
+    student = User.objects.create_user(
+        email="prog_student@campus.edu",
+        display_name="Program Student",
+    )
+    create_membership_for_staff(
+        staff_user, program_space, student, state=Membership.State.ACTIVE
+    )
+    ExternalUser.objects.create(
+        connector=connector,
+        external_user_id="prog_ext_1",
+        username="correct_program_username",
+        user=student,
+    )
+    ExternalUser.objects.create(
+        connector=other_conn,
+        external_user_id="other_ext_1",
+        username="wrong_other_username",
+        user=student,
+    )
+
+    reg = register_for_event(event, student)
+    check_in_registration(officer_user, reg)
+
+    api_client.force_authenticate(user=officer_user)
+    url = f"/api/v1/events/{event.id}/attendance.csv"
+    resp = api_client.get(url)
+    assert resp.status_code == status.HTTP_200_OK
+
+    content = b"".join(resp.streaming_content).decode("utf-8")
+    rows = list(csv.reader(io.StringIO(content)))
+    header = rows[0]
+    assert header == [
+        "display_name",
+        "lms_username",
+        "registration_status",
+        "checked_in_at",
+        "voided",
+    ]
+    data_row = rows[1]
+    assert data_row[0] == "Program Student"
+    assert data_row[1] == "correct_program_username"

@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -400,8 +402,8 @@ def test_constant_queries_recommendations(
         _enroll(connector, course_a, p)
         create_membership_for_staff(staff_user, club1, p, state=Membership.State.ACTIVE)
 
-    # Single SQL query expected for recommendations
-    with django_assert_num_queries(1):
+    # Constant SQL queries (3 queries) expected for recommendations
+    with django_assert_num_queries(3):
         recs = recommended_organizations_for(viewer_user)
         assert len(recs) == 1
 
@@ -417,8 +419,8 @@ def test_constant_queries_recommendations(
             _enroll(connector, course_a, p)
             create_membership_for_staff(staff_user, club, p, state=Membership.State.ACTIVE)
 
-    # Must still execute exactly 1 query!
-    with django_assert_num_queries(1):
+    # Must still execute exactly 3 queries regardless of candidate club volume!
+    with django_assert_num_queries(3):
         recs = recommended_organizations_for(viewer_user)
         assert len(recs) == 6
 
@@ -493,3 +495,86 @@ def test_recommendations_and_preferences_api(
 
     viewer_user.refresh_from_db()
     assert viewer_user.share_course_signals is True
+
+    # Authenticated PATCH with empty payload (partial=True verification)
+    resp_pref_empty = api_client.patch(pref_url, {})
+    assert resp_pref_empty.status_code == status.HTTP_200_OK
+    assert resp_pref_empty.json() == {"share_course_signals": True}
+
+
+@pytest.mark.django_db
+def test_k_anonymity_reason_classification(
+    staff_user: User,
+    viewer_user: User,
+    connector: Connector,
+    course_a: Course,
+    course_b: Course,
+) -> None:
+    """Verify that when course peers < 3 but total peers >= 3, reason is 'program'."""
+    program = Program.objects.create(name="Engineering BS")
+    program.courses.add(course_a, course_b)
+
+    # Viewer enrolled only in Course A
+    _enroll(connector, course_a, viewer_user)
+
+    club = create_organization(staff_user, slug="stem-club", name="STEM Club")
+
+    # 2 peers enrolled in Course A (shared direct course with viewer)
+    course_peer1 = User.objects.create_user(email="cp1@campus.edu", display_name="CP 1")
+    course_peer2 = User.objects.create_user(email="cp2@campus.edu", display_name="CP 2")
+    _enroll(connector, course_a, course_peer1)
+    _enroll(connector, course_a, course_peer2)
+    create_membership_for_staff(staff_user, club, course_peer1, state=Membership.State.ACTIVE)
+    create_membership_for_staff(staff_user, club, course_peer2, state=Membership.State.ACTIVE)
+
+    # 2 peers enrolled in Course B (shared program only with viewer)
+    prog_peer1 = User.objects.create_user(email="pp1@campus.edu", display_name="PP 1")
+    prog_peer2 = User.objects.create_user(email="pp2@campus.edu", display_name="PP 2")
+    _enroll(connector, course_b, prog_peer1)
+    _enroll(connector, course_b, prog_peer2)
+    create_membership_for_staff(staff_user, club, prog_peer1, state=Membership.State.ACTIVE)
+    create_membership_for_staff(staff_user, club, prog_peer2, state=Membership.State.ACTIVE)
+
+    # Total peers in club = 4 (>= 3 threshold), but course peers = 2 (< 3 threshold)
+    recs = recommended_organizations_for(viewer_user)
+    assert len(recs) == 1
+    assert recs[0]["organization"].id == club.id
+    assert recs[0]["peer_bucket"] == "3+"
+    # K-anonymity protects the 2 course peers by classifying reason as "program"
+    assert recs[0]["reason"] == "program"
+
+    # Now add a 3rd peer to Course A (course peers reaches 3 >= 3)
+    course_peer3 = User.objects.create_user(email="cp3@campus.edu", display_name="CP 3")
+    _enroll(connector, course_a, course_peer3)
+    create_membership_for_staff(staff_user, club, course_peer3, state=Membership.State.ACTIVE)
+
+    recs_updated = recommended_organizations_for(viewer_user)
+    assert len(recs_updated) == 1
+    assert recs_updated[0]["peer_bucket"] == "5+"  # 5 total peers
+    assert recs_updated[0]["reason"] == "course"  # Course peers satisfies k-anonymity (>= 3)
+
+
+@pytest.mark.django_db
+def test_no_subquery_in_filter(
+    staff_user: User,
+    viewer_user: User,
+    connector: Connector,
+    course_a: Course,
+) -> None:
+    """Verify recommendation queries do not generate subqueries in FILTER clauses."""
+    _enroll(connector, course_a, viewer_user)
+
+    club = create_organization(staff_user, slug="sql-club", name="SQL Club")
+    for i in range(3):
+        p = User.objects.create_user(email=f"sql_p_{i}@campus.edu", display_name=f"SQL {i}")
+        _enroll(connector, course_a, p)
+        create_membership_for_staff(staff_user, club, p, state=Membership.State.ACTIVE)
+
+    with CaptureQueriesContext(connection) as queries:
+        recs = recommended_organizations_for(viewer_user)
+        assert len(recs) == 1
+
+    for q in queries.captured_queries:
+        sql = q["sql"].upper()
+        assert "FILTER (" not in sql
+        assert "FILTER(WHERE" not in sql
