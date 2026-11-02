@@ -39,7 +39,7 @@ const ManageMenuItem: React.FC<ManageMenuItemProps> = ({
     role="menuitem"
     to={to}
     onClick={onSelect}
-    className="flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-transform duration-75 active:scale-[0.98] hover:bg-stone-100 dark:hover:bg-stone-800/60 focus-visible:bg-stone-100 dark:focus-visible:bg-stone-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+    className="flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-transform duration-75 active:scale-[0.97] hover:bg-stone-100 dark:hover:bg-stone-800/60 focus-visible:bg-stone-100 dark:focus-visible:bg-stone-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
   >
     <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-200">
       {icon}
