@@ -1,12 +1,15 @@
 import {
+  AlertCircle,
   Ban,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   KeyRound,
   RotateCcw,
   ShieldCheck,
   Users,
+  X,
 } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
@@ -16,7 +19,9 @@ import {
   useManagerCheckIn,
   useUpdateAttendance,
 } from "../../hooks/useEvents";
+import { fetchAttendanceCsv } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
+import { saveBlob } from "../../lib/download";
 import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -40,6 +45,8 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
+  const [isDownloadingCsv, setIsDownloadingCsv] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const { data: attendees, isLoading: isLoadingAttendees } = useEventRegistrations(
     event?.id ?? null,
@@ -62,6 +69,23 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
           setTimeout(() => setCopied(false), 2000);
         })
         .catch(() => {});
+    }
+  };
+
+  // Downloads only after the file is fetched, so a refused or failed request keeps the dialog open
+  // and shows why.
+  const handleDownloadCsv = async () => {
+    setIsDownloadingCsv(true);
+    setDownloadError(null);
+    try {
+      const { blob, filename } = await fetchAttendanceCsv(event.id);
+      saveBlob(blob, filename);
+    } catch (error) {
+      setDownloadError(
+        error instanceof Error ? error.message : "Attendance download failed. Try again.",
+      );
+    } finally {
+      setIsDownloadingCsv(false);
     }
   };
 
@@ -173,11 +197,43 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                 Registered Attendees ({attendees?.length ?? event.active_registrations_count})
               </span>
             </h4>
-            <Badge variant="success" size="sm">
-              <ShieldCheck className="w-3 h-3" />
-              <span>Live Attendance Active</span>
-            </Badge>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                variant="outline"
+                size="sm"
+                isLoading={isDownloadingCsv}
+                onClick={handleDownloadCsv}
+                className="text-xs h-7 gap-1.5 bg-white dark:bg-stone-900 border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-50 dark:hover:bg-stone-800"
+              >
+                <Download className="w-3.5 h-3.5 text-stone-600 dark:text-stone-400" />
+                <span>Download attendance (CSV)</span>
+              </Button>
+              <Badge variant="success" size="sm">
+                <ShieldCheck className="w-3 h-3" />
+                <span>Live Attendance Active</span>
+              </Badge>
+            </div>
           </div>
+
+          {downloadError && (
+            <div
+              role="alert"
+              className="p-3 mb-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                <span>{downloadError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDownloadError(null)}
+                className="text-rose-600 hover:text-rose-800 dark:text-rose-300 dark:hover:text-rose-100 p-1 rounded transition-colors"
+                aria-label="Dismiss download error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {isLoading ? (
             <div className="space-y-2">
