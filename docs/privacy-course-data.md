@@ -1,0 +1,196 @@
+# Course Data and Privacy
+
+This document is for operators: the people who run an Engage installation connected to an Open edX LMS. It explains what the course connector copies from the LMS, how long the copies are kept, how they are deleted, what people can see, and what you have to decide. It describes what the code does. It is not legal advice, and Engage gives no legal advice.
+
+## 1. Who this is for and what it is not
+
+- **For:** the operator of an Engage installation that has a connector to an Open edX LMS, and anyone who answers for that installation's privacy.
+- **Not for:** learners and staff who use Engage. What they are told in the product is described in Section 7.
+- **Not legal advice.** Which laws apply to your institution, and what they require, is a decision for you and your legal advisers.
+- **Scope:** the course connector. Engage's own records, such as accounts, events, registrations and memberships, are outside this document, except where the connector creates or changes them.
+
+## 2. What is copied from the LMS, per user
+
+Each enrolment the LMS returns for a tracked course is copied. That includes learners who have never signed in to Engage, and inactive enrolments, which keep the active flag set to false. Staff on the course's staff or instructor roster who are not enrolled are copied as `teaching_staff`. A username that does not resolve to a numeric account ID is skipped and only counted in the sync counters.
+
+Stored per LMS user:
+
+| Field | Where it is stored | Notes |
+|---|---|---|
+| LMS account ID (numeric) | `ExternalUser.external_user_id` | Looked up through the LMS accounts API. Matched against the login provider's account ID to link an Engage account. |
+| LMS username | `ExternalUser.username` | Roster join key. Cleared 30 days after last seen when the user has a linked Engage account and no enrolment. |
+| Enrolment role | `Enrollment.role` | `learner` or `teaching_staff`. |
+| Active flag and end time | `Enrollment.is_active`, `Enrollment.ended_at` | |
+| First and last seen | `Enrollment.first_seen_at`, `Enrollment.last_seen_at`, `ExternalUser.last_seen_at` | `ExternalUser.last_seen_at` moves at most once a day. |
+| Group memberships | `CourseGroupMembership` | Cohort and team memberships only. |
+| Link to an Engage account | `ExternalUser.user` | Set when the person signs in through the connector's login provider. |
+
+Derived data in Engage: a sync also creates memberships in the course's spaces (`Membership` with origin `sync`), which record the Engage account, the space role and the state. Sync job rows store counters and error codes, not learner data.
+
+Not stored, per LMS user:
+
+| Field | What the connector does with it |
+|---|---|
+| Email address | Not read. The staff roster response includes emails, but the adapter reads only `username` from each row, and the parsed records have no field for an email. |
+| Name | Not read. Same as email. Cohort and team responses are read for `username` only. |
+| Enrolment mode (audit, verified, honor) | Not read. The enrolment row is read for `user` and `is_active` only. |
+| Grades | Not requested. No endpoint on the adapter's allowlist returns grades. |
+| Progress | Not requested. |
+| Cohort assignment type | Not read. Cohort objects are read for `id` and `name` only. |
+| Team descriptions | Not read. Team objects are read for `id` and `name` only. |
+
+Where this happens: `service/src/engage/connectors/adapters/openedx.py`. The adapter reads only the fields above, and the records it hands to the sync service (`RemoteMember`, `RemoteEnrollment`, `RemoteGroup` and `RemoteCourse` in `adapters/base.py`) hold only those fields. Response bodies are held in memory while they are parsed. They are not written to the database or to logs. LMS access tokens are not stored in the database either. They are kept in Django's cache, and because the project sets no `CACHES` value, that is Django's default in-process cache.
+
+## 3. What is copied per course and per group
+
+Per course (`Course`):
+
+- the LMS course key (`external_id`), title, short code (course number), start date and end date;
+- a status of `active`, `missing` or `archived`, and `missing_since` when the LMS stopped returning the course;
+- `tracked`, which says whether syncing is on, and `synced_at`, the last successful sync;
+- a link to the LTI course context when the course was launched from the LMS. A course created by a launch takes its title and short code from the launch claims.
+
+Catalogue discovery (`engage_sync --discover`) stores the title, short code and dates of every course in the LMS catalogue, with `tracked` off. This is course metadata, not learner data, but it covers courses that nobody has tracked.
+
+Per group (`CourseGroup`):
+
+- the kind (the Open edX adapter produces only `cohort` and `team`), the LMS group ID and the group name;
+- memberships, stored per enrolment as described in Section 2.
+
+Groups that disappear from the LMS are deleted at the next sync. Group names come from the LMS as they are, so a name that contains personal information stays personal information.
+
+`Program` is a set of courses defined by staff in Engage. It holds no LMS data.
+
+## 4. LMS APIs called and the credential used
+
+Every request uses one credential: a client-credentials OAuth application owned by the `engage_connector` LMS user. That user is a global staff account created with `--staff` and an unusable password. The Tutor LMS init task creates both (`tutor-plugin/tutorengage/templates/engage/tasks/lms/init`). The token request is `POST /oauth2/access_token`, with HTTP Basic authentication using the client ID and secret. Later requests carry the returned token as a Bearer token.
+
+These are the endpoints the adapter calls (`OPENEDX_ALLOWLIST` and the adapter methods in `openedx.py`):
+
+| Purpose | Request | Adapter method |
+|---|---|---|
+| Token | `POST /oauth2/access_token` | `get_token` |
+| Course metadata | `GET /api/courses/v1/courses/{course_key}` | `get_course` |
+| Catalogue | `GET /api/courses/v1/courses/?page_size=100` | `iter_courses` (discovery). The health check in `check()` sends a one-row request to the same path. |
+| Learners | `GET /api/enrollment/v1/enrollments?course_id=...&page_size=100` | `iter_enrollments` |
+| Staff and instructors | `POST /courses/{course_key}/instructor/api/list_course_role_members`, with roles `staff` and `instructor` | `iter_enrollments` |
+| Cohorts | `GET /api/cohorts/v1/courses/{course_key}/cohorts/` and `.../cohorts/{id}/users/` | `iter_groups` |
+| Teams | `GET /api/team/v0/teams/?course_id=...` and `GET /api/team/v0/team_membership/?team_id=...` | `iter_groups` |
+| Account IDs | `GET /api/user/v1/accounts?username=...`, in batches of 50 | `resolve_user_ids` |
+
+The HTTP client (`service/src/engage/connectors/http.py`) refuses any request whose method and path are not on the allowlist, does not follow redirects, and sends the bearer token only to the connector's own origin.
+
+Why this credential, and the risk in plain terms:
+
+- The adapter's notes say the learner enrolment endpoint requires global staff, and that the staff roster needs course instructor or global staff rights. The implementation plan also says Open edX has no course-scoped roster permission. That statement concerns LMS code that is not in this repository, so it could not be checked here.
+- The risk is that this account can read the rosters of any course on the LMS, including courses Engage does not track. The responses include emails and names. Engage keeps only what Section 2 lists, but the exposure on the LMS side is wider than what is copied.
+- Controls in Engage: the account has an unusable password, the secret is held only in the environment, the allowlist limits requests to the list above, and `engage_doctor` warns when the connector shares a client ID with the login application.
+- If your LMS provides a narrower read role later, the adapter would need a change to use it.
+
+## 5. Retention
+
+Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/management/commands/engage_purge_expired.py`). The window is `ENGAGE_SYNC_RETENTION_DAYS`, which defaults to 30.
+
+| Data | Rule | Setting |
+|---|---|---|
+| Enrolment that is no longer active | Deleted 30 days after `ended_at`. Its group memberships are deleted with it. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| External user with no enrolment and no linked Engage account | Deleted 30 days after `last_seen_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| External user with no enrolment and a linked Engage account | `username` is cleared 30 days after `last_seen_at`. The row keeps its numeric ID and its link. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Archived course | Mirror row deleted 30 days after its last update, with its enrolments, groups and sync jobs. The course space and its events and attendance stay, archived. | Archiving: `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180), or 7 days missing from the LMS. Deletion: `ENGAGE_SYNC_RETENTION_DAYS`. |
+| Finished sync job | Deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Deep Linking session | Deleted one day after it expires. | Fixed in code |
+| Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
+| Catalogue rows that were never tracked | No rule. | None |
+
+Differences from the implementation plan (section 6.12):
+
+- The plan says an external user with a linked account stays "until the user is deleted". The code keeps the row until 30 days after `last_seen_at` once the link is gone, because `ExternalUser.user` is set to null when a user is deleted.
+- The plan has no rule for untracked courses, disabled connectors, or catalogue rows. The code has none either, so these rows are kept until a purge command runs.
+- The plan says `engage_purge_expired` is run by a daily cron. The README's example is hourly. Either meets the rules, which are measured in days.
+
+Other facts: deletions run in batches of 500 rows, each in its own transaction. `ExternalUser.last_seen_at` is refreshed at most once a day, which is harmless against a 30-day window.
+
+## 6. Deletion
+
+### 6.1 Decommissioning a connector: `engage_connector_purge`
+
+`python service/manage.py engage_connector_purge <connector-id> [--dry-run]`
+
+- Refuses to run while any job of the connector is running.
+- Sets the connector to disabled. The connector row is kept.
+- Deletes the connector's courses, course groups, group memberships, enrolments, external user rows and sync jobs.
+- Archives the connector's course and group spaces. A program space is archived when its program has no courses left. If the program still has courses from another connector, its space is reconciled instead, so this connector's members drop out.
+- Keeps the connector row, all spaces (archived), memberships, events, registrations, attendance and Engage accounts.
+
+### 6.2 Erasing one LMS account: `engage_forget_lms_user`
+
+`python service/manage.py engage_forget_lms_user <connector-id> <external-user-id> [--dry-run]`
+
+- `<external-user-id>` is the numeric LMS account ID, which the External users admin shows as "External user id". The username does not work.
+- Deletes that external user row, its enrolments and its group memberships.
+- Sets sync-created memberships in the connector's spaces to `REMOVED`. Manual memberships are not touched.
+- Keeps the Engage account, its login link, its registrations and its attendance.
+- **This is not durable.** If the person is still enrolled on the LMS, the next sync recreates the rows and moves the `REMOVED` memberships back to active. Remove the enrolment, or retire the LMS account, before you run this command.
+
+### 6.3 Connector decommission path
+
+1. Stop the sync worker, or confirm no job is running.
+2. Run `engage_connector_purge <connector-id> --dry-run`, then run it without the flag.
+3. Check that the connector shows as disabled.
+4. Optionally delete the connector row in the Connectors admin. After the purge, its courses and external users, which hold `PROTECT` references to it, no longer exist.
+5. Remove the LMS application and user by your LMS procedure. This repository provides no command for that, and the connector secret can be removed from the environment.
+
+### 6.4 LMS user erasure path
+
+1. Remove the person from the course on the LMS, or retire their account.
+2. Run `engage_forget_lms_user <connector-id> <external-user-id> --dry-run`, then run it without the flag.
+3. Confirm after the next sync that the rows do not come back. If they do, the person is still enrolled on the LMS.
+
+### 6.5 What is not deleted
+
+- **Engage accounts.** The code has no self-service deletion and no erasure command. The Django admin can try to delete a user, but `PROTECT` foreign keys stop it for any user with memberships (`Membership.user`), registrations (`Registration.user`), a login account (`ProviderAccount.user`), an LTI identity or a launch grant. An erasure request for an Engage account is therefore a manual data-model task. The implementation plan records this as a known gap, and the code matches it.
+- Events, registrations, attendance and space memberships. Archived spaces keep them.
+- Database backups. Deleted rows stay in backups until those backups expire under your backup policy.
+- The connector row, until you delete it.
+- Logs. The HTTP client logs URLs without their query strings, so usernames sent as query parameters are not logged by it. The sync logs use job IDs and course keys.
+
+## 7. Transparency to the user
+
+- **`GET /api/v1/me/course-data/`** returns one entry per enrolment linked to the signed-in user's account. Each entry has `course_id` (the Engage course UUID, not the LMS key), `title`, `role`, `is_active`, `synced_at` and `groups` (kind and name). It has no LMS username and no LMS identifier. Only the signed-in user can call it, and it returns only that user's own enrolments, including for staff.
+- **Who sees what.** A person who never signed in has no linked account, so this endpoint shows them nothing. Other people cannot read their rows through it.
+- **My Involvement** has a "Your courses" section. Its "Course data Engage holds" disclosure says Engage keeps the LMS username, the enrolment role and the group memberships, and does not keep email, name, grades or progress. It shows the last sync date. It does not mention the numeric LMS account ID or the link to the Engage account, which Engage also stores. Put both in your own user notice.
+- **The recommendation opt-out** is the switch "Count me in course recommendations" in the same section. It sets `share_course_signals`, which defaults to on. Turning it off removes the user from other people's peer counts from the next request. It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's recommendation rail is shown whenever the API returns clubs, so the switch does not hide it either. It does not change course-space membership or the course data the user sees. The implementation plan's e2e flow 4 expected the rail to disappear after opt-out. The code does not do that, and the e2e suite does not test it.
+
+## 8. Recommendations and minimum group size
+
+- **Threshold:** a club is recommended only when at least `ENGAGE_RECOMMENDATION_MIN_PEERS` peers (3 by default) are active members of it.
+- **Buckets:** `10+` for 10 or more peers, `5+` for 5 to 9, and `3+` for fewer than 5. The `3+` label is fixed, so a threshold below 3 still shows "3+" for a single peer.
+- **What is shown:** the club, its bucket and a reason (`course` or `program`). No peer is named or identified.
+- **Who counts as a peer:** a learner with an active enrolment in a course that the viewer is actively enrolled in, or in any course of a program the viewer is actively enrolled in. The peer's account must be linked and must have sharing on. The My Involvement copy says "people in your courses". For program peers, that is not accurate, so record it as a gap in your notice.
+- **Limits of the threshold:** it is a minimum count, not an anonymity guarantee. A bucket still tells the viewer that at least that many people in their courses or programs joined the club. Decide whether that suits your institution, and raise the threshold if it does not.
+
+## 9. Your obligations as the operator
+
+- You are the data controller for your installation. You decide the purposes and means of processing the LMS data.
+- Record the lawful basis for copying LMS data and for the recommendations, for example legitimate interest or public task. Which basis applies, if any, is your decision.
+- Decide whether a data protection impact assessment is needed under the law that applies to you. The sync copies data about people who have never used Engage, and recommendations are built from other people's enrolments. Both facts may bear on that decision.
+- Keep the retention settings, the deletion procedure and your decisions in your own records.
+- Tell learners and staff what is copied, as your law requires. Section 7 describes the in-product disclosure, which does not cover everything the connector keeps.
+- The LMS credential is a global staff account on a system you may not run. Agree its use with whoever runs the LMS.
+
+## 10. Checklist for an operator
+
+1. Record the lawful basis, and decide whether an impact assessment is needed.
+2. Decide which courses will be tracked, and who may track them.
+3. Set `ENGAGE_PUBLIC_BASE_URL` to the public HTTPS address of Engage before you enable Deep Linking.
+4. Review `ENGAGE_SYNC_RETENTION_DAYS`, `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` and `ENGAGE_RECOMMENDATION_MIN_PEERS`.
+5. Decide whether `create_course_spaces`, `create_group_spaces` and `course_staff_manage_spaces` suit your policy, and set them before the first sync.
+6. Keep the connector secret out of shared configuration and shared logs. Rotate it if it has been shared.
+7. Run `engage_doctor` with network checks after setup and after each upgrade.
+8. Confirm a sync worker is running: `engage-worker` under Tutor, or your own process elsewhere.
+9. Run `engage_purge_expired` regularly. The README's hourly cron entry does this.
+10. When someone leaves or asks for erasure, remove them in the LMS first, then run `engage_forget_lms_user` with `--dry-run`, then without it.
+11. When you decommission an LMS, run `engage_connector_purge` with `--dry-run`, then without it, then remove the LMS application and user.
+12. Review untracked courses and disabled connectors yourself. No retention rule removes their rows.
+13. Limit who can download attendance. Course-space exports include LMS usernames.
+14. Put the gaps from Sections 5 to 8 into your own user notice and privacy records.
