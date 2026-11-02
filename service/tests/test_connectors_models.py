@@ -351,3 +351,36 @@ def test_admin_permissions_and_read_only_protections() -> None:
     sync_job_admin = SyncJobAdmin(SyncJob, admin.site)
     assert sync_job_admin.has_add_permission(request) is False
     assert sync_job_admin.has_change_permission(request) is False
+
+
+@pytest.mark.django_db
+def test_mirror_admins_refuse_delete_and_sync_now_queues_tracked_courses(
+    connector: Connector, course: Course
+) -> None:
+    """Mirror rows cannot be deleted by hand; Sync now queues one manual job per course."""
+    from django.contrib.admin.sites import AdminSite
+    from django.contrib.messages.storage.fallback import FallbackStorage
+
+    from engage.connectors.admin import ConnectorAdmin
+
+    request = RequestFactory().get("/admin/")
+    for model_admin_cls, model in (
+        (CourseAdmin, Course),
+        (CourseGroupAdmin, CourseGroup),
+        (ExternalUserAdmin, ExternalUser),
+        (EnrollmentAdmin, Enrollment),
+        (CourseGroupMembershipAdmin, CourseGroupMembership),
+    ):
+        assert model_admin_cls(model, admin.site).has_delete_permission(request) is False
+
+    course.tracked = True
+    course.save(update_fields=["tracked"])
+    admin_instance = ConnectorAdmin(Connector, AdminSite())
+    request.user = User.objects.create_user(email="ops@example.edu")
+    request.session = {}
+    request._messages = FallbackStorage(request)
+    admin_instance.sync_now(request, Connector.objects.filter(pk=connector.pk))
+
+    assert SyncJob.objects.filter(
+        connector=connector, course=course, reason=SyncJob.Reason.MANUAL, status="queued"
+    ).exists()

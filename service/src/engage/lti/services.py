@@ -880,9 +880,9 @@ def validate_launch_claims(
         parsed_url = urlsplit(return_url)
         if not parsed_url.scheme or not parsed_url.netloc:
             raise LTIValidationError("deep_link_return_url must be an absolute URL.")
-        if parsed_url.scheme != "https" and not (
-            settings.DEBUG or getattr(settings, "ENGAGE_ALLOW_INSECURE_DEV", False)
-        ):
+        # HTTPS is waived only under DEBUG. The origin check is never waived: a return URL
+        # outside the issuer would receive the signed response.
+        if parsed_url.scheme != "https" and not settings.DEBUG:
             raise LTIValidationError("deep_link_return_url must use HTTPS.")
 
         issuer_netloc = urlsplit(registration.issuer).netloc.lower()
@@ -890,18 +890,19 @@ def validate_launch_claims(
         origin_matches = return_netloc == issuer_netloc or return_netloc.endswith(
             f".{issuer_netloc}"
         )
-        if not origin_matches and not (
-            settings.DEBUG or getattr(settings, "ENGAGE_ALLOW_INSECURE_DEV", False)
-        ):
+        if not origin_matches:
             raise LTIValidationError("deep_link_return_url origin must match registration issuer.")
 
         accept_types = dl_settings.get("accept_types")
         if not isinstance(accept_types, list) or "ltiResourceLink" not in accept_types:
             raise LTIValidationError("accept_types must include ltiResourceLink.")
 
+        # Engage opens every launch in a new window (decision 8), so the picker must accept it.
         doc_targets = dl_settings.get("accept_presentation_document_targets")
-        if doc_targets is not None and not isinstance(doc_targets, list):
+        if not isinstance(doc_targets, list):
             raise LTIValidationError("accept_presentation_document_targets must be a list.")
+        if "window" not in doc_targets:
+            raise LTIValidationError("accept_presentation_document_targets must include window.")
 
         raw_data = dl_settings.get("data", "")
         if raw_data is not None and raw_data != "":

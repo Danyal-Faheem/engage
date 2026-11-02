@@ -420,7 +420,7 @@ def reconcile_space_memberships(
                 changes.untouched += 1
 
     if to_create:
-        Membership.objects.bulk_create(to_create, batch_size=1000)
+        Membership.objects.bulk_create(to_create)
     if to_update:
         Membership.objects.bulk_update(
             to_update,
@@ -434,7 +434,6 @@ def reconcile_space_memberships(
                 "role_changed_at",
                 "updated_at",
             ],
-            batch_size=1000,
         )
 
     return changes

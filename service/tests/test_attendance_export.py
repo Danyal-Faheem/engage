@@ -487,9 +487,11 @@ def test_course_attendance_summary(
     resp = api_client.get(url)
     assert resp.status_code == status.HTTP_200_OK
     data = resp.json()
-    assert len(data) == 3
+    # Only the course space's own events: the cohort space's event is a separate organization.
+    assert len(data) == 2
 
     by_title = {item["title"]: item for item in data}
+    assert "Cohort Discussion" not in by_title
     assert by_title["Lab Lecture 1"]["registered_count"] == 3
     assert by_title["Lab Lecture 1"]["attended_count"] == 2
     assert by_title["Lab Lecture 1"]["event_id"] == str(event1.id)
@@ -497,10 +499,6 @@ def test_course_attendance_summary(
     assert by_title["Lab Lecture 2"]["registered_count"] == 0
     assert by_title["Lab Lecture 2"]["attended_count"] == 0
     assert by_title["Lab Lecture 2"]["event_id"] == str(event2.id)
-
-    assert by_title["Cohort Discussion"]["registered_count"] == 1
-    assert by_title["Cohort Discussion"]["attended_count"] == 1
-    assert by_title["Cohort Discussion"]["event_id"] == str(event_group.id)
 
     # Staff -> 200
     api_client.force_authenticate(user=staff_user)
@@ -592,9 +590,7 @@ def test_program_space_attendance_export_connector_scoping(
         email="prog_student@campus.edu",
         display_name="Program Student",
     )
-    create_membership_for_staff(
-        staff_user, program_space, student, state=Membership.State.ACTIVE
-    )
+    create_membership_for_staff(staff_user, program_space, student, state=Membership.State.ACTIVE)
     ExternalUser.objects.create(
         connector=connector,
         external_user_id="prog_ext_1",

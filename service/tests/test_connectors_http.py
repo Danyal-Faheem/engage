@@ -15,6 +15,7 @@ import pytest
 import requests
 from django.core.cache import cache
 
+from engage.connectors.adapters.openedx import OPENEDX_ALLOWLIST
 from engage.connectors.http import (
     DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_READ_TIMEOUT,
@@ -369,3 +370,115 @@ def test_redaction_in_logs_and_exceptions(
     err = ConnectorHttpError("auth_failed", 401, "Authentication failed")
     assert secret_token not in str(err)
     assert connector.client_secret not in str(err)
+
+
+def test_retry_after_is_capped(connector: Connector, allowlist: Any) -> None:
+    """An upstream Retry-After cannot park the worker for longer than the cap."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(429, headers={"Retry-After": "86400"}),
+        make_mock_response(200, json_data={"ok": True}),
+    ]
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with patch("time.sleep") as mock_sleep:
+        assert client.get("/api/courses/v1/courses/test").status_code == 200
+    mock_sleep.assert_called_once_with(60.0)
+
+
+def test_redirects_are_refused_not_followed(connector: Connector, allowlist: Any) -> None:
+    """A 3xx is an error, and requests are sent with redirects disabled."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(
+        302, headers={"Location": "https://evil.example.net/steal"}
+    )
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "upstream_error"
+    assert exc_info.value.status_code == 302
+    assert mock_session.request.call_args.kwargs["allow_redirects"] is False
+
+
+def test_absolute_url_on_foreign_host_refused_before_token(
+    connector: Connector, allowlist: Any
+) -> None:
+    """A pagination link to another host is refused before any bearer token is fetched."""
+    mock_session = MagicMock(spec=requests.Session)
+    token_fetcher = MagicMock(return_value=("token", 3600))
+    client = ConnectorHttpClient(
+        connector, allowlist, token_fetcher=token_fetcher, session=mock_session
+    )
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("https://evil.example.net/api/courses/v1/courses/?cursor=2")
+    assert exc_info.value.error_code == "forbidden"
+    assert token_fetcher.call_count == 0
+    assert mock_session.request.call_count == 0
+
+
+def test_lookalike_host_is_refused(connector: Connector, allowlist: Any) -> None:
+    """A host that merely starts with the connector's public URL is a different origin."""
+    mock_session = MagicMock(spec=requests.Session)
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("https://lms.example.edu.evil.example/api/courses/v1/courses/?cursor=2")
+    assert exc_info.value.error_code == "forbidden"
+    assert mock_session.request.call_count == 0
+
+
+def test_absolute_url_on_connector_origin_is_rebased_to_internal(
+    connector: Connector, allowlist: Any
+) -> None:
+    """A next link on the public origin is sent to the internal base URL with the same path."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={})
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    client.get("https://lms.example.edu/api/courses/v1/courses/?cursor=2")
+    assert (
+        mock_session.request.call_args.kwargs["url"]
+        == "http://lms:8000/api/courses/v1/courses/?cursor=2"
+    )
+
+
+def test_logs_never_contain_query_strings(
+    connector: Connector, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Usernames sent in a query string stay out of logs, including exception text."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = requests.exceptions.ConnectionError(
+        "Max retries exceeded with url: /api/user/v1/accounts?username=alice-secret"
+    )
+    client = ConnectorHttpClient(connector, OPENEDX_ALLOWLIST, session=mock_session, max_attempts=1)
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(ConnectorHttpError):
+        client.get("/api/user/v1/accounts?username=alice-secret,bob-secret")
+    assert "alice-secret" not in caplog.text
+    assert "bob-secret" not in caplog.text
+    assert "/api/user/v1/accounts" in caplog.text
+
+
+def test_allowlist_matches_path_only_and_exact_segments(connector: Connector) -> None:
+    """Only the adapter's exact endpoints pass; a query string cannot widen a rule."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={})
+    client = ConnectorHttpClient(connector, OPENEDX_ALLOWLIST, session=mock_session)
+
+    refused = [
+        "/api/enrollment/v1/enrollments_export",
+        "/api/courses/v1/courses/course-v1%3AX%2BY%2BZ/extra/../../grades",
+        "/api/grades/v1/grades/?x=/api/courses/v1/courses/",
+        "/api/user/v1/accountsx",
+        "/api/team/v0/topics/",
+    ]
+    for path in refused:
+        with pytest.raises(ConnectorHttpError) as exc_info:
+            client.get(path)
+        assert exc_info.value.error_code == "forbidden", path
+    assert mock_session.request.call_count == 0
+
+    client.get("/api/enrollment/v1/enrollments?course_id=course-v1%3AX%2BY%2BZ&page_size=100")
+    assert mock_session.request.call_count == 1

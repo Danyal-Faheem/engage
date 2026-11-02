@@ -306,17 +306,22 @@ class Command(BaseCommand):
 
             now = timezone.now()
             threshold = 2 * connector.sync_interval
-            oldest_queued = (
-                SyncJob.objects.filter(connector=connector, status=SyncJob.Status.QUEUED)
-                .order_by("created_at")
+            # Age a job from when it became due, so a retry parked by backoff is not a false alarm.
+            oldest_due = (
+                SyncJob.objects.filter(
+                    connector=connector,
+                    status=SyncJob.Status.QUEUED,
+                    not_before__lte=now,
+                )
+                .order_by("not_before")
                 .first()
             )
-            if oldest_queued:
-                age = now - oldest_queued.created_at
+            if oldest_due:
+                age = now - oldest_due.not_before
                 if age > threshold:
                     self._warn(
-                        f"Connector '{connector.name}': oldest queued SyncJob ({oldest_queued.id}) "
-                        f"is older than 2 * sync_interval ({age} > {threshold}); "
+                        f"Connector '{connector.name}': oldest due SyncJob ({oldest_due.id}) "
+                        f"has waited longer than 2 * sync_interval ({age} > {threshold}); "
                         "sync worker not running."
                     )
                 else:

@@ -57,9 +57,7 @@ def connector(test_login_provider: LoginProvider) -> Connector:
 
 
 @pytest.fixture
-def connector_hierarchy(
-    connector: Connector, test_user: User
-) -> dict[str, Any]:
+def connector_hierarchy(connector: Connector, test_user: User) -> dict[str, Any]:
     """Fixture creating a full course, group, enrollment, and sync job hierarchy."""
     course_space = Organization.objects.create(
         name="Course Space 101",
@@ -351,10 +349,7 @@ def test_forget_execution_linked_user(
     assert manual_mem.state == Membership.State.ACTIVE
 
     # Check unrelated org membership was NOT touched
-    assert (
-        Membership.objects.get(id=unrelated_mem.id).state
-        == Membership.State.ACTIVE
-    )
+    assert Membership.objects.get(id=unrelated_mem.id).state == Membership.State.ACTIVE
 
     # Check user account preserved
     assert User.objects.filter(id=ext_user.user.id).exists()
@@ -435,3 +430,95 @@ def test_forget_revokes_program_space_sync_membership(
     assert prog_membership.role == Membership.Role.MEMBER
     assert prog_membership.removed_at is not None
     assert prog_membership.updated_at is not None
+
+
+@pytest.mark.django_db
+def test_purge_archives_orphaned_program_space_and_reconciles_shared_program(
+    connector: Connector, connector_hierarchy: dict[str, Any]
+) -> None:
+    """A purge archives a program space left with no courses, and drops the purged members from
+    a program that still has courses from another connector."""
+    ext_user = connector_hierarchy["external_user"]
+    course = connector_hierarchy["course"]
+    other_connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Other LMS",
+        login_provider=connector.login_provider,
+        base_url="https://other-lms.example.edu",
+        client_id="other-client",
+        client_secret_env=connector.client_secret_env,
+    )
+    other_course = Course.objects.create(
+        connector=other_connector, external_id="other-course", tracked=True
+    )
+
+    orphan_space = Organization.objects.create(
+        name="Orphan Program",
+        slug="orphan-program",
+        created_by=ext_user.user,
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    orphan = Program.objects.create(name="Orphan", space=orphan_space)
+    orphan.courses.add(course)
+
+    shared_space = Organization.objects.create(
+        name="Shared Program",
+        slug="shared-program",
+        created_by=ext_user.user,
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    shared = Program.objects.create(name="Shared", space=shared_space)
+    shared.courses.add(course, other_course)
+    Membership.objects.create(
+        organization=shared_space,
+        user=ext_user.user,
+        state=Membership.State.ACTIVE,
+        origin=Membership.Origin.SYNC,
+    )
+
+    call_command("engage_connector_purge", str(connector.id), stdout=io.StringIO())
+
+    orphan_space.refresh_from_db()
+    shared_space.refresh_from_db()
+    assert orphan_space.status == Organization.Status.ARCHIVED
+    assert shared_space.status == Organization.Status.ACTIVE
+    assert (
+        Membership.objects.get(organization=shared_space, user=ext_user.user).state
+        == Membership.State.REMOVED
+    )
+    assert not ExternalUser.objects.filter(connector=connector).exists()
+
+
+@pytest.mark.django_db
+def test_course_data_endpoint_shows_own_mirror_data_without_lms_identifiers(
+    connector: Connector, connector_hierarchy: dict[str, Any], test_user: User
+) -> None:
+    """GET /api/v1/me/course-data/ lists the caller's courses and groups, with no LMS ids."""
+    from rest_framework.test import APIClient
+
+    ext_user = connector_hierarchy["external_user"]
+    client = APIClient()
+    assert client.get("/api/v1/me/course-data/").status_code in (401, 403)
+
+    client.force_authenticate(user=test_user)
+    response = client.get("/api/v1/me/course-data/")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["title"] == connector_hierarchy["course"].title
+    assert body[0]["role"] == "learner"
+    assert body[0]["is_active"] is True
+    assert "synced_at" in body[0]
+    assert set(body[0]) == {
+        "course_id",
+        "title",
+        "role",
+        "is_active",
+        "synced_at",
+        "groups",
+    }
+
+    raw = response.content.decode()
+    assert ext_user.external_user_id not in raw
+    assert ext_user.username not in raw
+    assert connector_hierarchy["course"].external_id not in raw

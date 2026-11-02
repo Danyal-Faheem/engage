@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from django.contrib import admin
 from django.http import HttpRequest
 
+from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 
 from .models import (
@@ -19,11 +20,14 @@ from .models import (
     Program,
     SyncJob,
 )
+from .services import request_sync, save_connector, save_program, set_course_tracked
 
 
 @admin.register(Connector)
 class ConnectorAdmin(ServiceErrorAdminMixin):
     """Admin configuration for LMS Connector."""
+
+    actions = ("sync_now",)
 
     list_display = (
         "name",
@@ -88,6 +92,28 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
         ),
     )
 
+    def save_model(self, request: HttpRequest, obj: Connector, form: Any, change: bool) -> None:
+        """Save the connector through the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The Connector being saved.
+            form: The ModelForm instance.
+            change: True when editing an existing connector.
+        """
+        save_connector(obj)
+
+    @admin.action(description="Sync now: queue a manual sync for each tracked course")
+    def sync_now(self, request: HttpRequest, queryset: Any) -> None:
+        """Queue a manual sync job for every tracked course of the selected connectors.
+
+        Args:
+            request: The incoming HTTP request.
+            queryset: Selected Connector rows.
+        """
+        queued = sum(request_sync(connector) for connector in queryset)
+        self.message_user(request, f"Queued {queued} course sync job(s).")
+
 
 @admin.register(Course)
 class CourseAdmin(ServiceErrorAdminMixin):
@@ -132,6 +158,25 @@ class CourseAdmin(ServiceErrorAdminMixin):
         """Prevent manual creation of mirror course records in admin."""
         return False
 
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Mirror courses are removed by retention or by connector purge, never by hand."""
+        return False
+
+    def save_model(self, request: HttpRequest, obj: Course, form: Any, change: bool) -> None:
+        """Route the only editable mirror field, tracking, through the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The Course being saved.
+            form: The ModelForm instance.
+            change: True when editing an existing course.
+        """
+        previous = Course.objects.get(pk=obj.pk)
+        if previous.tracked == obj.tracked:
+            return
+        updated = set_course_tracked(obj, tracked=obj.tracked, actor=cast(User, request.user))
+        obj.__dict__.update(updated.__dict__)
+
 
 @admin.register(CourseGroup)
 class CourseGroupAdmin(ServiceErrorAdminMixin):
@@ -150,6 +195,10 @@ class CourseGroupAdmin(ServiceErrorAdminMixin):
         """Prevent manual editing of mirror course group records in admin."""
         return False
 
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Mirror groups are removed by sync, never by hand."""
+        return False
+
 
 @admin.register(ExternalUser)
 class ExternalUserAdmin(ServiceErrorAdminMixin):
@@ -166,6 +215,10 @@ class ExternalUserAdmin(ServiceErrorAdminMixin):
 
     def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:
         """Prevent manual editing of external user mirror records."""
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Deleting a roster user by hand would orphan enrolments; use engage_forget_lms_user."""
         return False
 
 
@@ -202,6 +255,10 @@ class EnrollmentAdmin(ServiceErrorAdminMixin):
         """Prevent manual editing of enrollment mirror records."""
         return False
 
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Enrolments are ended by sync, never deleted by hand."""
+        return False
+
 
 @admin.register(CourseGroupMembership)
 class CourseGroupMembershipAdmin(ServiceErrorAdminMixin):
@@ -218,6 +275,10 @@ class CourseGroupMembershipAdmin(ServiceErrorAdminMixin):
         """Prevent manual editing of group membership mirror records."""
         return False
 
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Group memberships follow the roster, so they are never deleted by hand."""
+        return False
+
 
 @admin.register(Program)
 class ProgramAdmin(ServiceErrorAdminMixin):
@@ -226,7 +287,48 @@ class ProgramAdmin(ServiceErrorAdminMixin):
     list_display = ("name", "space", "created_by", "created_at")
     search_fields = ("name",)
     filter_horizontal = ("courses",)
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = ("space", "created_by", "created_at", "updated_at")
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": ("name", "courses"),
+                "description": (
+                    "Saving creates the program's space and lists the enrolled members of its "
+                    "courses. Deleting a program leaves its space in place."
+                ),
+            },
+        ),
+        (
+            "Audit",
+            {"fields": ("space", "created_by", "created_at", "updated_at")},
+        ),
+    )
+
+    def save_model(self, request: HttpRequest, obj: Program, form: Any, change: bool) -> None:
+        """Stamp the creator on new programs.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The Program being saved.
+            form: The ModelForm instance.
+            change: True when editing an existing program.
+        """
+        if not change:
+            obj.created_by = cast(User, request.user)
+        super().save_model(request, obj, form, change)
+
+    def save_related(self, request: HttpRequest, form: Any, formsets: Any, change: bool) -> None:
+        """Save the course selection, then create or update the program's space and members.
+
+        Args:
+            request: The incoming HTTP request.
+            form: The ModelForm instance.
+            formsets: Inline formsets for the change form.
+            change: True when editing an existing program.
+        """
+        super().save_related(request, form, formsets, change)
+        save_program(form.instance)
 
 
 @admin.register(SyncJob)

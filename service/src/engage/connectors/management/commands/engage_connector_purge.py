@@ -16,8 +16,10 @@ from engage.connectors.models import (
     CourseGroupMembership,
     Enrollment,
     ExternalUser,
+    Program,
     SyncJob,
 )
+from engage.connectors.services import reconcile_program_space
 from engage.organizations.models import Organization
 
 
@@ -75,12 +77,12 @@ class Command(BaseCommand):
         course_spaces = Organization.objects.filter(course__connector=connector)
         group_spaces = Organization.objects.filter(course_group__course__connector=connector)
         all_spaces = (course_spaces | group_spaces).distinct()
+        # A program can span several connectors, so its space is handled after the purge.
+        affected_programs = list(Program.objects.filter(courses__connector=connector).distinct())
 
         course_groups = CourseGroup.objects.filter(course__connector=connector)
         courses = Course.objects.filter(connector=connector)
-        group_memberships = CourseGroupMembership.objects.filter(
-            group__course__connector=connector
-        )
+        group_memberships = CourseGroupMembership.objects.filter(group__course__connector=connector)
         enrollments = Enrollment.objects.filter(course__connector=connector)
         external_users = ExternalUser.objects.filter(connector=connector)
         sync_jobs = SyncJob.objects.filter(connector=connector)
@@ -118,6 +120,14 @@ class Command(BaseCommand):
             courses.delete()
             external_users.delete()
             sync_jobs.delete()
+            now = timezone.now()
+            for program in affected_programs:
+                if program.courses.exists():
+                    reconcile_program_space(program)  # drops this connector's members only
+                elif program.space_id is not None:
+                    Organization.objects.filter(pk=program.space_id).update(
+                        status=Organization.Status.ARCHIVED, updated_at=now
+                    )
 
         self.stdout.write(
             f"Connector '{connector.name}' ({connector.id}) purged successfully:\n"
