@@ -1,199 +1,132 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, type Route, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { CLUB_NAME, COURSE_SPACE_NAME, launchDeepLinkAsInstructor } from "./support/lti";
 
 /*
- * LTI Deep Linking picker (plan 6.11, 6.13). A real deep-link session needs an LMS launch with an
- * elevated grant, which the e2e backend cannot produce, so the picker's three endpoints are mocked
- * here: the session, the candidate lists, and the respond call. The return page is mocked too, so
- * the test can check that the browser leaves for the LMS return URL.
+ * LTI Deep Linking picker (plan 6.11, 6.13). Each test starts a real deep linking request from the
+ * test platform, so the session is owned by the instructor and the respond call runs against an
+ * elevated launch grant. Respond consumes the session, so every test starts its own launch. The
+ * return leg is verified by the test platform, which checks Engage's signature against /lti/jwks/
+ * and shows the content items it accepted.
  */
 
-const SESSION_ID = "e3a1c5d7-2b4f-4c6e-8a9b-0d1e2f3a4b5c";
-const CONTEXT = {
-  id: "5f6e7d8c-9b0a-4f1e-8d2c-3b4a5f6e7d8c",
-  title: "CS101 Introduction to Computing",
-  label: "CS101",
-};
-const ROBOTICS = {
-  id: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
-  type: "org",
-  title: "Robotics & Autonomous Systems Society",
-  text: "Build machines that move",
-  category: "engineering_tech",
-  kind: "club",
-  slug: "robotics-society",
-};
-const CULINARY = {
-  id: "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a",
-  type: "org",
-  title: "Campus Culinary & Fermentation Guild",
-  text: "",
-  category: "arts_media",
-  kind: "course_space",
-  slug: "culinary-guild",
-};
-const ROVER = {
-  id: "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
-  type: "event",
-  title: "Autonomous Rover Showcase",
-  text: "2026-11-05 18:00 | Engineering Quad Lab 101",
-  organization_name: "Robotics & Autonomous Systems Society",
-};
-const RETURN_URL = `/lti/deep-link/${SESSION_ID}/return/`;
+const CULINARY_NAME = "Campus Culinary & Fermentation Guild";
+const ROVER_NAME = "Autonomous Rover Showcase";
+const UNKNOWN_SESSION = "9b2f6c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d";
 
-interface PickerOptions {
-  acceptMultiple: boolean;
-  sessionStatus?: number;
-}
+const VERIFIED_HEADING = "Verified deep linking response";
+const RETURN_PATH = /\/fake_lms\/deep-link\/return\/\?state=/;
 
 /**
- * Serves the deep link session, candidate lists and respond endpoint, and records the respond body.
+ * Asserts the test platform verified the return and lists the expected content items.
  *
- * @param page - Page to route.
- * @param options - Whether several items may be picked, and an optional failing session status.
- * @returns Live record of respond request bodies.
+ * @param page - Tab that auto-submitted to the test platform's return endpoint.
+ * @param expectedTargets - Engage target prefixes, in the order the items were selected.
  */
-async function servePicker(page: Page, options: PickerOptions): Promise<unknown[]> {
-  const responds: unknown[] = [];
-  await page.route(`**/api/v1/deep-links/${SESSION_ID}/`, async (route: Route) => {
-    if (options.sessionStatus) {
-      await route.fulfill({ status: options.sessionStatus, json: { detail: "Not found." } });
-      return;
-    }
-    await route.fulfill({
-      json: {
-        id: SESSION_ID,
-        context: CONTEXT,
-        accept_multiple: options.acceptMultiple,
-        expires_at: new Date(Date.now() + 25 * 60 * 1000).toISOString(),
-      },
-    });
-  });
-  await page.route(`**/api/v1/deep-links/${SESSION_ID}/candidates/**`, async (route: Route) => {
-    const url = new URL(route.request().url());
-    const type = url.searchParams.get("type");
-    const search = (url.searchParams.get("search") ?? "").toLowerCase();
-    const rows = type === "event" ? [ROVER] : [ROBOTICS, CULINARY];
-    const results = rows.filter((row) => row.title.toLowerCase().includes(search));
-    await route.fulfill({ json: { count: results.length, next: null, previous: null, results } });
-  });
-  await page.route(`**/api/v1/deep-links/${SESSION_ID}/respond/`, async (route: Route) => {
-    responds.push(route.request().postDataJSON());
-    await route.fulfill({
-      json: {
-        form_action: "https://lms.example.edu/lti/deep-link",
-        jwt: "signed.jwt",
-      },
-    });
-  });
-  await page.route(`**${RETURN_URL}`, async (route: Route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "text/html",
-      body: '<!doctype html><html lang="en"><body><p>Returned to the LMS</p></body></html>',
-    });
-  });
-  return responds;
-}
-
-/**
- * Signs in as the seeded learner and opens the picker for the session.
- *
- * @param page - Page to sign in on.
- */
-async function openPicker(page: Page): Promise<void> {
-  await page.goto(`/login?next=${encodeURIComponent(`/deep-link/${SESSION_ID}`)}`);
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-  await page.getByRole("button", { name: "Sign In as Learner" }).click();
-  await expect(
-    page.getByRole("heading", { level: 1, name: `Add to ${CONTEXT.title}` }),
-  ).toBeVisible();
+async function expectVerifiedReturn(page: Page, expectedTargets: RegExp[]): Promise<void> {
+  await expect(page).toHaveURL(RETURN_PATH);
+  await expect(page.getByRole("heading", { level: 1, name: VERIFIED_HEADING })).toBeVisible();
+  const items = page.locator("ol > li");
+  await expect(items).toHaveCount(expectedTargets.length);
+  for (const [index, target] of expectedTargets.entries()) {
+    await expect(items.nth(index).locator("code")).toHaveText(target);
+  }
 }
 
 test.describe("deep link picker", () => {
-  test("a single choice is added to the course and the browser returns to the LMS", async ({
-    page,
+  test("a single choice is added to the course and the platform verifies the return", async ({
+    browser,
   }) => {
-    const responds = await servePicker(page, { acceptMultiple: false });
-    await openPicker(page);
+    const context = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(context);
+    await expect(
+      picker.getByRole("heading", { level: 1, name: `Add to ${COURSE_SPACE_NAME}` }),
+    ).toBeVisible();
 
-    const robotics = page.getByRole("option", { name: /Robotics & Autonomous Systems Society/ });
+    const robotics = picker.getByRole("option", { name: new RegExp(CLUB_NAME) });
     await robotics.click();
     await expect(robotics).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByText("1 selected: Robotics & Autonomous Systems Society")).toBeVisible();
+    await expect(picker.getByText(`1 selected: ${CLUB_NAME}`)).toBeVisible();
     // With one choice allowed, focus moves to the footer button for the next step.
-    await expect(page.getByRole("button", { name: "Add to course" })).toBeFocused();
+    await expect(picker.getByRole("button", { name: "Add to course" })).toBeFocused();
 
-    const responded = page.waitForRequest(
-      (request) => request.url().includes("/respond/") && request.method() === "POST",
-    );
-    await page.getByRole("button", { name: "Add to course" }).click();
-    await responded;
-    await expect(page).toHaveURL(new RegExp(`${RETURN_URL.replace(/\//g, "\\/")}$`));
-    await expect(page.getByText("Returned to the LMS")).toBeVisible();
-    expect(responds).toEqual([{ items: [{ type: "org", id: ROBOTICS.id }] }]);
+    await picker.getByRole("button", { name: "Add to course" }).click();
+    await expectVerifiedReturn(picker, [/^engage_target=org:[0-9a-f-]{36}$/]);
+    await expect(picker.locator("ol > li").first()).toContainText(CLUB_NAME);
+    await context.close();
   });
 
-  test("a second choice replaces the first when one item is allowed", async ({ page }) => {
-    await servePicker(page, { acceptMultiple: false });
-    await openPicker(page);
+  test("a second choice replaces the first when one item is allowed", async ({ browser }) => {
+    const context = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(context);
+    await expect(picker.getByRole("option", { name: new RegExp(CLUB_NAME) })).toBeVisible();
 
-    const robotics = page.getByRole("option", { name: /Robotics & Autonomous Systems Society/ });
-    const culinary = page.getByRole("option", { name: /Campus Culinary & Fermentation Guild/ });
+    const robotics = picker.getByRole("option", { name: new RegExp(CLUB_NAME) });
+    const culinary = picker.getByRole("option", { name: new RegExp(CULINARY_NAME) });
     await robotics.click();
     await culinary.click();
 
     await expect(robotics).toHaveAttribute("aria-selected", "false");
     await expect(culinary).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByText("1 selected: Campus Culinary & Fermentation Guild")).toBeVisible();
-    await expect(page.getByRole("listbox", { name: "Clubs you can add" })).not.toHaveAttribute(
+    await expect(picker.getByText(`1 selected: ${CULINARY_NAME}`)).toBeVisible();
+    await expect(picker.getByRole("listbox", { name: "Clubs you can add" })).not.toHaveAttribute(
       "aria-multiselectable",
     );
+    await context.close();
   });
 
-  test("several choices are allowed, kept across Events, and sent together", async ({ page }) => {
-    const responds = await servePicker(page, { acceptMultiple: true });
-    await openPicker(page);
+  test("several choices are kept across Events and sent together", async ({ browser }) => {
+    const context = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(context, true);
 
-    await expect(page.getByRole("listbox", { name: "Clubs you can add" })).toHaveAttribute(
+    await expect(picker.getByRole("listbox", { name: "Clubs you can add" })).toHaveAttribute(
       "aria-multiselectable",
       "true",
     );
-    await page.getByRole("option", { name: /Robotics & Autonomous Systems Society/ }).click();
-    await page.getByRole("option", { name: /Campus Culinary & Fermentation Guild/ }).click();
-    await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
+    await picker.getByRole("option", { name: new RegExp(CLUB_NAME) }).click();
+    await picker.getByRole("option", { name: new RegExp(CULINARY_NAME) }).click();
+    await expect(picker.getByText("2 selected", { exact: true })).toBeVisible();
 
-    await page.getByRole("button", { name: "Events" }).click();
-    await page.getByRole("option", { name: /Autonomous Rover Showcase/ }).click();
-    await expect(page.getByText("3 selected", { exact: true })).toBeVisible();
+    await picker.getByRole("button", { name: "Events" }).click();
+    await picker.getByRole("option", { name: new RegExp(ROVER_NAME) }).click();
+    await expect(picker.getByText("3 selected", { exact: true })).toBeVisible();
 
-    const responded = page.waitForRequest((request) => request.url().includes("/respond/"));
-    await page.getByRole("button", { name: "Add to course" }).click();
-    await responded;
-    await expect(page.getByText("Returned to the LMS")).toBeVisible();
-    expect(responds).toEqual([
-      {
-        items: [
-          { type: "org", id: ROBOTICS.id },
-          { type: "org", id: CULINARY.id },
-          { type: "event", id: ROVER.id },
-        ],
-      },
+    await picker.getByRole("button", { name: "Add to course" }).click();
+    await expectVerifiedReturn(picker, [
+      /^engage_target=org:[0-9a-f-]{36}$/,
+      /^engage_target=org:[0-9a-f-]{36}$/,
+      /^engage_target=event:[0-9a-f-]{36}$/,
     ]);
+    await context.close();
   });
 
-  test("search narrows the clubs list", async ({ page }) => {
-    await servePicker(page, { acceptMultiple: false });
-    await openPicker(page);
+  test("search narrows the clubs list", async ({ browser }) => {
+    const context = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(context);
 
-    await page.getByRole("textbox", { name: "Search clubs" }).fill("culinary");
-    await expect(page.getByRole("option", { name: /Campus Culinary/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /Robotics & Autonomous/ })).toHaveCount(0);
+    await picker.getByRole("textbox", { name: "Search clubs" }).fill("culinary");
+    await expect(picker.getByRole("option", { name: new RegExp(CULINARY_NAME) })).toBeVisible();
+    await expect(picker.getByRole("option", { name: new RegExp(CLUB_NAME) })).toHaveCount(0);
+    await context.close();
   });
 
-  test("an expired session explains how to start again", async ({ page }) => {
-    await servePicker(page, { acceptMultiple: false, sessionStatus: 404 });
-    await page.goto(`/login?next=${encodeURIComponent(`/deep-link/${SESSION_ID}`)}`);
+  test("a selection that was already sent cannot be sent again", async ({ browser }) => {
+    const context = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(context);
+    await picker.getByRole("option", { name: new RegExp(CLUB_NAME) }).click();
+    const pickerUrl = picker.url();
+
+    await picker.getByRole("button", { name: "Add to course" }).click();
+    await expectVerifiedReturn(picker, [/^engage_target=org:[0-9a-f-]{36}$/]);
+
+    await picker.goto(pickerUrl);
+    await expect(picker.getByRole("heading", { name: "This selection has expired" })).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Add to course" })).toHaveCount(0);
+    await context.close();
+  });
+
+  test("an unknown selection explains how to start again", async ({ page }) => {
+    await page.goto(`/login?next=${encodeURIComponent(`/deep-link/${UNKNOWN_SESSION}`)}`);
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
@@ -202,17 +135,18 @@ test.describe("deep link picker", () => {
     await expect(page.getByRole("button", { name: "Add to course" })).toHaveCount(0);
   });
 
-  test("the picker has no serious accessibility violations", async ({ page }) => {
-    await servePicker(page, { acceptMultiple: false });
-    await openPicker(page);
-    await expect(page.getByRole("option", { name: /Robotics/ })).toBeVisible();
+  test("the picker has no serious accessibility violations", async ({ browser }) => {
+    const context = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(context);
+    await expect(picker.getByRole("option", { name: new RegExp(CLUB_NAME) })).toBeVisible();
 
-    const results = await new AxeBuilder({ page })
+    const results = await new AxeBuilder({ page: picker })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
       .analyze();
     const serious = results.violations.filter(
       (violation) => violation.impact === "critical" || violation.impact === "serious",
     );
     expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
+    await context.close();
   });
 });
