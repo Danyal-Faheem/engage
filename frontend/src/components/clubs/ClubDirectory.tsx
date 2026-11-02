@@ -17,6 +17,7 @@ import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
 import { ClubCard } from "./ClubCard";
+import { CourseRecommendations } from "./CourseRecommendations";
 
 /** Category pills: every backend category, in backend order, plus "All". */
 const CATEGORIES: { id: "all" | OrganizationCategory; label: string }[] = [
@@ -202,6 +203,8 @@ export const ClubDirectory: React.FC = () => {
           }
         />
       )}
+
+      <CourseRecommendations />
     </div>
   );
 };
