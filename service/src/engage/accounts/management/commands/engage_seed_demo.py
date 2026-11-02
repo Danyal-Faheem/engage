@@ -32,7 +32,9 @@ from engage.lti.models import (
     LaunchGrant,
     LTIContext,
     LTIDeployment,
+    LTIIdentity,
     LTIRegistration,
+    OIDCLoginAttempt,
 )
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import ContextOrganization, Membership, Organization
@@ -415,7 +417,11 @@ class Command(BaseCommand):
             ).values_list("pk", flat=True)
         )
         DeepLinkSession.objects.filter(registration__in=registrations).delete()
-        LaunchGrant.objects.filter(context__in=contexts).delete()
+        # Launch records reference the registration, a user and a context with PROTECT, so they
+        # go before the registration and before the demo users. Real launches create them.
+        LaunchGrant.objects.filter(registration__in=registrations).delete()
+        LTIIdentity.objects.filter(registration__in=registrations).delete()
+        OIDCLoginAttempt.objects.filter(registration__in=registrations).delete()
         ContextOrganization.objects.filter(context__in=contexts).delete()
         ContextEvent.objects.filter(context__in=contexts).delete()
         Event.objects.filter(organization__pk__in=space_pks).delete()

@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -20,11 +21,13 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.test import Client, override_settings
 from django.urls import Resolver404, include, path, resolve
+from django.utils import timezone
 
 from engage.accounts.management.commands.engage_seed_demo import (
     DEMO_COURSE_KEY,
     DEMO_LMS_URL,
 )
+from engage.accounts.models import User
 from engage.fake_lms import signing, views
 from engage.fake_lms.signing import (
     CLIENT_ID,
@@ -41,7 +44,7 @@ from engage.fake_lms.signing import (
     platform_jwks,
     verify_deep_link_response,
 )
-from engage.lti.models import LTIRegistration
+from engage.lti.models import LTIIdentity, LTIRegistration, OIDCLoginAttempt
 
 urlpatterns = [
     path("fake_lms/", include("engage.fake_lms.urls", namespace="fake_lms")),
@@ -415,6 +418,21 @@ def test_seed_points_the_registration_at_the_fake_platform() -> None:
         assert registration.issuer == "http://localhost:5173/fake_lms"
         assert registration.auth_login_url == "http://localhost:5173/fake_lms/auth/login/"
         assert registration.jwks_url == "http://127.0.0.1:8000/fake_lms/jwks/"
+
+    # A real launch leaves identity and attempt rows that reference the registration and the user.
+    # A flush in the other mode must still remove the fake registration, and must not be blocked.
+    registration = LTIRegistration.objects.get(issuer="http://localhost:5173/fake_lms")
+    LTIIdentity.objects.create(
+        registration=registration, subject="1", user=User.objects.get(email="learner@campus.edu")
+    )
+    OIDCLoginAttempt.objects.create(
+        registration=registration,
+        state_hash="a" * 64,
+        nonce_hash="b" * 64,
+        browser_binding_hash="c" * 64,
+        expected_target="http://localhost:5173/lti/launch/",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
 
     # Flushing in the other mode removes the fake registration as well as the demo one.
     call_command("engage_seed_demo", flush=True)
