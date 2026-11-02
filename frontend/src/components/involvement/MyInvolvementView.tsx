@@ -24,6 +24,7 @@ import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
+import { YourCoursesSection } from "./YourCoursesSection";
 
 /**
  * Geometric academic crest emblem for the Student Involvement Pass.
@@ -120,7 +121,14 @@ export const MyInvolvementView: React.FC = () => {
     );
   }
 
-  const memberships = involvement?.memberships ?? [];
+  // Course spaces are memberships too, but they belong in "Your courses", not the club list.
+  const allMemberships = involvement?.memberships ?? [];
+  const memberships = allMemberships.filter(
+    (membership) => membership.organization.kind !== "course_space",
+  );
+  const courseSpaces = allMemberships.filter(
+    (membership) => membership.organization.kind === "course_space",
+  );
   const registrations = involvement?.registrations ?? [];
   const attendances = involvement?.attendances ?? [];
 
@@ -366,6 +374,9 @@ export const MyInvolvementView: React.FC = () => {
           />
         )}
       </section>
+
+      {/* 3b. Course spaces, course-signal privacy and the course data disclosure */}
+      <YourCoursesSection spaces={courseSpaces} isLoading={isLoading} />
 
       {/* 4. Verified Attendance Ledger */}
       <section className="space-y-4">
