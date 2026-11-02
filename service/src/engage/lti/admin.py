@@ -124,6 +124,18 @@ class ToolKeyAdmin(admin.ModelAdmin):
     exclude = ("private_key_pem",)
     search_fields = ("kid",)
 
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Keys are created only by rotation (engage_rotate_tool_key), never by hand."""
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Keys are view-only here, so the active key cannot be edited or deactivated."""
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Keys are retired by rotation, never deleted, so JWKS history stays intact."""
+        return False
+
 
 @admin.register(DeepLinkSession)
 class DeepLinkSessionAdmin(admin.ModelAdmin):

@@ -212,6 +212,19 @@ def test_tool_key_single_active_constraint_enforced() -> None:
         )
 
 
+@pytest.mark.django_db
+def test_tool_key_admin_cannot_add_change_or_delete_keys() -> None:
+    """Admin is view-only, so no operator can deactivate or delete the active signing key."""
+    key = rotate_tool_key()
+    assert key is not None
+    admin = ToolKeyAdmin(ToolKey, AdminSite())
+    request = RequestFactory().get("/admin/lti/toolkey/")
+
+    assert not admin.has_add_permission(request)
+    assert not admin.has_change_permission(request, key)
+    assert not admin.has_delete_permission(request, key)
+
+
 @pytest.mark.django_db(transaction=True)
 def test_migration_0005_keeps_retired_keys_inactive() -> None:
     """Upgrading a database with a retired key keeps it inactive and the constraint holds."""
