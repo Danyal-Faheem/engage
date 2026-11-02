@@ -304,6 +304,7 @@ def test_connector_identifiers_are_generated_per_render(tutor_config):
         (("local", "docker-compose.yml"), "engage"),
         (("local", "docker-compose.yml"), "engage-worker"),
         (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.yml"), "engage-worker"),
         (("local", "docker-compose.jobs.yml"), "engage-job"),
         (("dev", "docker-compose.jobs.yml"), "engage-job"),
     ],
@@ -340,6 +341,54 @@ def test_engage_compose_patches_render_worker_service(tutor_config):
         env_vars["DATABASE_URL"]
         == f"postgresql://{config['ENGAGE_DB_USER']}:{config['ENGAGE_DB_PASSWORD']}@engage-postgres:5432/{config['ENGAGE_DB_NAME']}"
     )
+
+
+@pytest.mark.parametrize(
+    "template", [("local", "docker-compose.yml"), ("dev", "docker-compose.yml")]
+)
+def test_sync_worker_is_omitted_when_sync_disabled(tutor_config, template):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file({**config, "ENGAGE_SYNC_ENABLED": False}, *template))
+    assert "engage-worker" not in document["services"]
+    assert "engage" in document["services"]
+
+
+@pytest.mark.parametrize(
+    "template", [("local", "docker-compose.yml"), ("dev", "docker-compose.yml")]
+)
+def test_sync_worker_interval_is_templated(tutor_config, template):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file({**config, "ENGAGE_WORKER_INTERVAL": 5}, *template))
+    assert document["services"]["engage-worker"]["command"][-2:] == ["--interval", "5"]
+
+
+def test_dev_worker_mirrors_dev_engage_with_source_mounts(tutor_config):
+    _, env, config = tutor_config
+    source = {**config, "ENGAGE_SOURCE_DIR": "/src/engage"}
+    local = yaml.safe_load(env.render_file(source, "local", "docker-compose.yml"))
+    dev = yaml.safe_load(env.render_file(source, "dev", "docker-compose.yml"))
+    local_worker = local["services"]["engage-worker"]
+    dev_worker = dev["services"]["engage-worker"]
+
+    # Compose merges the dev file over the local one, so the command must agree and the dev
+    # scalars must be the ones that differ.
+    assert dev_worker["command"] == local_worker["command"]
+    assert local_worker["environment"]["DJANGO_DEBUG"] == "0"
+    assert dev_worker["environment"]["DJANGO_DEBUG"] == "1"
+    assert dev_worker["environment"]["PYTHONPATH"] == "/app/service/src"
+    assert dev_worker["environment"]["ENGAGE_ALLOW_INSECURE_DEV"] == "1"
+    assert dev_worker["volumes"] == [
+        "/src/engage/service:/app/service",
+        "/src/engage/frontend:/app/frontend:ro",
+    ]
+    assert "volumes" not in local_worker
+    assert dev_worker["depends_on"]["engage-postgres"]["condition"] == "service_healthy"
+
+
+def test_dev_worker_has_no_source_mounts_without_source_dir(tutor_config):
+    _, env, config = tutor_config
+    dev = yaml.safe_load(env.render_file(config, "dev", "docker-compose.yml"))
+    assert "volumes" not in dev["services"]["engage-worker"]
 
 
 def test_lms_init_task_renders_connector_configuration(tutor_config):
