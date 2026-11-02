@@ -10,7 +10,7 @@ from typing import Any
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -353,6 +353,24 @@ def track_course(
     return course
 
 
+def _failed_since(cutoff: datetime.datetime) -> Exists:
+    """Return a subquery flag that is true for a course whose sync job failed after cutoff.
+
+    Args:
+        cutoff: Earliest finish time that still counts as a recent failure.
+
+    Returns:
+        An Exists expression to annotate or filter a Course queryset with.
+    """
+    return Exists(
+        SyncJob.objects.filter(
+            course=OuterRef("pk"),
+            status=SyncJob.Status.FAILED,
+            finished_at__gte=cutoff,
+        )
+    )
+
+
 def _handle_job_failure(
     job: SyncJob,
     error_code: str,
@@ -361,6 +379,9 @@ def _handle_job_failure(
     now: datetime.datetime | None = None,
 ) -> SyncResult:
     """Record a failure for a job and reschedule backoff retry or mark failed.
+
+    A failed job leaves the course's synced_at alone. The enqueue paths skip a course whose
+    job failed recently, so a too-large course is not refetched on every tick.
 
     Args:
         job: SyncJob instance to fail.
@@ -382,10 +403,6 @@ def _handle_job_failure(
     if job.attempts >= 5 or error_code in {"suspicious_shrink", "too_large"}:
         job.status = SyncJob.Status.FAILED
         job.finished_at = now
-        if error_code in {"suspicious_shrink", "too_large"} and job.course_id:
-            Course.objects.filter(id=job.course_id).update(synced_at=now)
-            if job.course:
-                job.course.synced_at = now
     else:
         has_queued = (
             SyncJob.objects.filter(
@@ -968,10 +985,12 @@ def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
     all_enqueued: list[SyncJob] = []
     for connector in Connector.objects.filter(enabled=True):
         cutoff = now - connector.sync_interval
-        due_courses = Course.objects.filter(
-            connector=connector,
-            tracked=True,
-        ).filter(models.Q(synced_at__isnull=True) | models.Q(synced_at__lte=cutoff))
+        due_courses = (
+            Course.objects.filter(connector=connector, tracked=True)
+            .filter(models.Q(synced_at__isnull=True) | models.Q(synced_at__lte=cutoff))
+            .annotate(recent_failure=_failed_since(cutoff))
+            .filter(recent_failure=False)
+        )
 
         existing_queued_course_ids = set(
             SyncJob.objects.filter(
@@ -1064,12 +1083,16 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
                 hung_job.save(update_fields=["status", "claimed_at", "not_before", "attempts"])
                 newly_queued_targets.add(target_key)
 
+        # A course never has two queued jobs (partial unique index), so SKIP LOCKED on the
+        # queued row stops two workers claiming one course. A second queued insert waits for
+        # the first claim to commit, after which the RUNNING exclusion below sees it.
+        running_courses = SyncJob.objects.filter(
+            status=SyncJob.Status.RUNNING, course__isnull=False
+        ).values("course_id")
         job = (
             SyncJob.objects.select_for_update(skip_locked=True)
-            .filter(
-                status=SyncJob.Status.QUEUED,
-                not_before__lte=now,
-            )
+            .filter(status=SyncJob.Status.QUEUED, not_before__lte=now)
+            .exclude(course_id__in=running_courses)
             .order_by("not_before", "created_at")
             .first()
         )
@@ -1092,82 +1115,79 @@ def note_launch(context: LTIContext) -> None:
     """Process an LTI launch event and ensure course tracking and synchronization.
 
     If a matching enabled Connector with auto_track_launched_courses=True is configured
-    for this registration, tracks the course and enqueues a launch-reason sync job
-    if the course has never synced or synced > 15 minutes ago. Executes in <= 3 queries
-    with no HTTP operations.
+    for this registration, tracks the course and enqueues a launch-reason sync job when the
+    course has not synced in 15 minutes and no sync failed in that window. A steady-state
+    launch costs one query. Creating a course costs a savepoint around the insert. No HTTP.
 
     Args:
         context: LTIContext instance from the launch.
     """
-    connector = (
-        Connector.objects.filter(
+    now = timezone.now()
+    launch_window_start = now - datetime.timedelta(minutes=15)
+    course = (
+        Course.objects.filter(
+            connector__registration__deployments=context.deployment_id,
+            connector__auto_track_launched_courses=True,
+            connector__enabled=True,
+            external_id=context.context_id,
+        )
+        .select_related("connector")
+        .annotate(recent_failure=_failed_since(launch_window_start))
+        .first()
+    )
+
+    if course is None:
+        connector = Connector.objects.filter(
             registration__deployments=context.deployment_id,
             auto_track_launched_courses=True,
             enabled=True,
+        ).first()
+        if connector is None:
+            return
+        try:
+            with transaction.atomic():
+                course = Course.objects.create(
+                    connector=connector,
+                    external_id=context.context_id,
+                    title=context.title,
+                    short_code=context.label,
+                    tracked=True,
+                    lti_context=context,
+                )
+        except IntegrityError:
+            # Another launch created the course first, or the context is linked to another course.
+            course = (
+                Course.objects.filter(connector=connector, external_id=context.context_id)
+                .select_related("connector")
+                .first()
+            )
+            if course is None:
+                return
+
+    update_fields: list[str] = []
+    if not course.tracked:
+        course.tracked = True
+        update_fields.append("tracked")
+    if course.lti_context_id != context.id:
+        course.lti_context = context
+        update_fields.append("lti_context")
+    if update_fields:
+        course.save(update_fields=update_fields)
+
+    recent_failure = bool(getattr(course, "recent_failure", False))
+    if (course.synced_at is None or course.synced_at <= launch_window_start) and not recent_failure:
+        SyncJob.objects.bulk_create(
+            [
+                SyncJob(
+                    connector=course.connector,
+                    course=course,
+                    reason=SyncJob.Reason.LAUNCH,
+                    status=SyncJob.Status.QUEUED,
+                    not_before=now,
+                )
+            ],
+            ignore_conflicts=True,
         )
-        .only("id", "sync_interval")
-        .first()
-    )
-    if not connector:
-        return
-
-    now = timezone.now()
-    course = Course.objects.filter(
-        connector=connector,
-        external_id=context.context_id,
-    ).first()
-    if course is None:
-        try:
-            course = Course.objects.create(
-                connector=connector,
-                external_id=context.context_id,
-                title=context.title,
-                short_code=context.label,
-                tracked=True,
-                lti_context=context,
-            )
-        except IntegrityError:
-            course = Course.objects.get(
-                connector=connector,
-                external_id=context.context_id,
-            )
-            update_fields: list[str] = []
-            if not course.tracked:
-                course.tracked = True
-                update_fields.append("tracked")
-            if course.lti_context_id != context.id:
-                course.lti_context = context
-                update_fields.append("lti_context")
-            if update_fields:
-                course.save(update_fields=update_fields)
-    else:
-        update_fields = []
-        if not course.tracked:
-            course.tracked = True
-            update_fields.append("tracked")
-        if course.lti_context_id != context.id:
-            course.lti_context = context
-            update_fields.append("lti_context")
-        if update_fields:
-            course.save(update_fields=update_fields)
-
-    # Check if sync is due (synced_at is None or older than 15 minutes)
-    if course.synced_at is None or course.synced_at <= now - datetime.timedelta(minutes=15):
-        try:
-            SyncJob.objects.bulk_create(
-                [
-                    SyncJob(
-                        connector=connector,
-                        course=course,
-                        reason=SyncJob.Reason.LAUNCH,
-                        status=SyncJob.Status.QUEUED,
-                        not_before=now,
-                    )
-                ],
-                ignore_conflicts=True,
-            )
-        except IntegrityError:
-            pass
 
 
 __all__ = [
