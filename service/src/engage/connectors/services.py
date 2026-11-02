@@ -756,8 +756,8 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             ext_user_pk = ext_user_id_to_pk.get(ext_id)
             if not ext_user_pk:
                 continue
-            prior = existing_by_ext_id.get(ext_id)
-            if prior is None:
+            prior_enrollment = existing_by_ext_id.get(ext_id)
+            if prior_enrollment is None:
                 enrollments_added += 1
                 enrollments_to_upsert.append(
                     Enrollment(
@@ -772,33 +772,35 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 )
                 continue
 
-            was_active = prior["is_active"]
+            was_active = prior_enrollment["is_active"]
             if was_active and not is_active:
                 enrollments_deactivated += 1
             elif not was_active and is_active:
                 enrollments_reactivated += 1
-            elif prior["role"] != role:
+            elif prior_enrollment["role"] != role:
                 enrollments_updated += 1
 
-            changed = prior["role"] != role or was_active != is_active
-            stale = prior["last_seen_at"] is None or prior["last_seen_at"] <= stale_before
+            changed = prior_enrollment["role"] != role or was_active != is_active
+            last_seen = prior_enrollment["last_seen_at"]
+            stale = last_seen is None or last_seen <= stale_before
             if not changed and not stale:
                 continue
 
+            prior_ended_at = prior_enrollment["ended_at"]
             if is_active:
                 ended_at = None
-            elif was_active or prior["ended_at"] is None:
+            elif was_active or prior_ended_at is None:
                 ended_at = now
             else:
-                ended_at = prior["ended_at"]  # already inactive: keep the original end time
+                ended_at = prior_ended_at  # already inactive: keep the original end time
             enrollments_to_upsert.append(
                 Enrollment(
-                    id=prior["id"],
+                    id=prior_enrollment["id"],
                     course=course,
                     external_user_id=ext_user_pk,
                     role=role,
                     is_active=is_active,
-                    first_seen_at=prior["first_seen_at"],
+                    first_seen_at=prior_enrollment["first_seen_at"],
                     last_seen_at=now,
                     ended_at=ended_at,
                 )
@@ -1184,7 +1186,7 @@ def note_launch(context: LTIContext) -> None:
     """
     now = timezone.now()
     launch_window_start = now - datetime.timedelta(minutes=15)
-    course = (
+    course: Course | None = (
         Course.objects.filter(
             connector__registration__deployments=context.deployment_id,
             connector__auto_track_launched_courses=True,

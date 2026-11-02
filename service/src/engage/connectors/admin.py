@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from django.contrib import admin
 from django.http import HttpRequest
 
+from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 
 from .models import (
@@ -173,7 +174,7 @@ class CourseAdmin(ServiceErrorAdminMixin):
         previous = Course.objects.get(pk=obj.pk)
         if previous.tracked == obj.tracked:
             return
-        updated = set_course_tracked(obj, tracked=obj.tracked, actor=request.user)  # type: ignore[arg-type]
+        updated = set_course_tracked(obj, tracked=obj.tracked, actor=cast(User, request.user))
         obj.__dict__.update(updated.__dict__)
 
 
@@ -314,7 +315,7 @@ class ProgramAdmin(ServiceErrorAdminMixin):
             change: True when editing an existing program.
         """
         if not change:
-            obj.created_by = request.user  # type: ignore[assignment]
+            obj.created_by = cast(User, request.user)
         super().save_model(request, obj, form, change)
 
     def save_related(self, request: HttpRequest, form: Any, formsets: Any, change: bool) -> None:
