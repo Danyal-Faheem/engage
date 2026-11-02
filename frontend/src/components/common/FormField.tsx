@@ -31,7 +31,7 @@ export interface FormFieldProps {
 
 /** Shared surface for text inputs, selects and textareas on manage forms. */
 export const controlClassName =
-  "w-full bg-stone-100/80 dark:bg-stone-900/80 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 text-sm rounded-xl px-3.5 py-2.5 outline-none border border-transparent focus:border-stone-300 dark:focus:border-stone-700 focus:bg-white dark:focus:bg-stone-900 focus:ring-4 focus:ring-stone-200/50 dark:focus:ring-stone-800/50 transition-all aria-[invalid=true]:border-rose-400 dark:aria-[invalid=true]:border-rose-500";
+  "w-full bg-stone-100/80 dark:bg-stone-900/80 text-stone-900 dark:text-stone-100 placeholder:text-stone-600 dark:placeholder:text-stone-400 text-sm rounded-xl px-3.5 py-2.5 outline-none border border-transparent focus:border-stone-300 dark:focus:border-stone-700 focus:bg-white dark:focus:bg-stone-900 focus:ring-4 focus:ring-stone-200/50 dark:focus:ring-stone-800/50 transition-all aria-[invalid=true]:border-rose-400 dark:aria-[invalid=true]:border-rose-500";
 
 /**
  * Label, control, hint and error stacked for one form field.
@@ -60,7 +60,7 @@ export const FormField: React.FC<FormFieldProps> = ({
       >
         {label}
         {optional && (
-          <span className="font-normal text-stone-400 dark:text-stone-500"> (optional)</span>
+          <span className="font-normal text-stone-500 dark:text-stone-400"> (optional)</span>
         )}
       </label>
       {children({ id, "aria-invalid": error ? true : undefined, "aria-describedby": describedBy })}
