@@ -23,6 +23,7 @@ import { EventsFeed } from "./components/events/EventsFeed";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
 import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
+import { useAuth } from "./hooks/useAuth";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -46,12 +47,22 @@ function LegacyOrgRedirect() {
 
 /**
  * Main application shell layout with sticky Header, responsive container,
- * and active LTI course context detection from URL.
+ * and active LTI course context detection from URL. Every product route renders inside it,
+ * so the auth gate here sends anonymous visitors to /login with the requested path as `next`.
  */
 function AppShell() {
   const location = useLocation();
+  const { user, isLoading } = useAuth();
   const match = location.pathname.match(/^\/c\/([^/]+)/);
   const contextId = match?.[1] ? decodeURIComponent(match[1]) : null;
+
+  if (isLoading) {
+    return <div aria-busy="true" className="min-h-screen bg-stone-50 dark:bg-stone-950" />;
+  }
+  if (!user) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?next=${next}`} replace />;
+  }
 
   return (
     <CourseContext.Provider value={contextId}>

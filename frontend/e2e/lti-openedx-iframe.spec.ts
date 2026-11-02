@@ -1,9 +1,16 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
-  test("mounts inside Open edX course iframe with bootstrap auth and hides dev switcher", async ({
+  test("mounts inside Open edX course iframe for a signed-in learner and hides dev switcher", async ({
     page,
   }) => {
+    // Sign in at the top level first. setContent keeps this page's localhost origin, so the
+    // iframe is same-site and carries the session cookie; an anonymous iframe shows /login.
+    await page.goto("/login?next=/");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+    await expect(page.getByRole("button", { name: /User menu for/i })).toBeVisible();
+
     // 1. Simulate an Open edX LMS parent page hosting Engage inside an <iframe>
     await page.setContent(`
       <!DOCTYPE html>
