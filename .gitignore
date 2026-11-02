@@ -26,3 +26,4 @@ skills/impeccable/scripts/bin/
 .venv-tutor/
 .tutor-root/
 .claude/worktrees/
+.playwright-mcp/

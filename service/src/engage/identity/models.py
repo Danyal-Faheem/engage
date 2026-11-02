@@ -12,6 +12,55 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
+BLOCKED_SECRET_ENV_PREFIXES: frozenset[str] = frozenset(
+    {
+        "DJANGO_",
+        "DATABASE_",
+        "POSTGRES_",
+        "AWS_",
+        "SECRET_KEY",
+    }
+)
+
+BLOCKED_SECRET_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "DJANGO_SECRET_KEY",
+        "DATABASE_URL",
+        "SECRET_KEY",
+        "DJANGO_SETTINGS_MODULE",
+    }
+)
+
+
+def validate_secret_env_name(value: str) -> str:
+    """Validate and normalize an environment variable name holding a secret.
+
+    Args:
+        value: Candidate environment variable name.
+
+    Returns:
+        Stripped uppercase environment variable name.
+
+    Raises:
+        ValidationError: If the value is empty, contains invalid characters,
+            or uses a restricted prefix or exact name.
+    """
+    if not value or not value.strip():
+        raise ValidationError(
+            {"client_secret_env": "Must be an uppercase alphanumeric environment variable name."}
+        )
+    env_name = value.strip()
+    if not re.match(r"^[A-Z0-9_]+$", env_name):
+        raise ValidationError(
+            {"client_secret_env": "Must be an uppercase alphanumeric environment variable name."}
+        )
+    upper_name = env_name.upper()
+    if upper_name in BLOCKED_SECRET_ENV_VARS or any(
+        upper_name.startswith(prefix) for prefix in BLOCKED_SECRET_ENV_PREFIXES
+    ):
+        raise ValidationError({"client_secret_env": "Restricted environment variable name."})
+    return upper_name
+
 
 class LoginProvider(models.Model):
     """External authentication provider configuration."""
@@ -20,14 +69,7 @@ class LoginProvider(models.Model):
         ("openedx", "Open edX"),
     ]
 
-    BLOCKED_ENV_VARS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "DJANGO_SECRET_KEY",
-            "DATABASE_URL",
-            "SECRET_KEY",
-            "DJANGO_SETTINGS_MODULE",
-        }
-    )
+    BLOCKED_ENV_VARS: ClassVar[frozenset[str]] = BLOCKED_SECRET_ENV_VARS
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=50, choices=PROVIDER_KINDS)
@@ -65,25 +107,7 @@ class LoginProvider(models.Model):
         if self.internal_base_url:
             self.internal_base_url = self.internal_base_url.rstrip("/")
         if self.client_secret_env:
-            env_name = self.client_secret_env.strip()
-            if not re.match(r"^[A-Z0-9_]+$", env_name):
-                raise ValidationError(
-                    {
-                        "client_secret_env": (
-                            "Must be an uppercase alphanumeric environment variable name."
-                        )
-                    }
-                )
-            upper_name = env_name.upper()
-            if (
-                upper_name in self.BLOCKED_ENV_VARS
-                or upper_name.startswith("DJANGO_")
-                or upper_name.startswith("DATABASE_")
-                or upper_name.startswith("POSTGRES_")
-            ):
-                raise ValidationError(
-                    {"client_secret_env": "Restricted environment variable name."}
-                )
+            self.client_secret_env = validate_secret_env_name(self.client_secret_env)
 
     @property
     def client_secret(self) -> str:

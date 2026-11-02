@@ -12,6 +12,12 @@ from django.db import models
 class Organization(models.Model):
     """Campus organization, club, or student society."""
 
+    class Kind(models.TextChoices):
+        """Organization classification kind."""
+
+        CLUB = "club", "Club"
+        COURSE_SPACE = "course_space", "Course Space"
+
     class Visibility(models.TextChoices):
         """Organization visibility choices."""
 
@@ -43,6 +49,11 @@ class Organization(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     slug = models.SlugField(max_length=120, unique=True)
     name = models.CharField(max_length=255)
+    kind = models.CharField(
+        max_length=32,
+        choices=Kind.choices,
+        default=Kind.CLUB,
+    )
     description = models.TextField(blank=True)
     category = models.CharField(
         max_length=32,
@@ -120,6 +131,12 @@ class Membership(models.Model):
         LEFT = "left", "Left"
         REMOVED = "removed", "Removed"
 
+    class Origin(models.TextChoices):
+        """Membership origin choices."""
+
+        MANUAL = "manual", "Manual"
+        SYNC = "sync", "Sync"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(
         Organization,
@@ -133,6 +150,11 @@ class Membership(models.Model):
     )
     role = models.CharField(max_length=16, choices=Role.choices, default=Role.MEMBER)
     state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
+    origin = models.CharField(
+        max_length=32,
+        choices=Origin.choices,
+        default=Origin.MANUAL,
+    )
     officer_title = models.CharField(max_length=120, blank=True)
     decision_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

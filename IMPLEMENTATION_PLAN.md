@@ -872,29 +872,51 @@ services write.
 
 ```python
 class Capability(StrEnum):
-    COURSE_CATALOGUE = "course_catalogue"   # can list courses for the admin picker
+    COURSE_CATALOGUE = "course_catalogue"  # can list courses for the admin picker
     ENROLLMENTS = "enrollments"
     COURSE_STAFF = "course_staff"
-    GROUPS = "groups"                       # any CourseGroup kind
-    USER_IDS_IN_ROSTER = "user_ids_in_roster"   # roster rows carry ids; no username resolution
+    GROUPS = "groups"  # any CourseGroup kind
+    USER_IDS_IN_ROSTER = "user_ids_in_roster"  # roster rows carry ids; no username resolution
+
 
 @dataclass(frozen=True)
-class RemoteCourse: external_id: str; title: str; short_code: str; starts_at: datetime | None; ends_at: datetime | None
+class RemoteCourse:
+    external_id: str
+    title: str
+    short_code: str
+    starts_at: datetime | None
+    ends_at: datetime | None
+
+
 @dataclass(frozen=True)
-class RemoteMember: username: str; external_user_id: str | None
+class RemoteMember:
+    username: str
+    external_user_id: str | None
+
+
 @dataclass(frozen=True)
-class RemoteEnrollment: member: RemoteMember; role: Literal["learner", "teaching_staff"]; is_active: bool
+class RemoteEnrollment:
+    member: RemoteMember
+    role: Literal["learner", "teaching_staff"]
+    is_active: bool
+
+
 @dataclass(frozen=True)
-class RemoteGroup: kind: str; external_id: str; name: str; members: tuple[RemoteMember, ...]
+class RemoteGroup:
+    kind: str
+    external_id: str
+    name: str
+    members: tuple[RemoteMember, ...]
+
 
 class ConnectorAdapter(Protocol):
     def capabilities(self) -> frozenset[Capability]: ...
-    def get_course(self, external_id: str) -> RemoteCourse | None: ...      # None = gone upstream
-    def iter_courses(self) -> Iterator[RemoteCourse]: ...                   # COURSE_CATALOGUE only
+    def get_course(self, external_id: str) -> RemoteCourse | None: ...  # None = gone upstream
+    def iter_courses(self) -> Iterator[RemoteCourse]: ...  # COURSE_CATALOGUE only
     def iter_enrollments(self, course_external_id: str) -> Iterator[RemoteEnrollment]: ...
     def iter_groups(self, course_external_id: str) -> Iterator[RemoteGroup]: ...
     def resolve_user_ids(self, usernames: Sequence[str]) -> dict[str, str]: ...
-    def check(self) -> list[str]: ...                                       # doctor findings
+    def check(self) -> list[str]: ...  # doctor findings
 ```
 
 The roadmap's `sync_courses()` / `sync_enrollments(course)` / `sync_groups(course)` become

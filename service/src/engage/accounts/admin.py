@@ -11,11 +11,11 @@ class UserAdmin(DjangoUserAdmin):
     """Admin representation for custom User model."""
 
     ordering = ("email",)
-    list_display = ("email", "display_name", "is_staff", "is_active")
+    list_display = ("email", "display_name", "is_staff", "is_active", "share_course_signals")
     search_fields = ("email", "display_name")
     fieldsets = (
         (None, {"fields": ("email", "password")}),
-        ("Profile", {"fields": ("display_name",)}),
+        ("Profile", {"fields": ("display_name", "share_course_signals")}),
         (
             "Permissions",
             {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},

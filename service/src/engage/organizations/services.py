@@ -125,6 +125,7 @@ def create_organization(
     *,
     slug: str,
     name: str,
+    kind: str = Organization.Kind.CLUB,
     description: str = "",
     category: str = Organization.Category.ACADEMIC,
     tagline: str = "",
@@ -141,6 +142,7 @@ def create_organization(
         actor: Authenticated staff User creating the organization.
         slug: Unique URL identifier slug.
         name: Name of the organization.
+        kind: Organization classification kind (club or course_space).
         description: Detailed markdown or plain description.
         category: Category choice string.
         tagline: Short summary tagline.
@@ -162,6 +164,7 @@ def create_organization(
     organization = Organization(
         slug=slug,
         name=name,
+        kind=kind,
         description=description,
         category=category,
         tagline=tagline,
@@ -193,19 +196,20 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
     Raises:
         PermissionDenied: If actor lacks permission to edit the organization or fields.
     """
-    staff_only_fields = {"slug", "name", "category", "visibility", "status"}
+    staff_only_fields = {"slug", "name", "kind", "category", "visibility", "status"}
     if not _is_staff(actor):
         if not _active_officer(actor, organization):
             raise PermissionDenied("You cannot edit this organization.")
         if any(field in changes for field in staff_only_fields):
             raise PermissionDenied(
-                "Only campus staff can edit organization name, slug, category, or status."
+                "Only campus staff can edit organization name, slug, kind, category, or status."
             )
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
     for field, value in changes.items():
         if field in {
             "slug",
             "name",
+            "kind",
             "description",
             "visibility",
             "membership_policy",

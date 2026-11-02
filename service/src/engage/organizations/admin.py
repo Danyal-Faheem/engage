@@ -24,6 +24,13 @@ from .services import (
 class OrganizationAdminForm(forms.ModelForm):
     """Organization admin form that reports lifecycle rules as field errors."""
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize form, allowing kind to default to club if omitted."""
+        super().__init__(*args, **kwargs)
+        if "kind" in self.fields:
+            self.fields["kind"].required = False
+            self.fields["kind"].initial = Organization.Kind.CLUB
+
     def clean(self) -> dict[str, Any]:
         """Reject reactivating an archived organization, which no service supports.
 
@@ -31,6 +38,8 @@ class OrganizationAdminForm(forms.ModelForm):
             The cleaned form data.
         """
         cleaned = super().clean() or {}
+        if not cleaned.get("kind"):
+            cleaned["kind"] = Organization.Kind.CLUB
         if (
             not self.instance._state.adding
             and self.instance.status == Organization.Status.ARCHIVED
@@ -45,8 +54,8 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
     """Admin interface for Organization models."""
 
     form = OrganizationAdminForm
-    list_display = ("name", "slug", "status", "visibility", "membership_policy")
-    list_filter = ("status", "visibility", "membership_policy")
+    list_display = ("name", "slug", "kind", "status", "visibility", "membership_policy")
+    list_filter = ("kind", "status", "visibility", "membership_policy")
     search_fields = ("name", "slug")
     readonly_fields = ("created_by", "created_at", "updated_at")
 
@@ -63,6 +72,7 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
         fields = {
             "slug": obj.slug,
             "name": obj.name,
+            "kind": obj.kind,
             "description": obj.description,
             "category": obj.category,
             "tagline": obj.tagline,
@@ -99,10 +109,11 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
 class MembershipAdmin(ServiceErrorAdminMixin):
     """Admin interface for Membership models."""
 
-    list_display = ("organization", "user", "role", "state", "officer_title")
-    list_filter = ("role", "state")
+    list_display = ("organization", "user", "role", "state", "origin", "officer_title")
+    list_filter = ("role", "state", "origin")
     search_fields = ("organization__name", "user__email", "user__display_name")
     readonly_fields = (
+        "origin",
         "decision_by",
         "decision_at",
         "removed_by",
