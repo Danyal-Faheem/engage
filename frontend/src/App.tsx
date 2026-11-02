@@ -16,6 +16,7 @@ import {
 import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
 import { ClubProfileView } from "./components/clubs/ClubProfileView";
+import { CourseContextHome } from "./components/clubs/CourseContextHome";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
 import { EventDetailView } from "./components/events/EventDetailView";
@@ -118,7 +119,7 @@ export default function App() {
 
                 {/* Course-Context Routes */}
                 <Route path="/c/:contextId">
-                  <Route index element={<ClubDirectory />} />
+                  <Route index element={<CourseContextHome />} />
                   <Route path="clubs/:slug" element={<ClubProfileView />} />
                   <Route path="organizations" element={<Navigate to="" replace />} />
                   <Route path="organizations/:slug" element={<LegacyOrgRedirect />} />
