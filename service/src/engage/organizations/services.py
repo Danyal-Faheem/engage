@@ -8,13 +8,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.models import Course, CourseGroup, Program
+from engage.connectors.models import Course, CourseGroup, Enrollment, Program
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications import queue_email
@@ -1013,3 +1014,119 @@ def associate_organization(
         defaults={"created_by": actor if getattr(actor, "pk", None) else None},
     )
     return association
+
+
+def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[str, Any]]:
+    """Return recommended campus organizations based on peers in shared courses and programs.
+
+    Args:
+        user: The requesting viewer user.
+        limit: Maximum number of organizations to return (default 6).
+
+    Returns:
+        List of dictionaries with keys "organization", "peer_bucket", and "reason".
+    """
+    if limit <= 0:
+        return []
+    if not getattr(user, "is_authenticated", False) or not isinstance(user, User) or not user.pk:
+        return []
+
+    min_peers = getattr(settings, "ENGAGE_RECOMMENDATION_MIN_PEERS", 3)
+
+    # Tracked courses viewer is actively enrolled in
+    viewer_course_ids = Course.objects.filter(
+        tracked=True,
+        enrollments__external_user__user=user,
+        enrollments__is_active=True,
+    ).values("id")
+
+    # Programs viewer is actively enrolled in (any course in program)
+    viewer_program_ids = Program.objects.filter(
+        courses__enrollments__external_user__user=user,
+        courses__enrollments__is_active=True,
+    ).values("id")
+
+    # All courses belonging to those shared programs
+    program_course_ids = Course.objects.filter(
+        programs__in=viewer_program_ids,
+    ).values("id")
+
+    # Active peer enrollments who share course signals
+    course_peers = (
+        Enrollment.objects.filter(
+            course__in=viewer_course_ids,
+            is_active=True,
+            external_user__user__isnull=False,
+            external_user__user__share_course_signals=True,
+        )
+        .exclude(external_user__user=user)
+        .values("external_user__user")
+    )
+
+    all_peers = (
+        Enrollment.objects.filter(
+            Q(course__in=viewer_course_ids) | Q(course__in=program_course_ids),
+            is_active=True,
+            external_user__user__isnull=False,
+            external_user__user__share_course_signals=True,
+        )
+        .exclude(external_user__user=user)
+        .values("external_user__user")
+    )
+
+    # Active memberships of the viewer (excluded from candidates)
+    viewer_active_org_ids = Membership.objects.filter(
+        user=user,
+        state=Membership.State.ACTIVE,
+    ).values("organization_id")
+
+    # Candidate organizations: active, listed clubs, non-closed, viewer not active member
+    candidates = (
+        Organization.objects.filter(
+            status=Organization.Status.ACTIVE,
+            visibility=Organization.Visibility.LISTED,
+            kind=Organization.Kind.CLUB,
+        )
+        .exclude(membership_policy=Organization.MembershipPolicy.CLOSED)
+        .exclude(id__in=viewer_active_org_ids)
+        .annotate(
+            peer_score=Count(
+                "memberships__user",
+                filter=Q(
+                    memberships__state=Membership.State.ACTIVE,
+                    memberships__user__in=all_peers,
+                ),
+                distinct=True,
+            ),
+            course_peer_score=Count(
+                "memberships__user",
+                filter=Q(
+                    memberships__state=Membership.State.ACTIVE,
+                    memberships__user__in=course_peers,
+                ),
+                distinct=True,
+            ),
+        )
+        .filter(peer_score__gte=min_peers)
+        .order_by("-peer_score", "name")[:limit]
+    )
+
+    results: list[dict[str, Any]] = []
+    for org in candidates:
+        peer_score = getattr(org, "peer_score", 0)
+        course_score = getattr(org, "course_peer_score", 0)
+        if peer_score >= 10:
+            peer_bucket = "10+"
+        elif peer_score >= 5:
+            peer_bucket = "5+"
+        else:
+            peer_bucket = "3+"
+        reason = "course" if course_score > 0 else "program"
+        results.append(
+            {
+                "organization": org,
+                "peer_bucket": peer_bucket,
+                "reason": reason,
+            }
+        )
+    return results

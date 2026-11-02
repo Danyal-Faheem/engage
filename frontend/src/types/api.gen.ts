@@ -29,6 +29,37 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/courses/{id}/attendance-summary/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Retrieve registered and attended counts for all events in the course space.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         id: Course primary key from URL pattern.
+     *         pk: Optional alternative primary key.
+     *
+     *     Returns:
+     *         Response containing event attendance summaries.
+     *
+     *     Raises:
+     *         NotFound: If the course does not exist.
+     *         PermissionDenied: If caller cannot manage the course space.
+     */
+    get: operations["courses_attendance_summary_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/": {
     parameters: {
       query?: never;
@@ -110,6 +141,37 @@ export interface paths {
      *         PermissionDenied: If active elevated grant is missing or expired.
      */
     post: operations["events_associate_context_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/{id}/attendance.csv/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Stream attendance roster in CSV format for authorized managers.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key from URL pattern.
+     *         id: Optional alternative event primary key.
+     *
+     *     Returns:
+     *         StreamingHttpResponse containing attendance CSV data.
+     *
+     *     Raises:
+     *         NotFound: If the event does not exist.
+     *         PermissionDenied: If caller is not authorized to manage the event's organization.
+     */
+    get: operations["events_attendance.csv_retrieve"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -476,6 +538,65 @@ export interface paths {
      *         Response dictionary containing memberships, registrations, and attendances.
      */
     get: operations["me_involvement_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/preferences/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Retrieve current user's preferences.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response containing user preferences.
+     */
+    get: operations["me_preferences_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * @description Update current user's preferences such as course signal sharing.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response containing updated user preferences.
+     */
+    patch: operations["me_preferences_partial_update"];
+    trace?: never;
+  };
+  "/api/v1/me/recommendations/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Get recommended clubs based on peers in shared courses and programs.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response containing list of recommended organizations with peer buckets.
+     */
+    get: operations["me_recommendations_list"];
     put?: never;
     post?: never;
     delete?: never;
@@ -987,6 +1108,18 @@ export interface components {
       token: string;
       feed_path: string;
     };
+    /** @description Serializer for course event attendance summary metrics. */
+    CourseAttendanceSummary: {
+      /** Format: uuid */
+      event_id: string;
+      title: string;
+      /** Format: date-time */
+      starts_at: string;
+      /** Format: date-time */
+      ends_at: string;
+      registered_count: number;
+      attended_count: number;
+    };
     /**
      * @description * `workshop` - Workshop
      *     * `social` - Social
@@ -1422,6 +1555,16 @@ export interface components {
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
     };
+    /** @description Serializer for user privacy and signal-sharing preferences. */
+    PatchedUserPreferences: {
+      share_course_signals?: boolean;
+    };
+    /** @description Serializer for recommended organizations with peer count bucket and reason. */
+    Recommendation: {
+      readonly organization: components["schemas"]["OrganizationShort"];
+      readonly peer_bucket: string;
+      readonly reason: string;
+    };
     /** @description Serializer for event attendee registrations. */
     Registration: {
       /** Format: uuid */
@@ -1464,6 +1607,10 @@ export interface components {
       /** Format: date-time */
       readonly date_joined: string;
     };
+    /** @description Serializer for user privacy and signal-sharing preferences. */
+    UserPreferences: {
+      share_course_signals: boolean;
+    };
     /**
      * @description * `listed` - Listed
      *     * `unlisted` - Unlisted
@@ -1494,6 +1641,27 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["UserMe"];
+        };
+      };
+    };
+  };
+  courses_attendance_summary_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CourseAttendanceSummary"][];
         };
       };
     };
@@ -1678,6 +1846,27 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+    };
+  };
+  "events_attendance.csv_retrieve": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/csv": string;
         };
       };
     };
@@ -2034,6 +2223,69 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MyInvolvement"];
+        };
+      };
+    };
+  };
+  me_preferences_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserPreferences"];
+        };
+      };
+    };
+  };
+  me_preferences_partial_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedUserPreferences"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedUserPreferences"];
+        "multipart/form-data": components["schemas"]["PatchedUserPreferences"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserPreferences"];
+        };
+      };
+    };
+  };
+  me_recommendations_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Recommendation"][];
         };
       };
     };

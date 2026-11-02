@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import secrets
 import uuid
+from collections.abc import Iterator
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import models
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -26,6 +29,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
+from engage.connectors.models import Course, CourseGroup, ExternalUser
 from engage.events.calendar import events_calendar
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.events.services import (
@@ -59,6 +63,7 @@ from engage.organizations.services import (
     create_organization,
     decline_membership,
     leave_membership,
+    recommended_organizations_for,
     remove_member,
     remove_officer_role,
     request_membership,
@@ -70,6 +75,7 @@ from engage.organizations.services import (
 from .serializers import (
     AttendanceSerializer,
     CalendarTokenResponseSerializer,
+    CourseAttendanceSummarySerializer,
     EventDetailSerializer,
     EventListSerializer,
     EventWriteSerializer,
@@ -79,8 +85,10 @@ from .serializers import (
     OrganizationListSerializer,
     OrganizationWriteSerializer,
     PublicMemberSerializer,
+    RecommendationSerializer,
     RegistrationSerializer,
     UserMeSerializer,
+    UserPreferencesSerializer,
 )
 
 
@@ -331,6 +339,317 @@ class UserCalendarFeedView(APIView):
         response = HttpResponse(feed_bytes, content_type="text/calendar; charset=utf-8")
         response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
         return response
+
+
+class _Echo:
+    """An object that implements just the write method of the file-like interface."""
+
+    def write(self, value: str) -> str:
+        """Return the written string directly.
+
+        Args:
+            value: Text chunk to stream.
+
+        Returns:
+            The input value unmodified.
+        """
+        return value
+
+
+def _sanitize_csv_cell(value: Any) -> str:
+    """Prefix formula injection trigger characters with a single quote.
+
+    Args:
+        value: Any cell content to sanitize.
+
+    Returns:
+        String with formula trigger characters (=, +, -, @) safely escaped.
+    """
+    if value is None:
+        return ""
+    text = str(value)
+    if text and text[0] in ("=", "+", "-", "@"):
+        return f"'{text}"
+    return text
+
+
+class EventAttendanceCsvView(APIView):
+    """Streaming CSV export of event attendance records."""
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        responses={(200, "text/csv"): bytes},
+    )
+    def get(
+        self, request: Request, pk: str | None = None, id: str | None = None
+    ) -> HttpResponse | StreamingHttpResponse | Response:
+        """Stream attendance roster in CSV format for authorized managers.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key from URL pattern.
+            id: Optional alternative event primary key.
+
+        Returns:
+            StreamingHttpResponse containing attendance CSV data.
+
+        Raises:
+            NotFound: If the event does not exist.
+            PermissionDenied: If caller is not authorized to manage the event's organization.
+        """
+        if not request.user.is_authenticated:
+            return Response(
+                {"detail": "Authentication credentials were not provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        event_id = pk or id
+        event = get_object_or_404(
+            Event.objects.select_related(
+                "organization",
+                "organization__course__connector",
+                "organization__course_group__course__connector",
+            ),
+            pk=event_id,
+        )
+        user = request.user
+        if not user.is_staff and not can_manage_organization(user, event.organization):
+            raise PermissionDenied(
+                "You do not have permission to export attendance for this event."
+            )
+
+        is_course_space = event.organization.kind == Organization.Kind.COURSE_SPACE
+        registrations: QuerySet[Any]
+
+        if is_course_space:
+            columns = [
+                "display_name",
+                "lms_username",
+                "registration_status",
+                "checked_in_at",
+                "voided",
+            ]
+            ext_user_qs = ExternalUser.objects.filter(user=OuterRef("user_id"))
+            course = getattr(event.organization, "course", None)
+            if course is not None:
+                ext_user_qs = ext_user_qs.filter(connector=course.connector)
+            else:
+                course_group = getattr(event.organization, "course_group", None)
+                if course_group is not None:
+                    ext_user_qs = ext_user_qs.filter(connector=course_group.course.connector)
+            lms_username_subquery = Subquery(ext_user_qs.values("username")[:1])
+            registrations = (
+                event.registrations.select_related("user", "attendance")
+                .annotate(lms_username=lms_username_subquery)
+                .order_by("registered_at", "id")
+            )
+        else:
+            columns = ["display_name", "registration_status", "checked_in_at", "voided"]
+            registrations = event.registrations.select_related("user", "attendance").order_by(
+                "registered_at", "id"
+            )
+
+        try:
+            tz = ZoneInfo(event.timezone)
+        except Exception:
+            tz = ZoneInfo("UTC")
+
+        def generate_csv() -> Iterator[str]:
+            echo = _Echo()
+            writer = csv.writer(echo)
+            yield writer.writerow(columns)
+            for reg in registrations.iterator():
+                u = reg.user
+                disp_name = u.display_name or u.email or str(u.id)
+                att = getattr(reg, "attendance", None)
+                if att and att.checked_in_at:
+                    checked_in_str = att.checked_in_at.astimezone(tz).isoformat()
+                else:
+                    checked_in_str = ""
+                voided_str = "true" if (att and att.voided_at is not None) else "false"
+
+                if is_course_space:
+                    lms_uname = getattr(reg, "lms_username", "") or ""
+                    row = [
+                        _sanitize_csv_cell(disp_name),
+                        _sanitize_csv_cell(lms_uname),
+                        _sanitize_csv_cell(reg.status),
+                        _sanitize_csv_cell(checked_in_str),
+                        _sanitize_csv_cell(voided_str),
+                    ]
+                else:
+                    row = [
+                        _sanitize_csv_cell(disp_name),
+                        _sanitize_csv_cell(reg.status),
+                        _sanitize_csv_cell(checked_in_str),
+                        _sanitize_csv_cell(voided_str),
+                    ]
+                yield writer.writerow(row)
+
+        response = StreamingHttpResponse(generate_csv(), content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="attendance-{event.id}.csv"'
+        return response
+
+
+class CourseAttendanceSummaryView(APIView):
+    """Return attendance summary counts for events in a course space."""
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        responses={status.HTTP_200_OK: CourseAttendanceSummarySerializer(many=True)},
+    )
+    def get(self, request: Request, id: str | None = None, pk: str | None = None) -> Response:
+        """Retrieve registered and attended counts for all events in the course space.
+
+        Args:
+            request: The incoming HTTP request.
+            id: Course primary key from URL pattern.
+            pk: Optional alternative primary key.
+
+        Returns:
+            Response containing event attendance summaries.
+
+        Raises:
+            NotFound: If the course does not exist.
+            PermissionDenied: If caller cannot manage the course space.
+        """
+        if not request.user.is_authenticated:
+            return Response(
+                {"detail": "Authentication credentials were not provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        course_id = id or pk
+        course = get_object_or_404(Course.objects.select_related("space"), pk=course_id)
+        user = request.user
+        if not user.is_staff:
+            if not course.space or not can_manage_organization(user, course.space):
+                raise PermissionDenied(
+                    "You do not have permission to view attendance summary for this course."
+                )
+
+        space_ids: list[Any] = []
+        if course.space_id:
+            space_ids.append(course.space_id)
+        group_space_ids = CourseGroup.objects.filter(
+            course=course, space__isnull=False
+        ).values_list("space_id", flat=True)
+        space_ids.extend(group_space_ids)
+
+        events = (
+            Event.objects.filter(organization_id__in=space_ids)
+            .annotate(
+                registered_count=Count(
+                    "registrations",
+                    filter=Q(registrations__status=Registration.Status.REGISTERED),
+                    distinct=True,
+                ),
+                attended_count=Count(
+                    "registrations__attendance",
+                    filter=Q(
+                        registrations__status=Registration.Status.REGISTERED,
+                        registrations__attendance__checked_in_at__isnull=False,
+                        registrations__attendance__voided_at__isnull=True,
+                    ),
+                    distinct=True,
+                ),
+            )
+            .order_by("starts_at", "title", "id")
+        )
+
+        serializer = CourseAttendanceSummarySerializer(events, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class UserRecommendationsView(APIView):
+    """Return personalized peer-based organization recommendations for current user."""
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        responses={status.HTTP_200_OK: RecommendationSerializer(many=True)},
+    )
+    def get(self, request: Request) -> Response:
+        """Get recommended clubs based on peers in shared courses and programs.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing list of recommended organizations with peer buckets.
+        """
+        if not request.user.is_authenticated:
+            return Response(
+                {"detail": "Authentication credentials were not provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        user = request.user
+        recommendations = recommended_organizations_for(user)
+        serializer = RecommendationSerializer(recommendations, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class UserPreferencesView(APIView):
+    """View and update user privacy and signal-sharing preferences."""
+
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        responses={status.HTTP_200_OK: UserPreferencesSerializer},
+    )
+    def get(self, request: Request) -> Response:
+        """Retrieve current user's preferences.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing user preferences.
+        """
+        if not request.user.is_authenticated:
+            return Response(
+                {"detail": "Authentication credentials were not provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        user = request.user
+        return Response(
+            {"share_course_signals": user.share_course_signals},
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        request=UserPreferencesSerializer,
+        responses={status.HTTP_200_OK: UserPreferencesSerializer},
+    )
+    def patch(self, request: Request) -> Response:
+        """Update current user's preferences such as course signal sharing.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing updated user preferences.
+        """
+        if not request.user.is_authenticated:
+            return Response(
+                {"detail": "Authentication credentials were not provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        user = request.user
+        serializer = UserPreferencesSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user.share_course_signals = serializer.validated_data["share_course_signals"]
+        user.save(update_fields=["share_course_signals"])
+        return Response(
+            {"share_course_signals": user.share_course_signals},
+            status=status.HTTP_200_OK,
+        )
+
 
 
 @extend_schema_view(

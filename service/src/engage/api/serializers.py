@@ -439,3 +439,29 @@ class MyInvolvementSerializer(serializers.Serializer):
     memberships = MembershipSerializer(many=True)
     registrations = RegistrationSerializer(many=True)
     attendances = AttendanceSerializer(many=True)
+
+
+class RecommendationSerializer(serializers.Serializer):
+    """Serializer for recommended organizations with peer count bucket and reason."""
+
+    organization = OrganizationShortSerializer(read_only=True)
+    peer_bucket = serializers.CharField(read_only=True)
+    reason = serializers.CharField(read_only=True)
+
+
+class UserPreferencesSerializer(serializers.Serializer):
+    """Serializer for user privacy and signal-sharing preferences."""
+
+    share_course_signals = serializers.BooleanField()
+
+
+class CourseAttendanceSummarySerializer(serializers.Serializer):
+    """Serializer for course event attendance summary metrics."""
+
+    event_id = serializers.UUIDField(source="id")
+    title = serializers.CharField()
+    starts_at = serializers.DateTimeField()
+    ends_at = serializers.DateTimeField()
+    registered_count = serializers.IntegerField()
+    attended_count = serializers.IntegerField()
+

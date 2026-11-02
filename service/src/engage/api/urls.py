@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from django.urls import include, path
+from django.urls import include, path, re_path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from rest_framework.routers import DefaultRouter
 
 from .views import (
     AuthMeView,
     CalendarTokenView,
+    CourseAttendanceSummaryView,
+    EventAttendanceCsvView,
     EventViewSet,
     MembershipViewSet,
     MyInvolvementView,
     OrganizationViewSet,
     SchemaAccessPermission,
     UserCalendarFeedView,
+    UserPreferencesView,
+    UserRecommendationsView,
 )
 
 router = DefaultRouter()
@@ -27,6 +31,18 @@ urlpatterns = [
     path("me/involvement/", MyInvolvementView.as_view(), name="my-involvement"),
     path("me/calendar-token/", CalendarTokenView.as_view(), name="calendar-token"),
     path("me/calendar.ics", UserCalendarFeedView.as_view(), name="user-calendar-feed"),
+    path("me/recommendations/", UserRecommendationsView.as_view(), name="user-recommendations"),
+    path("me/preferences/", UserPreferencesView.as_view(), name="user-preferences"),
+    re_path(
+        r"^events/(?P<pk>[0-9a-fA-F-]+)/attendance\.csv/?$",
+        EventAttendanceCsvView.as_view(),
+        name="event-attendance-csv",
+    ),
+    re_path(
+        r"^courses/(?P<id>[0-9a-fA-F-]+)/attendance-summary/?$",
+        CourseAttendanceSummaryView.as_view(),
+        name="course-attendance-summary",
+    ),
     path(
         "schema/",
         SpectacularAPIView.as_view(permission_classes=[SchemaAccessPermission]),
