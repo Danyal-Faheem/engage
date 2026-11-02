@@ -1690,6 +1690,44 @@ def test_event_tab_filtering(api_client: APIClient, staff_user: User, learner_us
 
 
 @pytest.mark.django_db
+def test_event_list_filters_by_organization_id_or_slug(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    """?organization= takes a club id or slug and never lists events of a hidden club."""
+    now = timezone.now()
+    robotics = create_organization(staff_user, slug="robotics-club", name="Robotics Club")
+    chess = create_organization(staff_user, slug="chess-society", name="Chess Society")
+    hidden = create_organization(
+        staff_user,
+        slug="secret-club",
+        name="Secret Club",
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    for org, title in ((robotics, "Rover Night"), (chess, "Blitz Night"), (hidden, "Vault Night")):
+        publish_event(
+            staff_user,
+            create_event(
+                staff_user,
+                org,
+                title=title,
+                starts_at=now + timedelta(hours=1),
+                ends_at=now + timedelta(hours=2),
+            ),
+        )
+    learner_headers = auth_header_for_user(learner_user)
+
+    def titles_for(query: str) -> list[str]:
+        res = api_client.get(f"/api/v1/events/?{query}", **learner_headers)
+        assert res.status_code == 200, res.content
+        return [e["title"] for e in res.json()["results"]]
+
+    assert titles_for(f"organization={robotics.pk}") == ["Rover Night"]
+    assert titles_for("organization=robotics-club") == ["Rover Night"]
+    assert titles_for("organization=no-such-club") == []
+    assert titles_for("organization=secret-club") == []
+
+
+@pytest.mark.django_db
 def test_calendar_feed_token_and_ical_export(
     api_client: APIClient, staff_user: User, learner_user: User
 ) -> None:

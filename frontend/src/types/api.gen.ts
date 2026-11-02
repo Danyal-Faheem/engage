@@ -1942,6 +1942,7 @@ export interface operations {
         context?: string;
         /** @description Which field to use when ordering the results. */
         ordering?: string;
+        /** @description Filter events of one organization, by its UUID or slug */
         organization?: string;
         /** @description A page number within the paginated result set. */
         page?: number;

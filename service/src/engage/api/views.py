@@ -1218,6 +1218,13 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
                 required=False,
                 description="Filter events associated with LTI context",
             ),
+            OpenApiParameter(
+                name="organization",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Filter events of one organization, by its UUID or slug",
+            ),
         ]
     )
 )
@@ -1228,7 +1235,7 @@ class EventViewSet(viewsets.ModelViewSet):
     queryset = Event.objects.none()
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
-    filterset_fields = ["category", "audience", "status", "organization"]
+    filterset_fields = ["category", "audience", "status"]
     search_fields = ["title", "description", "location"]
     ordering_fields = ["starts_at", "title", "ends_at"]
     ordering = ["starts_at"]
@@ -1250,6 +1257,14 @@ class EventViewSet(viewsets.ModelViewSet):
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
             qs = qs.filter(context_associations__context_id=grant.context_id)
+        org_param = self.request.query_params.get("organization")
+        if org_param:
+            # A subquery keeps the visibility filter intact; an unknown value matches nothing.
+            qs = qs.filter(
+                organization__in=Organization.objects.filter(
+                    OrganizationViewSet._lookup_filter(org_param)
+                ).values("pk")
+            )
         now = timezone.now()
         tab = self.request.query_params.get("tab")
         if tab == "upcoming":
