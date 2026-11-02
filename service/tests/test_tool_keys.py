@@ -210,3 +210,38 @@ def test_tool_key_single_active_constraint_enforced() -> None:
             public_jwk=jwk2,
             is_active=True,
         )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_migration_0005_keeps_retired_keys_inactive() -> None:
+    """Upgrading a database with a retired key keeps it inactive and the constraint holds."""
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+
+    before = [("lti", "0004_pendinglaunch_deep_linking_and_more")]
+    executor = MigrationExecutor(connection)
+    executor.migrate(before)
+    try:
+        old_tool_key = executor.loader.project_state(before).apps.get_model("lti", "ToolKey")
+        now = timezone.now()
+        old_tool_key.objects.create(
+            kid="retired-kid",
+            private_key_pem="unused",
+            public_jwk={"kid": "retired-kid"},
+            activated_at=now - timedelta(days=2),
+            retired_at=now - timedelta(days=1),
+        )
+        old_tool_key.objects.create(
+            kid="live-kid",
+            private_key_pem="unused",
+            public_jwk={"kid": "live-kid"},
+            activated_at=now,
+        )
+    finally:
+        latest = MigrationExecutor(connection)
+        latest.migrate(latest.loader.graph.leaf_nodes())
+
+    assert ToolKey.objects.get(kid="live-kid").is_active is True
+    assert ToolKey.objects.get(kid="retired-kid").is_active is False
+    assert ToolKey.objects.filter(is_active=True).count() == 1
+    ToolKey.objects.all().delete()

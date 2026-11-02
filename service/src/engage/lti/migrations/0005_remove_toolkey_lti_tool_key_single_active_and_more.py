@@ -3,6 +3,21 @@
 from django.db import migrations, models
 
 
+def _set_active_from_timestamps(apps, schema_editor):
+    """Mark only live keys (activated, not retired) active before the single-active constraint.
+
+    The field default is True, so every existing row starts active. Without this step, any
+    database with a retired key fails the constraint, and a retired key would become active.
+    """
+    ToolKey = apps.get_model("lti", "ToolKey")
+    ToolKey.objects.exclude(activated_at__isnull=False, retired_at__isnull=True).update(
+        is_active=False
+    )
+    ToolKey.objects.filter(activated_at__isnull=False, retired_at__isnull=True).update(
+        is_active=True
+    )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -24,6 +39,7 @@ class Migration(migrations.Migration):
             name='is_active',
             field=models.BooleanField(db_index=True, default=True),
         ),
+        migrations.RunPython(_set_active_from_timestamps, migrations.RunPython.noop),
         migrations.AddConstraint(
             model_name='toolkey',
             constraint=models.UniqueConstraint(condition=models.Q(('is_active', True)), fields=('is_active',), name='lti_tool_key_single_active'),
