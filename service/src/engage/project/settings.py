@@ -127,10 +127,15 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "engage.project.urls"
-_TEMPLATE_DIRS: list[Path] = []
-if _FRONTEND_DIST.exists():
-    _TEMPLATE_DIRS.append(_FRONTEND_DIST)
-_TEMPLATE_DIRS.append(PACKAGE_DIR / "templates")
+# Built SPA folders (index.html + assets/), first match first. The checkout's frontend/dist
+# outranks ENGAGE_SPA_DIR so `make frontend-build` takes effect under tutor dev, whose image
+# bakes its SPA into ENGAGE_SPA_DIR. Folders without a built index.html are skipped.
+_SPA_SEARCH_PATH: list[Path] = [_FRONTEND_DIST]
+if _env("ENGAGE_SPA_DIR"):
+    _SPA_SEARCH_PATH.append(Path(_env("ENGAGE_SPA_DIR")))
+_SPA_SEARCH_PATH.append(PACKAGE_DIR / "spa")  # SPA embedded in the wheel by `make build`
+_SPA_DIRS: list[Path] = [path for path in _SPA_SEARCH_PATH if (path / "index.html").is_file()]
+_TEMPLATE_DIRS: list[Path] = [*_SPA_DIRS, PACKAGE_DIR / "templates"]
 
 TEMPLATES = [
     {
@@ -203,11 +208,7 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-STATICFILES_DIRS: list[Path] = []
-if (PACKAGE_DIR / "static").exists():
-    STATICFILES_DIRS.append(PACKAGE_DIR / "static")
-if _FRONTEND_DIST.exists():
-    STATICFILES_DIRS.append(_FRONTEND_DIST)
+STATICFILES_DIRS: list[Path] = list(_SPA_DIRS)
 STATIC_STORAGE_BACKEND = _env("STATIC_STORAGE_BACKEND", "whitenoise").lower()
 if STATIC_STORAGE_BACKEND == "s3":
     staticfiles_backend = "storages.backends.s3.S3Storage"

@@ -22,6 +22,7 @@ ENV UV_PYTHON_DOWNLOADS=0 \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     ENGAGE_BASE_DIR=/app/service \
+    ENGAGE_SPA_DIR=/app/spa \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
@@ -34,9 +35,8 @@ COPY tutor-plugin/pyproject.toml tutor-plugin/pyproject.toml
 RUN uv sync --locked --package engage-service --no-dev --no-install-workspace
 
 COPY service service
-COPY --from=frontend-builder /app/frontend/dist/ /app/service/src/engage/static/
-RUN rm -f /app/service/src/engage/static/index.html
-COPY --from=frontend-builder /app/frontend/dist/index.html /app/service/src/engage/templates/index.html
+# Outside /app/service so a tutor dev source mount over that path cannot hide the SPA.
+COPY --from=frontend-builder /app/frontend/dist/ /app/spa/
 
 RUN uv sync --locked --package engage-service --no-dev --no-editable \
     && DJANGO_DEBUG=1 DJANGO_SECRET_KEY=build-only-static-secret \
@@ -46,6 +46,7 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
     ENGAGE_BASE_DIR="/app/service" \
+    ENGAGE_SPA_DIR="/app/spa" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
@@ -55,6 +56,7 @@ RUN groupadd --system engage \
     && useradd --system --gid engage --home-dir /app --no-create-home engage
 
 COPY --from=builder --chown=engage:engage /app/.venv /app/.venv
+COPY --from=builder --chown=engage:engage /app/spa /app/spa
 COPY --from=builder --chown=engage:engage /app/service/manage.py /app/service/manage.py
 COPY --from=builder --chown=engage:engage /app/service/scripts/ensure_db_role.py /app/service/scripts/ensure_db_role.py
 COPY --from=builder --chown=engage:engage /app/service/staticfiles /app/service/staticfiles

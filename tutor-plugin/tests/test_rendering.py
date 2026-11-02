@@ -219,6 +219,38 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     ast.parse(engage_python_match.group(1))
 
 
+def test_dev_jobs_patch_sets_lms_root_url_for_init(tutor_config):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, "dev", "docker-compose.jobs.yml"))
+    env_vars = document["services"]["engage-job"]["environment"]
+    assert env_vars["ENGAGE_LMS_ROOT_URL"] == f"http://{config['LMS_HOST']}:8000"
+
+
+def test_local_jobs_patch_leaves_lms_root_url_to_init_default(tutor_config):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.jobs.yml"))
+    assert "ENGAGE_LMS_ROOT_URL" not in document["services"]["engage-job"]["environment"]
+
+
+def test_engage_init_task_reads_lms_root_url_env(tutor_config):
+    import ast
+    import re
+
+    import tutorengage.plugin
+
+    _, env, config = tutor_config
+    engage_task = tutorengage.plugin.ENGAGE_INIT_PATH.read_text(encoding="utf-8")
+    rendered = env.render_str(config, engage_task)
+
+    host = config["LMS_HOST"]
+    assert "import os" in rendered
+    assert f'issuer = os.environ.get("ENGAGE_LMS_ROOT_URL") or "http://{host}"' in rendered
+
+    engage_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
+    assert engage_python_match is not None
+    ast.parse(engage_python_match.group(1))
+
+
 def test_engage_base_image_defaults_to_versioned_tag(tutor_config):
     from tutorengage import __version__
 

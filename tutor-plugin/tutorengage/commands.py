@@ -256,6 +256,8 @@ for username in ["admin", "student"]:
 
     fmt.echo_info("Engage demo course successfully imported and published!")
     fmt.echo_info("Course Key: course-v1:Engage+ENG101+Demo")
-    lms_host = str(config.get("LMS_HOST", "local.openedx.io:8000"))
-    courseware_url = f"{scheme}://{lms_host}/courses/course-v1:Engage+ENG101+Demo/courseware/"
+    lms_host = str(config.get("LMS_HOST", "local.openedx.io"))
+    # Tutor dev serves the LMS over plain HTTP on :8000 regardless of ENABLE_HTTPS.
+    lms_root = f"http://{lms_host}:8000" if environment == "dev" else f"{scheme}://{lms_host}"
+    courseware_url = f"{lms_root}/courses/course-v1:Engage+ENG101+Demo/courseware/"
     fmt.echo_info(f"Courseware URL: {courseware_url}")

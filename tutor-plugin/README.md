@@ -43,6 +43,8 @@ For live development with source mounting in `tutor dev`, configure `ENGAGE_SOUR
 tutor config save --set ENGAGE_SOURCE_DIR=/path/to/engage
 ```
 
+With `ENGAGE_SOURCE_DIR` set, `tutor dev` mounts the checkout's `service/` and `frontend/` into the `engage` container. To serve your frontend changes, run `make frontend-build` in the checkout; the container then serves `frontend/dist` instead of the SPA baked into the image. Restart the `engage` service if the page does not pick up the new build.
+
 ### 3. Launch Open edX
 
 Launch the development or production stack:

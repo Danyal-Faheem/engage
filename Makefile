@@ -62,9 +62,9 @@ frontend-e2e:
 qa: lint typecheck test frontend-api-check frontend-qa
 
 build: frontend-build
-	mkdir -p service/src/engage/static/assets service/src/engage/templates
-	cp -r frontend/dist/assets/* service/src/engage/static/assets/ 2>/dev/null || true
-	cp frontend/dist/index.html service/src/engage/templates/index.html
+	rm -rf service/src/engage/spa
+	mkdir -p service/src/engage/spa
+	cp -R frontend/dist/. service/src/engage/spa/
 	uv build --package engage-service --out-dir dist/service
 	uv build --package tutor-contrib-engage --out-dir dist/tutor-plugin
 

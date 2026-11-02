@@ -18,3 +18,4 @@ service/staticfiles
 node_modules
 **/node_modules
 frontend/dist
+service/src/engage/spa
