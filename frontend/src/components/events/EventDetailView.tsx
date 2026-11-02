@@ -33,6 +33,7 @@ import {
 } from "../../hooks/useEvents";
 import { formatEventDetailSchedule } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
+import { pluralize } from "../../lib/utils";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -234,7 +235,7 @@ export const EventDetailView: React.FC = () => {
             </div>
             {event.spots_left !== null && event.spots_left !== undefined && (
               <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                ({event.spots_left} spots left)
+                ({event.spots_left} {pluralize(event.spots_left, "spot")} left)
               </span>
             )}
           </div>

@@ -6,6 +6,7 @@ import {
   useOrganizationMembers,
 } from "../../hooks/useOrganizations";
 import { organizationCategoryLabel } from "../../lib/labels";
+import { pluralize } from "../../lib/utils";
 import type { Organization } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -133,7 +134,9 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
         <div className="flex items-center gap-4 mt-3 text-xs text-stone-500 dark:text-stone-400 flex-wrap">
           <div className="flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5" />
-            <span>{organization.member_count} enrolled members</span>
+            <span>
+              {organization.member_count} {pluralize(organization.member_count, "enrolled member")}
+            </span>
           </div>
           {organization.contact_email && (
             <a

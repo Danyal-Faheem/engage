@@ -6,6 +6,7 @@ import { useCourseContext } from "../../context/CourseContext";
 import { useJoinOrganization, useLeaveOrganization } from "../../hooks/useOrganizations";
 import { organizationCategoryLabel } from "../../lib/labels";
 import { cardHover, microTapScale } from "../../lib/motion";
+import { pluralize } from "../../lib/utils";
 import type { Organization } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -87,7 +88,8 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
 
         {/* Inline Metadata */}
         <p className="text-xs text-stone-500 dark:text-stone-400 mt-2 font-medium">
-          {categoryLabel} · {organization.member_count} members
+          {categoryLabel} · {organization.member_count}{" "}
+          {pluralize(organization.member_count, "member")}
         </p>
       </div>
 
