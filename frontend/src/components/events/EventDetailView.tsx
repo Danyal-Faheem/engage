@@ -151,13 +151,7 @@ export const EventDetailView: React.FC = () => {
           <span>Back to Events</span>
         </Link>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleCopyShare}
-          className="text-xs gap-1.5"
-          aria-label="Share event link"
-        >
+        <Button variant="outline" size="sm" onClick={handleCopyShare} className="text-xs gap-1.5">
           <Share2 className="w-3.5 h-3.5" />
           <span>{copiedShare ? "Link Copied!" : "Share Event"}</span>
         </Button>
@@ -344,10 +338,10 @@ export const EventDetailView: React.FC = () => {
                     size="sm"
                     onClick={handleCopyPin}
                     className="text-xs gap-1"
-                    aria-label="Copy PIN code"
                   >
                     <Copy className="w-3 h-3" />
                     <span>{copiedPin ? "Copied" : "Copy"}</span>
+                    <span className="sr-only"> PIN code</span>
                   </Button>
                 )}
                 <Button

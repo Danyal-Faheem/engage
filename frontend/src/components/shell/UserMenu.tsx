@@ -123,7 +123,7 @@ export const UserMenu: React.FC = () => {
         onClick={() => setIsOpen((prev) => !prev)}
         aria-expanded={isOpen}
         aria-haspopup="menu"
-        aria-label={`User menu for ${displayName}`}
+        data-testid="user-menu"
         className={cn(
           "flex items-center gap-2.5 p-1 sm:px-2.5 sm:py-1.5 rounded-full border transition-all cursor-pointer select-none",
           isOpen
@@ -132,12 +132,15 @@ export const UserMenu: React.FC = () => {
         )}
       >
         {/* Avatar */}
-        <div className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs select-none shadow-xs">
+        <div
+          aria-hidden="true"
+          className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs select-none shadow-xs"
+        >
           {initials}
         </div>
 
-        {/* Name and Role text (hidden on small screens) */}
-        <div className="hidden sm:flex flex-col items-start text-left leading-tight pr-0.5">
+        {/* Name and role. Visually hidden on small screens but kept in the accessible name. */}
+        <div className="sr-only sm:not-sr-only sm:flex flex-col items-start text-left leading-tight pr-0.5">
           <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate max-w-[140px]">
             {displayName}
           </span>

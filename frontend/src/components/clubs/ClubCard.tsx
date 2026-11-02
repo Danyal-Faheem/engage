@@ -103,28 +103,25 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
             disabled={isPendingApproval}
             onClick={handleToggleMembership}
             className="text-xs px-3.5 py-1.5 rounded-lg"
-            aria-label={
-              isMember
-                ? `Leave ${organization.name}`
-                : isPendingApproval
-                  ? `Membership request pending for ${organization.name}`
-                  : `Join ${organization.name}`
-            }
           >
+            {/* Each accessible name starts with the visible label, so speech input can target it. */}
             {isMember ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Joined</span>
+                <span className="sr-only">, leave {organization.name}</span>
               </>
             ) : isPendingApproval ? (
               <>
                 <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span>Pending</span>
+                <span className="sr-only"> approval for {organization.name}</span>
               </>
             ) : (
               <>
                 <Plus className="w-3.5 h-3.5" />
                 <span>Join</span>
+                <span className="sr-only"> {organization.name}</span>
               </>
             )}
           </Button>

@@ -247,7 +247,6 @@ export const MyInvolvementView: React.FC = () => {
                     size="sm"
                     onClick={() => handleCopyCalendarUrl(httpsCalendarUrl)}
                     className="text-xs gap-1.5 bg-white dark:bg-stone-900 flex-1 sm:flex-initial"
-                    aria-label="Copy HTTPS calendar feed URL"
                   >
                     {copiedCalendar ? (
                       <>
@@ -260,14 +259,15 @@ export const MyInvolvementView: React.FC = () => {
                         <span>Copy URL</span>
                       </>
                     )}
+                    <span className="sr-only"> for the HTTPS calendar feed</span>
                   </Button>
                   <a
                     href={webcalUrl}
                     className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 dark:bg-stone-100 text-stone-50 dark:text-stone-900 text-xs font-semibold hover:opacity-90 transition-opacity flex-1 sm:flex-initial"
-                    aria-label="Open in Calendar app"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>Open Feed</span>
+                    <span className="sr-only"> in your calendar app</span>
                   </a>
                   <Button
                     variant="ghost"
@@ -275,11 +275,11 @@ export const MyInvolvementView: React.FC = () => {
                     onClick={handleGetCalendarToken}
                     isLoading={rotateCalendarTokenMutation.isPending}
                     className="text-xs gap-1 text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
-                    aria-label="Rotate calendar subscription token"
                     title="Generate new feed token if compromised"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                     <span>Rotate Token</span>
+                    <span className="sr-only"> for the calendar subscription</span>
                   </Button>
                 </div>
               </div>

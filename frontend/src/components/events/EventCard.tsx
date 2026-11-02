@@ -216,10 +216,10 @@ export const EventCard: React.FC<EventCardProps> = ({
                 onOpenCheckIn(event);
               }}
               className="text-xs px-3 py-1.5 rounded-lg gap-1.5"
-              aria-label={`Open check-in keypad for ${event.title}`}
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-500" />
               <span>Check In</span>
+              <span className="sr-only"> for {event.title}</span>
             </Button>
           </motion.div>
 
@@ -231,19 +231,18 @@ export const EventCard: React.FC<EventCardProps> = ({
               isLoading={isPending}
               onClick={handleToggleRsvp}
               className="text-xs px-3.5 py-1.5 rounded-lg"
-              aria-label={
-                isRegistered ? `Cancel RSVP for ${event.title}` : `RSVP to attend ${event.title}`
-              }
             >
               {isRegistered ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>RSVP'd</span>
+                  <span className="sr-only">, cancel RSVP for {event.title}</span>
                 </>
               ) : (
                 <>
                   <Plus className="w-3.5 h-3.5" />
                   <span>RSVP</span>
+                  <span className="sr-only"> to attend {event.title}</span>
                 </>
               )}
             </Button>

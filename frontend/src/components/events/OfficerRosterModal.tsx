@@ -146,7 +146,6 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                 size="sm"
                 onClick={handleCopyPin}
                 className="gap-1.5 text-xs bg-white dark:bg-stone-900 border-amber-500/40"
-                aria-label="Copy self-check-in PIN"
               >
                 {copied ? (
                   <>
@@ -159,6 +158,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                     <span>Copy</span>
                   </>
                 )}
+                <span className="sr-only"> self-check-in PIN</span>
               </Button>
             )}
           </div>
@@ -232,10 +232,10 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                           isLoading={isPending}
                           onClick={() => handleManualCheckIn(attendee)}
                           className="text-xs h-7 gap-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 bg-white dark:bg-stone-900"
-                          aria-label={`Check in ${attendeeName}`}
                         >
                           <CheckCircle2 className="w-3 h-3" />
                           <span>Check In</span>
+                          <span className="sr-only"> {attendeeName}</span>
                         </Button>
                       )}
 
