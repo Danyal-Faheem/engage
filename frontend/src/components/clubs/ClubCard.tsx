@@ -10,6 +10,7 @@ import { pluralize } from "../../lib/utils";
 import type { Organization } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
+import { OrganizationLogo } from "../common/OrganizationLogo";
 
 export interface ClubCardProps {
   organization: Organization;
@@ -55,11 +56,10 @@ export const ClubCard: React.FC<ClubCardProps> = ({ organization, onOpenDetails 
         {/* Top Row: Club Emblem & Officer Badge only */}
         <div className="flex items-start justify-between gap-3 mb-3.5">
           <div className="w-13 h-13 rounded-2xl overflow-hidden bg-stone-100 dark:bg-stone-800 border border-stone-200/80 dark:border-stone-700/80 flex-shrink-0">
-            <img
-              src={organization.logo_url}
-              alt={organization.name}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-              loading="lazy"
+            <OrganizationLogo
+              name={organization.name}
+              logoUrl={organization.logo_url}
+              className="w-full h-full group-hover:scale-105 transition-transform duration-300"
             />
           </div>
 

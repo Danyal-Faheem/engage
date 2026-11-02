@@ -8,6 +8,7 @@ import { Link, NavLink } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { cn } from "../../lib/utils";
+import { ManageMenu } from "./ManageMenu";
 import { UserMenu } from "./UserMenu";
 
 /**
@@ -59,7 +60,7 @@ export const Header: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-30 w-full bg-white/80 dark:bg-stone-900/80 backdrop-blur-md border-b border-stone-200/60 dark:border-stone-800/60 transition-colors">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
         {/* Brand / Logo */}
         <div className="flex items-center gap-3">
           <Link to={homePath} className="flex items-center gap-2.5 select-none">
@@ -71,7 +72,7 @@ export const Header: React.FC = () => {
                 <span className="font-bold text-lg tracking-tight text-stone-900 dark:text-stone-50">
                   Engage
                 </span>
-                <span className="text-xs text-stone-500 dark:text-stone-400 font-medium">
+                <span className="hidden sm:inline text-xs text-stone-500 dark:text-stone-400 font-medium">
                   Student Life
                 </span>
               </div>
@@ -97,7 +98,7 @@ export const Header: React.FC = () => {
               aria-label={link.label}
               className={({ isActive }) =>
                 cn(
-                  "relative flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
+                  "relative flex items-center gap-2 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
                   isActive
                     ? "text-stone-900 dark:text-stone-100 bg-white dark:bg-stone-900 shadow-xs border border-stone-200/60 dark:border-stone-700/60"
                     : "text-stone-600 hover:text-stone-900 dark:text-stone-300 dark:hover:text-stone-100",
@@ -112,8 +113,11 @@ export const Header: React.FC = () => {
           ))}
         </nav>
 
-        {/* User Menu Popover */}
-        <UserMenu />
+        <div className="flex items-center gap-2">
+          <ManageMenu />
+          {/* User Menu Popover */}
+          <UserMenu />
+        </div>
       </div>
     </header>
   );

@@ -22,6 +22,7 @@ import { cardHover, staggerContainer, staggerItem } from "../../lib/motion";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
+import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 
 /**
@@ -325,10 +326,12 @@ export const MyInvolvementView: React.FC = () => {
               >
                 <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-12 h-12 rounded-xl overflow-hidden bg-stone-100 dark:bg-stone-800 border border-stone-200/60 dark:border-stone-700/60 flex-shrink-0">
-                    <img
-                      src={membership.organization.logo_url}
-                      alt=""
-                      className="w-full h-full object-cover"
+                    <OrganizationLogo
+                      name={membership.organization.name}
+                      logoUrl={membership.organization.logo_url}
+                      decorative
+                      className="w-full h-full"
+                      textClassName="text-xs"
                     />
                   </div>
                   <div className="min-w-0">

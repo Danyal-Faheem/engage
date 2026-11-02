@@ -10,6 +10,7 @@ import { cardHover, microTapScale } from "../../lib/motion";
 import type { CampusEvent } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
+import { OrganizationLogo } from "../common/OrganizationLogo";
 
 export interface EventCardProps {
   event: CampusEvent;
@@ -95,10 +96,12 @@ export const EventCard: React.FC<EventCardProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <img
-                src={event.organization.logo_url}
-                alt=""
-                className="w-5 h-5 rounded-md object-cover border border-stone-200/60"
+              <OrganizationLogo
+                name={event.organization.name}
+                logoUrl={event.organization.logo_url}
+                decorative
+                className="w-5 h-5 rounded-md border border-stone-200/60"
+                textClassName="text-[9px]"
               />
               <span className="text-xs font-semibold text-stone-600 dark:text-stone-400 line-clamp-1">
                 {event.organization.name}

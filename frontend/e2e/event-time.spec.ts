@@ -3,6 +3,8 @@ import {
   formatEventDetailSchedule,
   formatEventSchedule,
   resolveTimeZone,
+  toWallClockInput,
+  zonedWallClockToIso,
 } from "../src/lib/eventTime";
 
 // Intl separates time and AM/PM with a narrow no-break space; collapse all whitespace.
@@ -63,5 +65,38 @@ test.describe("event cards with a browser zone different from the event's", () =
     await expect(card).toBeVisible();
     await expect(card).toContainText("UTC");
     await expect(card).not.toContainText(/PST|PDT/);
+  });
+});
+
+test.describe("zoned wall clock to UTC", () => {
+  test("reads the wall clock in the chosen zone, not the viewer's", () => {
+    expect(zonedWallClockToIso("2026-12-01T10:00", "America/New_York")).toBe(
+      "2026-12-01T15:00:00.000Z",
+    );
+    expect(zonedWallClockToIso("2026-12-01T10:00", "UTC")).toBe("2026-12-01T10:00:00.000Z");
+  });
+
+  test("applies the offset in force on the converted date, across a DST change", () => {
+    // New York switches to daylight time at 2:00 AM on 2026-03-08.
+    expect(zonedWallClockToIso("2026-07-01T10:00", "America/New_York")).toBe(
+      "2026-07-01T14:00:00.000Z",
+    );
+    expect(zonedWallClockToIso("2026-03-08T01:30", "America/New_York")).toBe(
+      "2026-03-08T06:30:00.000Z",
+    );
+    expect(zonedWallClockToIso("2026-03-08T03:30", "America/New_York")).toBe(
+      "2026-03-08T07:30:00.000Z",
+    );
+  });
+
+  test("returns null for anything that is not a datetime-local value", () => {
+    expect(zonedWallClockToIso("2026-12-01 10:00", "UTC")).toBeNull();
+    expect(zonedWallClockToIso("", "UTC")).toBeNull();
+  });
+
+  test("formats an instant as a datetime-local value in the zone", () => {
+    expect(toWallClockInput(new Date("2026-12-01T15:00:00Z"), "America/New_York")).toBe(
+      "2026-12-01T10:00",
+    );
   });
 });

@@ -279,3 +279,13 @@ export interface CalendarTokenResponse {
   token: string;
   feed_path: string;
 }
+
+/**
+ * Request body for creating an organization (backend OrganizationWriteSerializer).
+ */
+export type OrganizationWrite = components["schemas"]["OrganizationWrite"];
+
+/**
+ * Request body for creating an event. `status` is server-owned: new events always start as drafts.
+ */
+export type EventWrite = Omit<components["schemas"]["EventWrite"], "status">;

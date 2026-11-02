@@ -10,7 +10,14 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { Organization, OrganizationCategory, PaginatedResponse, PublicMember } from "../types";
+import type {
+  Organization,
+  OrganizationCategory,
+  OrganizationWrite,
+  PaginatedResponse,
+  PublicMember,
+} from "../types";
+import { officerOrganizations, useInvolvement } from "./useInvolvement";
 
 /**
  * Filter and search options for the organizations infinite query.
@@ -136,6 +143,68 @@ export function useUpdateOrganization() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+    },
+  });
+}
+
+/**
+ * Organization fields needed to pick a host club.
+ */
+export type ManageableOrganization = Pick<Organization, "id" | "name" | "slug">;
+
+/**
+ * Walks every page of the organization directory. Staff can see all active clubs, and the
+ * directory pages at the server's fixed page size.
+ *
+ * @returns All organizations visible to the caller.
+ */
+async function fetchEveryOrganization(): Promise<Organization[]> {
+  const all: Organization[] = [];
+  let page = 1;
+  let hasNext = true;
+  while (hasNext) {
+    const response = await api.organizations.list({ page });
+    all.push(...response.results);
+    hasNext = Boolean(response.next);
+    page += 1;
+  }
+  return all;
+}
+
+/**
+ * Clubs the signed-in user may schedule events for: every active club for campus staff, and
+ * otherwise only the clubs where they are an active officer.
+ *
+ * @param options - `isStaff` picks the source; `enabled` gates both requests.
+ * @returns Clubs plus the query state the event form needs to render.
+ */
+export function useManageableOrganizations(options: { isStaff: boolean; enabled: boolean }) {
+  const { isStaff, enabled } = options;
+  const involvement = useInvolvement({ enabled: enabled && !isStaff });
+  const everyClub = useQuery<Organization[]>({
+    queryKey: ["organizations", "manageable"],
+    queryFn: fetchEveryOrganization,
+    enabled: enabled && isStaff,
+    staleTime: 1000 * 60,
+  });
+
+  if (isStaff) {
+    const organizations: ManageableOrganization[] = everyClub.data ?? [];
+    return { organizations, isPending: everyClub.isPending, isError: everyClub.isError };
+  }
+  const organizations: ManageableOrganization[] = officerOrganizations(involvement.data);
+  return { organizations, isPending: involvement.isPending, isError: involvement.isError };
+}
+
+/**
+ * Mutation hook for creating a campus organization (campus staff only).
+ */
+export function useCreateOrganization() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: OrganizationWrite) => api.organizations.create(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["organizations"] });
     },
   });
 }

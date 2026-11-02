@@ -38,6 +38,7 @@ import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Modal } from "../common/Modal";
+import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { ClubEditModal } from "./ClubEditModal";
 
@@ -200,10 +201,11 @@ export const ClubProfileView: React.FC = () => {
           {/* Floating Logo & Quick Actions */}
           <div className="flex items-end justify-between -mt-14 mb-5 flex-wrap gap-4">
             <div className="w-24 h-24 rounded-3xl overflow-hidden bg-white dark:bg-stone-900 border-4 border-white dark:border-stone-900 shadow-md">
-              <img
-                src={organization.logo_url}
-                alt={organization.name}
-                className="w-full h-full object-cover"
+              <OrganizationLogo
+                name={organization.name}
+                logoUrl={organization.logo_url}
+                className="w-full h-full"
+                textClassName="text-2xl"
               />
             </div>
 

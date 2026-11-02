@@ -15,6 +15,7 @@ import type {
   CampusEvent,
   EventAudience,
   EventCategory,
+  EventWrite,
   PaginatedResponse,
   Registration,
 } from "../types";
@@ -206,6 +207,20 @@ export function useRotatePin() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.rotatePin(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for creating an event. The event starts as a draft; campus staff and the hosting
+ * club's officers publish it from its detail page.
+ */
+export function useCreateEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: EventWrite) => api.events.create(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
     },
