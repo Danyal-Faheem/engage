@@ -116,13 +116,16 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: "Upcoming Events" }).click();
     await expect(page.getByText("Future of AI in Space Robotics")).toBeVisible();
 
-    // Open event detail and RSVP
+    // Open event detail and RSVP. The learner has no registration for this event in the seed,
+    // so the detail page always starts in the "RSVP to Attend" state.
     await page.getByText("Future of AI in Space Robotics").click();
-    const rsvpBtn = page.getByRole("button", { name: /RSVP to Attend/i });
-    if (await rsvpBtn.isVisible()) {
-      await rsvpBtn.click();
-      await expect(page.getByRole("button", { name: /RSVP'd/i })).toBeVisible();
-    }
+    await expect(page).toHaveURL(/\/events\/[0-9a-f-]+$/);
+    // Wait for the detail page heading; the list cards are still unmounting until then.
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Future of AI in Space Robotics" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /RSVP to Attend/i }).click();
+    await expect(page.getByRole("button", { name: /RSVP'd/i })).toBeVisible();
 
     // Switch to My RSVPs tab
     await page.getByRole("link", { name: /Campus Events/i }).click();
