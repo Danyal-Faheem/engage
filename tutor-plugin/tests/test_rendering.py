@@ -421,10 +421,10 @@ def test_lms_init_task_renders_connector_configuration(tutor_config):
     dot_app_call = 'call_command(\n        "create_dot_application",\n        "Engage connector"'
     assert dot_app_call in rendered
 
-    # Keyset URL respects ENABLE_HTTPS or only when not already set
-    expected_keyset_url = f'tool_keyset_url = "http://{config["ENGAGE_HOST"]}/lti/jwks/"'
-    assert expected_keyset_url in rendered
-    assert "if not passport.lti_1p3_tool_keyset_url:" in rendered
+    # The keyset URL is the internal service and is reset on every init, not only when empty.
+    assert 'tool_keyset_url = "http://engage:8000/lti/jwks/"' in rendered
+    assert "if passport.lti_1p3_tool_keyset_url != tool_keyset_url:" in rendered
+    assert "if not passport.lti_1p3_tool_keyset_url:" not in rendered
 
     lms_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
     assert lms_python_match is not None

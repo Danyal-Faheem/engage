@@ -59,8 +59,10 @@ if passport.lti_1p3_client_id != client_id or passport.name != "Engage Campus Co
     passport.lti_1p3_client_id = client_id
     passport.save()
 
-tool_keyset_url = "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}/lti/jwks/"
-if not passport.lti_1p3_tool_keyset_url:
+# The LMS container cannot reach the public ENGAGE_HOST, so it fetches tool keys over the compose network.
+# Every init resets it, so a stale public URL from an earlier install is corrected.
+tool_keyset_url = "http://engage:8000/lti/jwks/"
+if passport.lti_1p3_tool_keyset_url != tool_keyset_url:
     passport.lti_1p3_tool_keyset_url = tool_keyset_url
     passport.save()
 
