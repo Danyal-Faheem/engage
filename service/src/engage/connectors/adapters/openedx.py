@@ -1,0 +1,748 @@
+"""Open edX LMS connector adapter implementing the ConnectorAdapter protocol.
+
+Platform Findings & Architecture Notes (Open edX Tutor 22 / Verawood):
+---------------------------------------------------------------------
+1. Authentication & Tokens:
+   - DOT grant type `client_credentials` issued to an application owned by a staff
+     user (`--staff`).
+   - Opaque Bearer token obtained via `POST /oauth2/access_token` with HTTP Basic Auth
+     `(client_id, client_secret)`.
+   - Teams APIs (`/api/team/v0/`) authenticate with `BearerAuthenticationAllowInactiveUser`
+     and reject JWTs. Open edX sets `JWT_AUTH_HEADER_PREFIX = 'JWT'`. Therefore, the
+     adapter uses opaque DOT access tokens sent as `Authorization: Bearer <token>`,
+     which are accepted across all required endpoints.
+
+2. Courses API:
+   - Metadata endpoint: `GET /api/courses/v1/courses/{course_key}`. Returns 404 if not found.
+   - Catalogue endpoint: `GET /api/courses/v1/courses/?page_size=100`. Paginated via `next`
+     link or cursor/page structure.
+
+3. Enrollment API:
+   - Course roster: `GET /api/enrollment/v1/enrollments?course_id={course_key}&page_size=100`.
+     Cursor-based pagination (`next`), max 100 per page.
+   - Permission: `IsAdminUser` (global staff).
+   - Fields: `user` (username string), `is_active` (boolean), `created`, `course_details`.
+     The `mode` field (audit, verified, honor) is explicitly discarded for data minimisation.
+
+4. Staff Roster API:
+   - Course staff & instructors:
+     `POST /courses/{course_key}/instructor/api/list_course_role_members`
+     with JSON payload `{"rolename": "instructor" | "staff", "page": N, "page_size": 100}`.
+     Requires course instructor or global staff privileges.
+   - Response contains usernames, emails, and names. Emails and names are stripped
+     immediately upon receipt to uphold privacy constraints.
+   - Staff members are merged with learners; any user present in the staff roster is assigned
+     the `teaching_staff` role.
+
+5. Groups (Cohorts & Teams):
+   - Cohorts: `GET /api/cohorts/v1/courses/{course_key}/cohorts/?page_size=100&page=N` returns a
+     bare JSON array (not DRF paginated structure) with no `next` link. Paged until a short page.
+     Members are fetched from
+     `GET /api/cohorts/v1/courses/{course_key}/cohorts/{id}/users/?page_size=100`.
+   - Teams: `GET /api/team/v0/teams/?course_id={course_key}&page_size=100`.
+     Membership is fetched per team: `GET /api/team/v0/team_membership/?team_id={id}&page_size=100`.
+     Note: Calling `team_membership/` with only `course_id` returns 400.
+
+6. User Account ID Resolution:
+   - User account resolution: `GET /api/user/v1/accounts?username=a,b,c` accepts a comma-separated
+     list of usernames and returns account objects including numeric `id` and `username`.
+   - Important: The parameter name MUST be singular `username=`. If plural `usernames=` is used,
+     Open edX ignores it and returns the caller's own account. The adapter strictly verifies that
+     returned records match the requested usernames in the batch.
+   - All profile attributes (email, name, bio, etc.) are discarded immediately.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterator, Sequence
+from datetime import datetime
+from typing import Any, Literal
+from urllib.parse import quote_plus
+
+from requests.auth import HTTPBasicAuth
+
+from engage.connectors.adapters.base import (
+    Capability,
+    ConnectorAdapter,
+    RemoteCourse,
+    RemoteEnrollment,
+    RemoteGroup,
+    RemoteMember,
+)
+from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
+from engage.connectors.models import Connector
+
+logger = logging.getLogger(__name__)
+
+OPENEDX_ALLOWLIST: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("POST", re.compile(r"^/oauth2/access_token/?$")),
+    ("GET", re.compile(r"^/api/courses/v1/courses/.*$")),
+    ("GET", re.compile(r"^/api/enrollment/v1/enrollments.*$")),
+    ("POST", re.compile(r"^/courses/.*/instructor/api/list_course_role_members/?$")),
+    ("GET", re.compile(r"^/api/cohorts/v1/courses/.*$")),
+    ("GET", re.compile(r"^/api/team/v0/.*$")),
+    ("GET", re.compile(r"^/api/user/v1/accounts.*$")),
+)
+
+
+def _parse_datetime(val: Any) -> datetime | None:
+    """Parse ISO datetime string into datetime object.
+
+    Args:
+        val: ISO formatted string or None.
+
+    Returns:
+        Parsed datetime object, or None if empty or invalid.
+    """
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val
+    if isinstance(val, str):
+        try:
+            return datetime.fromisoformat(val)
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+class OpenEdxConnectorAdapter(ConnectorAdapter):
+    """LMS connector adapter for Open edX platforms (Tutor 22 / Verawood)."""
+
+    def __init__(
+        self,
+        connector: Connector,
+        client: ConnectorHttpClient | None = None,
+    ) -> None:
+        """Initialize OpenEdxConnectorAdapter.
+
+        Args:
+            connector: Target Connector instance.
+            client: Optional pre-configured ConnectorHttpClient instance.
+        """
+        self.connector = connector
+        if client is not None:
+            self.client = client
+        else:
+            self.client = ConnectorHttpClient(
+                connector=connector,
+                allowlist=OPENEDX_ALLOWLIST,
+                token_fetcher=self.get_token,
+            )
+
+    def capabilities(self) -> frozenset[Capability]:
+        """Return the capabilities supported by this adapter.
+
+        Returns:
+            Frozenset of Capability values.
+        """
+        return frozenset(
+            {
+                Capability.COURSE_CATALOGUE,
+                Capability.ENROLLMENTS,
+                Capability.COURSE_STAFF,
+                Capability.GROUPS,
+            }
+        )
+
+    def get_token(self) -> tuple[str, int]:
+        """Fetch an OAuth2 access token using client_credentials grant.
+
+        Returns:
+            Tuple of (access_token, expires_in_seconds).
+
+        Raises:
+            ConnectorHttpError: If client credentials fail or response is invalid.
+        """
+        client_id = self.connector.client_id
+        client_secret = self.connector.client_secret
+        if not client_id or not client_secret:
+            raise ConnectorHttpError(
+                "auth_failed",
+                message="Connector client_id or secret is not configured",
+            )
+
+        resp = self.client.post(
+            "/oauth2/access_token",
+            data={"grant_type": "client_credentials"},
+            auth=HTTPBasicAuth(client_id, client_secret),
+            use_bearer=False,
+        )
+        try:
+            data = resp.json()
+        except Exception as err:
+            raise ConnectorHttpError(
+                "invalid_payload",
+                status_code=resp.status_code,
+                message="Invalid token response payload",
+            ) from err
+
+        if not isinstance(data, dict):
+            raise ConnectorHttpError(
+                "invalid_payload",
+                status_code=resp.status_code,
+                message="Token response is not a JSON object",
+            )
+
+        access_token = data.get("access_token")
+        if not access_token or not isinstance(access_token, str):
+            raise ConnectorHttpError(
+                "auth_failed",
+                status_code=resp.status_code,
+                message="Missing access_token in token response",
+            )
+
+        expires_in = data.get("expires_in", 3600)
+        try:
+            expires_in_int = int(expires_in)
+        except (TypeError, ValueError):
+            expires_in_int = 3600
+
+        return access_token, expires_in_int
+
+    def _parse_course_dict(self, data: dict[str, Any], default_id: str = "") -> RemoteCourse:
+        """Parse raw Open edX course dictionary into RemoteCourse.
+
+        Args:
+            data: Raw dictionary from Open edX API.
+            default_id: Fallback external ID if omitted from data.
+
+        Returns:
+            RemoteCourse record.
+        """
+        course_id = str(data.get("id") or data.get("course_id") or default_id)
+        title = str(data.get("name") or data.get("title") or "")
+        short_code = str(data.get("number") or data.get("short_code") or "")
+        starts_at = _parse_datetime(data.get("start") or data.get("starts_at"))
+        ends_at = _parse_datetime(data.get("end") or data.get("ends_at"))
+        return RemoteCourse(
+            external_id=course_id,
+            title=title,
+            short_code=short_code,
+            starts_at=starts_at,
+            ends_at=ends_at,
+        )
+
+    def get_course(self, external_id: str) -> RemoteCourse | None:
+        """Fetch course metadata from Open edX Courses API.
+
+        Args:
+            external_id: Open edX course ID (e.g. course-v1:Org+Num+Run).
+
+        Returns:
+            RemoteCourse record, or None if course returns 404.
+        """
+        path = f"/api/courses/v1/courses/{quote_plus(external_id)}"
+        try:
+            resp = self.client.get(path)
+        except ConnectorHttpError as err:
+            if err.error_code == "not_found" or err.status_code == 404:
+                return None
+            raise
+
+        try:
+            data = resp.json()
+        except Exception as err:
+            raise ConnectorHttpError(
+                "invalid_payload",
+                status_code=resp.status_code,
+                message="Invalid course JSON payload",
+            ) from err
+
+        if not isinstance(data, dict):
+            raise ConnectorHttpError(
+                "invalid_payload",
+                status_code=resp.status_code,
+                message="Course data is not a JSON object",
+            )
+
+        return self._parse_course_dict(data, default_id=external_id)
+
+    def iter_courses(self) -> Iterator[RemoteCourse]:
+        """Iterate over all courses from Open edX catalogue.
+
+        Yields:
+            RemoteCourse records.
+        """
+        path_or_url: str | None = "/api/courses/v1/courses/?page_size=100"
+        page_count = 0
+
+        while path_or_url:
+            page_count += 1
+            if page_count > self.client.max_pages:
+                raise ConnectorHttpError(
+                    "too_large",
+                    message="Exceeded maximum page count limit",
+                )
+
+            resp = self.client.get(path_or_url)
+            try:
+                data = resp.json()
+            except Exception as err:
+                raise ConnectorHttpError(
+                    "invalid_payload",
+                    status_code=resp.status_code,
+                    message="Invalid course list JSON payload",
+                ) from err
+
+            if isinstance(data, dict):
+                results = data.get("results", [])
+                pagination = data.get("pagination", {})
+                next_url = pagination.get("next") or data.get("next")
+            elif isinstance(data, list):
+                results = data
+                next_url = None
+            else:
+                results = []
+                next_url = None
+
+            for item in results:
+                if isinstance(item, dict):
+                    yield self._parse_course_dict(item)
+
+            path_or_url = next_url
+
+    def iter_enrollments(self, course_external_id: str) -> Iterator[RemoteEnrollment]:
+        """Iterate over course enrollments, merging learners and teaching staff.
+
+        Args:
+            course_external_id: Open edX course ID.
+
+        Yields:
+            RemoteEnrollment records.
+        """
+        encoded_course_id = quote_plus(course_external_id)
+
+        # 1. Fetch teaching staff roster
+        staff_usernames: set[str] = set()
+        for role_name in ("staff", "instructor"):
+            page = 1
+            while True:
+                if page > self.client.max_pages:
+                    raise ConnectorHttpError(
+                        "too_large",
+                        message="Exceeded maximum page count limit",
+                    )
+
+                path = f"/courses/{encoded_course_id}/instructor/api/list_course_role_members"
+                resp = self.client.post(
+                    path,
+                    json={"rolename": role_name, "page": page, "page_size": 100},
+                )
+                try:
+                    data = resp.json()
+                except Exception as err:
+                    raise ConnectorHttpError(
+                        "invalid_payload",
+                        status_code=resp.status_code,
+                        message="Invalid staff role members JSON payload",
+                    ) from err
+
+                users: list[Any] = []
+                num_pages: int | None = None
+                if isinstance(data, dict):
+                    raw_users = data.get("users", []) or data.get("results", [])
+                    if isinstance(raw_users, list):
+                        users = raw_users
+                    raw_num_pages = data.get("num_pages")
+                    if isinstance(raw_num_pages, int):
+                        num_pages = raw_num_pages
+                elif isinstance(data, list):
+                    users = data
+
+                for u in users:
+                    if isinstance(u, dict):
+                        username = u.get("username")
+                    else:
+                        username = str(u)
+                    if username and isinstance(username, str):
+                        staff_usernames.add(username)
+
+                if num_pages is not None:
+                    if page >= num_pages:
+                        break
+                elif len(users) < 100:
+                    break
+
+                page += 1
+
+        # 2. Fetch learners from enrollment API
+        seen_usernames: set[str] = set()
+        path_or_url: str | None = (
+            f"/api/enrollment/v1/enrollments?course_id={encoded_course_id}&page_size=100"
+        )
+        page_count = 0
+
+        while path_or_url:
+            page_count += 1
+            if page_count > self.client.max_pages:
+                raise ConnectorHttpError(
+                    "too_large",
+                    message="Exceeded maximum page count limit",
+                )
+
+            resp = self.client.get(path_or_url)
+            try:
+                data = resp.json()
+            except Exception as err:
+                raise ConnectorHttpError(
+                    "invalid_payload",
+                    status_code=resp.status_code,
+                    message="Invalid enrollments JSON payload",
+                ) from err
+
+            if isinstance(data, dict):
+                results = data.get("results", [])
+                next_url = data.get("next")
+            elif isinstance(data, list):
+                results = data
+                next_url = None
+            else:
+                results = []
+                next_url = None
+
+            for row in results:
+                if not isinstance(row, dict):
+                    continue
+                user_val = row.get("user")
+                if isinstance(user_val, dict):
+                    username = user_val.get("username")
+                elif user_val:
+                    username = str(user_val)
+                else:
+                    username = None
+
+                if not username or not isinstance(username, str):
+                    continue
+
+                if username in seen_usernames:
+                    continue
+
+                is_active = bool(row.get("is_active", True))
+
+                if username in staff_usernames:
+                    role: Literal["learner", "teaching_staff"] = "teaching_staff"
+                    is_active = True
+                else:
+                    role = "learner"
+
+                seen_usernames.add(username)
+                yield RemoteEnrollment(
+                    member=RemoteMember(username=username),
+                    role=role,
+                    is_active=is_active,
+                )
+
+            path_or_url = next_url
+
+        # 3. Yield remaining teaching staff who were not in the enrollment list
+        for username in sorted(staff_usernames):
+            if username not in seen_usernames:
+                seen_usernames.add(username)
+                yield RemoteEnrollment(
+                    member=RemoteMember(username=username),
+                    role="teaching_staff",
+                    is_active=True,
+                )
+
+    def iter_groups(self, course_external_id: str) -> Iterator[RemoteGroup]:
+        """Iterate over course groups (cohorts and teams).
+
+        Args:
+            course_external_id: Open edX course ID.
+
+        Yields:
+            RemoteGroup records.
+        """
+        encoded_course_id = quote_plus(course_external_id)
+
+        # 1. Cohorts
+        cohort_page = 1
+        while True:
+            if cohort_page > self.client.max_pages:
+                raise ConnectorHttpError(
+                    "too_large",
+                    message="Exceeded maximum page count limit",
+                )
+
+            path = (
+                f"/api/cohorts/v1/courses/{encoded_course_id}/cohorts/"
+                f"?page_size=100&page={cohort_page}"
+            )
+            resp = self.client.get(path)
+            try:
+                data = resp.json()
+            except Exception as err:
+                raise ConnectorHttpError(
+                    "invalid_payload",
+                    status_code=resp.status_code,
+                    message="Invalid cohorts JSON payload",
+                ) from err
+
+            if isinstance(data, list):
+                cohorts = data
+            elif isinstance(data, dict):
+                cohorts = data.get("results", [])
+            else:
+                cohorts = []
+
+            if not cohorts:
+                break
+
+            for cohort in cohorts:
+                if not isinstance(cohort, dict):
+                    continue
+                cohort_id = str(cohort.get("id", ""))
+                cohort_name = str(cohort.get("name", ""))
+
+                # Fetch cohort members
+                user_page = 1
+                cohort_members: list[RemoteMember] = []
+                while True:
+                    if user_page > self.client.max_pages:
+                        raise ConnectorHttpError(
+                            "too_large",
+                            message="Exceeded maximum page count limit",
+                        )
+
+                    u_path = (
+                        f"/api/cohorts/v1/courses/{encoded_course_id}/cohorts/{cohort_id}/users/"
+                        f"?page_size=100&page={user_page}"
+                    )
+                    u_resp = self.client.get(u_path)
+                    try:
+                        u_data = u_resp.json()
+                    except Exception as err:
+                        raise ConnectorHttpError(
+                            "invalid_payload",
+                            status_code=u_resp.status_code,
+                            message="Invalid cohort users JSON payload",
+                        ) from err
+
+                    has_next = False
+                    num_pages: int | None = None
+                    if isinstance(u_data, dict):
+                        users_list = u_data.get("results", [])
+                        has_next = bool(u_data.get("next"))
+                        raw_pages = u_data.get("num_pages")
+                        if isinstance(raw_pages, int):
+                            num_pages = raw_pages
+                    elif isinstance(u_data, list):
+                        users_list = u_data
+                    else:
+                        users_list = []
+
+                    for u_item in users_list:
+                        if isinstance(u_item, dict):
+                            u_name = u_item.get("username")
+                        else:
+                            u_name = str(u_item)
+                        if u_name and isinstance(u_name, str):
+                            cohort_members.append(RemoteMember(username=u_name))
+
+                    if num_pages is not None:
+                        if user_page >= num_pages:
+                            break
+                    elif has_next:
+                        pass
+                    elif len(users_list) < 100:
+                        break
+
+                    user_page += 1
+
+                yield RemoteGroup(
+                    kind="cohort",
+                    external_id=cohort_id,
+                    name=cohort_name,
+                    members=tuple(cohort_members),
+                )
+
+            if len(cohorts) < 100:
+                break
+            cohort_page += 1
+
+        # 2. Teams
+        teams_path_or_url: str | None = (
+            f"/api/team/v0/teams/?course_id={encoded_course_id}&page_size=100"
+        )
+        teams_page_count = 0
+
+        while teams_path_or_url:
+            teams_page_count += 1
+            if teams_page_count > self.client.max_pages:
+                raise ConnectorHttpError(
+                    "too_large",
+                    message="Exceeded maximum page count limit",
+                )
+
+            resp = self.client.get(teams_path_or_url)
+            try:
+                data = resp.json()
+            except Exception as err:
+                raise ConnectorHttpError(
+                    "invalid_payload",
+                    status_code=resp.status_code,
+                    message="Invalid teams JSON payload",
+                ) from err
+
+            if isinstance(data, dict):
+                teams = data.get("results", [])
+                next_teams_url = data.get("next")
+            elif isinstance(data, list):
+                teams = data
+                next_teams_url = None
+            else:
+                teams = []
+                next_teams_url = None
+
+            for team in teams:
+                if not isinstance(team, dict):
+                    continue
+                team_id = str(team.get("id", ""))
+                team_name = str(team.get("name", ""))
+
+                # Fetch team memberships
+                encoded_team_id = quote_plus(team_id)
+                m_path_or_url: str | None = (
+                    f"/api/team/v0/team_membership/?team_id={encoded_team_id}&page_size=100"
+                )
+                team_members: list[RemoteMember] = []
+                m_page_count = 0
+
+                while m_path_or_url:
+                    m_page_count += 1
+                    if m_page_count > self.client.max_pages:
+                        raise ConnectorHttpError(
+                            "too_large",
+                            message="Exceeded maximum page count limit",
+                        )
+
+                    m_resp = self.client.get(m_path_or_url)
+                    try:
+                        m_data = m_resp.json()
+                    except Exception as err:
+                        raise ConnectorHttpError(
+                            "invalid_payload",
+                            status_code=m_resp.status_code,
+                            message="Invalid team membership JSON payload",
+                        ) from err
+
+                    if isinstance(m_data, dict):
+                        memberships = m_data.get("results", [])
+                        m_next = m_data.get("next")
+                    elif isinstance(m_data, list):
+                        memberships = m_data
+                        m_next = None
+                    else:
+                        memberships = []
+                        m_next = None
+
+                    for m_item in memberships:
+                        if not isinstance(m_item, dict):
+                            continue
+                        user_val = m_item.get("user")
+                        if isinstance(user_val, dict):
+                            username = user_val.get("username")
+                        elif user_val:
+                            username = str(user_val)
+                        elif "username" in m_item:
+                            username = m_item.get("username")
+                        else:
+                            username = None
+                        if username and isinstance(username, str):
+                            team_members.append(RemoteMember(username=username))
+
+                    m_path_or_url = m_next
+
+                yield RemoteGroup(
+                    kind="team",
+                    external_id=team_id,
+                    name=team_name,
+                    members=tuple(team_members),
+                )
+
+            teams_path_or_url = next_teams_url
+
+    def resolve_user_ids(self, usernames: Sequence[str]) -> dict[str, str]:
+        """Resolve Open edX usernames to upstream numeric user account IDs.
+
+        Args:
+            usernames: Sequence of usernames to resolve.
+
+        Returns:
+            Mapping of username to upstream numeric account ID as a string.
+        """
+        resolved: dict[str, str] = {}
+        usernames_list = [u for u in usernames if u]
+        if not usernames_list:
+            return resolved
+
+        batch_size = 50
+        for i in range(0, len(usernames_list), batch_size):
+            batch = usernames_list[i : i + batch_size]
+            batch_set = set(batch)
+            encoded_param = ",".join(quote_plus(u) for u in batch)
+            path = f"/api/user/v1/accounts?username={encoded_param}"
+            resp = self.client.get(path)
+            try:
+                data = resp.json()
+            except Exception as err:
+                raise ConnectorHttpError(
+                    "invalid_payload",
+                    status_code=resp.status_code,
+                    message="Invalid accounts JSON payload",
+                ) from err
+
+            if isinstance(data, list):
+                accounts = data
+            elif isinstance(data, dict):
+                accounts = data.get("results", [])
+            else:
+                accounts = []
+
+            for acc in accounts:
+                if not isinstance(acc, dict):
+                    continue
+                acc_username = acc.get("username")
+                acc_id = acc.get("id")
+                # Only accept accounts whose username was in the requested batch
+                if acc_username and acc_username in batch_set and acc_id is not None:
+                    resolved[str(acc_username)] = str(acc_id)
+
+        return resolved
+
+    def check(self) -> list[str]:
+        """Verify upstream Open edX credentials and API reachability.
+
+        Returns:
+            List of diagnostic finding messages, empty if healthy.
+        """
+        findings: list[str] = []
+
+        # 1. Check token acquisition
+        try:
+            self.client.get_bearer_token(self.get_token)
+        except ConnectorHttpError as err:
+            findings.append(f"OAuth2 authentication failed: [{err.error_code}] {err.message}")
+            return findings
+        except Exception as err:
+            findings.append(f"OAuth2 authentication failed: {err}")
+            return findings
+
+        # 2. Check API endpoint reachability
+        try:
+            self.client.get("/api/courses/v1/courses/?page_size=1")
+        except ConnectorHttpError as err:
+            findings.append(f"Courses API check failed: [{err.error_code}] {err.message}")
+        except Exception as err:
+            findings.append(f"Courses API check failed: {err}")
+
+        return findings
+
+
+__all__ = [
+    "OPENEDX_ALLOWLIST",
+    "OpenEdxConnectorAdapter",
+]

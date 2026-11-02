@@ -1,0 +1,371 @@
+"""Unit tests for ConnectorHttpClient and ConnectorHttpError."""
+
+from __future__ import annotations
+
+import email.utils
+import io
+import json
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+from django.core.cache import cache
+
+from engage.connectors.http import (
+    DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_READ_TIMEOUT,
+    ConnectorHttpClient,
+    ConnectorHttpError,
+)
+from engage.connectors.models import Connector
+from engage.identity.models import LoginProvider
+
+
+def make_mock_response(
+    status_code: int = 200,
+    json_data: Any = None,
+    text: str = "",
+    headers: dict[str, str] | None = None,
+    content: bytes | None = None,
+    stream_chunks: list[bytes] | None = None,
+) -> requests.Response:
+    """Create a mock requests.Response object."""
+    resp = requests.Response()
+    resp.status_code = status_code
+    resp.headers = requests.structures.CaseInsensitiveDict(headers or {})
+    if json_data is not None:
+        body = json.dumps(json_data).encode("utf-8")
+        resp._content = body
+        resp.headers["Content-Type"] = "application/json"
+        resp.raw = io.BytesIO(body)
+    elif content is not None:
+        resp._content = content
+        resp.raw = io.BytesIO(content)
+    elif stream_chunks is not None:
+        resp._content = False  # Mark unread so iter_content streams
+        full_bytes = b"".join(stream_chunks)
+        resp.raw = io.BytesIO(full_bytes)
+    else:
+        body = text.encode("utf-8")
+        resp._content = body
+        resp.raw = io.BytesIO(body)
+    return resp
+
+
+@pytest.fixture
+def test_login_provider(db: Any) -> LoginProvider:
+    """Provide a test LoginProvider."""
+    return LoginProvider.objects.create(
+        kind="openedx",
+        name="LMS Provider",
+        base_url="https://lms.example.edu",
+        client_id="oauth-client-id",
+        client_secret_env="TEST_CLIENT_SECRET",
+    )
+
+
+@pytest.fixture
+def connector(test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch) -> Connector:
+    """Provide a test Connector."""
+    monkeypatch.setenv("TEST_CONNECTOR_SECRET", "super-secret-token-val")
+    return Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Test Open edX",
+        login_provider=test_login_provider,
+        base_url="https://lms.example.edu",
+        internal_base_url="http://lms:8000",
+        client_id="test-client-id",
+        client_secret_env="TEST_CONNECTOR_SECRET",
+    )
+
+
+@pytest.fixture
+def allowlist() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """Provide a standard test allowlist."""
+    return (
+        ("POST", re.compile(r"^/oauth2/access_token/?$")),
+        ("GET", re.compile(r"^/api/courses/v1/courses/.*$")),
+        ("GET", re.compile(r"^/api/enrollment/v1/enrollments.*$")),
+    )
+
+
+def test_allowlist_refusal_before_io(connector: Connector, allowlist: Any) -> None:
+    """Requests to unallowed paths or methods must be rejected before network I/O."""
+    mock_session = MagicMock(spec=requests.Session)
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    # 1. Unallowed path
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/grades/v1/grades/")
+    assert exc_info.value.error_code == "forbidden"
+    assert "not in connector allowlist" in exc_info.value.message
+    assert mock_session.request.call_count == 0
+
+    # 2. Unallowed method
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.request("DELETE", "/api/courses/v1/courses/123")
+    assert exc_info.value.error_code == "forbidden"
+    assert mock_session.request.call_count == 0
+
+
+def test_allowlist_matching_success(connector: Connector, allowlist: Any) -> None:
+    """Allowed paths and methods pass allowlist check and reach session."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={"ok": True})
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    resp = client.get("/api/courses/v1/courses/?page_size=10")
+    assert resp.status_code == 200
+    assert mock_session.request.call_count == 1
+    call_kwargs = mock_session.request.call_args[1]
+    assert call_kwargs["url"] == "http://lms:8000/api/courses/v1/courses/?page_size=10"
+
+
+def test_url_resolution_internal_and_public(connector: Connector, allowlist: Any) -> None:
+    """Relative paths and public base URLs resolve to internal_base_url."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={})
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    # Relative path
+    client.get("/api/courses/v1/courses/demo")
+    assert mock_session.request.call_args[1]["url"] == "http://lms:8000/api/courses/v1/courses/demo"
+
+    # Public base URL re-routed to internal base URL
+    client.get("https://lms.example.edu/api/courses/v1/courses/demo")
+    assert mock_session.request.call_args[1]["url"] == "http://lms:8000/api/courses/v1/courses/demo"
+
+
+def test_timeout_configuration(connector: Connector, allowlist: Any) -> None:
+    """Session request must receive default connect 3s and read 20s timeouts."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={})
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    client.get("/api/courses/v1/courses/test")
+    assert mock_session.request.call_args[1]["timeout"] == (
+        DEFAULT_CONNECT_TIMEOUT,
+        DEFAULT_READ_TIMEOUT,
+    )
+
+
+def test_timeout_retry_and_exhaustion(connector: Connector, allowlist: Any) -> None:
+    """Network timeouts must be retried up to max_attempts, then raise upstream_error."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = requests.exceptions.Timeout("Connection timed out")
+    client = ConnectorHttpClient(connector, allowlist, backoff_factor=0.0, session=mock_session)
+
+    with patch("time.sleep") as mock_sleep:
+        with pytest.raises(ConnectorHttpError) as exc_info:
+            client.get("/api/courses/v1/courses/test")
+        assert exc_info.value.error_code == "upstream_error"
+        assert mock_session.request.call_count == 4
+        assert mock_sleep.call_count == 3
+
+
+def test_max_response_size_content_length(connector: Connector, allowlist: Any) -> None:
+    """Responses with Content-Length exceeding max_bytes must raise too_large."""
+    mock_session = MagicMock(spec=requests.Session)
+    # 5 MB + 1 byte
+    oversized = 5 * 1024 * 1024 + 1
+    mock_session.request.return_value = make_mock_response(
+        200,
+        headers={"Content-Length": str(oversized)},
+        content=b"x" * 100,
+    )
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "too_large"
+
+
+def test_max_response_size_streaming_chunks(connector: Connector, allowlist: Any) -> None:
+    """Responses without Content-Length that stream over 5 MB must raise too_large."""
+    mock_session = MagicMock(spec=requests.Session)
+    # Stream in 1 MB chunks
+    chunks = [b"a" * (1024 * 1024)] * 6  # 6 MB total
+    mock_session.request.return_value = make_mock_response(200, stream_chunks=chunks)
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "too_large"
+
+
+def test_retry_after_seconds_header(connector: Connector, allowlist: Any) -> None:
+    """429 response honoring Retry-After in seconds."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(429, headers={"Retry-After": "3"}),
+        make_mock_response(200, json_data={"result": "success"}),
+    ]
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with patch("time.sleep") as mock_sleep:
+        resp = client.get("/api/courses/v1/courses/test")
+        assert resp.status_code == 200
+        assert mock_session.request.call_count == 2
+        mock_sleep.assert_called_once_with(3.0)
+
+
+def test_retry_after_http_date_header(connector: Connector, allowlist: Any) -> None:
+    """503 response honoring Retry-After HTTP-date."""
+    target_time = datetime.now(UTC) + timedelta(seconds=12)
+    http_date = email.utils.format_datetime(target_time)
+
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(503, headers={"Retry-After": http_date}),
+        make_mock_response(200, json_data={"ok": True}),
+    ]
+    client = ConnectorHttpClient(connector, allowlist, session=mock_session)
+
+    with patch("time.sleep") as mock_sleep:
+        resp = client.get("/api/courses/v1/courses/test")
+        assert resp.status_code == 200
+        assert mock_sleep.call_count == 1
+        sleep_arg = mock_sleep.call_args[0][0]
+        # Should be approximately 12 seconds (allow small margin)
+        assert 10.0 <= sleep_arg <= 13.0
+
+
+def test_exponential_backoff_and_exhaustion_rate_limited(
+    connector: Connector,
+    allowlist: Any,
+) -> None:
+    """429 response without Retry-After uses exponential backoff and raises rate_limited."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(429),
+        make_mock_response(429),
+        make_mock_response(429),
+        make_mock_response(429),
+    ]
+    client = ConnectorHttpClient(connector, allowlist, backoff_factor=1.0, session=mock_session)
+
+    with patch("time.sleep") as mock_sleep:
+        with pytest.raises(ConnectorHttpError) as exc_info:
+            client.get("/api/courses/v1/courses/test")
+        assert exc_info.value.error_code == "rate_limited"
+        assert exc_info.value.status_code == 429
+        assert mock_session.request.call_count == 4
+        # Exponential backoff calls: 1.0, 2.0, 4.0
+        assert mock_sleep.call_args_list == [
+            ((1.0,),),
+            ((2.0,),),
+            ((4.0,),),
+        ]
+
+
+def test_token_caching_and_expiration(connector: Connector, allowlist: Any) -> None:
+    """get_bearer_token caches token in cache under connector:{id}:token for expires_in - 60s."""
+    cache.clear()
+    client = ConnectorHttpClient(connector, allowlist)
+
+    fetch_mock = MagicMock(return_value=("token-12345", 3600))
+    token1 = client.get_bearer_token(fetch_mock)
+    assert token1 == "token-12345"
+    assert fetch_mock.call_count == 1
+
+    # Second call uses cache
+    token2 = client.get_bearer_token(fetch_mock)
+    assert token2 == "token-12345"
+    assert fetch_mock.call_count == 1
+
+    # Verify cache key exists
+    cached_val = cache.get(f"connector:{connector.id}:token")
+    assert cached_val == "token-12345"
+
+
+def test_401_cache_clearing_and_retry_once(connector: Connector, allowlist: Any) -> None:
+    """Receiving 401 must invalidate token cache, fetch a new token, and retry once."""
+    cache.clear()
+    fetch_mock = MagicMock(side_effect=[("token-initial", 3600), ("token-refreshed", 3600)])
+
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(401),
+        make_mock_response(200, json_data={"data": "authorized"}),
+    ]
+
+    client = ConnectorHttpClient(
+        connector,
+        allowlist,
+        token_fetcher=fetch_mock,
+        session=mock_session,
+    )
+    resp = client.get("/api/courses/v1/courses/test")
+
+    assert resp.status_code == 200
+    assert mock_session.request.call_count == 2
+    assert fetch_mock.call_count == 2
+
+    # First request sent token-initial, second sent token-refreshed
+    first_call_headers = mock_session.request.call_args_list[0][1]["headers"]
+    second_call_headers = mock_session.request.call_args_list[1][1]["headers"]
+    assert first_call_headers["Authorization"] == "Bearer token-initial"
+    assert second_call_headers["Authorization"] == "Bearer token-refreshed"
+
+
+def test_401_repeated_failure_raises_auth_failed(connector: Connector, allowlist: Any) -> None:
+    """Receiving 401 on retry must raise auth_failed error."""
+    cache.clear()
+    fetch_mock = MagicMock(return_value=("token-abc", 3600))
+
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(401),
+        make_mock_response(401),
+    ]
+
+    client = ConnectorHttpClient(
+        connector,
+        allowlist,
+        token_fetcher=fetch_mock,
+        session=mock_session,
+    )
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/courses/v1/courses/test")
+
+    assert exc_info.value.error_code == "auth_failed"
+    assert exc_info.value.status_code == 401
+
+
+def test_redaction_in_logs_and_exceptions(
+    connector: Connector,
+    allowlist: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Tokens and client secrets must never appear in logger output or exception strings."""
+    secret_token = "secret-token-xyz-12345"
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={"ok": True})
+
+    client = ConnectorHttpClient(
+        connector,
+        allowlist,
+        token_fetcher=lambda: (secret_token, 3600),
+        session=mock_session,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        client.get("/api/courses/v1/courses/test")
+
+    captured_logs = caplog.text
+    # Secret token must not be in logs
+    assert secret_token not in captured_logs
+    assert "[REDACTED]" in captured_logs
+
+    # Secret must not appear in repr
+    assert connector.client_secret not in repr(client)
+    assert secret_token not in repr(client)
+
+    # Exception string must be clean
+    err = ConnectorHttpError("auth_failed", 401, "Authentication failed")
+    assert secret_token not in str(err)
+    assert connector.client_secret not in str(err)
