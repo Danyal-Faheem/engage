@@ -41,6 +41,9 @@ from engage.organizations.models import ContextOrganization, Membership, Organiz
 # scheduled syncs only: a learner's first sign-in after the course goes stale still queues a
 # launch sync, and that attempt fails harmlessly against the reserved host.
 DEMO_LMS_URL = "https://lms.demo.invalid"
+# With ENGAGE_TEST_FAKE_LMS the demo platform is the test LTI platform under the browser origin,
+# because launches and deep-link returns must reach it from the browser (see engage.fake_lms).
+FAKE_LMS_PATH = "/fake_lms"
 DEMO_COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
 # Fixed id, so the picker can be opened directly and the e2e suite can name it.
 DEMO_DEEP_LINK_SESSION_ID = uuid.UUID("e3a1c5d7-2b4f-4c6e-8a9b-0d1e2f3a4b5c")
@@ -100,7 +103,8 @@ class Command(BaseCommand):
                 Attendance.objects.all().delete()
                 Registration.objects.all().delete()
                 # Before the clubs: a picker selection links the demo context to them (PROTECT).
-                self._flush_course_data()
+                # Both issuers are flushed, so a run in the other mode cannot leave a registration.
+                self._flush_course_data({DEMO_LMS_URL, f"{base_url}{FAKE_LMS_PATH}"})
                 Event.objects.filter(
                     organization__slug__in=["robotics-society", "culinary-guild"]
                 ).delete()
@@ -385,20 +389,23 @@ class Command(BaseCommand):
             )
 
             self.stdout.write("5. Seeding Open edX course data...")
-            self._seed_course_data(provider, learner, robotics)
+            self._seed_course_data(provider, learner, robotics, base_url, backend_url)
 
             self.stdout.write("6. Seeding Calendar Token...")
             rotate_calendar_feed_token(learner)
 
         self.stdout.write(self.style.SUCCESS("Engage demo seed completed successfully."))
 
-    def _flush_course_data(self) -> None:
+    def _flush_course_data(self, issuers: set[str]) -> None:
         """Delete the demo connector, its course mirror, its spaces and its LTI records.
 
         Runs in dependency order: a space goes only after the course that owns it, and the LTI
         registration only after the connector that points at it.
+
+        Args:
+            issuers: Demo platform issuers to flush; the fake platform and the real demo URL.
         """
-        registrations = LTIRegistration.objects.filter(issuer=DEMO_LMS_URL)
+        registrations = LTIRegistration.objects.filter(issuer__in=issuers)
         contexts = LTIContext.objects.filter(deployment__registration__in=registrations)
         connectors = Connector.objects.filter(base_url=DEMO_LMS_URL)
         space_pks = list(
@@ -422,7 +429,12 @@ class Command(BaseCommand):
         registrations.delete()
 
     def _seed_course_data(
-        self, provider: LoginProvider, learner: User, robotics: Organization
+        self,
+        provider: LoginProvider,
+        learner: User,
+        robotics: Organization,
+        base_url: str,
+        backend_url: str,
     ) -> None:
         """Seed the Open edX demo course: connector, mirror rows, spaces, LTI context and picker.
 
@@ -430,19 +442,37 @@ class Command(BaseCommand):
         space reconciliation, the course event and the tool key go through the real services.
         Every row is updated in place, so running the command again is safe.
 
+        With ENGAGE_TEST_FAKE_LMS the LTI registration points at the test platform under
+        ``base_url``, and its keys are fetched from ``backend_url``.
+
         Args:
             provider: Fake Campus edX login provider that the connector authenticates against.
             learner: Learner persona, enrolled as a learner in the demo course.
             robotics: Robotics club that the classmates join.
+            base_url: Browser-facing origin, without a trailing slash.
+            backend_url: Origin that the Engage server uses to reach itself, without a slash.
         """
         now = timezone.now()
+        if settings.ENABLE_FAKE_LMS:
+            issuer = f"{base_url}{FAKE_LMS_PATH}"
+            auth_login_url = f"{issuer}/auth/login/"
+            platform_jwks_url = f"{issuer}/jwks/"
+            internal_jwks_url = f"{backend_url}{FAKE_LMS_PATH}/jwks/"
+            deep_link_return_url = f"{issuer}/deep-link/return/"
+        else:
+            issuer = DEMO_LMS_URL
+            auth_login_url = f"{DEMO_LMS_URL}/auth/login/"
+            platform_jwks_url = f"{DEMO_LMS_URL}/api/lti_consumer/v1/public_keysets/"
+            internal_jwks_url = ""
+            deep_link_return_url = f"{DEMO_LMS_URL}/lti_consumer/v1/deep_linking/return/"
         registration, _ = LTIRegistration.objects.update_or_create(
-            issuer=DEMO_LMS_URL,
+            issuer=issuer,
             client_id="engage-demo-lti",
             defaults={
-                "auth_login_url": f"{DEMO_LMS_URL}/auth/login/",
+                "auth_login_url": auth_login_url,
                 "auth_token_url": f"{DEMO_LMS_URL}/login/oauth2/token/",
-                "platform_jwks_url": f"{DEMO_LMS_URL}/api/lti_consumer/v1/public_keysets/",
+                "platform_jwks_url": platform_jwks_url,
+                "trusted_internal_jwks_url": internal_jwks_url,
                 "login_provider": provider,
                 "enabled": True,
             },
@@ -568,7 +598,7 @@ class Command(BaseCommand):
                 "registration": registration,
                 "deployment": deployment,
                 "context": lti_context,
-                "return_url": f"{DEMO_LMS_URL}/lti_consumer/v1/deep_linking/return/",
+                "return_url": deep_link_return_url,
                 "data": "",
                 "signed_jwt": "",
                 "accept_multiple": False,

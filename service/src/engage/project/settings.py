@@ -115,6 +115,13 @@ if ENABLE_FAKE_OAUTH:
         raise ImproperlyConfigured("ENGAGE_TEST_FAKE_OAUTH requires DJANGO_DEBUG=1")
     INSTALLED_APPS.append("engage.fake_oauth")
 
+# Test-only LTI 1.3 platform. It signs real id_tokens, so it is refused outside DEBUG.
+ENABLE_FAKE_LMS = _env_bool("ENGAGE_TEST_FAKE_LMS", False)
+if ENABLE_FAKE_LMS:
+    if not DEBUG:
+        raise ImproperlyConfigured("ENGAGE_TEST_FAKE_LMS requires DJANGO_DEBUG=1")
+    INSTALLED_APPS.append("engage.fake_lms")
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "engage.project.middleware.ContentSecurityPolicyMiddleware",

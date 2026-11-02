@@ -46,9 +46,15 @@ if getattr(settings, "ENABLE_FAKE_OAUTH", False):
         path("fake_oauth/", include("engage.fake_oauth.urls", namespace="fake_oauth")),
     )
 
+if getattr(settings, "ENABLE_FAKE_LMS", False):
+    urlpatterns.insert(
+        0,
+        path("fake_lms/", include("engage.fake_lms.urls", namespace="fake_lms")),
+    )
+
 urlpatterns.append(
     re_path(
-        r"^(?!(api|admin|lti|auth|fake_oauth|static|healthz)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|fake_oauth|fake_lms|static|healthz)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
         home_view,
         name="spa-catchall",
     )
