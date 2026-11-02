@@ -1,17 +1,37 @@
-"""Tests verifying upgrade safety and backward compatibility from v0.1.0 data structures."""
+"""Model defaults the upgrade relies on, and the upgrade checker's count comparison.
+
+The end-to-end upgrade from the pre-Stage 6 baseline runs in service/scripts/verify_upgrade.py,
+because pytest always builds a fresh test database and cannot see upgraded data.
+"""
 
 from __future__ import annotations
 
-import uuid
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType
 
 import pytest
-from django.core.management import call_command
-from django.test import override_settings
 
 from engage.accounts.models import User
-from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
-from engage.identity.models import LoginProvider
 from engage.organizations.models import Membership, Organization
+
+UPGRADE_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "verify_upgrade.py"
+
+
+def _load_upgrade_script() -> ModuleType:
+    """Import the standalone upgrade checker from its file path.
+
+    Returns:
+        The loaded module.
+    """
+    spec = importlib.util.spec_from_file_location("verify_upgrade", UPGRADE_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # Dataclasses look up their module in sys.modules while the class body is executed.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.mark.django_db
@@ -79,68 +99,18 @@ def test_upgrade_explicit_values_override_defaults() -> None:
     assert sync_membership.origin == Membership.Origin.SYNC
 
 
-@pytest.mark.django_db
-@override_settings(DEBUG=True)
-def test_upgrade_seeded_v01_data_compatibility() -> None:
-    """Assert all seeded v0.1 data structures survive unchanged with new defaults applied.
+def test_upgrade_count_comparison_reports_loss_and_gain() -> None:
+    """A dropped row, an added row and a missing table must each be reported."""
+    upgrade = _load_upgrade_script()
+    before = {"users": 3, "memberships": 5, "events": 2}
 
-    This test runs either after a live upgrade migration of seeded v0.1.0 data, or seeds
-    demo data cleanly to verify all models satisfy post-upgrade invariants.
-    """
-    if not User.objects.filter(email="learner@campus.edu").exists():
-        call_command("engage_seed_demo", flush=True)
-
-    # 1. Assert all existing Users survived and have share_course_signals=True
-    learner = User.objects.get(email="learner@campus.edu")
-    officer = User.objects.get(email="officer@campus.edu")
-    admin_user = User.objects.get(email="admin@campus.edu")
-
-    assert learner.display_name == "Jane Student"
-    assert learner.share_course_signals is True
-    assert officer.display_name == "Alex Officer"
-    assert officer.share_course_signals is True
-    assert admin_user.display_name == "Dean Smith"
-    assert admin_user.share_course_signals is True
-
-    # 2. Assert all existing Organizations survived and have kind="club"
-    robotics = Organization.objects.get(slug="robotics-society")
-    assert robotics.name == "Robotics & Autonomous Systems Society"
-    assert robotics.kind == Organization.Kind.CLUB
-    assert robotics.membership_policy == Organization.MembershipPolicy.OPEN
-
-    culinary = Organization.objects.get(slug="culinary-guild")
-    assert culinary.name == "Campus Culinary & Fermentation Guild"
-    assert culinary.kind == Organization.Kind.CLUB
-    assert culinary.membership_policy == Organization.MembershipPolicy.APPROVAL
-
-    # Ensure EVERY organization in the system has a valid kind
-    valid_kinds = [k[0] for k in Organization.Kind.choices]
-    assert not Organization.objects.exclude(kind__in=valid_kinds).exists()
-    assert Organization.objects.filter(kind=Organization.Kind.CLUB).count() >= 2
-
-    # 3. Assert all existing Memberships survived and have origin="manual"
-    for membership in Membership.objects.all():
-        assert membership.origin == Membership.Origin.MANUAL
-
-    officer_robotics = Membership.objects.get(organization=robotics, user=officer)
-    assert officer_robotics.role == Membership.Role.OFFICER
-    assert officer_robotics.state == Membership.State.ACTIVE
-    assert officer_robotics.origin == Membership.Origin.MANUAL
-
-    # 4. Assert Events, Registrations, and Attendance survived intact
-    rover_event = Event.objects.get(organization=robotics, title="Autonomous Rover Showcase")
-    assert rover_event.checkin_pin == "482913"
-
-    reg1 = Registration.objects.get(event=rover_event, user=learner)
-    assert reg1.status == Registration.Status.REGISTERED
-
-    past_event = Event.objects.get(organization=robotics, title="ROS2 Navigation Workshop")
-    reg3 = Registration.objects.get(event=past_event, user=learner)
-    att3 = Attendance.objects.get(registration=reg3)
-    assert att3.checked_in_at is not None
-
-    # 5. Assert CalendarFeedTokens and LoginProviders survived intact
-    assert CalendarFeedToken.objects.filter(user=learner, revoked_at__isnull=True).exists()
-    provider = LoginProvider.objects.get(id=uuid.UUID("00000000-0000-4000-a000-000000000001"))
-    assert provider.name == "Campus edX"
-    assert provider.kind == "openedx"
+    assert upgrade.find_count_changes(before, dict(before)) == []
+    assert upgrade.find_count_changes(before, {**before, "memberships": 0}) == [
+        "memberships: 5 before, 0 after"
+    ]
+    assert upgrade.find_count_changes(before, {**before, "events": 3}) == [
+        "events: 2 before, 3 after"
+    ]
+    assert upgrade.find_count_changes(before, {"users": 3, "memberships": 5}) == [
+        "events: 2 before, None after"
+    ]
