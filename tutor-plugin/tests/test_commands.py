@@ -288,7 +288,7 @@ def test_import_demo_course_dev_courseware_url_and_lti_urls_use_ports(monkeypatc
             "ENGAGE_HOST": "engage.local.openedx.io",
             "LMS_HOST": "local.openedx.io",
             "ENGAGE_DEV_PORT": 8010,
-            "ENABLE_HTTPS": True,
+            "ENABLE_HTTPS": False,
         },
     )
     monkeypatch.setattr(
@@ -309,7 +309,7 @@ def test_import_demo_course_dev_courseware_url_and_lti_urls_use_ports(monkeypatc
     )
     # LTI launch/OIDC URLs are built from the Engage dev URL, which carries the dev port.
     cms_script = mock_runner.docker_compose.call_args_list[0].args[-1]
-    assert "ENGAGE_BASE_URL=https://engage.local.openedx.io:8010" in cms_script
+    assert "ENGAGE_BASE_URL=http://engage.local.openedx.io:8010" in cms_script
 
 
 def test_import_demo_course_dynamic_lms_host(monkeypatch):
