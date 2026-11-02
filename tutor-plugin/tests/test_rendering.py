@@ -250,19 +250,28 @@ def test_engage_init_task_reads_lms_root_url_env(tutor_config):
     ast.parse(engage_python_match.group(1))
 
 
-def test_engage_base_image_defaults_to_versioned_tag(tutor_config):
-    from tutorengage import __version__
+def test_engage_image_is_built_from_source_dir_when_configured(tutor_config, tmp_path):
+    from tutor.commands.images import find_images_to_build
 
     _, _, config = tutor_config
-    assert config["ENGAGE_BASE_IMAGE"] == f"ghcr.io/danyal-faheem/engage:{__version__}"
+    source = str(tmp_path / "engage")
+    config = {**config, "ENGAGE_SOURCE_DIR": source}
+
+    engage_builds = [item for item in find_images_to_build(config, "engage")]
+
+    assert engage_builds == [
+        ("engage", source, config["ENGAGE_DOCKER_IMAGE"], (f"--file={source}/service/Dockerfile",))
+    ]
 
 
-def test_engage_apps_not_in_env_template_targets(tutor_config):
-    from tutor import hooks
+def test_engage_image_is_not_buildable_without_source_dir(tutor_config):
+    from tutor.commands.images import ImageNotFoundError, find_images_to_build
 
-    targets = list(hooks.Filters.ENV_TEMPLATE_TARGETS.iterate())
-    assert ("engage/apps", "plugins") not in targets
-    assert ("engage/build", "plugins") in targets
+    _, _, config = tutor_config
+    config = {**config, "ENGAGE_SOURCE_DIR": ""}
+
+    with pytest.raises(ImageNotFoundError):
+        list(find_images_to_build(config, "engage"))
 
 
 def test_connector_identifiers_are_generated_per_render(tutor_config):

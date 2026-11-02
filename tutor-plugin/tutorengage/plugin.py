@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.resources
+import os
 from pathlib import Path
 from typing import Literal
 
 from tutor import hooks
+from tutor.types import Config
 
 from . import __version__
 from .commands import engage_command
@@ -18,7 +20,6 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
     [
         ("ENGAGE_VERSION", __version__),
         ("ENGAGE_DOCKER_IMAGE", "ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}"),
-        ("ENGAGE_BASE_IMAGE", "ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}"),
         ("ENGAGE_POSTGRES_IMAGE", "postgres:16.4-bookworm"),
         ("ENGAGE_HOST", "engage.{{ LMS_HOST }}"),
         ("ENGAGE_DB_NAME", "engage"),
@@ -64,21 +65,35 @@ def _engage_public_hosts(hosts: list[str], context_name: Literal["local", "dev"]
     return hosts
 
 
-hooks.Filters.IMAGES_BUILD.add_items(
-    [
-        (
-            "engage",
-            ("plugins", "engage", "build", "engage"),
-            "{{ ENGAGE_DOCKER_IMAGE }}",
-            (),
+@hooks.Filters.IMAGES_BUILD.add()
+def _engage_build_from_source(
+    build_images: list[tuple[str, str | tuple[str, ...], str, tuple[str, ...]]],
+    config: Config,
+) -> list[tuple[str, str | tuple[str, ...], str, tuple[str, ...]]]:
+    """Add the engage image to the build list when ENGAGE_SOURCE_DIR is set.
+
+    The image is built from the checkout's own service/Dockerfile, with the checkout as the build
+    context. Without a source directory there is nothing to build, so the published image is used.
+
+    Args:
+        build_images: Images registered so far.
+        config: Tutor configuration.
+
+    Returns:
+        The build list, with engage appended when a source directory is configured.
+    """
+    source_dir = str(config.get("ENGAGE_SOURCE_DIR") or "")
+    if source_dir:
+        root = os.path.abspath(os.path.expanduser(source_dir))
+        # Tutor joins this path onto its env directory. An absolute path replaces that prefix.
+        build_images.append(
+            ("engage", root, "{{ ENGAGE_DOCKER_IMAGE }}", (f"--file={root}/service/Dockerfile",))
         )
-    ]
-)
+    return build_images
+
+
 hooks.Filters.IMAGES_PULL.add_item(("engage", "{{ ENGAGE_DOCKER_IMAGE }}"))
 hooks.Filters.IMAGES_PUSH.add_item(("engage", "{{ ENGAGE_DOCKER_IMAGE }}"))
-
-hooks.Filters.ENV_TEMPLATE_ROOTS.add_item(str(TEMPLATES))
-hooks.Filters.ENV_TEMPLATE_TARGETS.add_item(("engage/build", "plugins"))
 
 for patch_path in sorted(Path(PATCHES).iterdir()):
     if patch_path.is_file():
