@@ -30,7 +30,7 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         # Keep "1": Open edX lti_consumer hard-codes deployment_id 1 for passport tools.
         ("ENGAGE_LTI_DEPLOYMENT_ID", "1"),
         ("ENGAGE_CONNECTOR_KIND", "openedx"),
-        # Off until the published image ships engage_sync; else the worker crash-loops.
+        # Set false for an image that predates engage_sync; the worker otherwise crash-loops.
         ("ENGAGE_SYNC_ENABLED", True),
         ("ENGAGE_WORKER_INTERVAL", 30),
     ]
