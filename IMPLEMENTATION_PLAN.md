@@ -51,6 +51,9 @@ These are settled. Changing one means updating this section first.
     capped events require an active RSVP.
 11. **Staff authority is manual.** The Open edX `administrator` claim and LTI
     Instructor/Administrator roles never grant Engage staff or officer authority.
+    **Exception (owner-approved 2026-11-02):** from Stage 6, a course's teaching team, as
+    synced by the connector roster (never from LTI claims), is made officer of that course's
+    own course space. On by default; `Connector.course_staff_manage_spaces` turns it off.
 12. **Scope discipline.** Core = clubs, events, attendance, LMS-aware spaces. Out of scope:
     budgets, forms/waivers, room booking, payments, messaging.
 13. **Hosting of artefacts.** Repository and images under GitHub account `Danyal-Faheem`
