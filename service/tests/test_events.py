@@ -15,6 +15,7 @@ from engage.accounts.models import User
 from engage.events.calendar import event_calendar
 from engage.events.models import Attendance, CheckInAttempt, ContextEvent, Event, Registration
 from engage.events.services import (
+    CHECKIN_PIN_LENGTH,
     CHECKIN_REFUSED,
     associate_event,
     cancel_event,
@@ -272,6 +273,8 @@ def test_course_association_does_not_change_listed_org_event_visibility(staff, o
 
 @pytest.mark.django_db
 def test_generated_checkin_pins_are_six_digits(draft_event, staff, monkeypatch):
+    # The Engage keypad (frontend/src/lib/checkin.ts) is built for exactly this length.
+    assert CHECKIN_PIN_LENGTH == 6
     assert re.fullmatch(r"\d{6}", draft_event.checkin_pin)
     monkeypatch.setattr("engage.events.services.secrets.randbelow", lambda _bound: 42)
     assert (

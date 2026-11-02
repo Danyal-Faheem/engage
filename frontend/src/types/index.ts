@@ -224,7 +224,7 @@ export interface CampusEvent {
   is_registered?: boolean;
   /** Whether the caller can manage the event (staff or org officer). */
   can_manage?: boolean;
-  /** 4-digit numeric check-in PIN visible only to event officers. */
+  /** Numeric check-in PIN (CHECKIN_PIN_LENGTH digits) visible only to event officers. */
   checkin_pin?: string;
   /** ISO 8601 creation timestamp. */
   created_at?: string;

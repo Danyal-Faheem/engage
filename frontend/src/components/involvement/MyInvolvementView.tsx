@@ -17,6 +17,7 @@ import { useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
 import { useInvolvement } from "../../hooks/useInvolvement";
+import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { cardHover, staggerContainer, staggerItem } from "../../lib/motion";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -432,7 +433,7 @@ export const MyInvolvementView: React.FC = () => {
           <EmptyState
             icon={<ShieldCheck className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
             title="No verified attendances yet"
-            description="Attend campus events and check in with the 4-digit PIN to record your verified attendance here."
+            description={`Attend campus events and check in with the ${CHECKIN_PIN_LENGTH}-digit PIN to record your verified attendance here.`}
           />
         )}
       </section>

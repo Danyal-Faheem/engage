@@ -50,13 +50,17 @@ CALENDAR_FIELDS = {
 }
 
 
+# Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
+CHECKIN_PIN_LENGTH = 6
+
+
 def _new_checkin_pin() -> str:
-    """Generate a random six-digit check-in PIN.
+    """Generate a random check-in PIN of CHECKIN_PIN_LENGTH digits.
 
     Returns:
-        Zero-padded six-digit PIN string.
+        Zero-padded PIN string.
     """
-    return f"{secrets.randbelow(1_000_000):06d}"
+    return f"{secrets.randbelow(10**CHECKIN_PIN_LENGTH):0{CHECKIN_PIN_LENGTH}d}"
 
 
 def _notify_event(recipient: str | None, event: Event, message: str) -> None:
@@ -604,7 +608,7 @@ def _normalise_pin(value: object) -> str:
         Stripped ASCII digit string, or "" when the value is not a PIN.
     """
     if isinstance(value, int) and not isinstance(value, bool):
-        value = f"{value:06d}"  # JSON numbers drop leading zeros.
+        value = f"{value:0{CHECKIN_PIN_LENGTH}d}"  # JSON numbers drop leading zeros.
     text = str(value).strip()
     return text if text.isascii() and text.isdigit() else ""
 

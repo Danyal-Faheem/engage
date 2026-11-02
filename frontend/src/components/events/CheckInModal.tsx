@@ -2,6 +2,7 @@ import { CheckCircle2, Delete, KeyRound, Loader2 } from "lucide-react";
 import { motion } from "motion/react";
 import React, { useState } from "react";
 import { useSelfCheckInMutation } from "../../hooks/useEvents";
+import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { fluidSpring } from "../../lib/motion";
 import type { CampusEvent } from "../../types";
 import { Modal } from "../common/Modal";
@@ -13,7 +14,7 @@ export interface CheckInModalProps {
 }
 
 /**
- * Tactile iOS Passcode-inspired 4-digit numeric PIN entry keypad
+ * Tactile iOS Passcode-inspired numeric PIN entry keypad (CHECKIN_PIN_LENGTH digits)
  * for student event attendance self-check-in.
  */
 export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClose }) => {
@@ -35,11 +36,11 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
   if (!event) return null;
 
   const handleKeyPress = (digit: string) => {
-    if (pin.length < 4) {
+    if (pin.length < CHECKIN_PIN_LENGTH) {
       const nextPin = pin + digit;
       setPin(nextPin);
       setErrorMsg(null);
-      if (nextPin.length === 4) {
+      if (nextPin.length === CHECKIN_PIN_LENGTH) {
         submitPin(nextPin);
       }
     }
@@ -84,13 +85,13 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
           <KeyRound className="w-5 h-5" />
         </div>
         <p className="text-xs text-stone-500 dark:text-stone-400 max-w-xs mb-6 leading-relaxed">
-          Enter the 4-digit PIN provided by event organizers in{" "}
+          Enter the {CHECKIN_PIN_LENGTH}-digit PIN provided by event organizers in{" "}
           <strong className="text-stone-800 dark:text-stone-200">{event.location}</strong>.
         </p>
 
-        {/* 4 High-Contrast Digit Display Boxes */}
-        <div className="flex items-center gap-3 mb-6">
-          {[0, 1, 2, 3].map((index) => {
+        {/* High-Contrast Digit Display Boxes, one per PIN digit */}
+        <div className="flex items-center gap-2 mb-6">
+          {Array.from({ length: CHECKIN_PIN_LENGTH }, (_, index) => index).map((index) => {
             const digit = pin[index];
             const isCurrent = pin.length === index;
             return (
@@ -98,7 +99,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 key={`digit-${index}`}
                 animate={digit ? { scale: [1, 1.08, 1] } : {}}
                 transition={fluidSpring}
-                className={`w-12 h-14 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
+                className={`w-11 h-14 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
                   digit
                     ? "bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 border-stone-900 dark:border-stone-100 shadow-xs"
                     : isCurrent

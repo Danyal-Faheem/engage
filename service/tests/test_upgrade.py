@@ -129,7 +129,7 @@ def test_upgrade_seeded_v01_data_compatibility() -> None:
 
     # 4. Assert Events, Registrations, and Attendance survived intact
     rover_event = Event.objects.get(organization=robotics, title="Autonomous Rover Showcase")
-    assert rover_event.checkin_pin == "4829"
+    assert rover_event.checkin_pin == "482913"
 
     reg1 = Registration.objects.get(event=rover_event, user=learner)
     assert reg1.status == Registration.Status.REGISTERED

@@ -16,6 +16,7 @@ import {
   useManagerCheckIn,
   useUpdateAttendance,
 } from "../../hooks/useEvents";
+import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -130,8 +131,8 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
               </h4>
             </div>
             <p className="text-xs text-stone-600 dark:text-stone-300 max-w-sm">
-              Display this 4-digit code on the projector or whiteboard so attendees can self
-              check-in.
+              Display this {CHECKIN_PIN_LENGTH}-digit code on the projector or whiteboard so
+              attendees can self check-in.
             </p>
           </div>
 

@@ -151,7 +151,7 @@ export function useCancelRsvpEvent() {
 export const useCancelRsvpMutation = useCancelRsvpEvent;
 
 /**
- * Mutation hook for self-check-in with 4-digit PIN code.
+ * Mutation hook for self-check-in with a numeric PIN code (CHECKIN_PIN_LENGTH digits).
  */
 export function useCheckInEvent() {
   const queryClient = useQueryClient();

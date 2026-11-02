@@ -234,7 +234,7 @@ class Command(BaseCommand):
                     "timezone": "UTC",
                     "location": "Engineering Quad Lab 101",
                     "capacity": 50,
-                    "checkin_pin": "4829",
+                    "checkin_pin": "482913",
                     "creator": officer,
                     "description": "Live demonstration of student-built autonomous rovers.",
                 },
@@ -257,7 +257,7 @@ class Command(BaseCommand):
                     "timezone": "UTC",
                     "location": "Auditorium B",
                     "capacity": 100,
-                    "checkin_pin": "1234",
+                    "checkin_pin": "123456",
                     "creator": officer,
                     "description": (
                         "Guest speaker talk exploring deep learning algorithms "

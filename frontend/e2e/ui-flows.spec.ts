@@ -130,7 +130,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page.getByText("Future of AI in Space Robotics")).toBeVisible();
   });
 
-  test("Flow 7: Event Self Check-In with 4-Digit PIN", async ({ page }) => {
+  test("Flow 7: Event Self Check-In with 6-Digit PIN", async ({ page }) => {
     // Log in as learner
     await page.goto("/login?next=/events");
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
@@ -146,11 +146,10 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(checkInBtn).toBeVisible();
     await checkInBtn.click();
 
-    // Keypad modal enters digits 4, 8, 2, 9
-    await page.getByRole("button", { name: "4", exact: true }).click();
-    await page.getByRole("button", { name: "8", exact: true }).click();
-    await page.getByRole("button", { name: "2", exact: true }).click();
-    await page.getByRole("button", { name: "9", exact: true }).click();
+    // Keypad modal enters the seeded 6-digit PIN 482913; the sixth digit auto-submits.
+    for (const digit of "482913") {
+      await page.getByRole("button", { name: digit, exact: true }).click();
+    }
 
     // Success alert verified
     await expect(page.getByText("Successfully checked in! Attendance recorded.")).toBeVisible();
