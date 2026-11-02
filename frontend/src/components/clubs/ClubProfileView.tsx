@@ -41,6 +41,7 @@ import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { ClubEditModal } from "./ClubEditModal";
+import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents, CourseSpaceMembership } from "./CourseSpaceSections";
 
 /**
@@ -333,6 +334,10 @@ export const ClubProfileView: React.FC = () => {
           )}
 
           {isCourseSpace && <CourseSpaceEvents organization={organization} canCreate={canManage} />}
+
+          {isCourseSpace && canManage && organization.course && (
+            <CourseAttendancePanel course={organization.course} />
+          )}
 
           {/* Pending Member Requests Section (Approval Required Policy) */}
           {canManage && isApprovalRequired && (

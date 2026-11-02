@@ -117,6 +117,42 @@ test.describe("course space profile", () => {
     await expect(create).toHaveAttribute("href", /\/manage\/events\/new\?organization=/);
   });
 
+  test("officers see per-event attendance counts; learners do not get the section", async ({
+    page,
+  }) => {
+    await asCourseSpace(page, { member: false, left: false });
+    await page.route(`**/api/v1/courses/${COURSE.id}/attendance-summary/`, async (route: Route) => {
+      await route.fulfill({
+        json: [
+          {
+            event_id: "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
+            title: "Autonomous Rover Showcase",
+            starts_at: "2026-11-05T18:00:00Z",
+            ends_at: "2026-11-05T20:00:00Z",
+            registered_count: 12,
+            attended_count: 9,
+          },
+        ],
+      });
+    });
+
+    await signInAs(page, "Officer", "/clubs/robotics-society");
+    const table = page.getByRole("table", {
+      name: "Registered and attended counts for each event in this course space",
+    });
+    await expect(table).toBeVisible();
+    const row = table.getByRole("row", { name: /Autonomous Rover Showcase/ });
+    await expect(row.getByRole("cell").nth(0)).toHaveText("12");
+    await expect(row.getByRole("cell").nth(1)).toHaveText("9");
+  });
+
+  test("learners do not see the attendance section", async ({ page }) => {
+    await asCourseSpace(page, { member: false, left: false });
+    await signInAs(page, "Learner", "/clubs/robotics-society");
+    await expect(page.getByRole("heading", { level: 2, name: "Upcoming events" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Attendance", exact: true })).toHaveCount(0);
+  });
+
   test("the course space profile has no serious accessibility violations", async ({ page }) => {
     await asCourseSpace(page, { member: true, left: false });
     await signInAs(page, "Officer", "/clubs/robotics-society");
