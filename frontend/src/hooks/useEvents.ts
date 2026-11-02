@@ -32,6 +32,8 @@ export interface UseEventsOptions {
   audience?: EventAudience;
   /** Optional LTI course context identifier. */
   context?: string;
+  /** Optional hosting organization UUID, used by course space profiles. */
+  organization?: string;
 }
 
 /**
@@ -42,10 +44,10 @@ export interface UseEventsOptions {
 export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "past" = {}) {
   const normalizedOptions: UseEventsOptions =
     typeof options === "string" ? { tab: options } : options;
-  const { tab = "upcoming", category, audience, context } = normalizedOptions;
+  const { tab = "upcoming", category, audience, context, organization } = normalizedOptions;
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
-    queryKey: ["events", { tab, category, audience, context }],
+    queryKey: ["events", { tab, category, audience, context, organization }],
     queryFn: ({ pageParam, signal }) =>
       api.events.list({
         page: typeof pageParam === "number" ? pageParam : 1,
@@ -53,6 +55,7 @@ export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "pas
         category,
         audience,
         context,
+        organization,
         signal,
       }),
     initialPageParam: 1,

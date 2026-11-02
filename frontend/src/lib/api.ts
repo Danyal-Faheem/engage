@@ -6,6 +6,12 @@ import type {
   Attendance,
   CalendarTokenResponse,
   CampusEvent,
+  CourseAttendanceSummary,
+  CourseData,
+  DeepLinkCandidate,
+  DeepLinkRespondRequest,
+  DeepLinkRespondResponse,
+  DeepLinkSession,
   EventAudience,
   EventCategory,
   EventWrite,
@@ -17,8 +23,10 @@ import type {
   OrganizationWrite,
   PaginatedResponse,
   PublicMember,
+  Recommendation,
   Registration,
   UserMe,
+  UserPreferences,
 } from "../types";
 
 /**
@@ -209,6 +217,35 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 
 /**
+ * Downloads an event's attendance roster as CSV for an officer or staff member.
+ *
+ * @param eventId - Campus event UUID.
+ * @returns The CSV body and the filename the server suggests.
+ * @throws ApiError when the caller may not export this event or the request fails.
+ */
+export async function fetchAttendanceCsv(
+  eventId: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(`/api/v1/events/${eventId}/attendance.csv`, {
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      undefined,
+      undefined,
+      response.status === 403
+        ? "You do not have permission to download this attendance roster."
+        : `Attendance download failed (HTTP ${response.status}). Try again.`,
+    );
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  return { blob, filename: match?.[1] ?? `attendance-${eventId}.csv` };
+}
+
+/**
  * Engage REST API client operations.
  */
 export const api = {
@@ -327,6 +364,7 @@ export const api = {
       category?: EventCategory;
       audience?: EventAudience;
       context?: string;
+      organization?: string;
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<CampusEvent>> => {
       const query = new URLSearchParams();
@@ -335,6 +373,7 @@ export const api = {
       if (params?.category) query.set("category", params.category);
       if (params?.audience) query.set("audience", params.audience);
       if (params?.context) query.set("context", params.context);
+      if (params?.organization) query.set("organization", params.organization);
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<PaginatedResponse<CampusEvent>>(`/api/v1/events/${qs}`, {
         signal: params?.signal,
@@ -458,6 +497,78 @@ export const api = {
   calendar: {
     rotateToken: async (): Promise<CalendarTokenResponse> => {
       return request<CalendarTokenResponse>("/api/v1/me/calendar-token/", { method: "POST" });
+    },
+  },
+
+  /**
+   * Course space attendance summaries for officers of a course space.
+   */
+  courses: {
+    attendanceSummary: async (courseId: string): Promise<CourseAttendanceSummary[]> => {
+      return request<CourseAttendanceSummary[]>(`/api/v1/courses/${courseId}/attendance-summary/`);
+    },
+  },
+
+  /**
+   * Course-peer club recommendations for the signed-in learner.
+   */
+  recommendations: {
+    list: async (): Promise<Recommendation[]> => {
+      return request<Recommendation[]>("/api/v1/me/recommendations/");
+    },
+  },
+
+  /**
+   * Privacy and course-signal preferences for the signed-in learner.
+   */
+  preferences: {
+    get: async (): Promise<UserPreferences> => {
+      return request<UserPreferences>("/api/v1/me/preferences/");
+    },
+    update: async (data: Partial<UserPreferences>): Promise<UserPreferences> => {
+      return request<UserPreferences>("/api/v1/me/preferences/", {
+        method: "PATCH",
+        body: JSON.stringify(data),
+      });
+    },
+  },
+
+  /**
+   * What Engage mirrors from the LMS about the signed-in learner.
+   * pending: the endpoint lands with plan 6.12. Until then it answers 404 and the UI hides it.
+   */
+  courseData: {
+    get: async (): Promise<CourseData> => {
+      return request<CourseData>("/api/v1/me/course-data/");
+    },
+  },
+
+  /**
+   * LTI Deep Linking picker endpoints. The session id comes from the launch redirect.
+   */
+  deepLinks: {
+    get: async (sessionId: string): Promise<DeepLinkSession> => {
+      return request<DeepLinkSession>(`/api/v1/deep-links/${sessionId}/`);
+    },
+    candidates: async (
+      sessionId: string,
+      params: { type: "org" | "event"; search?: string; page?: number },
+    ): Promise<PaginatedResponse<DeepLinkCandidate>> => {
+      const query = new URLSearchParams({ type: params.type });
+      if (params.search) query.set("search", params.search);
+      if (params.page) query.set("page", String(params.page));
+      return request<PaginatedResponse<DeepLinkCandidate>>(
+        `/api/v1/deep-links/${sessionId}/candidates/?${query.toString()}`,
+      );
+    },
+    respond: async (
+      sessionId: string,
+      data: DeepLinkRespondRequest,
+    ): Promise<DeepLinkRespondResponse> => {
+      return request<DeepLinkRespondResponse>(`/api/v1/deep-links/${sessionId}/respond/`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
     },
   },
 };

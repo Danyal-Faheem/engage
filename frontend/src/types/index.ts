@@ -20,6 +20,8 @@ export interface UserContext {
   label: string;
   /** ISO timestamp if elevated instructor grant is active, otherwise null. */
   elevated_until: string | null;
+  /** pending: course space linked to this context's course (plan 6.7, 6.13). */
+  course_space?: CourseSpaceLink | null;
 }
 
 /**
@@ -85,6 +87,8 @@ export interface OrganizationShort {
   name: string;
   category: OrganizationCategory;
   logo_url: string;
+  /** pending: club or system-owned course space (plan 6.7). Absent means club. */
+  kind?: OrganizationKind;
 }
 
 /**
@@ -101,6 +105,10 @@ export interface Organization {
   tagline: string;
   /** Category classification. */
   category: OrganizationCategory;
+  /** pending: club or system-owned course space (plan 6.7). Absent means club. */
+  kind?: OrganizationKind;
+  /** pending: the synced course behind a course space, null otherwise (plan 6.7). */
+  course?: CourseSummary | null;
   /** CDN URL to square organization badge logo. */
   logo_url: string;
   /** CDN URL to wide cover banner image. */
@@ -289,3 +297,85 @@ export type OrganizationWrite = components["schemas"]["OrganizationWrite"];
  * Request body for creating an event. `status` is server-owned: new events always start as drafts.
  */
 export type EventWrite = Omit<components["schemas"]["EventWrite"], "status">;
+
+/**
+ * Personalized peer-based organization recommendation (GET /api/v1/me/recommendations/).
+ */
+export type Recommendation = components["schemas"]["Recommendation"];
+
+/**
+ * Privacy and signal-sharing preferences (GET/PATCH /api/v1/me/preferences/).
+ */
+export type UserPreferences = components["schemas"]["UserPreferences"];
+
+/**
+ * Per-event attendance counts for a course space (GET /api/v1/courses/{id}/attendance-summary/).
+ */
+export type CourseAttendanceSummary = components["schemas"]["CourseAttendanceSummary"];
+
+/**
+ * LTI Deep Linking session metadata (GET /api/v1/deep-links/{id}/).
+ */
+export type DeepLinkSession = components["schemas"]["DeepLinkSession"];
+
+/**
+ * A club or event the instructor can place into course content.
+ */
+export type DeepLinkCandidate = components["schemas"]["DeepLinkCandidate"];
+
+/**
+ * Request body for POST /api/v1/deep-links/{id}/respond/.
+ */
+export type DeepLinkRespondRequest = components["schemas"]["DeepLinkRespondRequest"];
+
+/**
+ * Response from the deep link respond endpoint. The SPA then navigates to `return_url`.
+ */
+export type DeepLinkRespondResponse = components["schemas"]["DeepLinkRespondResponse"];
+
+/*
+ * PENDING BACKEND CONTRACT (Stage 6). These shapes are not in api.gen.ts yet: the serializer
+ * changes live on the backend branch. Each one is marked `pending`. When `make frontend-api-types`
+ * emits it, replace the declaration with the generated alias and delete the marker.
+ */
+
+/** pending: `kind` value for organizations (plan 6.7). */
+export type OrganizationKind = "club" | "course_space";
+
+/** pending: the synced course that a course space mirrors (plan 6.7, 6.8). */
+export interface CourseSummary {
+  id: string;
+  title: string;
+  code: string;
+}
+
+/** pending: the course a context is linked to, with its space when one exists (plan 6.7). */
+export interface CourseSpaceLink {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+/** pending: a course the viewer is enrolled in, as Engage mirrors it (plan 6.12). */
+export interface CourseDataCourse {
+  id: string;
+  title: string;
+  code: string;
+  role: string;
+  last_synced_at: string | null;
+}
+
+/** pending: a course group (cohort, team, section) the viewer belongs to (plan 6.12). */
+export interface CourseDataGroup {
+  id: string;
+  name: string;
+  course_title: string;
+  last_synced_at: string | null;
+}
+
+/** pending: GET /api/v1/me/course-data/, what Engage mirrors for the viewer (plan 6.12). */
+export interface CourseData {
+  last_synced_at: string | null;
+  courses: CourseDataCourse[];
+  groups: CourseDataGroup[];
+}
