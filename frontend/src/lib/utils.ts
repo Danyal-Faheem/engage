@@ -23,3 +23,20 @@ export function cn(...inputs: ClassValue[]): string {
 export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return new Intl.PluralRules("en-US").select(count) === "one" ? singular : plural;
 }
+
+/**
+ * Derives a URL slug from a display name, e.g. "Robotics & Autonomous Systems" to
+ * "robotics-autonomous-systems". Output matches the backend SlugField (max 120 characters).
+ *
+ * @param value - Display name typed by the user.
+ * @returns Lowercase slug with no leading or trailing hyphen.
+ */
+export function slugify(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 120)
+    .replace(/^-+|-+$/g, "");
+}

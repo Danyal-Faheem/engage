@@ -8,11 +8,13 @@ import type {
   CampusEvent,
   EventAudience,
   EventCategory,
+  EventWrite,
   LoginProvider,
   Membership,
   MyInvolvementData,
   Organization,
   OrganizationCategory,
+  OrganizationWrite,
   PaginatedResponse,
   PublicMember,
   Registration,
@@ -45,6 +47,42 @@ export class ApiError extends Error {
     super(message || `API Error ${status}`);
     this.name = "ApiError";
   }
+}
+
+/**
+ * Splits a failed write into per-field messages and one form-level message.
+ *
+ * @param error - Error thrown by a mutation. Non-ApiError values produce a generic form message.
+ * @param knownFields - Request field names the form renders; anything else is shown form-wide.
+ * @returns Messages keyed by field name, plus a form-level message or null.
+ */
+export function apiFormErrors(
+  error: unknown,
+  knownFields: readonly string[],
+): { fields: Record<string, string>; formError: string | null } {
+  if (!error) {
+    return { fields: {}, formError: null };
+  }
+  if (!(error instanceof ApiError)) {
+    return { fields: {}, formError: "Something went wrong. Try again." };
+  }
+  const fields: Record<string, string> = {};
+  const formErrors: string[] = [];
+  for (const [key, messages] of Object.entries(error.fields ?? {})) {
+    if (knownFields.includes(key)) {
+      fields[key] = messages.join(" ");
+    } else {
+      formErrors.push(...messages);
+    }
+  }
+  if (formErrors.length === 0 && Object.keys(fields).length === 0) {
+    formErrors.push(
+      error.status >= 500
+        ? "The server could not save this. Try again in a moment."
+        : error.message,
+    );
+  }
+  return { fields, formError: formErrors.length > 0 ? formErrors.join(" ") : null };
 }
 
 /**
@@ -209,6 +247,13 @@ export const api = {
       });
     },
 
+    create: async (data: OrganizationWrite): Promise<Organization> => {
+      return request<Organization>("/api/v1/organizations/", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
     getDetail: async (idOrSlug: string, context?: string): Promise<Organization> => {
       const query = new URLSearchParams();
       if (context) query.set("context", context);
@@ -299,6 +344,13 @@ export const api = {
       if (context) query.set("context", context);
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<CampusEvent>(`/api/v1/events/${id}/${qs}`);
+    },
+
+    create: async (data: EventWrite): Promise<CampusEvent> => {
+      return request<CampusEvent>("/api/v1/events/", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
     },
 
     getRegistrations: async (id: string): Promise<Registration[]> => {

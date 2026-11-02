@@ -21,6 +21,8 @@ import { NotFoundPage } from "./components/common/NotFoundPage";
 import { EventDetailView } from "./components/events/EventDetailView";
 import { EventsFeed } from "./components/events/EventsFeed";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
+import { CreateClubPage } from "./components/manage/CreateClubPage";
+import { RequireStaff } from "./components/manage/ManageGuards";
 import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
 
@@ -80,6 +82,14 @@ export default function App() {
                 {/* Global Campus Directory & Events */}
                 <Route path="/" element={<ClubDirectory />} />
                 <Route path="/clubs/:slug" element={<ClubProfileView />} />
+                <Route
+                  path="/manage/clubs/new"
+                  element={
+                    <RequireStaff>
+                      <CreateClubPage />
+                    </RequireStaff>
+                  }
+                />
                 <Route path="/organizations" element={<Navigate to="/" replace />} />
                 <Route path="/organizations/:slug" element={<LegacyOrgRedirect />} />
                 <Route path="/events" element={<EventsFeed />} />

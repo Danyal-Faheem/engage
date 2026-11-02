@@ -10,7 +10,13 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { Organization, OrganizationCategory, PaginatedResponse, PublicMember } from "../types";
+import type {
+  Organization,
+  OrganizationCategory,
+  OrganizationWrite,
+  PaginatedResponse,
+  PublicMember,
+} from "../types";
 
 /**
  * Filter and search options for the organizations infinite query.
@@ -136,6 +142,19 @@ export function useUpdateOrganization() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for creating a campus organization (campus staff only).
+ */
+export function useCreateOrganization() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: OrganizationWrite) => api.organizations.create(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["organizations"] });
     },
   });
 }
