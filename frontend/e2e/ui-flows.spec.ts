@@ -314,6 +314,8 @@ test.describe("Engage E2E Automation Suite", () => {
     const draftCard = page.locator("article", { hasText: "Robotics Hackathon Planning" });
     await expect(draftCard).toBeVisible();
     await expect(draftCard.getByText("Draft", { exact: true })).toBeVisible();
+    // The list payload carries the PIN for managers; the card must show it, not "----".
+    await expect(draftCard.getByText("735091", { exact: true })).toBeVisible();
     await expect(draftCard.getByRole("button", { name: /RSVP/ })).toHaveCount(0);
     await expect(draftCard.getByRole("button", { name: /Check In/ })).toHaveCount(0);
   });

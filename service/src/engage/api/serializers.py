@@ -273,6 +273,18 @@ class EventViewerSerializer(serializers.ModelSerializer):
     is_registered = serializers.SerializerMethodField()
     can_manage = serializers.SerializerMethodField()
     spots_left = serializers.SerializerMethodField()
+    checkin_pin = serializers.SerializerMethodField()
+
+    def get_checkin_pin(self, obj: Event) -> str:
+        """Return the check-in PIN only to users who may manage the event.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            PIN code string if authorized, otherwise empty string.
+        """
+        return obj.checkin_pin if self.get_can_manage(obj) else ""
 
     def get_is_registered(self, obj: Event) -> bool:
         """Report whether the requesting user holds an active registration.
@@ -325,14 +337,13 @@ class EventListSerializer(EventViewerSerializer):
             "is_registered",
             "can_manage",
             "spots_left",
+            "checkin_pin",
         )
         read_only_fields = fields
 
 
 class EventDetailSerializer(EventViewerSerializer):
     """Detailed serializer for campus event with caller registration state and PIN."""
-
-    checkin_pin = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -358,17 +369,6 @@ class EventDetailSerializer(EventViewerSerializer):
             "active_registrations_count",
         )
         read_only_fields = fields
-
-    def get_checkin_pin(self, obj: Event) -> str:
-        """Return the check-in PIN only to users who may manage the event.
-
-        Args:
-            obj: The Event instance.
-
-        Returns:
-            PIN code string if authorized, otherwise empty string.
-        """
-        return obj.checkin_pin if self.get_can_manage(obj) else ""
 
 
 class EventWriteSerializer(serializers.ModelSerializer):

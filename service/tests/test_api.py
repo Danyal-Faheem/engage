@@ -1079,6 +1079,49 @@ def test_checkin_pin_is_server_generated_and_rotated_by_managers_only(
 
 
 @pytest.mark.django_db
+def test_event_list_shows_checkin_pin_to_managers_without_extra_queries(
+    api_client: APIClient,
+    staff_user: User,
+    learner_user: User,
+    django_assert_num_queries: Any,
+) -> None:
+    org = create_organization(staff_user, slug="list-pin", name="List Pin")
+    start = timezone.now() + timedelta(days=1)
+
+    def make_event(title: str) -> Event:
+        return publish_event(
+            staff_user,
+            create_event(
+                staff_user,
+                org,
+                title=title,
+                starts_at=start,
+                ends_at=start + timedelta(hours=1),
+            ),
+        )
+
+    event = make_event("Listed")
+    manager_headers = auth_header_for_user(staff_user)
+
+    def list_events(headers: dict[str, str]) -> Any:
+        res = api_client.get("/api/v1/events/", **headers)
+        assert res.status_code == 200
+        return res
+
+    rows = {row["id"]: row for row in list_events(manager_headers).json()["results"]}
+    assert rows[str(event.pk)]["checkin_pin"] == event.checkin_pin
+    learner_rows = list_events(auth_header_for_user(learner_user)).json()["results"]
+    assert {row["checkin_pin"] for row in learner_rows} == {""}
+
+    with CaptureQueriesContext(connection) as baseline:
+        list_events(manager_headers)
+    for index in range(3):
+        make_event(f"Extra {index}")
+    with django_assert_num_queries(len(baseline.captured_queries)):
+        list_events(manager_headers)
+
+
+@pytest.mark.django_db
 def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
     api_client: APIClient, staff_user: User, learner_user: User
 ) -> None:

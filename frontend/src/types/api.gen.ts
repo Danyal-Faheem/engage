@@ -1344,6 +1344,16 @@ export interface components {
        *         Non-negative spots left, or None when the event has no capacity limit.
        */
       readonly spots_left: number | null;
+      /**
+       * @description Return the check-in PIN only to users who may manage the event.
+       *
+       *     Args:
+       *         obj: The Event instance.
+       *
+       *     Returns:
+       *         PIN code string if authorized, otherwise empty string.
+       */
+      readonly checkin_pin: string;
     };
     /**
      * @description * `draft` - Draft
