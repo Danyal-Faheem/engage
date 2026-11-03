@@ -15,6 +15,7 @@ from django.urls import path
 from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
+from engage.http_guard import origin_of
 from engage.identity.models import LoginProvider
 
 from .models import (
@@ -93,6 +94,38 @@ def _invite_created_response(
     return response
 
 
+def _foreign_endpoints(registration: LTIRegistration) -> list[str]:
+    """List the registration's endpoint URLs that are not on the issuer's origin.
+
+    Some platforms legitimately serve keys from another host, but staff should look at each one
+    before approving, because the key set URL is fetched on every launch.
+
+    Args:
+        registration: The registration awaiting approval.
+
+    Returns:
+        The URLs whose scheme, host or port differ from the issuer's (all of them if the issuer
+        cannot be parsed).
+    """
+    urls = [
+        registration.auth_login_url,
+        registration.auth_token_url,
+        registration.platform_jwks_url,
+    ]
+    try:
+        issuer_origin = origin_of(registration.issuer)
+    except ValueError:
+        return [url for url in urls if url]
+    foreign = []
+    for url in urls:
+        try:
+            if url and origin_of(url) != issuer_origin:
+                foreign.append(url)
+        except ValueError:
+            foreign.append(url)
+    return foreign
+
+
 @admin.register(LTIRegistration)
 class LTIRegistrationAdmin(admin.ModelAdmin):
     """Admin configuration for LTIRegistration."""
@@ -156,7 +189,11 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
             )
             return None
         rows = [
-            {"registration": registration, "deployments": registration.deployments.count()}
+            {
+                "registration": registration,
+                "deployments": registration.deployments.count(),
+                "foreign_endpoints": _foreign_endpoints(registration),
+            }
             for registration in pending
         ]
         return TemplateResponse(

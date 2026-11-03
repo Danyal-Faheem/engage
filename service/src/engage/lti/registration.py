@@ -43,6 +43,7 @@ from engage.http_guard import (
     guarded_request,
     origin_of,
     parse_target,
+    resolve_pinned,
 )
 
 from .models import LTIDeployment, LTIRegistration, RegistrationInvite
@@ -331,6 +332,13 @@ def validate_platform_configuration(
             "issuer_mismatch", "The registration endpoint must be on the issuer's host."
         )
 
+    for key, endpoint in (
+        ("authorization_endpoint", authorization_endpoint),
+        ("token_endpoint", token_endpoint),
+        ("jwks_uri", jwks_uri),
+    ):
+        _require_public_endpoint(endpoint, key)
+
     if not _string_list_contains(
         document, "token_endpoint_auth_methods_supported", "private_key_jwt"
     ):
@@ -356,6 +364,33 @@ def validate_platform_configuration(
         product_family_code=family,
         version=version,
     )
+
+
+def _require_public_endpoint(url: str, key: str) -> None:
+    """Refuse a platform endpoint whose host is not on the public internet.
+
+    The authorization, token and JWKS URLs are stored and used later (the JWKS on every launch),
+    so an invited platform must not be able to point them at an internal address. They may sit
+    on another host than the issuer (Canvas does), so only the address is vetted, not the origin.
+    A host that does not resolve yet is tolerated here, because launch time re-checks it.
+
+    Args:
+        url: The endpoint URL, already shape-checked.
+        key: Field name, for the message.
+
+    Raises:
+        RegistrationError: With config_invalid if the host resolves to a non-public address.
+    """
+    if _allow_private():
+        return
+    target = parse_target(url, allow_http=_allow_http())
+    try:
+        resolve_pinned(target.host, target.port)
+    except GuardError as error:
+        if error.reason == REASON_HOST_REFUSED:
+            raise RegistrationError(
+                "config_invalid", f"The {key} is not on a public host."
+            ) from None
 
 
 def _display_text(value: object, *, max_length: int = 64) -> str:

@@ -69,6 +69,14 @@ def public_settings(settings: Any) -> None:
     settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False
 
 
+@pytest.fixture(autouse=True)
+def public_endpoint_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve every platform endpoint host to a public address without touching DNS."""
+    monkeypatch.setattr(
+        "engage.lti.registration.resolve_pinned", lambda host, port: ["93.184.216.34"]
+    )
+
+
 @pytest.fixture
 def staff(db: None) -> User:
     """Return a staff user who mints invites."""
@@ -1700,6 +1708,27 @@ def test_approval_shows_the_platform_and_issuer_and_changes_nothing_until_confir
     assert pending_registration.enabled is False
 
 
+def test_approval_flags_endpoints_that_are_not_on_the_issuer_host(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """A key set URL on another host is shown for a second look, not blocked."""
+    pending_registration.platform_jwks_url = "https://cdn.other-host.example/jwks"
+    pending_registration.save()
+
+    html = _approve_post(admin_client, [pending_registration]).content.decode()
+
+    assert "Check these" in html
+    assert "https://cdn.other-host.example/jwks" in html
+
+
+def test_approval_does_not_flag_endpoints_on_the_issuer_host(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Same-origin endpoints raise no warning."""
+    html = _approve_post(admin_client, [pending_registration]).content.decode()
+    assert "Check these" not in html
+
+
 def test_confirmed_approval_enables_the_registration_without_touching_deployments(
     admin_client: Client, pending_registration: LTIRegistration
 ) -> None:
@@ -1750,3 +1779,41 @@ def test_a_registration_cannot_launch_until_it_is_approved(
     approved = client.get("/lti/login/", login_query)
     assert approved.status_code == 302
     assert approved["Location"].startswith(pending_registration.auth_login_url)
+
+
+@pytest.mark.parametrize("key", ["jwks_uri", "authorization_endpoint", "token_endpoint"])
+def test_stored_platform_endpoints_must_be_on_public_hosts(
+    moodle: FakePlatform, token: str, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """An invited platform cannot aim a stored endpoint (fetched at launch) at an internal host."""
+    moodle.fixture.config[key] = "https://internal.corp.example/x"
+
+    def resolve(host: str, port: int) -> list[str]:
+        if host == "internal.corp.example":
+            raise GuardError(http_guard.REASON_HOST_REFUSED)
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("engage.lti.registration.resolve_pinned", resolve)
+    assert code_of(moodle, token) == "config_invalid"
+    assert not LTIRegistration.objects.exists()
+
+
+def test_stored_endpoints_may_live_on_another_public_host_than_the_issuer(
+    moodle: FakePlatform, token: str
+) -> None:
+    """Canvas-style platforms serve the JWKS from another host, which stays acceptable."""
+    moodle.fixture.config["jwks_uri"] = "https://cdn.other-host.example/jwks"
+    assert go(moodle, token).platform_jwks_url == "https://cdn.other-host.example/jwks"
+
+
+def test_stored_endpoints_may_be_private_under_the_dev_override(
+    moodle: FakePlatform, token: str, settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The moodle-docker override (DEBUG only) keeps working for the stored endpoints."""
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
+    monkeypatch.setattr(
+        "engage.lti.registration.resolve_pinned",
+        mock.Mock(side_effect=GuardError(http_guard.REASON_HOST_REFUSED)),
+    )
+    assert go(moodle, token).source == "dynamic"

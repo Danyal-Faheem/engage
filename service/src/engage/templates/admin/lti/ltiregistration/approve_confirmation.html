@@ -32,7 +32,12 @@
       <td>{{ row.registration.platform_family|default:"unknown" }} {{ row.registration.platform_version }} ({{ row.registration.get_source_display }})</td>
       <td>{{ row.registration.issuer }}</td>
       <td>{{ row.registration.client_id }}</td>
-      <td>{{ row.registration.auth_login_url }}<br>{{ row.registration.auth_token_url }}<br>{{ row.registration.platform_jwks_url }}</td>
+      <td>{{ row.registration.auth_login_url }}<br>{{ row.registration.auth_token_url }}<br>{{ row.registration.platform_jwks_url }}
+        {% if row.foreign_endpoints %}
+        <br><strong>Check these:</strong> not on the issuer's host:
+        {% for url in row.foreign_endpoints %}<br><code>{{ url }}</code>{% endfor %}
+        {% endif %}
+      </td>
       <td>
         {% if row.deployments %}{{ row.deployments }}{% else %}
         <strong>None.</strong> Launches will fail until you add the platform's deployment ID.
