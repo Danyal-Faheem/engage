@@ -3,7 +3,7 @@
  * attendance PIN check-in keypad modal, and officer roster management.
  */
 
-import { AlertCircle, Calendar, CheckCircle2, History } from "lucide-react";
+import { Calendar, CheckCircle2, History } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
@@ -13,6 +13,7 @@ import { useEvents } from "../../hooks/useEvents";
 import { fluidSpring, microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
@@ -119,29 +120,20 @@ export const EventsFeed: React.FC = () => {
 
       {/* Events Grid */}
       {isError ? (
-        <div
-          role="alert"
+        <Alert
+          variant="danger"
           aria-live="assertive"
-          className="rounded-2xl p-6 bg-danger-bg border border-danger/30 text-center space-y-3"
+          title="Failed to load campus events"
+          action={
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
         >
-          <div className="flex flex-col items-center gap-2">
-            <AlertCircle className="w-8 h-8 text-danger-text" />
-            <h2 className="text-sm font-semibold text-danger-text">Failed to load campus events</h2>
-            <p className="text-xs text-danger-text max-w-sm">
-              {error
-                ? (error as Error).message
-                : "An unexpected error occurred while loading campus events."}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => refetch()}
-            className="text-xs border-danger/30 text-danger-text hover:bg-danger-bg"
-          >
-            Retry
-          </Button>
-        </div>
+          {error
+            ? (error as Error).message
+            : "An unexpected error occurred while loading campus events."}
+        </Alert>
       ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {SKELETON_SLOTS.map((slotKey) => (

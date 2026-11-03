@@ -16,6 +16,7 @@ import type {
   OrganizationVisibility,
   OrganizationWrite,
 } from "../../types";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { controlClassName, FormField } from "../common/FormField";
 
@@ -127,14 +128,7 @@ export const CreateClubPage: React.FC = () => {
         onSubmit={handleSubmit}
         className="rounded-3xl bg-surface-raised border border-border shadow-md p-6 sm:p-8 space-y-6"
       >
-        {formError && (
-          <div
-            role="alert"
-            className="rounded-2xl border border-danger/30 bg-danger-bg px-4 py-3 text-sm text-danger-text"
-          >
-            {formError}
-          </div>
-        )}
+        {formError && <Alert variant="danger">{formError}</Alert>}
 
         <FormField id="club-name" label="Club name" error={fields.name}>
           {(a11y) => (

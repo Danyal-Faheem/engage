@@ -2,7 +2,7 @@
  * Club Directory catalog view with infinite pagination and real-time search.
  */
 
-import { AlertCircle, Compass } from "lucide-react";
+import { Compass } from "lucide-react";
 import { motion } from "motion/react";
 import type React from "react";
 import { useEffect, useState } from "react";
@@ -12,6 +12,7 @@ import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
 import { microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { OrganizationCategory } from "../../types";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
@@ -119,29 +120,20 @@ export const ClubDirectory: React.FC = () => {
 
       {/* Directory Grid */}
       {isError ? (
-        <div
-          role="alert"
+        <Alert
+          variant="danger"
           aria-live="assertive"
-          className="rounded-2xl p-6 bg-danger-bg border border-danger/30 text-center space-y-3"
+          title="Failed to load student clubs"
+          action={
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
         >
-          <div className="flex flex-col items-center gap-2">
-            <AlertCircle className="w-8 h-8 text-danger-text" />
-            <h2 className="text-sm font-semibold text-danger-text">Failed to load student clubs</h2>
-            <p className="text-xs text-danger-text max-w-sm">
-              {error instanceof Error
-                ? error.message
-                : "An unexpected network error occurred while loading the directory."}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => refetch()}
-            className="text-xs border-danger/30 text-danger-text hover:bg-danger-bg"
-          >
-            Retry
-          </Button>
-        </div>
+          {error instanceof Error
+            ? error.message
+            : "An unexpected network error occurred while loading the directory."}
+        </Alert>
       ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {SKELETON_SLOTS.map((slotKey) => (

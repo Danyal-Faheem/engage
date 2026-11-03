@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   Calendar,
   Check,
   CheckCircle2,
@@ -19,6 +18,7 @@ import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { cardHover, staggerContainer, staggerItem } from "../../lib/motion";
+import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -92,31 +92,20 @@ export const MyInvolvementView: React.FC = () => {
             Your official record of student organization memberships and verified event attendances.
           </p>
         </div>
-        <div
-          role="alert"
+        <Alert
+          variant="danger"
           aria-live="assertive"
-          className="rounded-2xl p-6 bg-danger-bg border border-danger/30 text-center space-y-3"
+          title="Failed to load your involvement records"
+          action={
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
         >
-          <div className="flex flex-col items-center gap-2">
-            <AlertCircle className="w-8 h-8 text-danger-text" />
-            <h2 className="text-sm font-semibold text-danger-text">
-              Failed to load your involvement records
-            </h2>
-            <p className="text-xs text-danger-text max-w-sm">
-              {error
-                ? (error as Error).message
-                : "An unexpected error occurred while retrieving your portfolio."}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => refetch()}
-            className="text-xs border-danger/30 text-danger-text hover:bg-danger-bg"
-          >
-            Retry
-          </Button>
-        </div>
+          {error
+            ? (error as Error).message
+            : "An unexpected error occurred while retrieving your portfolio."}
+        </Alert>
       </div>
     );
   }

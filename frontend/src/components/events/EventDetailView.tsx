@@ -3,7 +3,6 @@
  */
 
 import {
-  AlertCircle,
   Ban,
   Calendar,
   Check,
@@ -34,6 +33,7 @@ import {
 import { formatEventDetailSchedule } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
 import { pluralize } from "../../lib/utils";
+import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -393,15 +393,7 @@ export const EventDetailView: React.FC = () => {
         maxWidth="sm"
       >
         <div className="space-y-4">
-          {cancelMutation.isError && (
-            <div
-              role="alert"
-              className="p-3 rounded-xl bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center gap-2"
-            >
-              <AlertCircle className="w-4 h-4 text-danger-text flex-shrink-0" />
-              <span>{cancelMutation.error.message}</span>
-            </div>
-          )}
+          {cancelMutation.isError && <Alert variant="danger">{cancelMutation.error.message}</Alert>}
           <p className="text-xs text-muted leading-relaxed">
             Are you sure you want to cancel <strong>{event.title}</strong>? All registered attendees
             will see the event marked as cancelled.

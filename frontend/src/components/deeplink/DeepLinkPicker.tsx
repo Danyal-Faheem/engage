@@ -19,6 +19,7 @@ import { ApiError } from "../../lib/api";
 import { fluidSpring, tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { DeepLinkCandidate } from "../../types";
+import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -120,12 +121,9 @@ export const DeepLinkPicker: React.FC = () => {
   }
   if (session.isError || !session.data) {
     return (
-      <div
-        role="alert"
-        className="max-w-md mx-auto mt-10 rounded-2xl p-6 bg-danger-bg border border-danger/30 text-sm text-danger-text"
-      >
+      <Alert variant="danger" className="max-w-md mx-auto mt-10">
         The picker could not be loaded. Reload the page to try again.
-      </div>
+      </Alert>
     );
   }
 
@@ -220,20 +218,16 @@ export const DeepLinkPicker: React.FC = () => {
       </div>
 
       {candidates.isError ? (
-        <div
-          role="alert"
-          className="rounded-2xl p-4 bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center justify-between gap-3"
+        <Alert
+          variant="danger"
+          action={
+            <Button variant="outline" size="sm" onClick={() => candidates.refetch()}>
+              Retry
+            </Button>
+          }
         >
-          <span>{listLabel} could not be loaded.</span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => candidates.refetch()}
-            className="text-xs"
-          >
-            Retry
-          </Button>
-        </div>
+          {listLabel} could not be loaded.
+        </Alert>
       ) : candidates.isPending ? (
         <div className="space-y-2">
           <Skeleton className="h-16 w-full rounded-2xl" />

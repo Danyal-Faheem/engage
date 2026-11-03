@@ -3,7 +3,6 @@
  */
 
 import {
-  AlertCircle,
   Archive,
   Check,
   Clock,
@@ -34,6 +33,7 @@ import {
 import { organizationCategoryLabel } from "../../lib/labels";
 import { pluralize } from "../../lib/utils";
 import type { Organization, PublicMember } from "../../types";
+import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -609,13 +609,7 @@ export const ClubProfileView: React.FC = () => {
       >
         <div className="space-y-4">
           {archiveMutation.isError && (
-            <div
-              role="alert"
-              className="p-3 rounded-xl bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center gap-2"
-            >
-              <AlertCircle className="w-4 h-4 text-danger-text flex-shrink-0" />
-              <span>{archiveMutation.error.message}</span>
-            </div>
+            <Alert variant="danger">{archiveMutation.error.message}</Alert>
           )}
           <p className="text-xs text-muted leading-relaxed">
             Are you sure you want to archive <strong>{organization.name}</strong>? Archiving hides

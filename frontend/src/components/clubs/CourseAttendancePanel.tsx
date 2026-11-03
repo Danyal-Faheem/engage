@@ -8,6 +8,8 @@ import type React from "react";
 import { useCourseAttendanceSummary } from "../../hooks/useCourses";
 import { formatEventSchedule } from "../../lib/eventTime";
 import type { CourseSummary } from "../../types";
+import { Alert } from "../common/Alert";
+import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
 
@@ -41,19 +43,16 @@ export const CourseAttendancePanel: React.FC<CourseAttendancePanelProps> = ({ co
       </div>
 
       {isError ? (
-        <div
-          role="alert"
-          className="rounded-2xl p-4 bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center justify-between gap-3"
+        <Alert
+          variant="danger"
+          action={
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
         >
-          <span>Attendance could not be loaded.</span>
-          <button
-            type="button"
-            onClick={() => refetch()}
-            className="text-xs font-semibold underline underline-offset-2"
-          >
-            Retry
-          </button>
-        </div>
+          Attendance could not be loaded.
+        </Alert>
       ) : isLoading ? (
         <Skeleton className="h-32 w-full rounded-2xl" />
       ) : !data || data.length === 0 ? (

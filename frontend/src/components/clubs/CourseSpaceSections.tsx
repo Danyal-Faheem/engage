@@ -11,6 +11,7 @@ import { useEvents } from "../../hooks/useEvents";
 import { useLeaveOrganization } from "../../hooks/useOrganizations";
 import { formatEventSchedule } from "../../lib/eventTime";
 import type { Organization } from "../../types";
+import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -126,15 +127,16 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
       </div>
 
       {isError ? (
-        <div
-          role="alert"
-          className="rounded-2xl p-4 bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center justify-between gap-3"
+        <Alert
+          variant="danger"
+          action={
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
         >
-          <span>Could not load this space&apos;s events.</span>
-          <Button variant="outline" size="sm" onClick={() => refetch()} className="text-xs">
-            Retry
-          </Button>
-        </div>
+          Could not load this space&apos;s events.
+        </Alert>
       ) : isLoading ? (
         <div className="space-y-2">
           <Skeleton className="w-full h-16 rounded-xl" />

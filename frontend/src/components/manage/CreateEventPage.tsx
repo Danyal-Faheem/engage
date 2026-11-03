@@ -20,6 +20,7 @@ import {
 } from "../../lib/eventTime";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
 import type { EventAudience, EventCategory, EventWrite } from "../../types";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
@@ -205,14 +206,7 @@ export const CreateEventPage: React.FC = () => {
           onSubmit={handleSubmit}
           className="rounded-3xl bg-surface-raised border border-border shadow-md p-6 sm:p-8 space-y-6"
         >
-          {serverErrors.formError && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-danger/30 bg-danger-bg px-4 py-3 text-sm text-danger-text"
-            >
-              {serverErrors.formError}
-            </div>
-          )}
+          {serverErrors.formError && <Alert variant="danger">{serverErrors.formError}</Alert>}
 
           <FormField
             id="event-organization"

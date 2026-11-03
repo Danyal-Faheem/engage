@@ -155,6 +155,11 @@
   }
 }
 
+/* Officer and staff containers opt into the denser 44px row height (plan section 5.2). */
+[data-density="compact"] {
+  --row-height: 2.75rem;
+}
+
 @layer base {
   html {
     font-size: 16px;
