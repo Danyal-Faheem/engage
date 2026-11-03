@@ -51,13 +51,20 @@ def deployment(registration):
     return LTIDeployment.objects.create(registration=registration, deployment_id="deployment-1")
 
 
-def _attempt(registration, *, state="state-1", nonce="nonce-1", binding="binding-1"):
+def _attempt(
+    registration,
+    *,
+    state="state-1",
+    nonce="nonce-1",
+    binding="binding-1",
+    expected_target="http://testserver/lti/launch/",
+):
     return OIDCLoginAttempt.objects.create(
         registration=registration,
         state_hash=_digest(state),
         nonce_hash=_digest(nonce),
         browser_binding_hash=_digest(binding),
-        expected_target="http://testserver/lti/launch/",
+        expected_target=expected_target,
         expires_at=timezone.now() + timedelta(minutes=5),
     )
 
@@ -87,7 +94,11 @@ def _claims(*, attempt, deployment, subject="subject-1", target=None):
 
 
 @pytest.mark.django_db
-def test_login_uses_exact_registration_and_hashes_transaction_secrets(client, registration):
+def test_login_uses_exact_registration_and_hashes_transaction_secrets(
+    client, settings, registration
+):
+    # Pin DEBUG: the cookie attributes asserted below are the DEBUG-on plain-http ones.
+    settings.DEBUG = True
     response = client.get(
         "/lti/login/",
         {
@@ -111,6 +122,67 @@ def test_login_uses_exact_registration_and_hashes_transaction_secrets(client, re
     assert cookie["httponly"]
     assert not cookie["secure"]
     assert cookie["samesite"] == "Lax"
+
+
+def _assert_correlation_cookie(cookie, expect_secure):
+    """Assert the correlation cookie is HttpOnly and has the Secure or plain-http attributes."""
+    assert cookie["httponly"]
+    assert bool(cookie["secure"]) is expect_secure
+    assert cookie["samesite"] == ("None" if expect_secure else "Lax")
+
+
+# (DEBUG, https request, expect Secure). DEBUG off and https requests always get Secure;
+# only DEBUG on plain http (local dev and e2e) is allowed the Lax, non-Secure fallback.
+CORRELATION_COOKIE_CASES = [
+    pytest.param(True, False, False, id="debug-plain-http"),
+    pytest.param(False, False, True, id="production-plain-http"),
+    pytest.param(True, True, True, id="debug-https"),
+    pytest.param(False, True, True, id="production-https"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("debug", "https", "expect_secure"), CORRELATION_COOKIE_CASES)
+def test_login_correlation_cookie_attributes_follow_debug_and_transport(
+    client, settings, registration, debug, https, expect_secure
+):
+    settings.DEBUG = debug
+    scheme = "https" if https else "http"
+    response = client.get(
+        "/lti/login/",
+        {
+            "iss": registration.issuer,
+            "client_id": registration.client_id,
+            "target_link_uri": f"{scheme}://testserver/lti/launch/",
+            "login_hint": "platform-user",
+        },
+        secure=https,
+    )
+
+    assert response.status_code == 302
+    _assert_correlation_cookie(response.cookies[CORRELATION_COOKIE], expect_secure)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("debug", "https", "expect_secure"), CORRELATION_COOKIE_CASES)
+def test_launch_correlation_cookie_attributes_follow_debug_and_transport(
+    client, monkeypatch, settings, registration, deployment, debug, https, expect_secure
+):
+    # The launch cookie is the one continue checks, and it is the one Linux WebKit dropped
+    # when it was always Secure; the login cookie already used Lax over plain http.
+    settings.DEBUG = debug
+    scheme = "https" if https else "http"
+    attempt = _attempt(registration, expected_target=f"{scheme}://testserver/lti/launch/")
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: _claims(attempt=attempt, deployment=deployment),
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"}, secure=https)
+
+    assert response.status_code == 303
+    _assert_correlation_cookie(response.cookies[CORRELATION_COOKIE], expect_secure)
 
 
 @pytest.mark.django_db

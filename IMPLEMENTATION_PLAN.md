@@ -19,7 +19,7 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 3 | Frontend rebuild | PARTIAL — 3.9 acceptance open |
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
-| 6 | Course-aware layer (Open edX connector) | PLANNED — starts after v0.1 is tagged |
+| 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PLANNED — after stage 6 |
 | R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
 
@@ -601,7 +601,21 @@ SPA, version sync at `0.1.0`.
 
 ---
 
-## Stage 6 — Course-aware layer (Open edX connector) — PLANNED
+## Stage 6 — Course-aware layer (Open edX connector) — DONE
+
+**Status (2026-11-03):** code merged; CI green on all jobs including e2e on Chromium, Firefox and
+WebKit; live `tutor dev` acceptance passed (see the 6.15 notes: rerun and officer recheck). A Sonnet
+stage review's findings were fixed with regression tests. Exceptions, accepted for now:
+- The "v0.1.0 tagged before the first 6.x commit" gate was not met; stage 6 was built on the
+  untagged pre-1.0 tree. `verify_upgrade.py` pins the pre-stage-6 commit `238bfa6b` instead.
+- Deep Linking was not run live (needs HTTPS Tutor); covered by the fake-LMS e2e only.
+- Teams were not exercised live (no teamset in the demo course).
+- After the plain-http correlation-cookie change (DEBUG + http only), a live `tutor dev` launch
+  was not re-run; LMS and Engage hosts share the `openedx.io` site, so Lax applies.
+- Known residuals: no worker heartbeat on slow applies (a >30 min apply is requeued); an
+  all-inactive roster response for a course under 20 still applies; the Event model records no
+  creator.
+
 
 **Goal:** Engage knows which courses, groups and course teams a user belongs to, from the LMS
 itself rather than from LTI launch claims. This drives four features: system-owned

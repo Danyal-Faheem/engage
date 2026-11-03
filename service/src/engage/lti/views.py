@@ -295,15 +295,8 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                 {"continue_url": continue_url, "context": context},
             )
 
-        cookie_val = append_correlation_binding(raw_cookie, correlation)
-        response.set_cookie(
-            CORRELATION_COOKIE,
-            cookie_val,
-            max_age=300,
-            samesite="None",
-            secure=True,
-            httponly=True,
-            path="/",
+        set_correlation_cookie(
+            response, request, append_correlation_binding(raw_cookie, correlation)
         )
         response["Content-Security-Policy"] = _lms_frame_policy()
         return response

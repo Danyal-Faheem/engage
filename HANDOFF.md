@@ -44,8 +44,10 @@ and per-stage open items; this file records where work stands and how to pick it
 
 1. **Real Open edX run (plan 2.8)** on `tutor dev`: direct LMS login, new-tab launch, two
    contexts, user switch, no tokens in the DB. Watch for: the adapter never sends
-   `token_type=jwt`; the `/api/user/v1/me` profile shape on Verawood is unverified; the LTI
-   correlation cookie is always `Secure`, which plain-http dev may drop.
+   `token_type=jwt`; the `/api/user/v1/me` profile shape on Verawood is unverified. The LTI
+   correlation cookie is `Secure; SameSite=None` only when DEBUG is off or the request is https.
+   Plain-http DEBUG dev sets it non-Secure with `SameSite=Lax`, because Linux WebKit did not keep
+   the Secure cookie on the e2e server's http://localhost launch.
 2. **Plain-http Tutor local**: `DJANGO_DEBUG=0` makes session/CSRF cookies `Secure`, so login
    likely fails without `ENABLE_HTTPS`. Enforce HTTPS or support an explicit insecure-local mode.
 3. **Frontend contract drift**: category, membership-policy and audience values differ from
