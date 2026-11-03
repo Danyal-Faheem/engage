@@ -169,6 +169,39 @@ const SCREENS: Screen[] = [
   },
 ];
 
+/** Presets that the neutral baselines do not cover; each gets clubs and event detail. */
+const PRESETS = ["openedx", "moodle", "canvas"] as const;
+type PresetName = (typeof PRESETS)[number];
+
+/** Screens captured and audited once per preset, as a signed-in learner. */
+const PRESET_SCREENS: Screen[] = [
+  ...SCREENS.filter((screen) => screen.name === "clubs"),
+  {
+    name: "event-detail",
+    persona: "Learner",
+    open: openRoverDetail,
+  },
+];
+
+/**
+ * Switches the page to a preset the way the server would (`data-theme` on `<html>`), then waits
+ * until the preset's own font faces have loaded so pixels and metrics are stable.
+ *
+ * @param page - Page with a screen already open.
+ * @param preset - Preset id to apply.
+ */
+async function applyPreset(page: Page, preset: PresetName): Promise<void> {
+  await page.evaluate(async (name) => {
+    document.documentElement.setAttribute("data-theme", name);
+    const family = getComputedStyle(document.body).fontFamily.split(",")[0]?.trim() ?? "";
+    await Promise.all([
+      document.fonts.load(`400 16px ${family}`),
+      document.fonts.load(`700 16px ${family}`),
+    ]);
+  }, preset);
+  await settle(page);
+}
+
 /**
  * Moves every ISO timestamp in a JSON body so its distance from "now" is kept (to the hour) but
  * "now" is `FIXED_NOW`. Rounding to the hour absorbs the minutes between seeding and rendering.
@@ -381,6 +414,68 @@ test.describe("visual regression", () => {
               maxDiffPixelRatio: 0.01,
               mask: screen.mask?.(page) ?? [],
             });
+          } finally {
+            await closeContext(context);
+          }
+        });
+      }
+    }
+  }
+});
+
+for (const preset of PRESETS) {
+  for (const scheme of SCHEMES) {
+    test.describe(`accessibility, ${preset} preset, ${scheme}`, () => {
+      for (const screen of PRESET_SCREENS) {
+        test(`${screen.name} has no serious axe violations`, async ({ browser }) => {
+          const context = await deterministicContext(browser, {
+            viewport: VIEWPORTS["1280"],
+            colorScheme: scheme,
+            storageState: screen.persona ? sessions.get(screen.persona) : undefined,
+          });
+          try {
+            const page = await context.newPage();
+            await page.clock.setFixedTime(FIXED_NOW);
+            await screen.open(page);
+            await applyPreset(page, preset);
+            await expectNoSeriousViolations(page, `${screen.name} (${preset}, ${scheme})`);
+          } finally {
+            await closeContext(context);
+          }
+        });
+      }
+    });
+  }
+}
+
+test.describe("visual regression, presets", () => {
+  test.skip(
+    ({ browserName }) => browserName !== "chromium",
+    "Baselines are captured in Chromium only.",
+  );
+  test.skip(
+    process.platform !== "darwin",
+    "Baselines were generated on macOS; fonts and text rendering differ on other platforms.",
+  );
+
+  for (const preset of PRESETS) {
+    for (const viewportName of Object.keys(VIEWPORTS) as ViewportName[]) {
+      for (const screen of PRESET_SCREENS) {
+        test(`${screen.name} at ${viewportName} (${preset}, light)`, async ({ browser }) => {
+          const context = await deterministicContext(browser, {
+            viewport: VIEWPORTS[viewportName],
+            colorScheme: "light",
+            storageState: screen.persona ? sessions.get(screen.persona) : undefined,
+          });
+          try {
+            const page = await context.newPage();
+            await page.clock.setFixedTime(FIXED_NOW);
+            await screen.open(page);
+            await applyPreset(page, preset);
+            await expect(page).toHaveScreenshot(
+              `${preset}-${screen.name}-${viewportName}-light.png`,
+              { animations: "disabled", maxDiffPixelRatio: 0.01 },
+            );
           } finally {
             await closeContext(context);
           }

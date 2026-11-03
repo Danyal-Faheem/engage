@@ -133,7 +133,7 @@ describe("design token contrast", () => {
   }
 });
 
-const PRESETS = ["neutral", "openedx"] as const;
+const PRESETS = ["neutral", "openedx", "moodle", "canvas"] as const;
 const WHITELIST_COLOURS = ["link", "primary", "primary-hover", "surface", "surface-tint"];
 
 /** Light-mode colour overrides a preset declares, and the whole file for structure checks. */
@@ -252,6 +252,16 @@ describe("presets", () => {
       });
     });
   }
+
+  it("canvas primary passes only barely and is never lightened", () => {
+    const ratio = contrastRatio("#2b7abc", "#ffffff");
+    expect(ratio).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+    expect(ratio).toBeLessThan(4.6);
+    const result = brandProperties("#2B7ABC", false);
+    expect(result.properties["--color-primary"]).toBe("#2B7ABC");
+    expect(result.properties["--color-link"]).toBe("#2B7ABC");
+    expect(result.warnings).toEqual([]);
+  });
 });
 
 describe("no LMS-named tokens", () => {

@@ -1,0 +1,49 @@
+/*
+ * Canvas preset (docs/UI_REVAMP_PLAN.md sections 5.3, 7.5 and O7).
+ *
+ * Values are restated by hand from the instructure-ui canvas theme; nothing is vendored (O6).
+ * Primary #2b7abc is 4.55:1 on white: it passes only barely, so the institution guard must never
+ * lighten it (checked in tokens.test.ts). Still [U]: which radius each Canvas control uses,
+ * page background and header colour. Lato is licensed SIL OFL 1.1 per its fontsource package
+ * [U: unconfirmed by us against the upstream licence files].
+ *
+ * The faces are declared here, not in index.css, so a browser downloads them only when this
+ * preset is active. Latin subset, woff2, weights 400 and 700 (600 renders as 700).
+ * Light values only: in dark the base tokens in index.css and lib/theme.ts apply.
+ */
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("../../node_modules/@fontsource/lato/files/lato-latin-400-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Lato";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url("../../node_modules/@fontsource/lato/files/lato-latin-700-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@media not (prefers-color-scheme: dark) {
+  [data-theme="canvas"] {
+    --color-primary: #2b7abc;
+    --color-primary-hover: #0e68b3;
+    --color-link: #0e68b3;
+    --color-surface-tint: #e0ebf5;
+  }
+}
+
+[data-theme="canvas"] {
+  --font-sans: "Lato", "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+  --radius-control: 0.25rem;
+  --radius-card: 0.5rem;
+}

@@ -3,6 +3,8 @@
 @import "@fontsource-variable/inter";
 @import "./themes/neutral.css";
 @import "./themes/openedx.css";
+@import "./themes/moodle.css";
+@import "./themes/canvas.css";
 
 /*
  * Design tokens (docs/UI_REVAMP_PLAN.md sections 5.2, 7.1 and 7.4; DESIGN.md).
