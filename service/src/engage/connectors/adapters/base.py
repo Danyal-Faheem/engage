@@ -17,6 +17,8 @@ class Capability(StrEnum):
     COURSE_STAFF = "course_staff"
     GROUPS = "groups"
     USER_IDS_IN_ROSTER = "user_ids_in_roster"
+    SITE_GROUPS = "site_groups"
+    LTI_SUBJECT_IS_USER_ID = "lti_subject_is_user_id"
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,46 @@ class RemoteGroup:
     external_id: str
     name: str
     members: tuple[RemoteMember, ...]
+
+
+@dataclass(frozen=True)
+class RemoteSiteGroup:
+    """Mirrored site-level group (for example a Moodle cohort), not tied to one course.
+
+    Attributes:
+        external_id: Upstream group identifier.
+        name: Upstream group name.
+        members: Group members; empty unless the caller asked for members of this group.
+    """
+
+    external_id: str
+    name: str
+    members: tuple[RemoteMember, ...] = ()
+
+
+class SiteGroupAdapter(Protocol):
+    """Optional protocol for adapters declaring Capability.SITE_GROUPS."""
+
+    def iter_site_groups(self) -> Iterator[RemoteSiteGroup]:
+        """Iterate over all site groups, without members.
+
+        Returns:
+            Iterator of RemoteSiteGroup records with empty member tuples.
+        """
+        ...
+
+    def get_site_group_members(
+        self, external_ids: Sequence[str]
+    ) -> dict[str, tuple[RemoteMember, ...]]:
+        """Fetch members of the given site groups.
+
+        Args:
+            external_ids: Upstream group identifiers.
+
+        Returns:
+            Mapping of group identifier to its members.
+        """
+        ...
 
 
 class ConnectorAdapter(Protocol):

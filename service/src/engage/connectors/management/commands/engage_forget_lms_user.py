@@ -14,6 +14,7 @@ from engage.connectors.models import (
     CourseGroupMembership,
     Enrollment,
     ExternalUser,
+    SiteGroupMembership,
 )
 from engage.organizations.models import Membership, Organization
 
@@ -81,7 +82,10 @@ class Command(BaseCommand):
         course_spaces = Organization.objects.filter(course__connector=connector)
         group_spaces = Organization.objects.filter(course_group__course__connector=connector)
         program_spaces = Organization.objects.filter(program__courses__connector=connector)
-        connector_spaces = (course_spaces | group_spaces | program_spaces).distinct()
+        site_group_spaces = Organization.objects.filter(site_group__connector=connector)
+        connector_spaces = (
+            course_spaces | group_spaces | program_spaces | site_group_spaces
+        ).distinct()
 
         enrollments = Enrollment.objects.filter(external_user=external_user)
         group_memberships = CourseGroupMembership.objects.filter(
@@ -97,6 +101,8 @@ class Command(BaseCommand):
         else:
             sync_memberships = Membership.objects.none()
 
+        site_memberships = SiteGroupMembership.objects.filter(external_user=external_user)
+        site_memberships_count = site_memberships.count()
         enrollments_count = enrollments.count()
         group_memberships_count = group_memberships.count()
         sync_memberships_count = sync_memberships.count()
@@ -113,6 +119,9 @@ class Command(BaseCommand):
                 f"{prefix}CourseGroupMemberships: {group_memberships_count} would be deleted."
             )
             self.stdout.write(
+                f"{prefix}SiteGroupMemberships: {site_memberships_count} would be deleted."
+            )
+            self.stdout.write(
                 f"{prefix}Sync memberships: {sync_memberships_count} would be removed."
             )
             return
@@ -127,6 +136,7 @@ class Command(BaseCommand):
                     updated_at=now,
                 )
             group_memberships.delete()
+            site_memberships.delete()
             enrollments.delete()
             external_user.delete()
 
@@ -135,5 +145,6 @@ class Command(BaseCommand):
             f"- 1 external user record deleted.\n"
             f"- {enrollments_count} enrollment(s) deleted.\n"
             f"- {group_memberships_count} course group membership(s) deleted.\n"
+            f"- {site_memberships_count} site group membership(s) deleted.\n"
             f"- {sync_memberships_count} sync membership(s) removed."
         )

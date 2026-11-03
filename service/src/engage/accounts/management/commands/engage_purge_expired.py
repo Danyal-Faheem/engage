@@ -76,11 +76,13 @@ class Command(BaseCommand):
         ext_user_delete_qs = ExternalUser.objects.filter(
             user__isnull=True,
             enrollments__isnull=True,
+            site_group_memberships__isnull=True,
             last_seen_at__lte=retention_cutoff,
         )
         ext_user_clear_qs = ExternalUser.objects.filter(
             user__isnull=False,
             enrollments__isnull=True,
+            site_group_memberships__isnull=True,
             last_seen_at__lte=retention_cutoff,
         ).exclude(username="")
         enrollment_qs = Enrollment.objects.filter(
@@ -142,9 +144,7 @@ class Command(BaseCommand):
                 with transaction.atomic():
                     ExternalUser.objects.filter(pk__in=pks).update(username="")
                 clear_count += len(pks)
-            self.stdout.write(
-                f"ExternalUser (clear username): {clear_count} row(s) cleared."
-            )
+            self.stdout.write(f"ExternalUser (clear username): {clear_count} row(s) cleared.")
 
         summary = "would be purged" if dry_run else "purged"
         clear_summary = "would be cleared" if dry_run else "cleared"

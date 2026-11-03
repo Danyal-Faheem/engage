@@ -332,13 +332,15 @@ class Command(BaseCommand):
             else:
                 self._ok(f"Connector '{connector.name}': secret found in environment '{env_name}'.")
 
+            connector_provider = connector.login_provider
             if (
-                connector.login_provider_id is not None
-                and connector.client_id == connector.login_provider.client_id
+                connector_provider is not None
+                and connector.client_id
+                and connector.client_id == connector_provider.client_id
             ):
                 self._warn(
                     f"Connector '{connector.name}' uses the same client_id as its "
-                    f"LoginProvider '{connector.login_provider.name}'; "
+                    f"LoginProvider '{connector_provider.name}'; "
                     "use separate client credentials for connector and login."
                 )
 
