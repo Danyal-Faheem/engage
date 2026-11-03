@@ -97,10 +97,9 @@ class push_result {
      * @return string An identifier in the local_engage component.
      */
     public function get_string_identifier(): string {
-        if ($this->code === self::CONNECTED || $this->code === self::UNREACHABLE
-                || $this->code === self::BAD_RESPONSE || $this->code === self::NOT_READY
-                || $this->code === self::PROVISION_FAILED
-                || in_array($this->code, self::ENGAGE_ERRORS, true)) {
+        $own = [self::CONNECTED, self::UNREACHABLE, self::BAD_RESPONSE, self::NOT_READY,
+            self::PROVISION_FAILED];
+        if (in_array($this->code, $own, true) || in_array($this->code, self::ENGAGE_ERRORS, true)) {
             return 'push_' . $this->code;
         }
         return 'push_unknown';

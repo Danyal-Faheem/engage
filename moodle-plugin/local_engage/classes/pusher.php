@@ -55,7 +55,7 @@ class pusher {
      *
      * @param string $baseurl The Moodle site URL.
      * @param string $token The connector web service token.
-     * @param array{client_id: string, client_secret: string}|null $oauth The OAuth client, if any.
+     * @param array|null $oauth The OAuth client (client_id and client_secret), if any.
      * @return string The JSON document. It is hashed and sent exactly as returned.
      */
     public static function build_body(string $baseurl, string $token, ?array $oauth = null): string {
@@ -129,7 +129,7 @@ class pusher {
      * @param string $engageorigin The normalised Engage origin.
      * @param string $clientid The client id of the Engage tool registration in Moodle.
      * @param string $token The connector web service token.
-     * @param array{client_id: string, client_secret: string}|null $oauth The OAuth client, if any.
+     * @param array|null $oauth The OAuth client (client_id and client_secret), if any.
      * @return push_result The outcome. It never contains a secret.
      */
     public function push(string $engageorigin, string $clientid, string $token, ?array $oauth = null): push_result {
