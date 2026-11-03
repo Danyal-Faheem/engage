@@ -240,7 +240,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
       onClose={onClose}
       title="Roster and attendance"
       subtitle={event.title}
-      maxWidth="lg"
+      maxWidth="2xl"
     >
       <div className="space-y-6">
         <div className="flex flex-col gap-3 rounded-card border border-border bg-surface-subtle p-4 sm:flex-row sm:items-center sm:justify-between">
