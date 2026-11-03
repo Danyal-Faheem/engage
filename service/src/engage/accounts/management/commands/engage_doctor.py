@@ -20,6 +20,7 @@ from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, ToolKey
+from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
     {
@@ -331,13 +332,15 @@ class Command(BaseCommand):
             else:
                 self._ok(f"Connector '{connector.name}': secret found in environment '{env_name}'.")
 
+            connector_provider = connector.login_provider
             if (
-                connector.login_provider_id is not None
-                and connector.client_id == connector.login_provider.client_id
+                connector_provider is not None
+                and connector.client_id
+                and connector.client_id == connector_provider.client_id
             ):
                 self._warn(
                     f"Connector '{connector.name}' uses the same client_id as its "
-                    f"LoginProvider '{connector.login_provider.name}'; "
+                    f"LoginProvider '{connector_provider.name}'; "
                     "use separate client credentials for connector and login."
                 )
 
@@ -484,6 +487,32 @@ class Command(BaseCommand):
         else:
             self._ok(f"ENGAGE_PUBLIC_BASE_URL is set ({base_url}).")
 
+    def check_dynamic_registration(self) -> None:
+        """Verify LTI Dynamic Registration can build the URLs it sends to a platform.
+
+        An unset or placeholder ENGAGE_PUBLIC_BASE_URL is already a failure above, so it is not
+        reported twice. A plain-http address outside DEBUG is a warning there but makes
+        registration unavailable, because platforms need https redirect and JWKS URLs. The
+        private-host override lifts the SSRF guard, so it is always called out.
+        """
+        if getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False):
+            self._warn(
+                "ENGAGE_DR_ALLOW_PRIVATE_HOSTS is on, so Dynamic Registration will contact "
+                "loopback and private addresses. Use it for development only."
+            )
+        base_url = str(getattr(settings, "ENGAGE_PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+        if not base_url or base_url == PLACEHOLDER_PUBLIC_BASE_URL:
+            return
+        try:
+            public_base_url()
+        except PublicUrlNotConfiguredError as exc:
+            self._warn(
+                f"LTI Dynamic Registration is unavailable: {exc} Set it to the public HTTPS "
+                "address of Engage."
+            )
+        else:
+            self._ok(f"LTI Dynamic Registration will register {base_url}/lti/ URLs.")
+
     def check_tool_key(self) -> None:
         """Verify that an active LTI tool key exists.
 
@@ -535,6 +564,7 @@ class Command(BaseCommand):
         self.check_staticfiles()
         self.check_login_providers_and_lti(skip_network=skip_network)
         self.check_public_base_url()
+        self.check_dynamic_registration()
         self.check_tool_key()
         self.check_proxy_ssl()
 

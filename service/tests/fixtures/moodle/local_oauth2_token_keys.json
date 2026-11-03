@@ -1,0 +1,78 @@
+{
+  "token_response_keys": [
+    "access_token",
+    "expires_in",
+    "id_token",
+    "scope",
+    "token_type"
+  ],
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "scope": "openid profile email",
+  "id_token_header_keys": [
+    "alg",
+    "kid",
+    "typ"
+  ],
+  "id_token_alg": "RS256",
+  "id_token_claim_keys": [
+    "aud",
+    "auth_time",
+    "birthdate",
+    "email",
+    "email_verified",
+    "exp",
+    "family_name",
+    "gender",
+    "given_name",
+    "iat",
+    "iss",
+    "locale",
+    "middle_name",
+    "name",
+    "nickname",
+    "nonce",
+    "picture",
+    "preferred_username",
+    "profile",
+    "sub",
+    "updated_at",
+    "website",
+    "zoneinfo"
+  ],
+  "id_token_claims_scrubbed": {
+    "iss": "http://localhost:8100",
+    "sub": "4",
+    "aud": "engage-spike",
+    "iat": 1793726601,
+    "exp": 1793730201,
+    "auth_time": 1793726601,
+    "nonce": "<redacted>",
+    "name": "<redacted>",
+    "family_name": "<redacted>",
+    "given_name": "<redacted>",
+    "middle_name": null,
+    "nickname": null,
+    "preferred_username": "<redacted>",
+    "profile": "http://localhost:8100/user/profile.php?id=4",
+    "picture": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f1",
+    "website": null,
+    "gender": null,
+    "birthdate": null,
+    "zoneinfo": "99",
+    "locale": "en",
+    "updated_at": 1793724734,
+    "email": "<redacted>",
+    "email_verified": true
+  },
+  "jwks_keys": [
+    {
+      "kty": "RSA",
+      "use": "sig",
+      "alg": "RS256",
+      "kid": "6N6sWMOk7ilmatJefYwHPrOIzoy4goxaejn8T60R1RM"
+    }
+  ],
+  "id_token_signature": "valid RS256 against jwks.php",
+  "access_token_usable_as_ws_token": false
+}

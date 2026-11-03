@@ -1,0 +1,16 @@
+[
+  {
+    "groupid": 1,
+    "userids": [
+      4,
+      5
+    ]
+  },
+  {
+    "groupid": 2,
+    "userids": [
+      6,
+      5
+    ]
+  }
+]

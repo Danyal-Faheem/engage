@@ -34,17 +34,20 @@ export interface CourseSpaceMembershipProps {
  */
 export const CourseSpaceMembership: React.FC<CourseSpaceMembershipProps> = ({ organization }) => {
   const leaveMutation = useLeaveOrganization();
-  const courseTitle = organization.course?.title ?? "its course";
+  const isCohort = Boolean(organization.site_group);
+  const courseTitle = organization.site_group
+    ? `your Moodle cohort ${organization.site_group.name}`
+    : (organization.course?.title ?? "its course");
   const isMember = Boolean(organization.is_member);
   const hasLeft = organization.membership_status === "left";
 
   let explanation: string;
   if (isMember) {
-    explanation = `Members come from ${courseTitle}. Leaving removes you from this space, and Engage will not add you back while you stay enrolled.`;
+    explanation = `Members come from ${courseTitle}. Leaving removes you from this space, and Engage will not add you back while you stay ${isCohort ? "in the cohort" : "enrolled"}.`;
   } else if (hasLeft) {
-    explanation = `You left this space. Engage will not add you back while you stay enrolled in ${courseTitle}.`;
+    explanation = `You left this space. Engage will not add you back while you stay ${isCohort ? "in" : "enrolled in"} ${courseTitle}.`;
   } else {
-    explanation = `Members come from ${courseTitle}. Enrolling in the course adds you here automatically.`;
+    explanation = `Members come from ${courseTitle}. ${isCohort ? "Joining the cohort" : "Enrolling in the course"} adds you here automatically.`;
   }
 
   return (

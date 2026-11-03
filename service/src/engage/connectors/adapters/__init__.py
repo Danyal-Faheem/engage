@@ -11,7 +11,10 @@ from .base import (
     RemoteEnrollment,
     RemoteGroup,
     RemoteMember,
+    RemoteSiteGroup,
+    SiteGroupAdapter,
 )
+from .moodle import MOODLE_ALLOWLIST, MOODLE_FUNCTIONS, MoodleConnectorAdapter
 from .openedx import OPENEDX_ALLOWLIST, OpenEdxConnectorAdapter
 
 
@@ -29,10 +32,17 @@ def get_adapter(connector: Connector) -> ConnectorAdapter:
     """
     if connector.kind == Connector.Kind.OPENEDX:
         return OpenEdxConnectorAdapter(connector)
+    if connector.kind == Connector.Kind.MOODLE:
+        return MoodleConnectorAdapter(connector)
     raise ValueError(f"Unsupported connector kind: {connector.kind}")
 
 
 __all__ = [
+    "MOODLE_ALLOWLIST",
+    "MOODLE_FUNCTIONS",
+    "MoodleConnectorAdapter",
+    "RemoteSiteGroup",
+    "SiteGroupAdapter",
     "OPENEDX_ALLOWLIST",
     "Capability",
     "ConnectorAdapter",

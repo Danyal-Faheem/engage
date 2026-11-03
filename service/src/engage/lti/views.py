@@ -22,8 +22,10 @@ from django.http import (
 )
 from django.http.response import HttpResponseRedirectBase
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.cache import add_never_cache_headers
 from django.utils.html import escape
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
@@ -46,15 +48,21 @@ from .models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
+from .registration import RegistrationError, frame_origin_for, register_platform
 from .services import (
     CORRELATION_COOKIE,
+    DEEP_LINKING_REQUEST_MESSAGE,
+    FRAMED_DOCUMENT_TARGETS,
+    FramedDeepLinkInactiveUserError,
     LTIError,
     LTIValidationError,
     _digest,
     append_correlation_binding,
     authorization_url,
     correlation_matches,
+    create_framed_deep_link_session,
     create_oidc_transaction,
+    is_framed_deep_link,
     issue_launch_grant,
     normalize_target,
     resolve_post_launch_destination,
@@ -264,6 +272,13 @@ def launch_view(request: HttpRequest) -> HttpResponse:
             document_target = "window"
             if isinstance(launch_presentation, dict):
                 document_target = str(launch_presentation.get("document_target", "window"))
+            # Moodle sends no document_target on Deep Linking requests but runs "Select content"
+            # in a modal iframe, which the browser reports in Sec-Fetch-Dest (stage 7.0 spike).
+            if (
+                launch.message_type == DEEP_LINKING_REQUEST_MESSAGE
+                and request.headers.get("Sec-Fetch-Dest", "").lower() in FRAMED_DOCUMENT_TARGETS
+            ):
+                document_target = "iframe"
 
             PendingLaunch.objects.create(
                 token_hash=token_hash,
@@ -285,8 +300,16 @@ def launch_view(request: HttpRequest) -> HttpResponse:
 
         continue_url = reverse("lti:continue", kwargs={"token": token})
 
+        framed_deep_link = (
+            launch.message_type == DEEP_LINKING_REQUEST_MESSAGE
+            and document_target in FRAMED_DOCUMENT_TARGETS
+        )
         if document_target == "window":
             response: HttpResponse = HttpResponseSeeOther(continue_url)
+        elif framed_deep_link:
+            # The picker must run inside the frame, so there is no new-tab landing page. The
+            # correlation value travels in the query because third-party cookies may be blocked.
+            response = HttpResponseSeeOther(f"{continue_url}?c={correlation}")
         else:
             continue_url = f"{continue_url}?c={correlation}"
             response = render(
@@ -353,6 +376,17 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 token_hash[:16],
             )
             return _invalid("Security check failed: correlation verification failed.")
+
+        if is_framed_deep_link(pending):
+            try:
+                _dl_session, dl_token = create_framed_deep_link_session(pending)
+            except FramedDeepLinkInactiveUserError:
+                return _invalid("Your account has been deactivated.", status_code=403)
+            pending.consumed_at = timezone.now()
+            pending.save(update_fields=["consumed_at"])
+            response = redirect(reverse("lti:deep_link_picker", kwargs={"token": dl_token}))
+            response["Referrer-Policy"] = "no-referrer"
+            return response
 
         if pending.registration.login_provider:
             identity = LTIIdentity.objects.filter(
@@ -523,3 +557,159 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
         f"script-src 'nonce-{script_nonce}'; form-action {return_origin};"
     )
     return response
+
+
+def _origin_of(url: str) -> str:
+    """Return the ``scheme://netloc`` origin of an absolute URL.
+
+    Args:
+        url: Absolute URL.
+
+    Returns:
+        The origin string.
+    """
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+@require_GET
+@never_cache
+@xframe_options_exempt
+@sensitive_variables("token")
+def deep_link_picker_view(request: HttpRequest, token: str) -> HttpResponse:
+    """Serve the SPA shell for the framed Deep Linking picker (stage 7.6).
+
+    The single-use token in the path identifies a framed ``DeepLinkSession``. The page is
+    frameable only by that registration's issuer origin and may submit forms only to itself and
+    to the platform's return URL. No session or CSRF cookie is written, and the Referer is
+    suppressed so the token never leaves this origin.
+
+    Args:
+        request: Incoming HTTP GET request.
+        token: Raw bearer token minted by the continue view.
+
+    Returns:
+        The SPA index page, or a bare 404 that cannot be framed.
+    """
+    session = (
+        DeepLinkSession.objects.select_related("registration")
+        .filter(token_hash=_digest(token), framed=True)
+        .first()
+    )
+    if session is None or not session.is_valid or not session.registration.enabled:
+        denied = HttpResponse("Deep link is invalid, expired, or already used.", status=404)
+        denied["Content-Security-Policy"] = "frame-ancestors 'none'"
+        denied["Referrer-Policy"] = "no-referrer"
+        vars(denied)["_has_been_logged"] = True
+        return denied
+    response = render(request, "index.html")
+    response["Content-Security-Policy"] = (
+        f"frame-ancestors {_origin_of(session.registration.issuer)}; "
+        f"form-action 'self' {_origin_of(session.return_url)}"
+    )
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+REGISTERED_MESSAGE = "Registered — waiting for approval by Engage staff."
+
+
+def _registration_page(
+    nonce: str, *, ok: bool, message: str, status: int, frame_origin: str | None, code: str = ""
+) -> HttpResponse:
+    """Render the Dynamic Registration result page with its security headers.
+
+    The page may be framed only by the platform that is registering, and only once that
+    platform's configuration URL has passed validation. The response is not cached, sends no
+    Referer, and is marked as already logged so Django's request logger does not write the
+    request path, which holds the invite token, into the application log.
+
+    Args:
+        nonce: CSP nonce shared by the page's inline style and script.
+        ok: Whether the registration succeeded.
+        message: Text to show. It must already be safe to display.
+        code: Stable error code shown to the reader, empty on success.
+        status: HTTP status code.
+        frame_origin: Origin allowed to frame the page, or None to forbid framing.
+
+    Returns:
+        The rendered response.
+    """
+    html = render_to_string(
+        "lti/register_result.html", {"nonce": nonce, "ok": ok, "message": message, "code": code}
+    )
+    response = HttpResponse(html, status=status, content_type="text/html; charset=utf-8")
+    ancestors = frame_origin or "'none'"
+    response["Content-Security-Policy"] = (
+        f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; "
+        f"base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}"
+    )
+    response["Referrer-Policy"] = "no-referrer"
+    add_never_cache_headers(response)
+    if frame_origin is None:
+        response["X-Frame-Options"] = "DENY"
+    vars(response)["_has_been_logged"] = True
+    return response
+
+
+@xframe_options_exempt
+@sensitive_variables("invite_token")
+def register_view(request: HttpRequest, invite_token: str) -> HttpResponse:
+    """Run LTI Dynamic Registration for a platform that opened an invite URL.
+
+    The platform sends ``openid_configuration`` and, optionally, ``registration_token`` as query
+    parameters. The invite token in the path is the only authority. Nothing in the response
+    reflects what the platform sent, and no URL Engage builds is derived from the Host header.
+
+    Args:
+        request: Incoming HTTP request.
+        invite_token: Plaintext invite token from the URL path.
+
+    Returns:
+        A small HTML page with the outcome, which also tells the platform the flow is over.
+    """
+    nonce = secrets.token_urlsafe(16)
+    if request.method != "GET":
+        refused = RegistrationError("method_not_allowed")
+        response = _registration_page(
+            nonce,
+            ok=False,
+            message=refused.message,
+            code=refused.code,
+            status=refused.status_code,
+            frame_origin=None,
+        )
+        response["Allow"] = "GET"
+        return response
+    openid_configuration = request.GET.get("openid_configuration", "")
+    try:
+        register_platform(
+            invite_token, openid_configuration, request.GET.get("registration_token", "")
+        )
+    except RegistrationError as err:
+        return _registration_page(
+            nonce,
+            ok=False,
+            message=err.message,
+            code=err.code,
+            status=err.status_code,
+            frame_origin=frame_origin_for(openid_configuration) if err.url_validated else None,
+        )
+    except Exception as err:
+        # Log the class only. The traceback and message can carry URLs and tokens.
+        logger.error("LTI dynamic registration crashed: %s", type(err).__name__)
+        return _registration_page(
+            nonce,
+            ok=False,
+            message=RegistrationError("internal_error").message,
+            code="internal_error",
+            status=500,
+            frame_origin=None,
+        )
+    return _registration_page(
+        nonce,
+        ok=True,
+        message=REGISTERED_MESSAGE,
+        status=200,
+        frame_origin=frame_origin_for(openid_configuration),
+    )

@@ -301,9 +301,67 @@ DEFAULT_FROM_EMAIL = _env("DEFAULT_FROM_EMAIL", "engage@localhost")
 ENGAGE_SPACE_ARCHIVE_AFTER_DAYS = int(_env("ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", "180"))
 ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS", "30"))
 ENGAGE_SYNC_MAX_ENROLLMENTS: int = int(_env("ENGAGE_SYNC_MAX_ENROLLMENTS", "50000"))
+# Moodle role shortnames that map to course staff and learners (comma separated).
+ENGAGE_MOODLE_STAFF_ROLES: tuple[str, ...] = tuple(
+    r.strip()
+    for r in _env("ENGAGE_MOODLE_STAFF_ROLES", "editingteacher,teacher").split(",")
+    if r.strip()
+)
+ENGAGE_MOODLE_LEARNER_ROLES: tuple[str, ...] = tuple(
+    r.strip() for r in _env("ENGAGE_MOODLE_LEARNER_ROLES", "student").split(",") if r.strip()
+)
 ENGAGE_RECOMMENDATION_MIN_PEERS = int(_env("ENGAGE_RECOMMENDATION_MIN_PEERS", "3"))
-# Deep Linking launch URLs are built from this. The placeholder is only a development default;
-# outside DEBUG it stays empty, and engage_doctor fails until the operator sets the public address.
-ENGAGE_PUBLIC_BASE_URL = _env("ENGAGE_PUBLIC_BASE_URL", "http://testserver" if DEBUG else "")
+
+
+def _validated_public_base_url(value: str) -> str:
+    """Check that ENGAGE_PUBLIC_BASE_URL, when set, is an origin and nothing more.
+
+    LTI launch URLs and Dynamic Registration URLs are built by appending paths to it, so a query,
+    a fragment, credentials or a path prefix would corrupt every one of them. An empty value is
+    allowed because outside DEBUG it is the unset default, which engage_doctor reports.
+
+    Args:
+        value: The configured value, already trimmed.
+
+    Returns:
+        The same value.
+
+    Raises:
+        ImproperlyConfigured: If the value is not a plain http(s) origin.
+    """
+    if not value:
+        return value
+    try:
+        parts = urlparse(value)
+        _ = parts.port  # raises ValueError for an out-of-range or non-numeric port
+    except ValueError:
+        raise ImproperlyConfigured("ENGAGE_PUBLIC_BASE_URL has an invalid port") from None
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ImproperlyConfigured(
+            "ENGAGE_PUBLIC_BASE_URL must be an http(s) URL with a host, "
+            "for example https://engage.institution.edu"
+        )
+    if parts.username is not None or parts.password is not None:
+        raise ImproperlyConfigured("ENGAGE_PUBLIC_BASE_URL must not contain credentials")
+    if parts.query or parts.fragment or "?" in value or "#" in value:
+        raise ImproperlyConfigured("ENGAGE_PUBLIC_BASE_URL must not contain a query or fragment")
+    if parts.path not in {"", "/"}:
+        raise ImproperlyConfigured("ENGAGE_PUBLIC_BASE_URL must be an origin without a path")
+    return value
+
+
+# Deep Linking launch URLs and Dynamic Registration URLs are built from this, never from the request
+# Host header. The placeholder is only a development default; outside DEBUG it stays empty, and
+# engage_doctor fails until the operator sets the public address.
+ENGAGE_PUBLIC_BASE_URL = _validated_public_base_url(
+    _env("ENGAGE_PUBLIC_BASE_URL", "http://testserver" if DEBUG else "")
+)
+
+# LTI Dynamic Registration refuses openid_configuration and registration URLs that resolve to
+# loopback, private or link-local addresses. This switch lifts that for a moodle-docker CI stack
+# on the same host, and it is refused outside DEBUG like the other test-only switches.
+ENGAGE_DR_ALLOW_PRIVATE_HOSTS = _env_bool("ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
+if ENGAGE_DR_ALLOW_PRIVATE_HOSTS and not DEBUG:
+    raise ImproperlyConfigured("ENGAGE_DR_ALLOW_PRIVATE_HOSTS requires DJANGO_DEBUG=1")
 
 X_FRAME_OPTIONS = "DENY"

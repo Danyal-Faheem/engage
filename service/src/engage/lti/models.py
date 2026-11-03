@@ -12,6 +12,12 @@ from django.utils import timezone
 class LTIRegistration(models.Model):
     """One exact platform registration identified by issuer and client ID."""
 
+    class Source(models.TextChoices):
+        """How a registration came to exist."""
+
+        MANUAL = "manual", "Manual"
+        DYNAMIC = "dynamic", "Dynamic registration"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     issuer = models.URLField(max_length=500)
     client_id = models.CharField(max_length=255)
@@ -27,6 +33,12 @@ class LTIRegistration(models.Model):
         related_name="lti_registrations",
     )
     enabled = models.BooleanField(default=True)
+    # Dynamic Registration creates the row with enabled=False; staff approve it in admin.
+    source = models.CharField(max_length=16, choices=Source.choices, default=Source.MANUAL)
+    platform_family = models.CharField(max_length=64, blank=True, default="")
+    platform_version = models.CharField(max_length=64, blank=True, default="")
+    # Only the URI the platform returned. The registration_access_token is never stored.
+    registration_client_uri = models.URLField(max_length=1000, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -51,6 +63,75 @@ class LTIRegistration(models.Model):
             The URL string for JWKS key retrieval.
         """
         return self.trusted_internal_jwks_url or self.platform_jwks_url
+
+
+class RegistrationInvite(models.Model):
+    """Single-use, staff-minted permission for one platform to register itself.
+
+    Only the SHA-256 digest of the 256-bit token is stored. The URL carrying the token is shown
+    once, when the invite is created.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="lti_registration_invites",
+    )
+    note = models.CharField(max_length=200, blank=True)
+    # Paired with the registration on creation, so the LMS can use "Log in with your LMS".
+    login_provider = models.ForeignKey(
+        "identity.LoginProvider",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="registration_invites",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    registration = models.ForeignKey(
+        LTIRegistration,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="invites",
+    )
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        """Return a safe description that never includes the token or its digest."""
+        return f"Registration invite {self.id}" + (f" ({self.note})" if self.note else "")
+
+    @property
+    def is_consumed(self) -> bool:
+        """Check whether the invite has been used.
+
+        Returns:
+            True if consumed_at is set, False otherwise.
+        """
+        return self.consumed_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        """Check whether the invite has expired.
+
+        Returns:
+            True if expires_at is in the past, False otherwise.
+        """
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_valid(self) -> bool:
+        """Check whether the invite can still be used.
+
+        Returns:
+            True if unconsumed and unexpired, False otherwise.
+        """
+        return not self.is_consumed and not self.is_expired
 
 
 class LTIDeployment(models.Model):
@@ -315,7 +396,11 @@ class DeepLinkSession(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="deep_link_sessions"
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="deep_link_sessions",
     )
     registration = models.ForeignKey(
         LTIRegistration, on_delete=models.CASCADE, related_name="deep_link_sessions"
@@ -334,6 +419,11 @@ class DeepLinkSession(models.Model):
     data = models.TextField(blank=True)
     signed_jwt = models.TextField(blank=True, default="")
     accept_multiple = models.BooleanField(default=False)
+    # Framed picker (stage 7.6): the session is reached through a single-use bearer token whose
+    # sha256 is stored here, no browser session is written, and `user` is null when the LTI
+    # subject has no Engage identity yet.
+    framed = models.BooleanField(default=False)
+    token_hash = models.CharField(max_length=64, unique=True, null=True, blank=True, default=None)
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

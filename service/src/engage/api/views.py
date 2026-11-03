@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import logging
@@ -12,15 +13,18 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import Http404, HttpResponse, StreamingHttpResponse
+from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status, viewsets
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
@@ -78,6 +82,7 @@ from engage.organizations.services import (
     visible_organizations_for,
 )
 
+from .authentication import DeepLinkTokenAuthentication
 from .serializers import (
     AttendanceSerializer,
     AuthMeSerializer,
@@ -461,6 +466,7 @@ class EventAttendanceCsvView(APIView):
                 "organization",
                 "organization__course__connector",
                 "organization__course_group__course__connector",
+                "organization__site_group__connector",
                 "organization__program",
             ),
             pk=event_id,
@@ -485,11 +491,14 @@ class EventAttendanceCsvView(APIView):
             ext_user_qs = ExternalUser.objects.filter(user=OuterRef("user_id"))
             course = getattr(event.organization, "course", None)
             course_group = getattr(event.organization, "course_group", None)
+            site_group = getattr(event.organization, "site_group", None)
             program = getattr(event.organization, "program", None)
             if course is not None:
                 ext_user_qs = ext_user_qs.filter(connector=course.connector)
             elif course_group is not None:
                 ext_user_qs = ext_user_qs.filter(connector=course_group.course.connector)
+            elif site_group is not None:
+                ext_user_qs = ext_user_qs.filter(connector=site_group.connector)
             elif program is not None:
                 ext_user_qs = ext_user_qs.filter(connector__courses__programs=program).distinct()
             lms_username_subquery = Subquery(ext_user_qs.values("username")[:1])
@@ -752,9 +761,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Organization.objects.none()
         user = cast(User, self.request.user)
-        qs = visible_organizations_for(
-            user, include_former_course_spaces=self.action == "retrieve"
-        )
+        qs = visible_organizations_for(user, include_former_course_spaces=self.action == "retrieve")
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -764,7 +771,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             # course space or recommended club the viewer can see still opens under its context.
             if self.action == "list":
                 qs = qs.filter(context_associations__context_id=grant.context_id)
-        return self._annotate_for_caller(qs.select_related("course"))
+        return self._annotate_for_caller(qs.select_related("course", "site_group"))
 
     def get_object(self) -> Organization:
         """Retrieve organization by primary key UUID or slug.
@@ -1837,16 +1844,63 @@ class DeepLinkUnavailable(APIException):
         responses={200: DeepLinkRespondResponseSerializer},
     ),
 )
-@method_decorator(ensure_csrf_cookie, name="dispatch")
 class DeepLinkViewSet(viewsets.GenericViewSet):
-    """Viewset for LTI Deep Linking 2.0 item picker and response submission."""
+    """Viewset for LTI Deep Linking 2.0 item picker and response submission.
+
+    Two callers reach it. The top-level picker uses the browser session. The framed picker
+    (stage 7.6) sends the ``X-Engage-Deep-Link`` token instead and may use ``pk="current"``. The
+    token authenticates only on this viewset and writes no cookie.
+    """
 
     queryset = DeepLinkSession.objects.none()
+    # The token goes first: the iframe may carry an Engage session cookie (same-site deployments),
+    # and a session winning would ignore the token and 404 the "current" alias. Without the header
+    # the token authenticator yields None and offers no challenge, so anonymous callers still get
+    # the session scheme's 403.
+    authentication_classes = [DeepLinkTokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     serializer_class = DeepLinkSessionSerializer
     lookup_field = "pk"
 
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        """Set the CSRF cookie for session callers only, then run the usual DRF checks.
+
+        Args:
+            request: The DRF request.
+            *args: Positional arguments passed to the handler.
+            **kwargs: Keyword arguments passed to the handler.
+        """
+        super().initial(request, *args, **kwargs)
+        if not isinstance(request.auth, DeepLinkSession):
+            get_token(request._request)
+
+    def _token_session(self) -> DeepLinkSession | None:
+        """Return the framed session the request authenticated with, if any."""
+        auth = self.request.auth
+        return auth if isinstance(auth, DeepLinkSession) else None
+
+    def _viewer(self) -> Any:  # noqa: ANN401
+        """Return the user whose visibility rules apply to candidates and selections."""
+        token_session = self._token_session()
+        if token_session is None:
+            return self.request.user
+        if token_session.user is None:
+            return AnonymousUser()
+        # The framed picker never ran the OAuth step, so it must not widen what the identity
+        # can see: an Engage staff user is treated as an ordinary member here. The copy is
+        # never saved; it keeps the pk so membership checks still match.
+        viewer = copy.copy(token_session.user)
+        viewer.is_staff = False
+        viewer.is_superuser = False
+        return viewer
+
     def _get_valid_session(self, pk: str | uuid.UUID) -> DeepLinkSession:
+        token_session = self._token_session()
+        if token_session is not None:
+            # A token reaches only its own session, by id or by the "current" alias.
+            if str(pk) not in ("current", str(token_session.pk)):
+                raise Http404("Deep link session not found.")
+            return token_session
         user = cast(User, self.request.user)
         try:
             session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
@@ -1894,7 +1948,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
     def candidates(self, request: Request, pk: str | None = None) -> Response:
         """List candidate organizations or events for deep link selection."""
         self._get_valid_session(pk or "")
-        user = cast(User, request.user)
+        user = self._viewer()
         cand_type = request.query_params.get("type", "org")
         search = (request.query_params.get("search") or "").strip()
 
@@ -1970,24 +2024,32 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
         serializer = DeepLinkRespondRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         items = serializer.validated_data["items"]
-        user = cast(User, request.user)
+        token_session = self._token_session()
+        viewer = self._viewer()
+        user = cast(User, viewer)
 
-        try:
-            session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
-        except (ValueError, TypeError, AttributeError):
-            raise Http404("Deep link session not found.") from None
+        if token_session is not None:
+            session_uuid = self._get_valid_session(pk or "").pk
+        else:
+            try:
+                session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
+            except (ValueError, TypeError, AttributeError):
+                raise Http404("Deep link session not found.") from None
 
         with transaction.atomic():
-            session = (
-                DeepLinkSession.objects.select_for_update(of=("self",))
-                .select_related("context", "registration", "deployment")
-                .filter(pk=session_uuid, user=user)
-                .first()
+            locked = DeepLinkSession.objects.select_for_update(of=("self",)).select_related(
+                "context", "registration", "deployment"
             )
+            if token_session is not None:
+                session = locked.filter(pk=session_uuid, framed=True).first()
+            else:
+                session = locked.filter(pk=session_uuid, user=cast(User, request.user)).first()
             if session is None or session.is_consumed or session.is_expired:
                 raise Http404("Deep link session is invalid, expired, or already consumed.")
 
-            if session.context:
+            # A framed session has no browser session to hold a launch grant. Its elevated
+            # authority was checked when the signed launch was validated (learners are rejected).
+            if session.context and token_session is None:
                 grant = grant_for_context(request, session.context.id)
                 now = timezone.now()
                 if (
@@ -2021,7 +2083,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                         raise PermissionDenied(f"Event {item_id} is not visible.")
                     validated_items.append(("event", ev))
 
-            if session.context:
+            if session.context and session.user is not None:
                 for item_type, obj in validated_items:
                     if item_type == "org":
                         associate_organization(

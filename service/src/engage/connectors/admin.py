@@ -19,6 +19,7 @@ from .models import (
     Enrollment,
     ExternalUser,
     Program,
+    SiteGroup,
     SyncJob,
 )
 from .services import (
@@ -27,6 +28,7 @@ from .services import (
     save_connector,
     save_program,
     set_course_tracked,
+    set_site_group_tracked,
 )
 
 
@@ -205,6 +207,43 @@ class CourseGroupAdmin(ServiceErrorAdminMixin):
     def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
         """Mirror groups are removed by sync, never by hand."""
         return False
+
+
+@admin.register(SiteGroup)
+class SiteGroupAdmin(ServiceErrorAdminMixin):
+    """Admin configuration for site groups such as Moodle cohorts.
+
+    Staff opt a group in by ticking "tracked"; only tracked groups have members mirrored.
+    """
+
+    list_display = ("name", "connector", "external_id", "tracked", "synced_at")
+    list_filter = ("tracked", "connector")
+    search_fields = ("name", "external_id")
+    readonly_fields = ("connector", "external_id", "name", "space", "synced_at")
+    fields = ("connector", "external_id", "name", "tracked", "space", "synced_at")
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Site groups come from the LMS, never from hand entry."""
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Mirror site groups are removed by sync, never by hand."""
+        return False
+
+    def save_model(self, request: HttpRequest, obj: SiteGroup, form: Any, change: bool) -> None:
+        """Route the only editable field, tracking, through the service layer.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The SiteGroup being saved.
+            form: The ModelForm instance.
+            change: True when editing an existing group.
+        """
+        previous = SiteGroup.objects.get(pk=obj.pk)
+        if previous.tracked == obj.tracked:
+            return
+        updated = set_site_group_tracked(obj, tracked=obj.tracked, actor=cast(User, request.user))
+        obj.__dict__.update(updated.__dict__)
 
 
 @admin.register(ExternalUser)

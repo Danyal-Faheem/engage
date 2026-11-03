@@ -1,0 +1,34 @@
+{
+  "cohorts": [
+    {
+      "id": 1,
+      "name": "Cohort Alpha",
+      "idnumber": "coh-alpha",
+      "description": "Spike cohort",
+      "descriptionformat": 1,
+      "visible": true,
+      "theme": "",
+      "customfields": []
+    },
+    {
+      "id": 2,
+      "name": "Cohort Beta (category)",
+      "idnumber": "coh-beta-cat",
+      "description": "",
+      "descriptionformat": 1,
+      "visible": true,
+      "theme": "",
+      "customfields": []
+    },
+    {
+      "id": 3,
+      "name": "Cohort Hidden",
+      "idnumber": "coh-hidden",
+      "description": "",
+      "descriptionformat": 1,
+      "visible": false,
+      "theme": "",
+      "customfields": []
+    }
+  ]
+}

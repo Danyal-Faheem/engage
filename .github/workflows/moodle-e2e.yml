@@ -1,0 +1,120 @@
+name: Moodle e2e
+
+# Nightly and manual only: this boots real Moodle sites (moodle-docker, PostgreSQL), so it is
+# too slow and network-heavy for every pull request. The driver scripts live in
+# .github/moodle-e2e/. DJANGO_DEBUG and ENGAGE_DR_ALLOW_PRIVATE_HOSTS are set only inside
+# e2e.sh for this throwaway job, because Moodle runs on localhost here.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moodle-e2e
+  cancel-in-progress: true
+
+jobs:
+  moodle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    name: Moodle ${{ matrix.moodle-branch }}
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only-postgres-password
+          POSTGRES_DB: engage
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { moodle-branch: "MOODLE_405_STABLE", moodle-port: "8100" }
+          - { moodle-branch: "MOODLE_503_STABLE", moodle-port: "8101" }
+
+    env:
+      MOODLE_BRANCH: ${{ matrix.moodle-branch }}
+      MOODLE_PORT: ${{ matrix.moodle-port }}
+      ENGAGE_PORT: "8140"
+      DATABASE_URL: postgresql://postgres:ci-only-postgres-password@localhost:5432/engage
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.3"
+          enable-cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Engage and the PostgreSQL client
+        run: |
+          uv sync --locked --package engage-service
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Install Playwright (resolved from the frontend workspace)
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      - name: Generate throwaway credentials
+        run: |
+          set -euo pipefail
+          for name in MOODLE_ADMIN_PASSWORD MOODLE_E2E_USER_PASSWORD ENGAGE_E2E_STAFF_PASSWORD; do
+            value="E2e-$(openssl rand -hex 12)!"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+          {
+            echo "ENGAGE_PROVIDER_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')"
+            echo "WORK=$RUNNER_TEMP/moodle-e2e"
+            echo "ENGAGE_URL=http://localhost:8140"
+          } >> "$GITHUB_ENV"
+
+      - name: Start Moodle, install local_oauth2 and local_engage, seed, provision
+        run: bash .github/moodle-e2e/moodle_up.sh
+
+      - name: Register, approve, sync and assert
+        run: bash .github/moodle-e2e/e2e.sh
+
+      - name: Collect container logs
+        if: ${{ failure() }}
+        run: |
+          mkdir -p "$WORK/artifacts"
+          docker ps -a --format '{{.Names}}' | while read -r name; do
+            docker logs "$name" > "$WORK/artifacts/$name.log" 2>&1 || true
+          done
+
+      - name: Upload failure artifacts
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          # Screenshots and logs only; connector.json and the invite URL stay out of the upload.
+          name: moodle-e2e-${{ matrix.moodle-branch }}
+          path: ${{ runner.temp }}/moodle-e2e/artifacts/
+          if-no-files-found: ignore
+
+      - name: Tear down Moodle
+        if: ${{ always() }}
+        run: |
+          export COMPOSE_PROJECT_NAME="moodle-e2e-${MOODLE_PORT}"
+          export MOODLE_DOCKER_WWWROOT="$WORK/moodle" MOODLE_DOCKER_WEB_PORT="127.0.0.1:${MOODLE_PORT}" MOODLE_DOCKER_DB=pgsql
+          "$WORK/moodle-docker/bin/moodle-docker-compose" down -v || true

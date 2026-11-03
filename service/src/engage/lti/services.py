@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import secrets
 import uuid
@@ -17,20 +18,31 @@ from django.conf import settings
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
+from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.identity.models import LoginProvider
 
 from .models import (
+    DeepLinkSession,
     LaunchGrant,
     LTIDeployment,
+    LTIIdentity,
     LTIRegistration,
     OIDCLoginAttempt,
     PendingLaunch,
+    RegistrationInvite,
 )
 
+logger = logging.getLogger(__name__)
+
 ATTEMPT_TTL = timedelta(minutes=5)
+INVITE_TTL = timedelta(hours=24)
+INVITE_TOKEN_MAX_LENGTH = 128
+PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
 SESSION_TTL = timedelta(hours=8)
 ELEVATED_ROLE_TTL = timedelta(minutes=30)
 CORRELATION_COOKIE = "engage_lti_correlation"
@@ -39,6 +51,7 @@ MAX_CORRELATION_BINDINGS = 8
 LAUNCH_PATH = "/lti/launch/"
 JWKS_CONNECT_TIMEOUT = 3.0
 JWKS_READ_TIMEOUT = 5.0
+JWKS_MAX_BYTES = 256 * 1024
 
 LTI_VERSION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/version"
 LTI_MESSAGE_TYPE_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/message_type"
@@ -150,6 +163,10 @@ class RegistrationNotFound(LTIError):  # noqa: N818
 
 class LTIValidationError(LTIError):
     """Raised when an incoming LTI message fails validation or claim checks."""
+
+
+class PublicUrlNotConfiguredError(LTIError):
+    """Raised when ENGAGE_PUBLIC_BASE_URL cannot be used to build registration URLs."""
 
 
 def has_elevated_role(grant: LaunchGrant | object) -> bool:
@@ -668,6 +685,81 @@ def _tool_config(registration: LTIRegistration) -> Any:
     )
 
 
+def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
+    """Build the HTTP session PyLTI1p3 uses to fetch the platform's key set.
+
+    A registration that staff typed in by hand keeps the plain bounded session, because staff
+    vouch for its URLs (an intranet LMS may legitimately sit on a private address). A
+    dynamically registered one came from a platform operator, so its JWKS URL is fetched through
+    the SSRF guard on every launch: public addresses only, the address pinned, no redirects and a
+    size cap.
+
+    Args:
+        registration: The registration the launch belongs to.
+
+    Returns:
+        A ``requests.Session`` subclass.
+    """
+    import requests
+
+    from engage.http_guard import (
+        GuardError,
+        ResponseTooLarge,
+        guarded_request,
+    )
+
+    class BoundedRequestsSession(requests.Session):
+        """Requests session with strict timeouts for JWKS fetching."""
+
+        def request(
+            self, method: str, url: str | bytes, *args: Any, **kwargs: Any
+        ) -> requests.Response:
+            """Send request with enforced timeout values."""
+            kwargs["timeout"] = (JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT)
+            return super().request(method, url, *args, **kwargs)
+
+    class GuardedJwksSession(requests.Session):
+        """Session whose only operation, GET, goes through the SSRF guard."""
+
+        def request(
+            self, method: str, url: str | bytes, *args: Any, **kwargs: Any
+        ) -> requests.Response:
+            """Fetch the key set through the guard and wrap it as a ``requests.Response``."""
+            if method.upper() != "GET" or not isinstance(url, str):
+                raise requests.exceptions.InvalidURL("Only guarded GET requests are allowed.")
+            allow_private = bool(settings.DEBUG) and bool(
+                getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
+            )
+            try:
+                guarded = guarded_request(
+                    "GET",
+                    url,
+                    max_bytes=JWKS_MAX_BYTES,
+                    headers={"Accept": "application/json"},
+                    allow_http=bool(settings.DEBUG),
+                    allow_private=allow_private,
+                    timeout=(JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT),
+                )
+            except (GuardError, ResponseTooLarge) as exc:
+                raise requests.exceptions.ConnectionError(
+                    "The key set could not be fetched."
+                ) from exc
+            if guarded.status_code >= 400:
+                raise requests.exceptions.HTTPError(
+                    f"Key set request failed: {guarded.status_code}"
+                )
+            response = requests.Response()
+            response.status_code = guarded.status_code
+            response._content = guarded.body
+            response.url = url
+            response.encoding = "utf-8"
+            return response
+
+    if registration.source == LTIRegistration.Source.DYNAMIC:
+        return GuardedJwksSession()
+    return BoundedRequestsSession()
+
+
 def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) -> dict[str, Any]:
     """Delegate JWT signature and protocol verification to PyLTI1p3.
 
@@ -682,18 +774,7 @@ def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) 
         LTIValidationError: If signature verification or claim extraction fails.
     """
     try:
-        import requests
         from pylti1p3.contrib.django import DjangoMessageLaunch
-
-        class BoundedRequestsSession(requests.Session):
-            """Requests session with strict timeouts for JWKS fetching."""
-
-            def request(
-                self, method: str, url: str | bytes, *args: Any, **kwargs: Any
-            ) -> requests.Response:
-                """Send request with enforced timeout values."""
-                kwargs["timeout"] = (JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT)
-                return super().request(method, url, *args, **kwargs)
 
         class EngageMessageLaunch(DjangoMessageLaunch):
             """MessageLaunch subclass that handles multi-audience client resolution."""
@@ -710,7 +791,7 @@ def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) 
             request,
             _tool_config(registration),
             session_service=DatabaseLaunchSessionService(request),
-            requests_session=BoundedRequestsSession(),
+            requests_session=_jwks_session(registration),
         )
         claims = launch.get_launch_data()
     except Exception as exc:
@@ -1153,3 +1234,194 @@ def resolve_post_launch_destination(
         return f"{ctx_prefix}/404" if ctx_prefix else "/404"
 
     return f"/c/{pending.context.id}/" if pending.context else "/"
+
+
+def public_base_url() -> str:
+    """Return the public origin of this install, for URLs a remote platform will call.
+
+    The value comes from ENGAGE_PUBLIC_BASE_URL and never from the request Host header, which a
+    caller controls. The development placeholder and plain http are accepted only under DEBUG.
+
+    Returns:
+        The origin with no trailing slash, for example ``https://engage.institution.edu``.
+
+    Raises:
+        PublicUrlNotConfiguredError: If the setting is empty, is the placeholder, or is not
+            https outside DEBUG.
+    """
+    base_url = str(settings.ENGAGE_PUBLIC_BASE_URL or "").strip().rstrip("/")
+    if not base_url:
+        raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is not set.")
+    if not settings.DEBUG:
+        if base_url == PLACEHOLDER_PUBLIC_BASE_URL:
+            raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is the placeholder.")
+        if not base_url.startswith("https://"):
+            raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL must be https.")
+    return base_url
+
+
+def create_registration_invite(
+    created_by: User,
+    *,
+    note: str = "",
+    login_provider: LoginProvider | None = None,
+    now: datetime | None = None,
+) -> tuple[RegistrationInvite, str]:
+    """Mint a single-use invite that lets one platform register itself.
+
+    Only the SHA-256 digest of the token is stored. The returned token is the only copy.
+
+    Args:
+        created_by: The staff user minting the invite.
+        note: Free-text label, for example "Moodle production". Truncated to the column size.
+        login_provider: Optional provider to pair with the registration once it is created.
+        now: Creation time, for tests. Defaults to the current time.
+
+    Returns:
+        The saved invite and its plaintext token.
+    """
+    issued_at = now or timezone.now()
+    token = secrets.token_urlsafe(32)  # 256 bits
+    invite = RegistrationInvite.objects.create(
+        token_hash=_digest(token),
+        created_by=created_by,
+        note=note[:200],
+        login_provider=login_provider,
+        expires_at=issued_at + INVITE_TTL,
+    )
+    return invite, token
+
+
+def registration_invite_url(token: str) -> str:
+    """Build the URL a platform administrator opens to start Dynamic Registration.
+
+    Args:
+        token: Plaintext invite token.
+
+    Returns:
+        ``<public base URL>/lti/register/<token>/``.
+
+    Raises:
+        PublicUrlNotConfiguredError: If the public base URL cannot be used.
+    """
+    return f"{public_base_url()}{reverse('lti:register', kwargs={'invite_token': token})}"
+
+
+def find_valid_invite(token: str) -> RegistrationInvite | None:
+    """Look an invite up by the digest of its token.
+
+    Args:
+        token: Plaintext invite token from the URL.
+
+    Returns:
+        The invite if it exists, is unconsumed and has not expired, otherwise None.
+    """
+    if not token or len(token) > INVITE_TOKEN_MAX_LENGTH:
+        return None
+    invite = RegistrationInvite.objects.filter(token_hash=_digest(token)).first()
+    if invite is None or not invite.is_valid:
+        return None
+    return invite
+
+
+def approve_registration(registration: LTIRegistration, *, approved_by: User) -> bool:
+    """Enable a registration that staff have reviewed.
+
+    Dynamic registrations are created disabled, so no launch from that platform is accepted until
+    this runs. Approval never adds a deployment id: a platform that did not return one needs it
+    added by hand, and Engage does not trust new ones automatically.
+
+    Args:
+        registration: The registration to enable.
+        approved_by: The staff user approving it.
+
+    Returns:
+        True if the registration was disabled and is now enabled, False if it already was.
+
+    Raises:
+        PermissionDenied: If approved_by is not a staff user.
+    """
+    if not approved_by.is_staff:
+        raise PermissionDenied("Only staff can approve a registration.")
+    with transaction.atomic():
+        locked = LTIRegistration.objects.select_for_update().get(pk=registration.pk)
+        if locked.enabled:
+            return False
+        locked.enabled = True
+        locked.save(update_fields=["enabled", "updated_at"])
+    registration.enabled = True
+    logger.info(
+        "LTI registration approved: registration=%s family=%s by=%s",
+        locked.pk,
+        locked.platform_family or "-",
+        approved_by.pk,
+    )
+    return True
+
+
+FRAMED_DEEP_LINK_TTL = timedelta(minutes=30)
+FRAMED_DOCUMENT_TARGETS = frozenset({"iframe", "frame"})
+
+
+class FramedDeepLinkInactiveUserError(Exception):
+    """Raised when the Engage user behind a framed Deep Linking launch is deactivated."""
+
+
+def is_framed_deep_link(pending: PendingLaunch) -> bool:
+    """Return whether a pending launch is a Deep Linking request running inside a frame.
+
+    Moodle opens "Select content" in a modal iframe and sends no ``document_target`` on Deep
+    Linking requests, so the launch view records ``iframe`` from the browser's
+    ``Sec-Fetch-Dest`` header (or an explicit ``document_target``).
+
+    Args:
+        pending: The validated pending launch.
+
+    Returns:
+        True when the launch is a Deep Linking request whose target is a frame.
+    """
+    return (
+        pending.message_type == DEEP_LINKING_REQUEST_MESSAGE
+        and pending.document_target in FRAMED_DOCUMENT_TARGETS
+    )
+
+
+def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSession, str]:
+    """Create the token-scoped Deep Linking session for the framed picker.
+
+    No Django session and no launch grant are written. The user is resolved only from an existing
+    ``LTIIdentity`` on this registration (never from email or username), so an unknown subject
+    gets a session with no user. The raw token is returned once and only its SHA-256 is stored.
+
+    Args:
+        pending: A validated, unconsumed framed Deep Linking launch.
+
+    Returns:
+        The new session and its raw single-use bearer token.
+
+    Raises:
+        FramedDeepLinkInactiveUserError: If the linked Engage user is deactivated.
+    """
+    identity = (
+        LTIIdentity.objects.select_related("user")
+        .filter(registration=pending.registration, subject=pending.subject)
+        .first()
+    )
+    user = identity.user if identity is not None else None
+    if user is not None and not user.is_active:
+        raise FramedDeepLinkInactiveUserError
+    token = secrets.token_hex(32)
+    dl_settings = pending.deep_linking or {}
+    session = DeepLinkSession.objects.create(
+        user=user,
+        registration=pending.registration,
+        deployment=pending.deployment,
+        context=pending.context,
+        return_url=dl_settings.get("return_url", ""),
+        data=dl_settings.get("data", ""),
+        accept_multiple=dl_settings.get("accept_multiple", False),
+        framed=True,
+        token_hash=_digest(token),
+        expires_at=timezone.now() + FRAMED_DEEP_LINK_TTL,
+    )
+    return session, token

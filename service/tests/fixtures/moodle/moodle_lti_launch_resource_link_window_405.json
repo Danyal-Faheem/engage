@@ -1,0 +1,64 @@
+{
+  "jwt_header": {
+    "typ": "JWT",
+    "alg": "RS256"
+  },
+  "claims": {
+    "nonce": "<redacted>",
+    "iat": 1793726421,
+    "exp": 1793726481,
+    "iss": "http://localhost:8100",
+    "aud": "zm2U6pDF7ZyJ5VM",
+    "https://purl.imsglobal.org/spec/lti/claim/deployment_id": "1",
+    "https://purl.imsglobal.org/spec/lti/claim/target_link_uri": "http://localhost:8110/lti/launch?club=1",
+    "sub": "4",
+    "https://purl.imsglobal.org/spec/lti/claim/lis": {
+      "person_sourcedid": "",
+      "course_section_sourcedid": "SPK-101"
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/roles": [
+      "http://purl.imsglobal.org/vocab/lis/v2/membership#Learner"
+    ],
+    "https://purl.imsglobal.org/spec/lti/claim/context": {
+      "id": "2",
+      "label": "SPK101",
+      "title": "Spike Course 101",
+      "type": [
+        "CourseSection"
+      ]
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/message_type": "LtiResourceLinkRequest",
+    "https://purl.imsglobal.org/spec/lti/claim/resource_link": {
+      "title": "Spike club",
+      "description": "",
+      "id": "1"
+    },
+    "given_name": "<redacted>",
+    "family_name": "<redacted>",
+    "name": "<redacted>",
+    "https://purl.imsglobal.org/spec/lti/claim/ext": {
+      "user_username": "<redacted>",
+      "lms": "moodle-2"
+    },
+    "email": "<redacted>",
+    "https://purl.imsglobal.org/spec/lti/claim/launch_presentation": {
+      "locale": "en",
+      "document_target": "window",
+      "return_url": "http://localhost:8100/mod/lti/return.php?course=2&launch_container=4&instanceid=1&sesskey=<redacted>"
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/tool_platform": {
+      "product_family_code": "moodle",
+      "version": "2024100715.02",
+      "guid": "<redacted>",
+      "name": "m405",
+      "description": "Moodle 405 spike"
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/version": "1.3.0"
+  },
+  "request_headers": {
+    "Origin": "http://localhost:8100",
+    "Sec-Fetch-Site": "same-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document"
+  }
+}

@@ -5,17 +5,18 @@ from __future__ import annotations
 import datetime
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, OuterRef, Subquery
+from django.db.models import Case, Exists, OuterRef, QuerySet, Subquery, When
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.adapters import Capability, RemoteGroup, get_adapter
+from engage.connectors.adapters import Capability, RemoteGroup, SiteGroupAdapter, get_adapter
 from engage.connectors.http import ConnectorHttpError
 from engage.connectors.models import (
     Connector,
@@ -25,10 +26,12 @@ from engage.connectors.models import (
     Enrollment,
     ExternalUser,
     Program,
+    SiteGroup,
+    SiteGroupMembership,
     SyncJob,
 )
 from engage.identity.models import ProviderAccount
-from engage.lti.models import LTIContext
+from engage.lti.models import LTIContext, LTIIdentity
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import SpaceChanges, ensure_space, reconcile_space_memberships
 
@@ -267,6 +270,410 @@ def reconcile_program_space(program: Program) -> SpaceChanges:
     return reconcile_space_memberships(locked_space, desired)
 
 
+@transaction.atomic
+def reconcile_site_group_space(site_group: SiteGroup) -> SpaceChanges:
+    """Reconcile the organization space of a tracked site group.
+
+    Members of a site group are always plain members: a cohort carries no teaching authority,
+    so nobody becomes an officer through it.
+
+    Args:
+        site_group: Tracked SiteGroup whose space should match its mirrored members.
+
+    Returns:
+        SpaceChanges summarizing the membership modifications.
+    """
+    space = ensure_space(site_group)
+    locked = Organization.objects.select_for_update().get(pk=space.pk)
+    if locked.status == Organization.Status.ARCHIVED:
+        return SpaceChanges()
+    desired: dict[uuid.UUID, str] = {
+        user_id: Membership.Role.MEMBER
+        for user_id in SiteGroupMembership.objects.filter(
+            site_group=site_group, external_user__user__isnull=False
+        ).values_list("external_user__user_id", flat=True)
+    }
+    return reconcile_space_memberships(locked, desired)
+
+
+def _site_groups_drained(
+    tracked_ids: set[str], members: dict[str, tuple[Any, ...]], connector: Connector
+) -> bool:
+    """Return True when every tracked group that had members now has none.
+
+    One emptied cohort is normal; all of them emptying at once is far more likely an upstream
+    fault (a permission change, a partial outage), so the sync refuses it.
+
+    Args:
+        tracked_ids: Upstream ids of tracked groups still present upstream.
+        members: Fetched members per group id.
+        connector: Connector being synchronized.
+
+    Returns:
+        True when at least one tracked group had members and none of them has any now.
+    """
+    if not tracked_ids:
+        return False
+    had_members = SiteGroupMembership.objects.filter(
+        site_group__connector=connector, site_group__tracked=True
+    ).exists()
+    if not had_members:
+        return False
+    return not any(members.get(ext_id) for ext_id in tracked_ids)
+
+
+def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
+    """Synchronize site groups (Moodle cohorts) for the connector of a catalogue job.
+
+    Every group is mirrored by name so staff can pick. Members are fetched and mirrored only for
+    tracked groups, and tracked groups get a member-only space.
+
+    Args:
+        job: Claimed catalogue SyncJob.
+        allow_shrink: Bypass the drained-groups guard.
+
+    Returns:
+        SyncResult for the job.
+    """
+    connector = job.connector
+    base_adapter = get_adapter(connector)
+    adapter = cast(SiteGroupAdapter, base_adapter)
+    try:
+        remote_groups = list(adapter.iter_site_groups())
+        existing = {g.external_id: g for g in SiteGroup.objects.filter(connector=connector)}
+        remote_ids = {g.external_id for g in remote_groups}
+        tracked_ids = {
+            ext_id for ext_id, g in existing.items() if g.tracked and ext_id in remote_ids
+        }
+        members = adapter.get_site_group_members(sorted(tracked_ids)) if tracked_ids else {}
+    except ConnectorHttpError as exc:
+        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error fetching site groups")
+        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+
+    if not allow_shrink and not remote_groups and existing:
+        return _handle_job_failure(
+            job,
+            "suspicious_empty",
+            error_detail="site group list was empty while groups were mirrored",
+        )
+    if not allow_shrink and _site_groups_drained(tracked_ids, members, connector):
+        return _handle_job_failure(
+            job, "suspicious_empty", error_detail="site group memberships fell to zero"
+        )
+
+    # Members are mirrored for tracked groups only; all other groups keep none.
+    member_ids = {
+        m.external_user_id
+        for ext_id in tracked_ids
+        for m in members.get(ext_id, ())
+        if m.external_user_id
+    }
+    try:
+        with transaction.atomic():
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
+            _serialize_connector_apply(connector)
+            now = timezone.now()
+            rows = {
+                g.external_id: g
+                for g in SiteGroup.objects.select_for_update().filter(connector=connector)
+            }
+            for remote in remote_groups:
+                row = rows.get(remote.external_id)
+                if row is None:
+                    rows[remote.external_id] = SiteGroup.objects.create(
+                        connector=connector,
+                        external_id=remote.external_id,
+                        name=remote.name,
+                        synced_at=now,
+                    )
+                elif (
+                    row.name != remote.name
+                    or row.synced_at is None
+                    or row.synced_at <= now - LAST_SEEN_REFRESH
+                ):
+                    row.name = remote.name
+                    row.synced_at = now
+                    row.save(update_fields=["name", "synced_at"])
+
+            removed = 0
+            # A tracked group missing from one listing is not deleted at once: a partial listing
+            # must not archive a space and orphan its events. It is kept, with its members, until
+            # it has been absent for SITE_GROUP_GRACE.
+            kept_ids: set[str] = set()
+            for ext_id, row in list(rows.items()):
+                if ext_id in remote_ids:
+                    continue
+                if (
+                    row.tracked
+                    and row.synced_at is not None
+                    and row.synced_at > now - SITE_GROUP_GRACE
+                ):
+                    kept_ids.add(ext_id)
+                    continue
+                if row.space_id is not None:
+                    Organization.objects.filter(pk=row.space_id).update(
+                        status=Organization.Status.ARCHIVED, updated_at=now
+                    )
+                    row.space = None
+                    row.save(update_fields=["space"])
+                row.delete()
+                removed += 1
+                del rows[ext_id]
+            # A tracked group the members call did not answer for is unknown, not empty.
+            kept_ids |= {ext_id for ext_id in tracked_ids if ext_id not in members}
+
+            _upsert_external_users(connector, member_ids, now)
+            ext_pk = dict(
+                ExternalUser.objects.filter(
+                    connector=connector, external_user_id__in=member_ids
+                ).values_list("external_user_id", "id")
+            )
+            desired: set[tuple[Any, Any]] = set()
+            for ext_id in tracked_ids:
+                group = rows[ext_id]
+                for m in members.get(ext_id, ()):
+                    pk = ext_pk.get(str(m.external_user_id))
+                    if pk is not None:
+                        desired.add((group.pk, pk))
+            current = {
+                (g_id, u_id): m_id
+                for m_id, g_id, u_id in SiteGroupMembership.objects.filter(
+                    site_group__connector=connector
+                ).values_list("id", "site_group_id", "external_user_id")
+            }
+            kept_pks = {rows[ext_id].pk for ext_id in kept_ids if ext_id in rows}
+            desired |= {key for key in current if key[0] in kept_pks}
+            SiteGroupMembership.objects.bulk_create(
+                [
+                    SiteGroupMembership(site_group_id=g_id, external_user_id=u_id)
+                    for g_id, u_id in desired - current.keys()
+                ],
+                ignore_conflicts=True,
+            )
+            stale = [m_id for key, m_id in current.items() if key not in desired]
+            if stale:
+                SiteGroupMembership.objects.filter(id__in=stale).delete()
+
+            link_external_users(
+                connector,
+                member_ids,
+                lti_subject_is_user_id=(
+                    Capability.LTI_SUBJECT_IS_USER_ID in base_adapter.capabilities()
+                ),
+            )
+
+            # Spaces: tracked groups get one; untracked groups lose theirs (archived).
+            for row in rows.values():
+                if row.tracked and connector.create_group_spaces:
+                    reconcile_site_group_space(row)
+                elif not row.tracked and row.space_id is not None:
+                    Organization.objects.filter(
+                        pk=row.space_id, status=Organization.Status.ACTIVE
+                    ).update(status=Organization.Status.ARCHIVED, updated_at=now)
+
+            counters = {
+                "site_groups_total": len(remote_groups),
+                "site_groups_tracked": len(tracked_ids),
+                "site_groups_removed": removed,
+                "site_group_memberships": len(desired),
+            }
+            job.status = SyncJob.Status.SUCCEEDED
+            job.error_code = ""
+            job.error_detail = ""
+            job.finished_at = now
+            job.counters = counters
+            job.save(
+                update_fields=["status", "error_code", "error_detail", "finished_at", "counters"]
+            )
+            return SyncResult(status="succeeded", counters=counters)
+    except Exception as exc:
+        logger.exception("Apply phase failed for site groups of connector %s", connector.pk)
+        return _handle_job_failure(
+            job, "apply_error", counters={}, error_detail=_failure_detail(exc)
+        )
+
+
+def _upsert_external_users(
+    connector: Connector, external_ids: set[str], now: datetime.datetime
+) -> None:
+    """Create missing ExternalUser rows and refresh last_seen_at at most daily.
+
+    Args:
+        connector: Owning connector.
+        external_ids: Upstream user ids to ensure.
+        now: Reference timestamp.
+    """
+    if not external_ids:
+        return
+    stale_before = now - LAST_SEEN_REFRESH
+    existing = {
+        row["external_user_id"]: row
+        for row in ExternalUser.objects.filter(
+            connector=connector, external_user_id__in=list(external_ids)
+        ).values("id", "external_user_id", "last_seen_at")
+    }
+    to_write: list[ExternalUser] = []
+    for ext_id in sorted(external_ids):
+        prior = existing.get(ext_id)
+        last_seen = prior["last_seen_at"] if prior is not None else None
+        if prior is not None and last_seen is not None and last_seen > stale_before:
+            continue
+        to_write.append(
+            ExternalUser(
+                id=prior["id"] if prior is not None else uuid.uuid4(),
+                connector=connector,
+                external_user_id=ext_id,
+                last_seen_at=now,
+            )
+        )
+    if to_write:
+        ExternalUser.objects.bulk_create(
+            to_write,
+            update_conflicts=True,
+            unique_fields=["connector", "external_user_id"],
+            update_fields=["last_seen_at"],
+        )
+
+
+def _lock_rows_in_sync_order(queryset: QuerySet[ExternalUser]) -> list[Any]:
+    """Row-lock the matching ExternalUser rows in external_user_id order and return their pks.
+
+    The sync upserts mirror rows in sorted external-id order, so every writer must lock them in
+    that same order. An UPDATE that picks its own row order can deadlock against a concurrent
+    course or catalogue sync that holds some of the same rows. The lock is FOR NO KEY UPDATE:
+    a plain FOR UPDATE would block the foreign-key checks that other sync transactions run at
+    commit on the same rows, which deadlocks.
+
+    Args:
+        queryset: ExternalUser rows about to be updated.
+
+    Returns:
+        Primary keys of the locked rows.
+    """
+    return list(
+        queryset.select_for_update(no_key=True)
+        .order_by("external_user_id")
+        .values_list("pk", flat=True)
+    )
+
+
+def link_external_users(
+    connector: Connector, external_ids: Collection[str], *, lti_subject_is_user_id: bool = False
+) -> int:
+    """Link ExternalUser rows to Engage users.
+
+    A ProviderAccount of the connector's login provider always wins. For an LMS whose LTI
+    subject is its user id (Capability.LTI_SUBJECT_IS_USER_ID), a row with no ProviderAccount
+    is linked through the LTIIdentity of the connector's registration whose subject equals the
+    external user id. That is the same issuer and the same id namespace; email and username are
+    never used. A row linked through an LTIIdentity follows it when adoption moves the
+    identity to another user. Rows are locked in external_user_id order (see
+    _lock_rows_in_sync_order), so call this inside the sync transaction.
+
+    Args:
+        connector: Connector whose rows are linked.
+        external_ids: Upstream user ids to consider.
+        lti_subject_is_user_id: Whether the adapter declares LTI_SUBJECT_IS_USER_ID.
+
+    Returns:
+        Number of rows linked or relinked.
+    """
+    if not external_ids:
+        return 0
+    ids = list(external_ids)
+    linked = 0
+    provider_id = connector.login_provider_id
+    if provider_id is not None:
+        pa_subquery = ProviderAccount.objects.filter(
+            provider_id=provider_id,
+            external_user_id=OuterRef("external_user_id"),
+        ).values("user_id")[:1]
+        matching = ProviderAccount.objects.filter(provider_id=provider_id).values(
+            "external_user_id"
+        )
+        pks = _lock_rows_in_sync_order(
+            ExternalUser.objects.filter(
+                connector=connector, user__isnull=True, external_user_id__in=ids
+            ).filter(external_user_id__in=Subquery(matching))
+        )
+        if pks:
+            linked += ExternalUser.objects.filter(pk__in=pks).update(user=Subquery(pa_subquery))
+    if lti_subject_is_user_id and connector.registration_id is not None:
+        identity_user = LTIIdentity.objects.filter(
+            registration_id=connector.registration_id,
+            subject=OuterRef("external_user_id"),
+        ).values("user_id")[:1]
+        candidates = ExternalUser.objects.filter(connector=connector, external_user_id__in=ids)
+        if provider_id is not None:
+            candidates = candidates.exclude(
+                external_user_id__in=ProviderAccount.objects.filter(provider_id=provider_id).values(
+                    "external_user_id"
+                )
+            )
+        has_identity = LTIIdentity.objects.filter(
+            registration_id=connector.registration_id,
+            subject=OuterRef("external_user_id"),
+        )
+        unlinked = _lock_rows_in_sync_order(
+            candidates.filter(user__isnull=True).filter(Exists(has_identity))
+        )
+        moved = _lock_rows_in_sync_order(
+            candidates.filter(user__isnull=False).filter(
+                Exists(has_identity.exclude(user_id=OuterRef("user_id")))
+            )
+        )
+        if unlinked or moved:
+            linked += ExternalUser.objects.filter(pk__in=[*unlinked, *moved]).update(
+                user=Subquery(identity_user)
+            )
+    return linked
+
+
+def set_site_group_tracked(group: SiteGroup, *, tracked: bool, actor: User) -> SiteGroup:
+    """Turn member mirroring of one site group on or off and queue a catalogue sync.
+
+    Args:
+        group: Site group to change.
+        tracked: Desired state.
+        actor: Staff user making the change.
+
+    Returns:
+        The updated SiteGroup.
+    """
+    if group.tracked != tracked:
+        group.tracked = tracked
+        group.save(update_fields=["tracked"])
+        if tracked and group.space_id is not None:
+            # Untracking archived the space; tracking again brings it back with its history.
+            Organization.objects.filter(
+                pk=group.space_id, status=Organization.Status.ARCHIVED
+            ).update(status=Organization.Status.ACTIVE, updated_at=timezone.now())
+        already_queued = SyncJob.objects.filter(
+            connector=group.connector,
+            course__isnull=True,
+            program__isnull=True,
+            status=SyncJob.Status.QUEUED,
+        ).exists()
+        if group.connector.enabled and not already_queued:
+            SyncJob.objects.bulk_create(
+                [
+                    SyncJob(
+                        connector=group.connector,
+                        course=None,
+                        program=None,
+                        reason=SyncJob.Reason.MANUAL,
+                        status=SyncJob.Status.QUEUED,
+                        not_before=timezone.now(),
+                    )
+                ],
+                ignore_conflicts=True,
+            )
+    return group
+
+
 def discover_courses(connector: Connector) -> list[Course]:
     """Discover courses from upstream LMS catalogue for admin picker.
 
@@ -453,6 +860,22 @@ def _lock_owned_spaces(course: Course) -> None:
     space_ids = sorted({pk for pk in [course.space_id, *group_space_ids] if pk is not None})
     if space_ids:
         list(Organization.objects.select_for_update().filter(pk__in=space_ids).order_by("pk"))
+
+
+def _serialize_connector_apply(connector: Connector) -> None:
+    """Take the connector's apply lock, so this connector's sync transactions run one at a time.
+
+    Course syncs and the catalogue (site group) sync of one connector upsert and link the same
+    ExternalUser rows, and their commit-time foreign-key checks can wait on each other's row
+    locks. Taking one lock first, in the same position in every sync (after the job claim), makes
+    the order the same everywhere. The lock is FOR NO KEY UPDATE on the Connector row, which
+    does not block foreign-key checks that reference it. Fetching and the HTTP calls stay
+    outside it. Must run inside the apply transaction.
+
+    Args:
+        connector: Connector whose applies are serialized.
+    """
+    list(Connector.objects.select_for_update(no_key=True).filter(pk=connector.pk).values("pk"))
 
 
 def _abandon_stale_claim(job: SyncJob) -> SyncResult:
@@ -650,6 +1073,7 @@ def _requeue(job: SyncJob, now: datetime.datetime) -> bool:
 # last_seen_at on mirror rows moves at most once a day (the apply phase skips rewrites within a
 # day), so a learner still on the roster can look up to a day old.
 LAST_SEEN_REFRESH = datetime.timedelta(days=1)
+SITE_GROUP_GRACE = datetime.timedelta(days=7)  # a tracked cohort may be absent this long
 
 
 def _trusted_external_user_ids(
@@ -773,7 +1197,15 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 job.finished_at = timezone.now()
                 job.save(update_fields=["status", "finished_at"])
             return SyncResult(status="succeeded")
-        discover_courses(job.connector)
+        try:
+            discover_courses(job.connector)
+        except ConnectorHttpError as exc:
+            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+        except Exception as exc:
+            logger.exception("Unexpected error discovering courses for %s", job.connector_id)
+            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+        if Capability.SITE_GROUPS in get_adapter(job.connector).capabilities():
+            return sync_site_groups(job, allow_shrink=allow_shrink)
         with transaction.atomic():
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
@@ -976,6 +1408,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             # and the writes below. A reclaimed worker writes nothing.
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
+            _serialize_connector_apply(job.connector)
             # Lock every space this course owns before any write, in ascending pk order. The
             # stale-group archive below writes a space, and Organization rows come first in the
             # documented lock order.
@@ -1250,22 +1683,13 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             if stale_membership_ids:
                 CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
 
-            # Link ExternalUser.user from ProviderAccount, scoped to this course's snapshot only
-            provider_id = job.connector.login_provider_id
-            pa_subquery = ProviderAccount.objects.filter(
-                provider_id=provider_id,
-                external_user_id=OuterRef("external_user_id"),
-            ).values("user_id")[:1]
-
-            matching_pa = ProviderAccount.objects.filter(
-                provider_id=provider_id,
-            ).values("external_user_id")
-
-            ExternalUser.objects.filter(
-                connector=job.connector,
-                user__isnull=True,
-                external_user_id__in=list(all_external_users),
-            ).filter(external_user_id__in=Subquery(matching_pa)).update(user=Subquery(pa_subquery))
+            # Link ExternalUser.user (ProviderAccount first, then LTIIdentity where the adapter
+            # declares the LTI subject is the user id), scoped to this course's snapshot only
+            link_external_users(
+                job.connector,
+                all_external_users,
+                lti_subject_is_user_id=Capability.LTI_SUBJECT_IS_USER_ID in adapter.capabilities(),
+            )
 
             # Active enrolments whose person has no Engage login yet. They are mirrored but give
             # no access until they sign in, so they are counted here rather than skipped silently.
@@ -1388,6 +1812,22 @@ def link_external_users_for(account: ProviderAccount) -> int:
     return updated_count
 
 
+def _supports_site_groups(connector: Connector) -> bool:
+    """Tell whether the connector's adapter mirrors site groups.
+
+    Args:
+        connector: Connector to inspect.
+
+    Returns:
+        True if the adapter declares site groups. False when the adapter cannot be built, such as
+        a missing secret, since the sync reports that on its own.
+    """
+    try:
+        return Capability.SITE_GROUPS in get_adapter(connector).capabilities()
+    except Exception:
+        return False
+
+
 def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
     """Enqueue scheduled synchronization jobs for all tracked courses due for sync.
 
@@ -1439,6 +1879,44 @@ def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
                 with transaction.atomic():
                     created = SyncJob.objects.bulk_create(jobs_to_create, ignore_conflicts=True)
                     all_enqueued.extend(created)
+            except IntegrityError:
+                pass
+
+        # Site groups (Moodle cohorts) are listed and synced by the connector's catalogue job. It
+        # is due once per sync interval: never while one is queued or running, never right after
+        # a success (a site with no cohorts, or a group synced between interval and last-seen
+        # refresh, must not re-queue it every tick) and never right after a failure.
+        catalogue_jobs = SyncJob.objects.filter(
+            connector=connector, course__isnull=True, program__isnull=True
+        )
+        site_groups_due = (
+            _supports_site_groups(connector)
+            and not catalogue_jobs.filter(
+                models.Q(status__in=[SyncJob.Status.QUEUED, SyncJob.Status.RUNNING])
+                | models.Q(
+                    status__in=[SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED],
+                    finished_at__gte=cutoff,
+                )
+            ).exists()
+        )
+        if site_groups_due:
+            try:
+                with transaction.atomic():
+                    all_enqueued.extend(
+                        SyncJob.objects.bulk_create(
+                            [
+                                SyncJob(
+                                    connector=connector,
+                                    course=None,
+                                    program=None,
+                                    reason=SyncJob.Reason.SCHEDULE,
+                                    status=SyncJob.Status.QUEUED,
+                                    not_before=now,
+                                )
+                            ],
+                            ignore_conflicts=True,
+                        )
+                    )
             except IntegrityError:
                 pass
 
@@ -1624,12 +2102,27 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
         )
         # The learner's link time on the connector's login provider, or None when there is no
         # such account. A value doubles as the linked gate. Sync maps through this provider only.
-        annotations["linked_since"] = Subquery(
-            ProviderAccount.objects.filter(
-                provider_id=OuterRef("connector__login_provider_id"), user=user
-            )
-            .order_by()
-            .values("created_at")[:1]
+        # A connector with no login provider links through the LTI identity of its registration
+        # (Capability.LTI_SUBJECT_IS_USER_ID), so that identity's creation time is used instead.
+        annotations["linked_since"] = Case(
+            When(
+                connector__login_provider__isnull=True,
+                then=Subquery(
+                    LTIIdentity.objects.filter(
+                        registration_id=OuterRef("connector__registration_id"), user=user
+                    )
+                    .order_by()
+                    .values("created_at")[:1]
+                ),
+            ),
+            default=Subquery(
+                ProviderAccount.objects.filter(
+                    provider_id=OuterRef("connector__login_provider_id"), user=user
+                )
+                .order_by()
+                .values("created_at")[:1]
+            ),
+            output_field=models.DateTimeField(),
         )
         # Only a successful run applies the roster link step, so failed and skipped jobs are
         # left out. Only a success inside the retry window can matter, so older ones are not read.

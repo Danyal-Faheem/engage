@@ -20,7 +20,7 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status |
-| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PLANNED — after stage 6 |
+| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (2026-11-03) |
 | R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
 
 ---
@@ -1800,7 +1800,18 @@ Not run: the wrong-PIN lockout (only one failure), the worker-stop doctor WARN, 
 
 ---
 
-## Stage 7 — Moodle — PLANNED
+## Stage 7 — Moodle — PARTIAL (2026-11-03)
+
+**Stage 7 status (2026-11-03): PARTIAL.** Acceptance (7.9) is open.
+- **Done:** steps 7.0–7.4 and 7.6–7.8.
+- **Not implemented:** 7.5 (optional Moodle change nudges).
+- **7.9 on Moodle 4.5 (moodle-docker):** steps 1, 2, 3, 5 and 7 passed. Step 4 is partial: event
+  creation and check-in were not exercised. Step 6 (Deep Linking on an HTTPS Moodle) was not
+  run. Step 8 was skipped.
+- **7.9 on Moodle 5.3 (reduced pass):** registration, approval, finalize and student launch only.
+- **Automated gate open:** the nightly Moodle e2e has never run on GitHub, so the "passes twice
+  in a row" gate is unmet.
+- **Prerequisite open:** `v0.1.0` is not met. The owner accepted this.
 
 **Goal:** a Moodle site can be connected to Engage with no hand-copied keys or URLs. A Moodle
 user can log in to Engage with their Moodle account and launch from a Moodle course into a new
@@ -1856,32 +1867,25 @@ Verified 2026-11-02 from source on `github.com/moodle/moodle` (stable branches
 | Hooks API: `\core\hook\navigation\primary_extend` exists on 4.5. Events exist: `\core\event\user_enrolment_created`, `user_enrolment_deleted`, `group_member_added`, `group_member_removed`, `cohort_member_added`, `cohort_member_removed`, `role_assigned`. | [primary_extend.php](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/lib/classes/hook/navigation/primary_extend.php), [lib/classes/event/](https://github.com/moodle/moodle/tree/MOODLE_405_STABLE/lib/classes/event) |
 | Plugin licensing: "All files that implement the interface between the Moodle core and the plugin must be licensed under GNU GPL v3 (or later)." The Privacy API is required for plugins that integrate with an external system. | [Plugin contribution checklist](https://moodledev.io/general/community/plugincontribution/checklist) |
 | **Moodle 5.3 core** adds OAuth 2 clients for its *new REST API*: Authorization Code (PKCE optional for confidential clients, required for public ones) and Client credentials (the client "acts as the main site administrator, limited only by the client's scopes"). Its docs mention **no OpenID Connect, `id_token` or userinfo**, and "only a few parts of Moodle are available through the REST API". Moodle 4.5 core has no OAuth provider. | [OAuth 2 clients (5.3)](https://docs.moodle.org/503/en/OAuth_2_clients), [REST API tokens (5.3)](https://docs.moodle.org/503/en/REST_API_tokens), [5.3 new features](https://docs.moodle.org/503/en/New_Features) |
-| The third-party **`local_oauth2`** ("OAuth2 Server"): maintained by Enovation; last release 20 Oct 2026 (`release = '5.3.0'`); branches `MOODLE_405_STABLE` … `MOODLE_503_STABLE`; supports Moodle 4.5–5.3; Authorization Code with **PKCE S256**; `openid` scope with `/local/oauth2/userinfo.php` returning `sub` = Moodle user id, plus `preferred_username`, `name`, `email` by scope; ships `openid_configuration.php` and `jwks.php`; built on `bshaffer/oauth2-server-php` (last upstream push 2025-03-28). | [Marketplace page](https://marketplace.moodle.com/plugins/local_oauth2), [enovation/moodle-local_oauth2](https://github.com/enovation/moodle-local_oauth2) (README, `version.php`, branches), [bshaffer/oauth2-server-php](https://github.com/bshaffer/oauth2-server-php) |
+| The third-party **`local_oauth2`** ("OAuth2 Server"): maintained by Enovation; last release 20 Oct 2026 (the 5.3 branch is `release = '5.3.0'`, the 4.5 branch is `4.5.8`); branches `MOODLE_405_STABLE` … `MOODLE_503_STABLE`; supports Moodle 4.5–5.3; Authorization Code with **PKCE S256**; `openid` scope with `/local/oauth2/userinfo.php` returning `sub` = Moodle user id, plus `preferred_username`, `name`, `email` by scope; ships `openid_configuration.php` and `jwks.php`; built on `bshaffer/oauth2-server-php` (last upstream push 2025-03-28). | [Marketplace page](https://marketplace.moodle.com/plugins/local_oauth2), [enovation/moodle-local_oauth2](https://github.com/enovation/moodle-local_oauth2) (README, `version.php`, branches), [bshaffer/oauth2-server-php](https://github.com/bshaffer/oauth2-server-php) |
 | Dynamic Registration spec: initiation parameters `openid_configuration` (required) and `registration_token` (optional, short-lived, single use). The tool POSTs JSON to `registration_endpoint` with `Authorization: Bearer <registration_token>`. Required tool fields: `application_type: "web"`, `grant_types` ⊇ {`client_credentials`, `implicit`}, `response_types` ⊇ {`id_token`}, `redirect_uris`, `initiate_login_uri`, `client_name`, `jwks_uri`, `token_endpoint_auth_method: "private_key_jwt"`, `scope`, and `https://purl.imsglobal.org/spec/lti-tool-configuration` {`domain`, `target_link_uri`, `claims`, `messages`}. The platform returns `client_id`; `deployment_id` is optional. The tool closes with `(window.opener \|\| window.parent).postMessage({subject: 'org.imsglobal.lti.close'}, '*')`. The tool "must validate the OpenId Configuration URL … and reject the registration request if the validation fails" (§3.5.1). The §3.4 wording is garbled; the examples imply that scheme, host and port must equal the issuer's. | [LTI DR 1.0](https://www.imsglobal.org/spec/lti-dr/v1p0) §2.1–3.7 |
 | Other platforms: Canvas supports Dynamic Registration ("with two parameters added, openid_configuration, and registration_token"). Brightspace supports it and disables the new registration by default ([D2L KB 23662](https://community.d2l.com/brightspace/kb/articles/23662), reported by the research pass, URL slug unverified). Sakai support is unverified — confirm before relying on it. **Open edX `xblock-lti-consumer` does not** (no DR code in master), so Open edX keeps the Tutor-provisioned registration. | [Canvas registration](https://developerdocs.instructure.com/services/canvas/external-tools/lti/file.registration), [D2L KB 23730](https://community.d2l.com/brightspace/kb/articles/23730-about-lti-1-3-launch-and-authentication), [xblock-lti-consumer README](https://github.com/openedx/xblock-lti-consumer/blob/master/README.rst) |
 | PyLTI1p3 has no Dynamic Registration support (no DR code in 2.0.0, its last release, 2022-11-20). | [pylti1.3](https://github.com/dmitry-viskov/pylti1.3), [PyPI JSON](https://pypi.org/pypi/pylti1p3/json) |
 | Dev/CI tooling: moodle-docker (`MOODLE_DOCKER_WWWROOT`, `MOODLE_DOCKER_DB=pgsql`, `bin/moodle-docker-compose up -d`, `admin/cli/install_database.php --agree-license …`); `moodle-plugin-ci` latest release 4.5.11 (2026-08-07). | [moodle-docker README](https://github.com/moodlehq/moodle-docker), [moodle-plugin-ci releases](https://github.com/moodlehq/moodle-plugin-ci/releases) |
 
-**Unverified, so confirm in the 7.0 spike before coding:**
-- Whether Moodle opens the deep-linking "Select content" flow in a framed modal or a new
-  window.
-- Whether a dynamically registered tool lands as "pending" and needs the admin to activate it.
-- That `core_enrol_get_enrolled_users` with `userfields=id,username,roles,groups` returns
-  only those fields.
-- The *actual* capability checks in `core_group_get_course_groups` and
-  `core_group_get_group_members` (whether read-only access is possible without
-  `moodle/course:managegroups`).
-- `local_oauth2`:
-  - its client-creation API or table, for scripted provisioning (it ships only
-    `cli/generate_keys.php`);
-  - whether its token response includes an `id_token`;
-  - its licence file (the repo shows no SPDX licence).
-- **Moodle 5.3's core REST API**: whether it exposes a current-user identity endpoint, and
-  enrolment, group or cohort reads. If both exist, a 5.3+ install could use core OAuth instead
-  of `local_oauth2` for login, and a scoped client-credentials client instead of a WS token.
-  This is checked on a 5.3 site via Site administration › Development › Moodle REST API.
-- Whether moodle-docker serves `public/` as the docroot for 5.1+.
-- How a `primary_extend` node can request a new tab.
+**Unverified items: resolved by the 7.0 spike (2026-11-03, Moodle 4.5.15+ and 5.3+ on
+moodle-docker, PostgreSQL).** Every answer, with its evidence level and the design decision taken,
+is recorded in `moodle-plugin/local_engage/README.md`; scrubbed samples are in
+`service/tests/fixtures/moodle/`. Headlines that change the plan below:
+- "Select content" runs in a **framed modal** on both versions, so 7.6 is needed.
+- A dynamically registered tool lands **pending** and must be activated, with launch container 3
+  (embed) and `coursevisible=1`; `local_engage` sets container 4 and `coursevisible=2`.
+- `core_enrol_get_enrolled_users` returns more than `userfields` (always `fullname`) and drops
+  `username` without `moodle/user:viewalldetails`; missing capabilities fail silently.
+- `core_group_get_course_groups`/`_members` require `moodle/course:managegroups`; Engage derives
+  groups from the `groups` field of roster rows instead, keeping the role read-only.
+- `local_oauth2` returns an `id_token`, has no client-creation API and no LICENSE file.
+- Moodle 5.3 core REST cannot replace `local_oauth2` or the web services.
 
 ### Step overview
 

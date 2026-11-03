@@ -2,7 +2,15 @@
 
 from django.urls import path
 
-from .views import continue_view, deep_link_return_view, jwks_view, launch_view, login_view
+from .views import (
+    continue_view,
+    deep_link_picker_view,
+    deep_link_return_view,
+    jwks_view,
+    launch_view,
+    login_view,
+    register_view,
+)
 
 app_name = "lti"
 
@@ -11,5 +19,7 @@ urlpatterns = [
     path("login/", login_view, name="login"),
     path("launch/", launch_view, name="launch"),
     path("continue/<str:token>/", continue_view, name="continue"),
+    path("register/<str:invite_token>/", register_view, name="register"),
+    path("deep-link/<str:token>/picker", deep_link_picker_view, name="deep_link_picker"),
     path("deep-link/<uuid:session_id>/return/", deep_link_return_view, name="deep_link_return"),
 ]

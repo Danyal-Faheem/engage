@@ -97,6 +97,8 @@ def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.Comp
         "ENGAGE_ALLOW_INSECURE_DEV",
         "ENGAGE_TRUST_PROXY",
         "ENGAGE_TEST_FAKE_OAUTH",
+        "ENGAGE_DR_ALLOW_PRIVATE_HOSTS",
+        "ENGAGE_PUBLIC_BASE_URL",
         "ENGAGE_SPA_DIR",
         "CSRF_TRUSTED_ORIGINS",
     ):
@@ -251,8 +253,34 @@ def test_version_synchronization_across_packages() -> None:
     assert "frontend/package.json" in versions
     assert "tutor-plugin/tutorengage/__init__.py" in versions
 
+    assert "moodle-plugin/local_engage/version.php" in versions
+
     errors = verify_versions(repo_root)
     assert not errors, f"Version synchronization errors: {errors}"
+
+
+def test_version_synchronization_detects_moodle_plugin_drift(tmp_path: Path) -> None:
+    """A local_engage release that differs from the package version is reported."""
+    repo_root = Path(__file__).resolve().parents[2]
+    for rel in (
+        "pyproject.toml",
+        "service/pyproject.toml",
+        "tutor-plugin/pyproject.toml",
+        "frontend/package.json",
+        "tutor-plugin/tutorengage/__init__.py",
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((repo_root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+    plugin = tmp_path / "moodle-plugin" / "local_engage"
+    plugin.mkdir(parents=True)
+    (plugin / "version.php").write_text(
+        "<?php\n$plugin->component = 'local_engage';\n$plugin->release = '9.9.9';\n",
+        encoding="utf-8",
+    )
+
+    errors = verify_versions(tmp_path)
+    assert any("mismatch" in err and "local_engage" in err for err in errors)
 
 
 def test_version_synchronization_tag_verification() -> None:
@@ -428,3 +456,71 @@ def test_compose_passes_the_public_base_url_to_init_and_web() -> None:
     assert (
         dev.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}") == 2
     )
+
+
+@pytest.mark.parametrize(
+    ("env", "accepted"),
+    [
+        ({"DJANGO_DEBUG": "0"}, False),
+        ({"DJANGO_DEBUG": "0", "ENGAGE_DR_ALLOW_PRIVATE_HOSTS": "0"}, False),
+        ({"DJANGO_DEBUG": "1", "ENGAGE_DR_ALLOW_PRIVATE_HOSTS": "1"}, True),
+    ],
+)
+def test_dynamic_registration_private_host_override_is_off_unless_debug_opts_in(
+    env: dict[str, str | None], accepted: bool
+) -> None:
+    """The SSRF-guard override is off by default and only DEBUG can turn it on."""
+    result = _read_setting("ENGAGE_DR_ALLOW_PRIVATE_HOSTS", env)
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) is accepted
+
+
+def test_dynamic_registration_private_host_override_is_refused_without_debug() -> None:
+    """A production install that sets the override fails to start, like the fake OAuth switch."""
+    result = _read_setting(
+        "ENGAGE_DR_ALLOW_PRIVATE_HOSTS",
+        {"DJANGO_DEBUG": "0", "ENGAGE_DR_ALLOW_PRIVATE_HOSTS": "1"},
+    )
+
+    assert result.returncode != 0
+    assert "ENGAGE_DR_ALLOW_PRIVATE_HOSTS requires DJANGO_DEBUG=1" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://engage.example.edu",
+        "https://engage.example.edu/",
+        "https://engage.example.edu:8443",
+        "http://engage.example.edu",
+        "",
+    ],
+)
+def test_public_base_url_accepts_an_origin(value: str) -> None:
+    """A plain origin, with or without a trailing slash or port, is accepted as given."""
+    result = _read_setting("ENGAGE_PUBLIC_BASE_URL", {"ENGAGE_PUBLIC_BASE_URL": value})
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "engage.example.edu",
+        "ftp://engage.example.edu",
+        "https://",
+        "https://user:pw@engage.example.edu",
+        "https://engage.example.edu/prefix",
+        "https://engage.example.edu?x=1",
+        "https://engage.example.edu/#frag",
+        "https://engage.example.edu:notaport",
+    ],
+)
+def test_public_base_url_rejects_values_that_would_corrupt_built_urls(value: str) -> None:
+    """Credentials, a path, a query or a fragment would break every URL built from the value."""
+    result = _read_setting("ENGAGE_PUBLIC_BASE_URL", {"ENGAGE_PUBLIC_BASE_URL": value})
+
+    assert result.returncode != 0
+    assert "ENGAGE_PUBLIC_BASE_URL" in result.stderr

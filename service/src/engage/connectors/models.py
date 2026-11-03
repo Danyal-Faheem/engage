@@ -7,6 +7,7 @@ import os
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -20,6 +21,7 @@ class Connector(models.Model):
         """Supported LMS platform types."""
 
         OPENEDX = "openedx", "Open edX"
+        MOODLE = "moodle", "Moodle"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=32, choices=Kind.choices, default=Kind.OPENEDX)
@@ -27,8 +29,13 @@ class Connector(models.Model):
     login_provider = models.ForeignKey(
         "identity.LoginProvider",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="connectors",
-        help_text="External user ID namespace for identity linking.",
+        help_text=(
+            "External user ID namespace for identity linking. May be empty only for an LMS "
+            "whose LTI subject is its user id (Moodle); the LTI registration then links users."
+        ),
     )
     registration = models.ForeignKey(
         "lti.LTIRegistration",
@@ -44,7 +51,11 @@ class Connector(models.Model):
         blank=True,
         help_text="Internal network LMS base URL if differing from public base URL.",
     )
-    client_id = models.CharField(max_length=255)
+    client_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="OAuth client id; may be blank for Moodle, whose web-service token needs none.",
+    )
     client_secret_env = models.CharField(
         max_length=120,
         help_text="Name of environment variable storing client secret.",
@@ -97,12 +108,91 @@ class Connector(models.Model):
             ValidationError: If client_secret_env contains invalid characters or forbidden names.
         """
         super().clean()
+        if self.login_provider_id is None:
+            self._require_lti_linking()
+        self._require_https_for_moodle()
+        self._require_lti_registration_on_same_site()
         if self.base_url:
             self.base_url = self.base_url.rstrip("/")
         if self.internal_base_url:
             self.internal_base_url = self.internal_base_url.rstrip("/")
         if self.client_secret_env:
             self.client_secret_env = validate_secret_env_name(self.client_secret_env)
+
+    def _require_lti_linking(self) -> None:
+        """Check that a connector without a login provider can link users through LTI.
+
+        Raises:
+            ValidationError: If the adapter does not declare that the LTI subject is the LMS
+                user id, or no LTI registration is set to carry the identities.
+        """
+        from engage.connectors.adapters import Capability, get_adapter
+
+        try:
+            capabilities = get_adapter(self).capabilities()
+        except ValueError:
+            capabilities = frozenset()
+        if Capability.LTI_SUBJECT_IS_USER_ID not in capabilities:
+            raise ValidationError(
+                {"login_provider": "A login provider is required for this kind of LMS."}
+            )
+        if self.registration_id is None:
+            raise ValidationError(
+                {"registration": "An LTI registration is required when there is no login provider."}
+            )
+
+    def _require_lti_registration_on_same_site(self) -> None:
+        """Check that the LTI registration belongs to the LMS this connector reads.
+
+        LTI-identity linking treats the LTI subject as the connector's user id, which only holds
+        when both come from the same site. Attaching site A's registration to site B's connector
+        would link A's user 5 to B's roster id 5.
+
+        Raises:
+            ValidationError: If the registration issuer and the base URL have different origins.
+        """
+        from engage.connectors.adapters import Capability, get_adapter
+        from engage.http_guard import origin_of
+
+        registration = self.registration
+        if registration is None or not self.base_url:
+            return
+        try:
+            capabilities = get_adapter(self).capabilities()
+        except ValueError:
+            return
+        if Capability.LTI_SUBJECT_IS_USER_ID not in capabilities:
+            return
+        try:
+            same = origin_of(registration.issuer) == origin_of(self.base_url)
+        except ValueError:
+            same = False
+        if not same:
+            raise ValidationError(
+                {
+                    "registration": (
+                        "The LTI registration issuer must be on the same origin as the "
+                        "connector base URL, otherwise users of two sites would be mixed up."
+                    )
+                }
+            )
+
+    def _require_https_for_moodle(self) -> None:
+        """Refuse a plain-http Moodle connector outside DEBUG: its token would travel in clear.
+
+        Raises:
+            ValidationError: If a Moodle connector URL is not https and DEBUG is off.
+        """
+        if self.kind != self.Kind.MOODLE or settings.DEBUG:
+            return
+        for field, value in (
+            ("base_url", self.base_url),
+            ("internal_base_url", self.internal_base_url),
+        ):
+            if value and not value.lower().startswith("https://"):
+                raise ValidationError(
+                    {field: "A Moodle connector must use https: the web-service token is a secret."}
+                )
 
     @property
     def client_secret(self) -> str:
@@ -238,6 +328,47 @@ class CourseGroup(models.Model):
         return f"{self.name} [{self.get_kind_display()}] ({course_name})"
 
 
+class SiteGroup(models.Model):
+    """Mirror of a site-level group that is not tied to one course, such as a Moodle cohort.
+
+    Only groups staff mark as tracked get members mirrored (data minimisation).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    connector = models.ForeignKey(
+        Connector,
+        on_delete=models.PROTECT,
+        related_name="site_groups",
+    )
+    external_id = models.CharField(max_length=255)
+    name = models.CharField(max_length=255)
+    tracked = models.BooleanField(
+        default=False,
+        help_text="Staff opt-in: only tracked groups have members mirrored and a space.",
+    )
+    space = models.OneToOneField(
+        "organizations.Organization",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="site_group",
+    )
+    synced_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("connector", "name", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("connector", "external_id"),
+                name="connectors_site_group_uniq",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Return human-readable representation."""
+        return f"{self.name} ({self.connector.name})"
+
+
 class ExternalUser(models.Model):
     """Mirror record for an upstream LMS user discovered in rosters."""
 
@@ -368,6 +499,35 @@ class CourseGroupMembership(models.Model):
     def __str__(self) -> str:
         """Return human-readable representation."""
         return f"GroupMembership {self.enrollment_id} in {self.group.name}"
+
+
+class SiteGroupMembership(models.Model):
+    """Membership of a mirrored external user in a tracked site group."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    site_group = models.ForeignKey(
+        SiteGroup,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    external_user = models.ForeignKey(
+        ExternalUser,
+        on_delete=models.CASCADE,
+        related_name="site_group_memberships",
+    )
+
+    class Meta:
+        ordering = ("site_group", "external_user", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("site_group", "external_user"),
+                name="connectors_site_group_member_uniq",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Return human-readable representation."""
+        return f"SiteGroupMembership {self.external_user_id} in {self.site_group_id}"
 
 
 class Program(models.Model):

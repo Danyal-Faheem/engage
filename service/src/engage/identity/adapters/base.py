@@ -16,6 +16,10 @@ class Profile:
     name: str
 
 
+class OAuthExchangeError(Exception):
+    """Raised by any adapter when a token exchange or profile verification fails."""
+
+
 class OAuthAdapter(Protocol):
     """Protocol for external identity provider adapters."""
 

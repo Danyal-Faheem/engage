@@ -1,7 +1,22 @@
 """Django admin configuration for LTI models."""
 
-from django.contrib import admin
-from django.http import HttpRequest
+from __future__ import annotations
+
+from typing import Any, cast
+
+from django import forms
+from django.contrib import admin, messages
+from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
+from django.core.exceptions import PermissionDenied
+from django.db.models import QuerySet
+from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
+from django.urls import path
+from django.utils.cache import add_never_cache_headers
+
+from engage.accounts.models import User
+from engage.http_guard import origin_of
+from engage.identity.models import LoginProvider
 
 from .models import (
     DeepLinkSession,
@@ -11,18 +26,347 @@ from .models import (
     LTIIdentity,
     LTIRegistration,
     PendingLaunch,
+    RegistrationInvite,
     ToolKey,
 )
+from .services import (
+    INVITE_TTL,
+    PublicUrlNotConfiguredError,
+    approve_registration,
+    create_registration_invite,
+    registration_invite_url,
+)
+
+
+class RegistrationInviteForm(forms.Form):
+    """Details of a new Dynamic Registration invite."""
+
+    note = forms.CharField(
+        max_length=200,
+        required=False,
+        help_text='A label for staff, for example "Moodle production".',
+    )
+    login_provider = forms.ModelChoiceField(
+        queryset=LoginProvider.objects.none(),
+        required=False,
+        help_text="Optional. Paired with the registration so users can log in with this LMS.",
+    )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Limit the provider choices to enabled providers."""
+        super().__init__(*args, **kwargs)
+        provider_field: forms.ModelChoiceField[LoginProvider] = self.fields[  # type: ignore[assignment]
+            "login_provider"
+        ]
+        provider_field.queryset = LoginProvider.objects.filter(enabled=True)
+
+
+def _invite_created_response(
+    modeladmin: admin.ModelAdmin[Any], request: HttpRequest, url: str
+) -> TemplateResponse:
+    """Render the one-time page that shows a new invite URL.
+
+    The URL holds the plaintext token. It is rendered into this response only: it is not written
+    to the messages framework (cookie or session storage), the database or a log, and the page is
+    marked as uncacheable and as sending no Referer.
+
+    Args:
+        modeladmin: The admin the request came through.
+        request: The current request.
+        url: The full registration URL, including the token.
+
+    Returns:
+        The response to return from the view or action.
+    """
+    response = TemplateResponse(
+        request,
+        "admin/lti/registrationinvite/invite_created.html",
+        {
+            **modeladmin.admin_site.each_context(request),
+            "title": "Registration invite created",
+            "opts": RegistrationInvite._meta,
+            "invite_url": url,
+            "invite_ttl_hours": int(INVITE_TTL.total_seconds() // 3600),
+        },
+    )
+    response["Referrer-Policy"] = "no-referrer"
+    add_never_cache_headers(response)
+    return response
+
+
+def _foreign_endpoints(registration: LTIRegistration) -> list[str]:
+    """List the registration's endpoint URLs that are not on the issuer's origin.
+
+    Some platforms legitimately serve keys from another host, but staff should look at each one
+    before approving, because the key set URL is fetched on every launch.
+
+    Args:
+        registration: The registration awaiting approval.
+
+    Returns:
+        The URLs whose scheme, host or port differ from the issuer's (all of them if the issuer
+        cannot be parsed).
+    """
+    urls = [
+        registration.auth_login_url,
+        registration.auth_token_url,
+        registration.platform_jwks_url,
+    ]
+    try:
+        issuer_origin = origin_of(registration.issuer)
+    except ValueError:
+        return [url for url in urls if url]
+    foreign = []
+    for url in urls:
+        try:
+            if url and origin_of(url) != issuer_origin:
+                foreign.append(url)
+        except ValueError:
+            foreign.append(url)
+    return foreign
 
 
 @admin.register(LTIRegistration)
 class LTIRegistrationAdmin(admin.ModelAdmin):
     """Admin configuration for LTIRegistration."""
 
-    list_display = ("issuer", "client_id", "login_provider", "enabled", "updated_at")
-    list_filter = ("enabled", "login_provider")
+    list_display = (
+        "issuer",
+        "client_id",
+        "platform_family",
+        "source",
+        "login_provider",
+        "enabled",
+        "updated_at",
+    )
+    list_filter = ("enabled", "source", "platform_family", "login_provider")
     list_select_related = ("login_provider",)
-    search_fields = ("issuer", "client_id")
+    search_fields = ("issuer", "client_id", "platform_family")
+    readonly_fields = (
+        "source",
+        "platform_family",
+        "platform_version",
+        "registration_client_uri",
+        "created_at",
+        "updated_at",
+    )
+    actions = ("approve_and_enable", "create_registration_invite")
+
+    @admin.action(description="Approve and enable", permissions=["change"])
+    def approve_and_enable(
+        self, request: HttpRequest, queryset: QuerySet[LTIRegistration]
+    ) -> HttpResponse | None:
+        """Enable the selected registrations after staff have seen what they are approving.
+
+        The first request shows each registration's platform family, issuer and endpoints, and
+        whether a deployment id exists. Only the confirming request changes anything.
+
+        Args:
+            request: The current request.
+            queryset: The selected registrations.
+
+        Returns:
+            The confirmation page, or None once the registrations are approved.
+        """
+        pending = queryset.filter(enabled=False).select_related("login_provider")
+        if request.POST.get("post"):
+            approver: User = request.user  # type: ignore[assignment]
+            approved = 0
+            for registration in pending:
+                if approve_registration(registration, approved_by=approver):
+                    approved += 1
+            skipped = queryset.count() - approved
+            self.message_user(
+                request,
+                f"Approved and enabled {approved} registration(s)."
+                + (f" {skipped} were already enabled." if skipped else ""),
+                messages.SUCCESS,
+            )
+            return None
+        if not pending:
+            self.message_user(
+                request, "The selected registrations are already enabled.", messages.WARNING
+            )
+            return None
+        rows = [
+            {
+                "registration": registration,
+                "deployments": registration.deployments.count(),
+                "foreign_endpoints": _foreign_endpoints(registration),
+            }
+            for registration in pending
+        ]
+        return TemplateResponse(
+            request,
+            "admin/lti/ltiregistration/approve_confirmation.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Approve and enable registrations",
+                "opts": self.model._meta,
+                "rows": rows,
+                "queryset": queryset,
+                "action_checkbox_name": ACTION_CHECKBOX_NAME,
+                "already_enabled": queryset.count() - len(rows),
+            },
+        )
+
+    @admin.action(description="Create registration invite", permissions=["add_invite"])
+    def create_registration_invite(
+        self, request: HttpRequest, queryset: QuerySet[LTIRegistration]
+    ) -> HttpResponse | None:
+        """Mint an invite to re-register one platform, with the same login provider.
+
+        Use the Registration invites page to mint one for a platform that is not registered yet.
+
+        Args:
+            request: The current request.
+            queryset: The selected registrations. Exactly one must be selected.
+
+        Returns:
+            The one-time page that shows the URL, or None with a message when the selection is
+            not exactly one registration or the public URL is not usable.
+        """
+        if queryset.count() != 1:
+            self.message_user(
+                request, "Select exactly one registration to re-register.", messages.WARNING
+            )
+            return None
+        registration = queryset.select_related("login_provider").get()
+        try:
+            registration_invite_url("probe")  # fail before minting if URLs cannot be built
+        except PublicUrlNotConfiguredError:
+            self.message_user(
+                request,
+                "ENGAGE_PUBLIC_BASE_URL is not usable, so a registration URL cannot be built.",
+                messages.ERROR,
+            )
+            return None
+        _, token = create_registration_invite(
+            cast(User, request.user),
+            note=f"Re-register {registration.issuer}"[:200],
+            login_provider=registration.login_provider,
+        )
+        return _invite_created_response(self, request, registration_invite_url(token))
+
+    def has_add_invite_permission(self, request: HttpRequest) -> bool:
+        """Check that the user may mint registration invites.
+
+        Args:
+            request: The current request.
+
+        Returns:
+            True if the user is staff and has the add permission on invites.
+        """
+        return bool(request.user.is_staff and request.user.has_perm("lti.add_registrationinvite"))
+
+
+@admin.register(RegistrationInvite)
+class RegistrationInviteAdmin(admin.ModelAdmin):
+    """Single-use Dynamic Registration invites. The token is shown once, at creation."""
+
+    list_display = (
+        "note",
+        "created_by",
+        "login_provider",
+        "created_at",
+        "expires_at",
+        "consumed_at",
+        "registration",
+    )
+    list_select_related = ("created_by", "login_provider", "registration")
+    search_fields = ("note",)
+    exclude = ("token_hash",)
+
+    def get_readonly_fields(self, request: HttpRequest, obj: Any = None) -> tuple[str, ...]:
+        """Make every field read-only: an invite is created through the add form and never edited.
+
+        Args:
+            request: The current request.
+            obj: The invite being viewed, if any.
+
+        Returns:
+            The names of all displayed fields.
+        """
+        return (
+            "note",
+            "created_by",
+            "login_provider",
+            "created_at",
+            "expires_at",
+            "consumed_at",
+            "registration",
+        )
+
+    def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Forbid editing: the token digest and expiry are fixed when the invite is minted.
+
+        Args:
+            request: The current request.
+            obj: The invite, if any.
+
+        Returns:
+            False, always. Users with the view permission can still look at invites.
+        """
+        return False
+
+    def get_urls(self) -> list[Any]:
+        """Route the add page to the invite-minting view.
+
+        Returns:
+            The admin URLs with the standard add page replaced.
+        """
+        custom = [
+            path(
+                "add/",
+                self.admin_site.admin_view(self.create_invite_view),
+                name="lti_registrationinvite_add",
+            )
+        ]
+        return custom + super().get_urls()
+
+    def create_invite_view(self, request: HttpRequest) -> HttpResponse:
+        """Show the invite form, and on a valid POST mint the invite and show its URL once.
+
+        Args:
+            request: The current request.
+
+        Returns:
+            The form, the one-time URL page, or a redirect-free error page.
+
+        Raises:
+            PermissionDenied: If the user may not add invites.
+        """
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+        try:
+            registration_invite_url("probe")
+        except PublicUrlNotConfiguredError:
+            self.message_user(
+                request,
+                "ENGAGE_PUBLIC_BASE_URL is not usable, so a registration URL cannot be built. "
+                "Set it to the public HTTPS address of Engage.",
+                messages.ERROR,
+            )
+            form = None
+        else:
+            form = RegistrationInviteForm(request.POST or None)
+            if request.method == "POST" and form.is_valid():
+                _, token = create_registration_invite(
+                    cast(User, request.user),
+                    note=form.cleaned_data["note"],
+                    login_provider=form.cleaned_data["login_provider"],
+                )
+                return _invite_created_response(self, request, registration_invite_url(token))
+        return TemplateResponse(
+            request,
+            "admin/lti/registrationinvite/create_invite.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Create registration invite",
+                "opts": self.model._meta,
+                "form": form,
+            },
+        )
 
 
 @admin.register(LTIDeployment)

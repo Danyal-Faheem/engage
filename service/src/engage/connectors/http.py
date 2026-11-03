@@ -16,10 +16,17 @@ from django.core.cache import cache
 from requests.auth import HTTPBasicAuth
 
 from engage.connectors.models import Connector
+from engage.http_guard import (
+    DEFAULT_CONNECT_TIMEOUT,
+    STREAM_CHUNK_SIZE,
+    ResponseTooLarge,
+    check_declared_length,
+    read_capped_body,
+)
+from engage.http_guard import origin_of as _origin_of
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONNECT_TIMEOUT = 3.0
 DEFAULT_READ_TIMEOUT = 20.0
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
 DEFAULT_MAX_PAGES = 2000
@@ -60,24 +67,6 @@ def endpoint_template(method: str, path_or_url: str) -> str:
         else:
             segments.append(segment)
     return f"{method.upper()} {'/'.join(segments)}"
-
-
-def _origin_of(url: str) -> tuple[str, str, int | None]:
-    """Return the (scheme, host, port) origin of an absolute URL, with default ports filled in.
-
-    Args:
-        url: Absolute http or https URL.
-
-    Returns:
-        Lower-cased scheme and host, and the explicit or default port.
-
-    Raises:
-        ValueError: If the URL has an invalid port.
-    """
-    parts = urllib.parse.urlsplit(url)
-    scheme = parts.scheme.lower()
-    port = parts.port or {"http": 80, "https": 443}.get(scheme)
-    return scheme, (parts.hostname or "").lower(), port
 
 
 def _log_target(url: str) -> str:
@@ -433,22 +422,18 @@ class ConnectorHttpClient:
         Raises:
             ConnectorHttpError: If Content-Length or body exceeds max_bytes.
         """
-        content_length = response.headers.get("Content-Length")
-        if content_length is not None:
-            try:
-                length = int(content_length)
-                if length > self.max_bytes:
-                    raise ConnectorHttpError(
-                        "too_large",
-                        status_code=response.status_code,
-                        message=(
-                            f"Response size {length} bytes exceeds maximum limit "
-                            f"of {self.max_bytes} bytes"
-                        ),
-                        endpoint=endpoint,
-                    )
-            except ValueError:
-                pass
+        try:
+            check_declared_length(response.headers.get("Content-Length"), self.max_bytes)
+        except ResponseTooLarge as err:
+            raise ConnectorHttpError(
+                "too_large",
+                status_code=response.status_code,
+                message=(
+                    f"Response size {err.declared} bytes exceeds maximum limit "
+                    f"of {self.max_bytes} bytes"
+                ),
+                endpoint=endpoint,
+            ) from None
 
         if response._content is not False and response._content is not None:
             if len(response._content) > self.max_bytes:
@@ -464,17 +449,16 @@ class ConnectorHttpClient:
             response._content = b""
             return b""
 
-        body = bytearray()
-        for chunk in response.iter_content(chunk_size=65536):
-            if chunk:
-                body.extend(chunk)
-                if len(body) > self.max_bytes:
-                    raise ConnectorHttpError(
-                        "too_large",
-                        status_code=response.status_code,
-                        message=(f"Response size exceeded maximum limit of {self.max_bytes} bytes"),
-                    )
-        content_bytes = bytes(body)
+        try:
+            content_bytes = read_capped_body(
+                response.iter_content(chunk_size=STREAM_CHUNK_SIZE), self.max_bytes
+            )
+        except ResponseTooLarge:
+            raise ConnectorHttpError(
+                "too_large",
+                status_code=response.status_code,
+                message=f"Response size exceeded maximum limit of {self.max_bytes} bytes",
+            ) from None
         response._content = content_bytes
         return content_bytes
 

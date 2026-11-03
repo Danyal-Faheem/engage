@@ -1,0 +1,70 @@
+{
+  "openapi": "3.1.0",
+  "paths": {
+    "/admin/oauth2/server/clients/{client}/secrets/create": [
+      "POST"
+    ],
+    "/admin/oauth2/server/clients/{client}/secrets": [
+      "GET"
+    ],
+    "/admin/oauth2/server/secrets/revoke": [
+      "POST"
+    ],
+    "/admin/oauth2/server/clients/{client}/disable": [
+      "POST"
+    ],
+    "/admin/oauth2/server/clients/{client}/reactivate": [
+      "POST"
+    ],
+    "/admin/oauth2/server/clients/{client}/delete": [
+      "POST"
+    ],
+    "/question/counts": [
+      "GET"
+    ],
+    "/question/banks": [
+      "GET"
+    ],
+    "/question/categories": [
+      "GET"
+    ],
+    "/user/{user}/preferences/{preference}": [
+      "GET",
+      "POST"
+    ],
+    "/user/{user}/preferences": [
+      "GET",
+      "POST"
+    ],
+    "/core/templates/{themename}/{component}/{identifier}": [
+      "GET"
+    ]
+  },
+  "oauth2_scopes": [
+    "core_admin:config:read",
+    "core_admin:config:write",
+    "core_course:course:backup",
+    "core_course:course:content:delete",
+    "core_course:course:content:read",
+    "core_course:course:content:write",
+    "core_course:course:delete",
+    "core_course:course:read",
+    "core_course:course:restore",
+    "core_course:course:structure:delete",
+    "core_course:course:structure:read",
+    "core_course:course:structure:write",
+    "core_course:course:write",
+    "core_enrol:enrolment:delete",
+    "core_enrol:enrolment:read",
+    "core_enrol:enrolment:write",
+    "core_grades:grade:read",
+    "core_grades:grade:read:self",
+    "core_grades:grade:write",
+    "core_user:user:create",
+    "core_user:user:delete",
+    "core_user:user:read",
+    "core_user:user:read:self",
+    "core_user:user:update",
+    "core_user:user:update:self"
+  ]
+}

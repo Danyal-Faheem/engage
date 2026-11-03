@@ -154,7 +154,9 @@ export const ClubProfileView: React.FC = () => {
   const activeTab = tabs.some((tab) => tab.id === selectedTab) ? selectedTab : "overview";
 
   const kindLabel = isCourseSpace
-    ? "Course space"
+    ? organization.site_group
+      ? "Cohort"
+      : "Course space"
     : organizationCategoryLabel(organization.category);
   const canJoin =
     !isCourseSpace && !isMember && !isPendingApproval && organization.status !== "archived";

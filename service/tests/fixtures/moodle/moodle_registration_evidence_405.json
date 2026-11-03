@@ -1,0 +1,36 @@
+{
+  "received_query_keys": [
+    "openid_configuration",
+    "registration_token"
+  ],
+  "registration_token_present": true,
+  "request_headers": {
+    "Host": "localhost:8110",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+    "Sec-Fetch-Site": "same-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "iframe",
+    "Referer": "http://localhost:8100/"
+  },
+  "registration_token_claims": {
+    "sub": "zm2U6pDF7ZyJ5VM",
+    "scope": "reg",
+    "iat": 1793726118,
+    "exp": 1793729718
+  },
+  "openid_config_status": 200,
+  "openid_config_headers": {
+    "Content-Type": "application/json; charset=utf-8"
+  },
+  "origin_checks": {
+    "config_url_origin": "http://localhost:8100",
+    "issuer_origin": "http://localhost:8100",
+    "registration_endpoint_origin": "http://localhost:8100",
+    "config_origin_eq_issuer_origin": true,
+    "registration_endpoint_on_issuer_origin": true
+  },
+  "registration_status": 200,
+  "registration_response_headers": {
+    "Content-Type": "application/json; charset=utf-8"
+  }
+}

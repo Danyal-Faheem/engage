@@ -7,7 +7,7 @@ from typing import Any
 from rest_framework import serializers
 
 from engage.accounts.models import User
-from engage.connectors.models import Course
+from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import _is_staff
@@ -87,6 +87,15 @@ class CourseSummarySerializer(serializers.ModelSerializer):
     class Meta:
         model = Course
         fields = ("id", "title", "code")
+        read_only_fields = fields
+
+
+class SiteGroupSummarySerializer(serializers.ModelSerializer):
+    """Site-wide LMS group (a Moodle cohort) that a space mirrors. Name only, no LMS ids."""
+
+    class Meta:
+        model = SiteGroup
+        fields = ("id", "name")
         read_only_fields = fields
 
 
@@ -194,6 +203,7 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
     """Detailed serializer for organization profile with caller membership flags."""
 
     course = CourseSummarySerializer(read_only=True, allow_null=True)
+    site_group = SiteGroupSummarySerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = Organization
@@ -220,6 +230,7 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "can_manage",
             "membership_status",
             "course",
+            "site_group",
         )
         read_only_fields = fields
 

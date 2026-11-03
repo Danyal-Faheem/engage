@@ -289,7 +289,8 @@ Login providers configured via the Django admin or initialization scripts read t
 | `ENGAGE_SYNC_MAX_ENROLLMENTS` | Integer | `50000` | Largest roster one course sync reads. A larger course fails with `too_large` and is not fetched in full. |
 | `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
 | `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
-| `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses. Set it to the public HTTPS address of Engage. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking, and `engage_doctor` fails. |
+| `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses and every URL sent during Dynamic Registration. Set it to the public HTTPS address of Engage. It must be an origin: no path, query, fragment or credentials, or the process refuses to start. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking and a `not_configured` error for registration, and `engage_doctor` fails. |
+| `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
 
 ---
 
@@ -419,6 +420,66 @@ For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_B
 
 The endpoints are `GET /api/v1/deep-links/<id>/`, `GET /api/v1/deep-links/<id>/candidates/` and `POST /api/v1/deep-links/<id>/respond/`. They require a signed-in user who owns the session, and for a course-context session, an active elevated launch.
 
+#### Framed picker (Moodle)
+
+Moodle opens "Select content" in a modal iframe, and the LMS may only accept the signed response from inside that frame. When a Deep Linking launch arrives with `Sec-Fetch-Dest: iframe` (or `document_target` of `iframe`/`frame`), Engage does not start a browser session and does not open a new tab. This is a narrow, deliberate exception to "no app framing":
+
+- `continue` resolves the user only from an existing `LTIIdentity` (never by email or username). An unknown subject gets a session with no user.
+- It mints a single-use 256-bit token (only its SHA-256 is stored, 30 minutes) and sends the frame to `/lti/deep-link/<token>/picker`. That page may be framed only by the registration's issuer origin, may submit forms only to itself and the LMS return URL, sends no Referer, and sets no cookie.
+- The picker API accepts the token as `X-Engage-Deep-Link` on the three `/api/v1/deep-links/` endpoints only. It gives no access to any other API. Candidates are what that user may see, or listed clubs and campus events for a new identity.
+- Submitting the selection consumes the session. A replayed or expired token is refused. Moodle must be able to fetch Engage's `/lti/jwks/` over public HTTPS to accept the response.
+- Course associations ("discovery hints") are written only when the subject already has an Engage user.
+
+### LTI Advantage Dynamic Registration
+
+An LMS that supports LTI Advantage Dynamic Registration (Moodle 3.10+, Canvas, Brightspace) can register with Engage from one URL, with no hand-copied keys. Open edX does not support it, so it keeps the Tutor-provisioned registration.
+
+1. In Django admin, open **LTI › Registration invites › Add**, add an optional note and an optional login provider, and create the invite. The registration URL (`<ENGAGE_PUBLIC_BASE_URL>/lti/register/<token>/`) is shown once. Only a digest is stored, so a lost URL means a new invite. An invite works once and expires after 24 hours. **Registration URLs contain a live secret:** paste it straight into the LMS.
+2. Paste the URL into the LMS as the LTI Advantage tool URL (in Moodle: Site administration › Plugins › External tool › Manage tools). The LMS adds `openid_configuration` and, usually, `registration_token`; Engage reads the platform's configuration, posts its own registration, and shows "Registered — waiting for approval by Engage staff".
+3. In admin, select the new registration under **LTI registrations** and run **Approve and enable**. The confirmation page shows the platform, issuer and endpoints. Registrations created this way are disabled until then, so no launch is accepted before staff approve it.
+4. If the LMS returned no deployment ID (Canvas does not), add the deployment under **LTI deployments**. Engage never trusts a new deployment ID automatically.
+
+Engage only talks to the platform's `openid_configuration` and registration endpoint when the invite is valid, and it treats everything the platform sends as untrusted:
+
+- The configuration URL must be `https` with no credentials or fragment, and must resolve only to public addresses. Loopback, private, link-local, carrier-grade NAT, multicast and reserved ranges (including IPv6 and IPv4-mapped forms) are refused. The host is resolved once and Engage connects to that address with the original host name in `Host` and TLS SNI, so a second DNS answer cannot redirect the request. The registration POST gets the same treatment.
+- Redirects are never followed. Timeouts are 3 s to connect and 10 s to read. The configuration is capped at 256 KB and the registration response at 64 KB. Compressed responses are refused. Proxy variables are ignored. TLS uses the `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` bundle if set, otherwise the bundled CA list, so an institution with a private CA configures it once for connectors and registration.
+- The configuration's `issuer` must have the same scheme, host and port as the configuration URL, and `registration_endpoint` must be on the issuer's origin. The platform must offer `private_key_jwt` and `RS256`.
+- Every URL Engage sends comes from `ENGAGE_PUBLIC_BASE_URL`, never from the request `Host` header. The tool `domain` is the host and port of that URL, because Moodle rejects a registration whose `domain` differs from its `target_link_uri`.
+- Moodle shows the registration page inside an iframe on its Manage tools page, so the page's `frame-ancestors` is the validated issuer origin (and `'none'` before a configuration has been accepted). The page tells Moodle to close the frame with the `org.imsglobal.lti.close` message.
+- Moodle creates the new tool as pending and with an embedded launch container. An admin must activate it and set "Launch container: New window"; the `local_engage` plugin automates this (see [Moodle](#moodle)).
+- The requested `email` claim makes Moodle send email addresses. Engage never links accounts by email, so a deployment that does not want addresses can drop `email` from the claims.
+- The platform's `registration_token` is sent only as a Bearer header to its own registration endpoint. It, the `registration_access_token` and the invite token are never stored or written to Engage's logs.
+
+A failed attempt, including a platform outage or a refusal, does not use up the invite, so you can retry. Failures show a stable code: `invite_invalid`, `config_unreachable`, `config_invalid`, `issuer_mismatch`, `registration_rejected`, `duplicate_registration`, `not_configured` (no usable `ENGAGE_PUBLIC_BASE_URL`), `method_not_allowed` or `internal_error`. Pages and logs never include upstream response text.
+
+The registration URL and its `registration_token` travel in the request line, so a reverse proxy or gunicorn access log records them. Exclude `/lti/register/` from access logs, or redact its path and query, and keep access logs private.
+
+For a local moodle-docker stack on the same machine, set `DJANGO_DEBUG=1` and `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1`. Together they allow `http://` and loopback or private addresses for Dynamic Registration only. The override is refused at startup without `DJANGO_DEBUG=1`, and `engage_doctor` warns whenever it is on.
+
+### Moodle
+
+Engage connects to Moodle 4.5 LTS, 5.2 and 5.3 LTS (HTTPS in production) through the GPL-3.0-or-later `local_engage` plugin in [`moodle-plugin/local_engage/`](moodle-plugin/local_engage/). The plugin and the Engage service only talk over HTTP and LTI and share no code, so the service stays AGPL-3.0 and the plugin is GPL-3.0-or-later (Moodle requires that for plugins). Release zips are attached to each release as `local_engage-<version>.zip` with the top folder `engage/`: unzip it to `local/engage` (Moodle 4.5 to 5.0) or `public/local/engage` (Moodle 5.1 and later). The full operator guide, including the provisioning options and the spike findings, is in [`INSTALL.md`](moodle-plugin/local_engage/INSTALL.md) and [`README.md`](moodle-plugin/local_engage/README.md) next to the plugin.
+
+**Prerequisites:** Moodle 4.5+ with HTTPS; `ENGAGE_PUBLIC_BASE_URL` set on Engage; optionally the third-party [`local_oauth2`](https://github.com/enovation/moodle-local_oauth2) plugin (the branch matching your Moodle version, for example release 4.5.8 on `MOODLE_405_STABLE` and 5.3.0 on `MOODLE_503_STABLE`) so Moodle users can log in to Engage with their Moodle account. Without it, Moodle users launch from a course as launch-only users and are adopted later when a provider is paired. `local_oauth2` ships no licence file (only GPL file headers), so Engage never bundles it, and its first login per user shows a consent screen that cannot be skipped.
+
+**Install order:**
+
+1. Install `local_engage` and run the Moodle upgrade.
+2. In Engage admin, create a registration invite (see [Dynamic Registration](#lti-advantage-dynamic-registration)).
+3. In Moodle, open *Site administration › Plugins › Local plugins › Register Moodle with Engage*, paste the invite URL, and let Moodle's own Tool URL flow register Engage.
+4. In Engage admin, approve the registration.
+5. On the Moodle server, run `php local/engage/cli/finalize_registration.php --engage-url=https://<engage> --activate`. Registration cannot request a new window, so this sets the tool's launch container to "New window", makes it visible in the activity chooser and activates it.
+6. Run `umask 077; php local/engage/cli/provision.php --engage-url=https://<engage> --ip-restriction=<egress ip> [--oauth --provider-id=<id>] > connector.json` (the file holds secrets: `chmod 600` it and delete it once the values are in the environment; an existing `engage_connector` user the plugin did not create is refused unless you pass `--adopt-existing`) and put the printed web service token in an Engage environment variable (for example `ENGAGE_CONNECTOR_MOODLE_TOKEN`). In admin, create a Connector of kind Moodle that names that variable in `client_secret_env` and points at the LTI registration. The token and any OAuth client secret live only in the environment, never in Engage's database. Re-running `provision.php` rotates them, so Engage stops syncing until its environment holds the new values.
+7. Mark the courses and cohorts you want mirrored as tracked. Cohort membership is mirrored for tracked cohorts only.
+
+**What the connector may read.** The `engage_connector` role holds exactly `webservice/rest:use`, `moodle/course:view`, `moodle/course:enrolreview`, `moodle/user:viewdetails`, `moodle/cohort:view` and `moodle/site:accessallgroups` (plus `moodle/course:viewhiddencourses` with `--hidden-courses`), and the token can call only four functions: `core_course_get_courses_by_field`, `core_enrol_get_enrolled_users`, `core_cohort_search_cohorts` and `core_cohort_get_cohort_members`. It does not hold `moodle/course:managegroups`: group membership and names come from the enrolled-user rows. Restrict the token to Engage's egress address with `--ip-restriction`. A missing capability can make Moodle return an empty or role-less roster without an error, so Engage refuses suspicious rosters instead of removing members; check the connector health after provisioning. Teaching staff are `editingteacher` and `teacher`, learners are `student`; override with `ENGAGE_MOODLE_STAFF_ROLES` and `ENGAGE_MOODLE_LEARNER_ROLES` (comma-separated role shortnames).
+
+**Deep Linking.** Moodle runs "Select content" in a modal iframe, so Engage serves a narrow, token-scoped picker for that case (see Deep Linking above). Moodle ignores per-item window placement, so an activity created this way cannot ask for a new window; set the tool's launch container to "New window" (step 5). Moodle must be able to fetch Engage's `/lti/jwks/` over public HTTPS to accept the picker's response.
+
+**Privacy.** The connector exports Moodle user ids, full names, role shortnames, group names and, for tracked cohorts, cohort membership to Engage. Moodle always returns the full name with enrolled users. Retention and erasure follow the course data operations below and cover cohort memberships. The plugin stores no personal data itself and declares the external transfer in its Moodle privacy provider.
+
+**Local and private-network notes.** moodle-docker serves `http://localhost:<port>`, and Moodle redirects any other host name, so browse and configure `localhost`, not `127.0.0.1`. Moodle blocks requests to private hosts by default (`curlsecurityblockedhosts`, `curlsecurityallowedport`); relax them on a development site only if Moodle must reach a host-side Engage. Moodle 5.1+ serves from `public/`, and a source checkout of 5.x needs `composer install`. Exclude `/lti/register/` from reverse-proxy access logs, because the invite and registration token are in the URL. The nightly `.github/workflows/moodle-e2e.yml` shows a working end-to-end setup (`.github/moodle-e2e/`).
+
 ### Attendance Export
 
 `GET /api/v1/events/<event-id>/attendance.csv` (trailing slash optional) streams one row per registration, including cancelled ones. Only global staff, or an active officer of the event's organization, can download it. Anyone else is refused.
@@ -464,6 +525,7 @@ python service/manage.py engage_doctor
 - **Database Least-Privilege**: Verifies database connectivity and queries `pg_roles` to ensure the runtime application role is **not** a PostgreSQL superuser (`rolsuper = False`).
 - **Applied Migrations**: Checks Django's migration graph to confirm all database migrations are applied without unmigrated schema drift.
 - **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
+- **Dynamic Registration**: Warns when `ENGAGE_PUBLIC_BASE_URL` is plain `http://` outside `DJANGO_DEBUG` (registration needs `https`), and whenever `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` is on.
 - **LTI Tool Key**: Checks that an active LTI tool signing key exists. Without one, `/lti/jwks/` publishes no keys and Deep Linking returns 503. Fix it with `engage_rotate_tool_key --if-missing`.
 - **Static Assets Manifest**: In production, checks that `STATIC_ROOT` exists and contains a valid `staticfiles.json` manifest generated by `collectstatic`.
 - **Identity Provider Secrets**: Iterates over all enabled `LoginProvider` instances and validates that their corresponding client secret environment variables are non-empty.
@@ -726,3 +788,5 @@ make qa
 ## License
 
 Engage is open-source software licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for the full license text.
+
+The Moodle companion plugin in `moodle-plugin/local_engage/` is a separate program licensed under the **GNU General Public License v3.0 or later** (see its own `LICENSE`), because Moodle requires GPL for plugins that implement its interfaces. It communicates with Engage only over HTTP and LTI and shares no code with the service.

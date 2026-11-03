@@ -104,9 +104,25 @@ export function apiFormErrors(
  * @returns Parsed JSON response.
  * @throws ApiError if status is not 2xx.
  */
+/** Bearer token of the framed LTI Deep Linking picker. It lives in memory only. */
+let deepLinkToken: string | null = null;
+
+/**
+ * Sets the single-use token that authenticates the framed Deep Linking picker. It is sent only
+ * to `/api/v1/deep-links/` and never stored, because the frame has no session.
+ *
+ * @param token - Token from the picker URL, or null to clear it.
+ */
+export function setDeepLinkToken(token: string | null): void {
+  deepLinkToken = token;
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
+  if (deepLinkToken && path.startsWith("/api/v1/deep-links/")) {
+    headers.set("X-Engage-Deep-Link", deepLinkToken);
+  }
 
   // Add CSRF token for state-changing HTTP methods
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
@@ -163,9 +179,14 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
         (errorData?.detail === "Authentication credentials were not provided." ||
           errorData?.code === "not_authenticated"));
 
+    // A framed picker has no login to go back to: the frame cannot show /login, and the redirect
+    // would carry the picker URL (with its token) in `next`. The picker shows "expired" instead.
+    const isFramedPicker = deepLinkToken !== null && path.startsWith("/api/v1/deep-links/");
+
     if (
       isUnauthenticated &&
       !isAuthCheck &&
+      !isFramedPicker &&
       typeof window !== "undefined" &&
       !window.location.pathname.startsWith("/login")
     ) {

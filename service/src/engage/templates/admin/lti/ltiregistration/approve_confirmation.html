@@ -1,0 +1,63 @@
+{% extends "admin/base_site.html" %}
+{% load l10n %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url 'admin:lti_ltiregistration_changelist' %}">LTI registrations</a>
+  &rsaquo; Approve
+</div>
+{% endblock %}
+
+{% block content %}
+<p>
+  Enabling a registration lets users of that platform launch Engage. Check that you expect each
+  platform below before you continue.
+</p>
+{% if already_enabled %}<p>{{ already_enabled }} selected registration(s) are already enabled and will be skipped.</p>{% endif %}
+<table>
+  <thead>
+    <tr>
+      <th>Platform</th>
+      <th>Issuer</th>
+      <th>Client ID</th>
+      <th>Authorization / token / keys</th>
+      <th>Deployments</th>
+      <th>Login provider</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for row in rows %}
+    <tr>
+      <td>{{ row.registration.platform_family|default:"unknown" }} {{ row.registration.platform_version }} ({{ row.registration.get_source_display }})</td>
+      <td>{{ row.registration.issuer }}</td>
+      <td>{{ row.registration.client_id }}</td>
+      <td>{{ row.registration.auth_login_url }}<br>{{ row.registration.auth_token_url }}<br>{{ row.registration.platform_jwks_url }}
+        {% if row.foreign_endpoints %}
+        <br><strong>Check these:</strong> not on the issuer's host:
+        {% for url in row.foreign_endpoints %}<br><code>{{ url }}</code>{% endfor %}
+        {% endif %}
+      </td>
+      <td>
+        {% if row.deployments %}{{ row.deployments }}{% else %}
+        <strong>None.</strong> Launches will fail until you add the platform's deployment ID.
+        {% endif %}
+      </td>
+      <td>{{ row.registration.login_provider|default:"none (LTI-only users)" }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<form method="post">
+  {% csrf_token %}
+  {% for obj in queryset %}
+  <input type="hidden" name="{{ action_checkbox_name }}" value="{{ obj.pk|unlocalize }}">
+  {% endfor %}
+  <input type="hidden" name="action" value="approve_and_enable">
+  <input type="hidden" name="post" value="yes">
+  <div class="submit-row">
+    <input type="submit" class="default" value="Approve and enable">
+    <a href="{% url 'admin:lti_ltiregistration_changelist' %}" class="button cancel-link">Cancel</a>
+  </div>
+</form>
+{% endblock %}
