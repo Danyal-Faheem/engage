@@ -239,6 +239,7 @@ All settings are driven via environment variables.
 | `CSRF_TRUSTED_ORIGINS` | Comma-list | Auto-derived | Origins permitted to perform POST/PUT requests (e.g. `https://engage.institution.edu`). Automatically derived from `APP_PUBLIC_HOSTS` if omitted. |
 | `ENGAGE_TRUST_PROXY`| Boolean | `0` | Set to `1` when deployed behind a TLS-terminating reverse proxy (Caddy, Nginx, ALB). Configures `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`. |
 | `ENGAGE_ALLOW_INSECURE_DEV` | Boolean | `0` | Dev-only safety latch. Allows built-in placeholder secrets only when paired with `DJANGO_DEBUG=1`. Strictly blocked in production. |
+| `ENGAGE_SECRETS_KEY` | Fernet key(s) | `""` | Encrypts connector and login-provider secrets kept in the database (the Moodle connect wizard stores the web-service token and OAuth client secret this way). Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. A comma-separated list rotates keys: the first encrypts, all decrypt. Empty disables the wizard push (`engage_doctor` reports it). **Back it up with the database**: without it the stored secrets cannot be read. |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
 
 ### Web Server & Concurrency
@@ -462,15 +463,18 @@ Engage connects to Moodle 4.5 LTS, 5.2 and 5.3 LTS (HTTPS in production) through
 
 **Prerequisites:** Moodle 4.5+ with HTTPS; `ENGAGE_PUBLIC_BASE_URL` set on Engage; optionally the third-party [`local_oauth2`](https://github.com/enovation/moodle-local_oauth2) plugin (the branch matching your Moodle version, for example release 4.5.8 on `MOODLE_405_STABLE` and 5.3.0 on `MOODLE_503_STABLE`) so Moodle users can log in to Engage with their Moodle account. Without it, Moodle users launch from a course as launch-only users and are adopted later when a provider is paired. `local_oauth2` ships no licence file (only GPL file headers), so Engage never bundles it, and its first login per user shows a consent screen that cannot be skipped.
 
-**Install order:**
+**Connect wizard (recommended).** No shell is needed on either side.
 
 1. Install `local_engage` and run the Moodle upgrade.
-2. In Engage admin, create a registration invite (see [Dynamic Registration](#lti-advantage-dynamic-registration)).
-3. In Moodle, open *Site administration › Plugins › Local plugins › Register Moodle with Engage*, paste the invite URL, and let Moodle's own Tool URL flow register Engage.
-4. In Engage admin, approve the registration.
-5. On the Moodle server, run `php local/engage/cli/finalize_registration.php --engage-url=https://<engage> --activate`. Registration cannot request a new window, so this sets the tool's launch container to "New window", makes it visible in the activity chooser and activates it.
-6. Run `umask 077; php local/engage/cli/provision.php --engage-url=https://<engage> --ip-restriction=<egress ip> [--oauth --provider-id=<id>] > connector.json` (the file holds secrets: `chmod 600` it and delete it once the values are in the environment; an existing `engage_connector` user the plugin did not create is refused unless you pass `--adopt-existing`) and put the printed web service token in an Engage environment variable (for example `ENGAGE_CONNECTOR_MOODLE_TOKEN`). In admin, create a Connector of kind Moodle that names that variable in `client_secret_env` and points at the LTI registration. The token and any OAuth client secret live only in the environment, never in Engage's database. Re-running `provision.php` rotates them, so Engage stops syncing until its environment holds the new values.
-7. Mark the courses and cohorts you want mirrored as tracked. Cohort membership is mirrored for tracked cohorts only.
+2. In Engage, set `ENGAGE_SECRETS_KEY` (see the configuration reference; `engage_doctor` checks it), then in admin create a registration invite (see [Dynamic Registration](#lti-advantage-dynamic-registration)).
+3. In Moodle, open *Site administration > Server > Engage > Connect to Engage*, paste the invite URL and press **Connect**. Moodle's own Dynamic Registration flow registers Engage.
+4. In Engage admin, approve the registration. The Moodle page shows "waiting for approval" until then.
+5. Back on the Moodle page, press **Finish setup**. It activates the tool (launch container "New window", visible in the activity chooser), creates the `engage_connector` user, role, web service and token (and the `local_oauth2` client when that plugin is installed), and pushes them to Engage. Engage authenticates the push with a short-lived JWT signed by Moodle's own LTI platform key, checked against the JWKS Moodle published at registration, and stores the secrets encrypted. It creates the Moodle Connector and, with OAuth, the Moodle login provider.
+6. Mark the courses and cohorts you want mirrored as tracked. Cohort membership is mirrored for tracked cohorts only.
+
+The same page offers **Rotate credentials** (a new token and OAuth secret, pushed again; Engage updates in place) and **Disconnect** (revokes the token; also disable the registration in Engage). Secrets set by the wizard live in Engage's database, encrypted; a Connector or login provider can still name an environment variable instead, and the variable wins when it is set. A push is accepted only for a Dynamic Registration that staff approved.
+
+**Automation (CLI).** The wizard's steps are also available as scripts, for CI or unattended installs. After approval run `php local/engage/cli/finalize_registration.php --engage-url=https://<engage> --activate`, then `umask 077; php local/engage/cli/provision.php --engage-url=https://<engage> --ip-restriction=<egress ip> [--oauth --provider-id=<id>] > connector.json` (the file holds secrets: `chmod 600` it and delete it once the values are in place; an existing `engage_connector` user the plugin did not create is refused unless you pass `--adopt-existing`). Put the printed web service token in an Engage environment variable (for example `ENGAGE_CONNECTOR_MOODLE_TOKEN`) and create a Connector of kind Moodle in admin that names it in `client_secret_env` and points at the LTI registration. Re-running `provision.php` rotates the secrets, so Engage stops syncing until its environment holds the new values.
 
 **What the connector may read.** The `engage_connector` role holds exactly `webservice/rest:use`, `moodle/course:view`, `moodle/course:enrolreview`, `moodle/user:viewdetails`, `moodle/cohort:view` and `moodle/site:accessallgroups` (plus `moodle/course:viewhiddencourses` with `--hidden-courses`), and the token can call only four functions: `core_course_get_courses_by_field`, `core_enrol_get_enrolled_users`, `core_cohort_search_cohorts` and `core_cohort_get_cohort_members`. It does not hold `moodle/course:managegroups`: group membership and names come from the enrolled-user rows. Restrict the token to Engage's egress address with `--ip-restriction`. A missing capability can make Moodle return an empty or role-less roster without an error, so Engage refuses suspicious rosters instead of removing members; check the connector health after provisioning. Teaching staff are `editingteacher` and `teacher`, learners are `student`; override with `ENGAGE_MOODLE_STAFF_ROLES` and `ENGAGE_MOODLE_LEARNER_ROLES` (comma-separated role shortnames).
 
@@ -709,6 +713,8 @@ docker compose exec engage python service/manage.py engage_doctor --strict
 ---
 
 ### Backup & Disaster Recovery
+
+> **Also back up `ENGAGE_SECRETS_KEY`** (all keys in the list) with your other secrets, separately from the database dump. Stored connector secrets are unreadable without it. To rotate: put the new key first, keep the old one in the list, run `manage.py engage_reencrypt_secrets` (add `--dry-run` to check first), then drop the old key.
 
 #### Database Backup (`pg_dump`)
 
