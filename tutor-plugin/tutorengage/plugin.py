@@ -33,6 +33,14 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         # Set false for an image that predates engage_sync; the worker otherwise crash-loops.
         ("ENGAGE_SYNC_ENABLED", True),
         ("ENGAGE_WORKER_INTERVAL", 30),
+        # Branding. "" preset derives from the connector kind; else neutral|openedx|moodle|canvas.
+        ("ENGAGE_THEME_PRESET", ""),
+        # "#RRGGBB"; "" keeps the preset's colour. Open edX operators can set this to their
+        # INDIGO_PRIMARY_COLOR, but it is deliberately not defaulted to it (Indigo may be absent).
+        ("ENGAGE_BRAND_PRIMARY_COLOR", ""),
+        # https:// or same-origin path; "" shows the name as a wordmark.
+        ("ENGAGE_BRAND_LOGO_URL", ""),
+        ("ENGAGE_BRAND_NAME", "Engage"),
     ]
 )
 

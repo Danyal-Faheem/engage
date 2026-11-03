@@ -536,3 +536,45 @@ def test_engage_init_task_renders_connector_and_key_rotation(tutor_config):
     engage_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
     assert engage_python_match is not None
     ast.parse(engage_python_match.group(1))
+
+
+def test_brand_settings_default_to_no_override(tutor_config):
+    _, _, config = tutor_config
+
+    assert config["ENGAGE_THEME_PRESET"] == ""
+    assert config["ENGAGE_BRAND_PRIMARY_COLOR"] == ""
+    assert config["ENGAGE_BRAND_LOGO_URL"] == ""
+    assert config["ENGAGE_BRAND_NAME"] == "Engage"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [("local", "docker-compose.yml"), ("dev", "docker-compose.yml")],
+)
+def test_brand_settings_reach_the_web_service_environment(tutor_config, template):
+    _, env, config = tutor_config
+    config = {
+        **config,
+        "ENGAGE_THEME_PRESET": "moodle",
+        "ENGAGE_BRAND_PRIMARY_COLOR": "#2B7ABC",
+        "ENGAGE_BRAND_LOGO_URL": "https://cdn.example.edu/logo.svg",
+        "ENGAGE_BRAND_NAME": 'Uni "Life" & Co',
+    }
+
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"]["engage"]["environment"]
+
+    assert env_vars["ENGAGE_THEME_PRESET"] == "moodle"
+    assert env_vars["ENGAGE_BRAND_PRIMARY_COLOR"] == "#2B7ABC"
+    assert env_vars["ENGAGE_BRAND_LOGO_URL"] == "https://cdn.example.edu/logo.svg"
+    assert env_vars["ENGAGE_BRAND_NAME"] == 'Uni "Life" & Co'
+
+
+def test_brand_env_is_empty_by_default_and_not_derived_from_indigo(tutor_config):
+    _, env, config = tutor_config
+
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    env_vars = document["services"]["engage"]["environment"]
+
+    assert env_vars["ENGAGE_BRAND_PRIMARY_COLOR"] == ""
+    assert env_vars["ENGAGE_BRAND_NAME"] == "Engage"
