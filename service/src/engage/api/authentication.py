@@ -74,16 +74,21 @@ class DeepLinkTokenAuthentication(BaseAuthentication):
             raise AuthenticationFailed("Invalid deep link token.")
         return (session.user if session.user is not None else DeepLinkPrincipal(), session)
 
-    def authenticate_header(self, request: Request) -> str:
-        """Return the ``WWW-Authenticate`` value so failures answer 401 rather than 403.
+    def authenticate_header(self, request: Request) -> str | None:
+        """Return the ``WWW-Authenticate`` value for requests that sent a token.
+
+        A bad token answers 401. A request without the header gets no challenge, so DRF falls
+        back to the 403 that session authentication produces for anonymous callers.
 
         Args:
             request: The incoming DRF request.
 
         Returns:
-            The challenge string.
+            The challenge string, or None when the header is absent.
         """
-        return "DeepLinkToken"
+        if request.META.get(DEEP_LINK_TOKEN_META):
+            return "DeepLinkToken"
+        return None
 
 
 class DeepLinkTokenAuthenticationScheme(OpenApiAuthenticationExtension):

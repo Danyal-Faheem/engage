@@ -690,3 +690,79 @@ def test_session_callers_still_get_a_csrf_cookie_and_token_callers_do_not(
     res = client.get(f"/api/v1/deep-links/{session.id}/")
     assert res.status_code == 200
     assert "csrftoken" in res.cookies
+
+
+@pytest.mark.django_db
+def test_token_wins_over_an_engage_session_cookie_in_the_frame(
+    client: Client,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    listed_club: Organization,
+) -> None:
+    """Same-site deployments send the Lax session cookie into the iframe; the token still rules."""
+    rotate_tool_key()
+    session, raw = _framed_session(client, registration, deployment, context)
+    browser_user = User.objects.create_user(email="browser@example.edu", display_name="Browser")
+    client.force_login(browser_user)
+
+    detail = client.get("/api/v1/deep-links/current/", **{HEADER: raw})
+    assert detail.status_code == 200
+    assert detail.json()["id"] == str(session.id)
+
+    cands = client.get("/api/v1/deep-links/current/candidates/?type=org", **{HEADER: raw})
+    assert cands.status_code == 200
+
+    res = client.post(
+        "/api/v1/deep-links/current/respond/",
+        {"items": [{"type": "org", "id": str(listed_club.id)}]},
+        content_type="application/json",
+        **{HEADER: raw},
+    )
+    assert res.status_code == 200
+
+
+@pytest.mark.django_db
+def test_anonymous_callers_without_the_header_still_get_403(client: Client) -> None:
+    """No header means no token challenge, so the 403 of session authentication is kept."""
+    assert client.get("/api/v1/deep-links/current/").status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_bad_token_with_a_session_cookie_is_still_401(client: Client) -> None:
+    """A present but wrong token fails even if the browser is logged in."""
+    client.force_login(User.objects.create_user(email="b@example.edu", display_name="B"))
+    assert client.get("/api/v1/deep-links/current/", **{HEADER: "nope"}).status_code == 401
+
+
+@pytest.mark.django_db
+def test_framed_picker_treats_an_engage_staff_identity_as_an_ordinary_member(
+    client: Client,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    listed_club: Organization,
+    unlisted_club: Organization,
+) -> None:
+    """No OAuth step ran in the frame, so staff authority must not widen the candidates."""
+    rotate_tool_key()
+    staff = User.objects.create_user(
+        email="staffer@example.edu", display_name="Staff", is_staff=True
+    )
+    LTIIdentity.objects.create(registration=registration, subject="staff-sub", user=staff)
+    _, raw = _framed_session(client, registration, deployment, context, subject="staff-sub")
+
+    cands = client.get("/api/v1/deep-links/current/candidates/?type=org", **{HEADER: raw})
+    ids = [c["id"] for c in cands.json()["results"]]
+    assert str(listed_club.id) in ids
+    assert str(unlisted_club.id) not in ids
+
+    res = client.post(
+        "/api/v1/deep-links/current/respond/",
+        {"items": [{"type": "org", "id": str(unlisted_club.id)}]},
+        content_type="application/json",
+        **{HEADER: raw},
+    )
+    assert res.status_code == 403
+    staff.refresh_from_db()
+    assert staff.is_staff is True  # the stored user is untouched

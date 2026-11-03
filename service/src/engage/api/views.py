@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import logging
@@ -1852,9 +1853,11 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
     """
 
     queryset = DeepLinkSession.objects.none()
-    # Session first keeps the existing 403 for anonymous callers. A token request has no session
-    # user, so SessionAuthentication yields None and the token authenticator takes over.
-    authentication_classes = [SessionAuthentication, DeepLinkTokenAuthentication]
+    # The token goes first: the iframe may carry an Engage session cookie (same-site deployments),
+    # and a session winning would ignore the token and 404 the "current" alias. Without the header
+    # the token authenticator yields None and offers no challenge, so anonymous callers still get
+    # the session scheme's 403.
+    authentication_classes = [DeepLinkTokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     serializer_class = DeepLinkSessionSerializer
     lookup_field = "pk"
@@ -1881,7 +1884,15 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
         token_session = self._token_session()
         if token_session is None:
             return self.request.user
-        return token_session.user if token_session.user is not None else AnonymousUser()
+        if token_session.user is None:
+            return AnonymousUser()
+        # The framed picker never ran the OAuth step, so it must not widen what the identity
+        # can see: an Engage staff user is treated as an ordinary member here. The copy is
+        # never saved; it keeps the pk so membership checks still match.
+        viewer = copy.copy(token_session.user)
+        viewer.is_staff = False
+        viewer.is_superuser = False
+        return viewer
 
     def _get_valid_session(self, pk: str | uuid.UUID) -> DeepLinkSession:
         token_session = self._token_session()
