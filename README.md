@@ -629,6 +629,8 @@ docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > engage_pre_
 docker compose pull engage engage-init
 
 # 3. Apply schema migrations via the idempotent init runner
+#    Before this step, set ENGAGE_PUBLIC_BASE_URL in .env (see Environment Setup). engage-init
+#    fails in engage_doctor until it is set.
 docker compose run --rm engage-init
 
 # 4. Restart web service with zero-downtime recreation
