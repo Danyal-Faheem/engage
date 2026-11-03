@@ -1,0 +1,5 @@
+{
+  "http_status": 400,
+  "content_type": "text/html; charset=utf-8",
+  "body": "domain_targetlinkuri_mismatch"
+}

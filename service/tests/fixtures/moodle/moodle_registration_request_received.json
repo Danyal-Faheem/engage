@@ -1,0 +1,43 @@
+{
+  "application_type": "web",
+  "response_types": [
+    "id_token"
+  ],
+  "grant_types": [
+    "implicit",
+    "client_credentials"
+  ],
+  "initiate_login_uri": "http://localhost:8110/lti/login",
+  "redirect_uris": [
+    "http://localhost:8110/lti/launch"
+  ],
+  "client_name": "<redacted> (spike)",
+  "jwks_uri": "http://host.docker.internal:8110/lti/jwks",
+  "logo_uri": "http://localhost:8110/static/engage-icon.png",
+  "token_endpoint_auth_method": "private_key_jwt",
+  "scope": "",
+  "https://purl.imsglobal.org/spec/lti-tool-configuration": {
+    "domain": "localhost:8110",
+    "target_link_uri": "http://localhost:8110/lti/launch",
+    "claims": [
+      "iss",
+      "sub",
+      "name",
+      "given_name",
+      "family_name",
+      "email"
+    ],
+    "messages": [
+      {
+        "type": "LtiResourceLinkRequest",
+        "target_link_uri": "http://localhost:8110/lti/launch",
+        "label": "<redacted>"
+      },
+      {
+        "type": "LtiDeepLinkingRequest",
+        "target_link_uri": "http://localhost:8110/lti/launch",
+        "label": "Add a club or event"
+      }
+    ]
+  }
+}

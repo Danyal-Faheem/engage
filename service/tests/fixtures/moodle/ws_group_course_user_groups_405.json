@@ -1,0 +1,21 @@
+{
+  "groups": [
+    {
+      "id": 1,
+      "name": "Group A",
+      "description": "",
+      "descriptionformat": 1,
+      "idnumber": "grp-a",
+      "courseid": 2
+    },
+    {
+      "id": 2,
+      "name": "Group B",
+      "description": "",
+      "descriptionformat": 1,
+      "idnumber": "grp-b",
+      "courseid": 2
+    }
+  ],
+  "warnings": []
+}

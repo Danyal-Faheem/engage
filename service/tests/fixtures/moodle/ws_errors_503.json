@@ -1,0 +1,183 @@
+{
+  "invalid_token": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\moodle_exception",
+      "errorcode": "invalidtoken",
+      "message": "Invalid token - token not found"
+    }
+  },
+  "empty_token_param": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\moodle_exception",
+      "errorcode": "invalidtoken",
+      "message": "Invalid token - token not found"
+    }
+  },
+  "unknown_function": {
+    "http_status": 200,
+    "body": {
+      "exception": "dml_missing_record_exception",
+      "errorcode": "invalidrecord",
+      "message": "Can't find data record in database table external_functions. (SELECT * FROM {external_functions} WHERE name = ?\n[array (\n  0 => 'core_nonexistent_function',\n)])"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "function_not_in_service": {
+    "http_status": 200,
+    "body": {
+      "exception": "webservice_access_exception",
+      "errorcode": "accessexception",
+      "message": "Access control exception (Access to the function core_course_create_courses() is not allowed.\n                     There could be multiple reasons for this:\n                     1. The service linked to the user token does not contain the function.\n                     2. The service is user-restricted and the user is not listed.\n                     3. The service is IP-restricted and the user IP is not listed.\n                     4. The service is time-restricted and the time has expired.\n                     5. The token is time-restricted and the time has expired.\n                     6. The service requires a specific capability which the user does not have.\n                     7. The function is called with username/password (no user token is sent)\n                     and none of the services has the function to allow the user.\n                     These settings can be found in Administration > Site administration\n                     > Server > Web services > External services and Manage tokens.)"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "missing_required_param": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\invalid_parameter_exception",
+      "errorcode": "invalidparameter",
+      "message": "Invalid parameter value detected (Missing required key in single structure: courseid)"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "nonexistent_course": {
+    "http_status": 200,
+    "body": {
+      "exception": "dml_missing_record_exception",
+      "errorcode": "invalidrecord",
+      "message": "Can't find data record in database table course. (SELECT * FROM {course} WHERE id = ?\n[array (\n  0 => 99999,\n)])"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "nonexistent_group": {
+    "http_status": 200,
+    "body": {
+      "exception": "dml_missing_record_exception",
+      "errorcode": "invalidrecord",
+      "message": "Can't find data record in database table groups. (SELECT id, courseid, name, enrolmentkey FROM {groups} WHERE id = ?\n[array (\n  0 => 99999,\n)])"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "invalid_option_userfield": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\moodle_exception",
+      "errorcode": "invaliduserfield",
+      "message": "Invalid user field: bogus"
+    }
+  },
+  "invalid_option_name_ignored": {
+    "http_status": 200,
+    "body": [
+      {
+        "id": 3,
+        "fullname": "<redacted>"
+      },
+      {
+        "id": 4,
+        "fullname": "<redacted>"
+      },
+      {
+        "id": 5,
+        "fullname": "<redacted>"
+      },
+      {
+        "id": 6,
+        "fullname": "<redacted>"
+      },
+      {
+        "id": 7,
+        "fullname": "<redacted>"
+      }
+    ]
+  },
+  "missing_capability_cohort_view": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\required_capability_exception",
+      "errorcode": "nopermissions",
+      "message": "Sorry, but you do not currently have permissions to do that (View site-wide cohorts)."
+    }
+  },
+  "missing_capability_managegroups": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\required_capability_exception",
+      "errorcode": "nopermissions",
+      "message": "Sorry, but you do not currently have permissions to do that (Manage groups)."
+    }
+  },
+  "missing_capability_course_view": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\moodle_exception",
+      "errorcode": "errorcoursecontextnotvalid",
+      "message": "You cannot execute functions in the course context (course id:2). The context error message was: Course or activity not accessible. (Not enrolled)"
+    }
+  },
+  "missing_capability_rest_use": {
+    "http_status": 200,
+    "body": {
+      "exception": "webservice_access_exception",
+      "errorcode": "accessexception",
+      "message": "Access control exception (You are not allowed to use the rest protocol (missing capability: webservice/rest:use))"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "expired_token": {
+    "http_status": 200,
+    "body": {
+      "exception": "webservice_access_exception",
+      "errorcode": "accessexception",
+      "message": "Access control exception (Invalid token - token expired - check validuntil time for the token)"
+    },
+    "body_has_debuginfo_with_developer_debug": true,
+    "token_row_count_after": "0"
+  },
+  "suspended_ws_user": {
+    "http_status": 200,
+    "body": {
+      "exception": "core\\exception\\moodle_exception",
+      "errorcode": "wsaccessusersuspended",
+      "message": "Refused web service access for suspended username: <redacted>"
+    },
+    "token_row_count_after": "1"
+  },
+  "webservices_disabled": {
+    "http_status": null,
+    "body": {
+      "exception": "<HTTPError 403: 'Forbidden'>"
+    }
+  },
+  "rest_protocol_disabled": {
+    "http_status": null,
+    "body": {
+      "exception": "<HTTPError 403: 'Forbidden'>"
+    }
+  },
+  "service_disabled": {
+    "http_status": 200,
+    "body": {
+      "exception": "webservice_access_exception",
+      "errorcode": "accessexception",
+      "message": "Access control exception (Access to the function core_webservice_get_site_info() is not allowed.\n                     There could be multiple reasons for this:\n                     1. The service linked to the user token does not contain the function.\n                     2. The service is user-restricted and the user is not listed.\n                     3. The service is IP-restricted and the user IP is not listed.\n                     4. The service is time-restricted and the time has expired.\n                     5. The token is time-restricted and the time has expired.\n                     6. The service requires a specific capability which the user does not have.\n                     7. The function is called with username/password (no user token is sent)\n                     and none of the services has the function to allow the user.\n                     These settings can be found in Administration > Site administration\n                     > Server > Web services > External services and Manage tokens.)"
+    },
+    "body_has_debuginfo_with_developer_debug": true
+  },
+  "user_not_authorised_for_restricted_service": {
+    "http_status": 200,
+    "body": {
+      "exception": "webservice_access_exception",
+      "errorcode": "accessexception",
+      "message": "Access control exception (Access to the function core_webservice_get_site_info() is not allowed.\n                     There could be multiple reasons for this:\n                     1. The service linked to the user token does not contain the function.\n                     2. The service is user-restricted and the user is not listed.\n                     3. The service is IP-restricted and the user IP is not listed.\n                     4. The service is time-restricted and the time has expired.\n                     5. The token is time-restricted and the time has expired.\n                     6. The service requires a specific capability which the user does not have.\n                     7. The function is called with username/password (no user token is sent)\n                     and none of the services has the function to allow the user.\n                     These settings can be found in Administration > Site administration\n                     > Server > Web services > External services and Manage tokens.)"
+    },
+    "body_has_debuginfo_with_developer_debug": true,
+    "token_row_count_after": "1"
+  },
+  "sanity_after_restore": {
+    "http_status": 200,
+    "body": "keys: advancedfeatures,downloadfiles,firstname,fullname,functions"
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "jwt_header": {
+    "typ": "JWT",
+    "alg": "RS256"
+  },
+  "claims": {
+    "nonce": "<redacted>",
+    "iat": 1793726207,
+    "exp": 1793726267,
+    "iss": "http://localhost:8100",
+    "aud": "zm2U6pDF7ZyJ5VM",
+    "https://purl.imsglobal.org/spec/lti/claim/deployment_id": "1",
+    "https://purl.imsglobal.org/spec/lti/claim/target_link_uri": "http://localhost:8110/lti/launch",
+    "sub": "2",
+    "https://purl.imsglobal.org/spec/lti/claim/lis": {
+      "person_sourcedid": "",
+      "course_section_sourcedid": "SPK-101"
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/roles": [
+      "http://purl.imsglobal.org/vocab/lis/v2/institution/person#Administrator",
+      "http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor",
+      "http://purl.imsglobal.org/vocab/lis/v2/system/person#Administrator"
+    ],
+    "https://purl.imsglobal.org/spec/lti/claim/context": {
+      "id": "2",
+      "label": "SPK101",
+      "title": "Spike Course 101",
+      "type": [
+        "CourseSection"
+      ]
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/message_type": "LtiDeepLinkingRequest",
+    "given_name": "<redacted>",
+    "family_name": "<redacted>",
+    "name": "<redacted>",
+    "https://purl.imsglobal.org/spec/lti/claim/ext": {
+      "user_username": "<redacted>",
+      "lms": "moodle-2"
+    },
+    "email": "<redacted>",
+    "https://purl.imsglobal.org/spec/lti/claim/launch_presentation": {
+      "locale": "en"
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/tool_platform": {
+      "product_family_code": "moodle",
+      "version": "2024100715.02",
+      "guid": "<redacted>",
+      "name": "m405",
+      "description": "Moodle 405 spike"
+    },
+    "https://purl.imsglobal.org/spec/lti/claim/version": "1.3.0",
+    "https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_settings": {
+      "accept_types": [
+        "ltiResourceLink"
+      ],
+      "accept_presentation_document_targets": [
+        "frame",
+        "iframe",
+        "window"
+      ],
+      "accept_copy_advice": false,
+      "accept_multiple": true,
+      "accept_unsigned": false,
+      "auto_create": false,
+      "can_confirm": false,
+      "deep_link_return_url": "http://localhost:8100/mod/lti/contentitem_return.php?course=2&id=1&sesskey=<redacted>",
+      "title": "<redacted> (spike)",
+      "text": ""
+    }
+  },
+  "request_headers": {
+    "Origin": "http://localhost:8100",
+    "Sec-Fetch-Site": "same-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "iframe"
+  }
+}

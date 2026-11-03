@@ -1,0 +1,92 @@
+[
+  {
+    "id": 3,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 3,
+        "name": "",
+        "shortname": "editingteacher",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "fullname": "<redacted>",
+    "groups": [
+      {
+        "id": 1,
+        "name": "Group A",
+        "description": "",
+        "descriptionformat": 1
+      }
+    ],
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "fullname": "<redacted>",
+    "groups": [
+      {
+        "id": 1,
+        "name": "Group A",
+        "description": "",
+        "descriptionformat": 1
+      },
+      {
+        "id": 2,
+        "name": "Group B",
+        "description": "",
+        "descriptionformat": 1
+      }
+    ],
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 6,
+    "fullname": "<redacted>",
+    "groups": [
+      {
+        "id": 2,
+        "name": "Group B",
+        "description": "",
+        "descriptionformat": 1
+      }
+    ],
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 7,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  }
+]

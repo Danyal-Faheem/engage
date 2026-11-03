@@ -1,0 +1,38 @@
+{
+  "token_response_keys": [
+    "access_token",
+    "expires_in",
+    "id_token",
+    "scope",
+    "token_type"
+  ],
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "scope": "openid profile email",
+  "id_token_alg": "RS256",
+  "id_token_claim_keys": [
+    "aud",
+    "auth_time",
+    "birthdate",
+    "email",
+    "email_verified",
+    "exp",
+    "family_name",
+    "gender",
+    "given_name",
+    "iat",
+    "iss",
+    "locale",
+    "middle_name",
+    "name",
+    "nickname",
+    "nonce",
+    "picture",
+    "preferred_username",
+    "profile",
+    "sub",
+    "updated_at",
+    "website",
+    "zoneinfo"
+  ]
+}
