@@ -12,6 +12,11 @@ from django.utils import timezone
 from .models import DeepLinkSession, ToolKey
 from .tool_keys import get_active_tool_key
 
+
+class DeepLinkNotConfiguredError(RuntimeError):
+    """Raised when this server cannot build a Deep Linking response, such as with no public URL."""
+
+
 CONTENT_ITEMS_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/content_items"
 DATA_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/data"
 DEPLOYMENT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/deployment_id"
@@ -34,9 +39,16 @@ def sign_deep_linking_response(
 
     Returns:
         RS256-signed JWT string ready for platform POST form submission.
+
+    Raises:
+        DeepLinkNotConfiguredError: If ENGAGE_PUBLIC_BASE_URL is not set, so the launch URL
+            would be relative and the LMS could not open it.
+        MissingToolKeyError: If no tool key is active and none is passed in.
     """
     key = tool_key or get_active_tool_key()
     base_url = settings.ENGAGE_PUBLIC_BASE_URL.rstrip("/")
+    if not base_url:
+        raise DeepLinkNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is not set.")
     launch_url = f"{base_url}/lti/launch/"
 
     content_items: list[dict[str, Any]] = [

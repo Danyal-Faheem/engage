@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import logging
 import secrets
 import uuid
 from collections.abc import Iterator
@@ -21,7 +22,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.request import Request
@@ -52,9 +53,10 @@ from engage.events.services import (
     with_active_registration_count,
     with_viewer_state,
 )
-from engage.lti.deep_linking import sign_deep_linking_response
+from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role
+from engage.lti.tool_keys import MissingToolKeyError
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -71,6 +73,7 @@ from engage.organizations.services import (
     remove_officer_role,
     request_membership,
     restore_membership,
+    roster_is_visible_to,
     update_organization,
     visible_organizations_for,
 )
@@ -99,6 +102,8 @@ from .serializers import (
     UserMeSerializer,
     UserPreferencesSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SchemaAccessPermission(BasePermission):
@@ -950,7 +955,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
         Managers (campus staff and active officers) see memberships in the state named by
         `?status=` (default active; `pending` is the approval queue). Everyone else sees the
-        public roster of active members.
+        public roster of active members, except in a course, group or program space, where
+        only managers may read the roster and everyone else gets 403.
 
         Args:
             request: The incoming HTTP request.
@@ -958,11 +964,16 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
         Returns:
             Response containing list of member records.
+
+        Raises:
+            PermissionDenied: If the organization is a course space and the caller is not a manager.
         """
         user = cast(User, request.user)
         # Skip filter backends: `status` here is a membership state, not the organization filter.
         org = get_object_or_404(self.get_queryset(), self._lookup_filter(pk))
         self.check_object_permissions(self.request, org)
+        if not roster_is_visible_to(user, org):
+            raise PermissionDenied("Only managers can see this course space's roster.")
         memberships = Membership.objects.filter(organization=org).select_related("user")
         if can_manage_organization(user, org):
             state = request.query_params.get("status", Membership.State.ACTIVE)
@@ -1762,6 +1773,16 @@ class EventViewSet(viewsets.ModelViewSet):
         )
 
 
+class DeepLinkUnavailable(APIException):
+    """Deep Linking cannot sign a response until the server is configured for it."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = (
+        "Deep Linking is not configured on this server. The operator must check engage_doctor."
+    )
+    default_code = "deep_link_unavailable"
+
+
 @extend_schema_view(
     retrieve=extend_schema(
         summary="Retrieve deep link session metadata",
@@ -2038,7 +2059,12 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                         }
                     )
 
-            signed_jwt = sign_deep_linking_response(session, content_items)
+            try:
+                signed_jwt = sign_deep_linking_response(session, content_items)
+            except (DeepLinkNotConfiguredError, MissingToolKeyError) as exc:
+                # Raised inside the atomic block, so the associations above roll back too.
+                logger.error("Deep Linking response not signed: %s", exc)
+                raise DeepLinkUnavailable() from exc
             session.consumed_at = timezone.now()
             session.signed_jwt = signed_jwt
             session.save(update_fields=["consumed_at", "signed_jwt"])

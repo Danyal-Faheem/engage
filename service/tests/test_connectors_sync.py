@@ -903,6 +903,7 @@ def test_purge_expired_sync_jobs(connector: Connector, course: Course) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_connector_checks(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1377,6 +1378,7 @@ def test_continue_view_redirect_to_oauth_calls_note_launch(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_connector_empty_queue_ok(
     connector: Connector,
 ) -> None:
@@ -1947,6 +1949,7 @@ def test_postgres_two_course_syncs_sharing_a_program_do_not_deadlock(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_warns_when_a_due_job_waits_past_the_threshold(connector: Connector) -> None:
     """A due queued job that nobody claimed for 2 sync intervals means no worker is running."""
     from io import StringIO
@@ -1964,6 +1967,7 @@ def test_doctor_warns_when_a_due_job_waits_past_the_threshold(connector: Connect
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_does_not_alarm_on_a_retry_parked_by_backoff(connector: Connector) -> None:
     """A retry that is not due yet is not a stale queue, however old its row is."""
     from io import StringIO
@@ -2377,6 +2381,7 @@ DOCTOR_FAILING_DETAIL = (
         pytest.param("skipped", 3, "superseded_by_newer_job", False, id="superseded"),
     ],
 )
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_names_courses_whose_latest_job_keeps_failing(
     connector: Connector,
     course: Course,
@@ -2416,6 +2421,7 @@ def test_doctor_names_courses_whose_latest_job_keeps_failing(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_shows_the_stored_detail_for_a_failing_course(
     connector: Connector, course: Course
 ) -> None:
@@ -2438,6 +2444,7 @@ def test_doctor_shows_the_stored_detail_for_a_failing_course(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_does_not_name_a_course_that_succeeded_after_failing(
     connector: Connector, course: Course
 ) -> None:

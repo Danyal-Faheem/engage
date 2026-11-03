@@ -371,3 +371,60 @@ def test_dockerignore_keeps_local_state_out_of_the_build_context() -> None:
         ".playwright-mcp",
     }
     assert required <= entries, sorted(required - entries)
+
+
+def test_compose_init_bootstraps_the_tool_key_before_doctor() -> None:
+    """A plain Compose install needs an active LTI tool key before engage_doctor runs.
+
+    Without one, /lti/jwks/ returns no keys and Deep Linking cannot sign. Tutor's init already
+    creates the key, so compose must do the same, after the migrations and before the doctor.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = (repo_root / "compose.yml").read_text(encoding="utf-8")
+    migrate = compose.index("python service/manage.py migrate --noinput")
+    rotate = compose.index("python service/manage.py engage_rotate_tool_key --if-missing")
+    doctor = compose.index("python service/manage.py engage_doctor")
+    assert migrate < rotate < doctor
+
+
+@pytest.mark.parametrize(("debug", "expected"), [("1", "http://testserver"), ("0", "")])
+def test_public_base_url_placeholder_is_a_development_default_only(
+    debug: str, expected: str
+) -> None:
+    """The testserver placeholder exists only under DEBUG. Production starts with no URL set."""
+    environment = os.environ.copy()
+    environment.pop("ENGAGE_PUBLIC_BASE_URL", None)
+    environment["DJANGO_DEBUG"] = debug
+    environment["DJANGO_SECRET_KEY"] = "a-very-long-and-secure-random-secret-key-123456789"
+    environment["DATABASE_URL"] = "postgresql://user:password@localhost/engage"
+    environment["PYTHONPATH"] = str(Path(__file__).parents[1] / "src")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import engage.project.settings as s; print(s.ENGAGE_PUBLIC_BASE_URL)",
+        ],
+        cwd=Path(__file__).parents[2],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+def test_compose_passes_the_public_base_url_to_init_and_web() -> None:
+    """Compose sets ENGAGE_PUBLIC_BASE_URL on the init job and the web service.
+
+    The init job runs engage_doctor, which fails when the URL is unset. The dev overlay supplies
+    a local default so `compose.dev.yml` still starts without the variable.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = (repo_root / "compose.yml").read_text(encoding="utf-8")
+    dev = (repo_root / "compose.dev.yml").read_text(encoding="utf-8")
+    assert compose.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}") == 2
+    assert (
+        dev.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}") == 2
+    )

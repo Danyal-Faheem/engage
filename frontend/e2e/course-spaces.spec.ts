@@ -74,6 +74,22 @@ test.describe("course space profile", () => {
     await expect(page.getByRole("heading", { name: "Attendance", exact: true })).toHaveCount(0);
   });
 
+  test("learners do not see the course roster, and the officer does", async ({ page, browser }) => {
+    await signInAs(page, "Learner", "/");
+    await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
+    await expect(page.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(page.getByText("Leadership & Officers", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Member Roster", { exact: true })).toHaveCount(0);
+
+    const officerContext = await browser.newContext();
+    const officer = await officerContext.newPage();
+    await signInAs(officer, "Instructor", "/");
+    await officer.goto(await spacePathByName(officer, COURSE_SPACE_NAME));
+    await expect(officer.getByText("Leadership & Officers", { exact: true })).toBeVisible();
+    await expect(officer.getByText("Member Roster", { exact: true })).toBeVisible();
+    await officerContext.close();
+  });
+
   test("a user outside the course cannot open the space", async ({ browser }) => {
     const learnerContext = await browser.newContext();
     const learner = await learnerContext.newPage();

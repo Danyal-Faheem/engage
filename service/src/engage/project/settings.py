@@ -302,6 +302,8 @@ ENGAGE_SPACE_ARCHIVE_AFTER_DAYS = int(_env("ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", "1
 ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS", "30"))
 ENGAGE_SYNC_MAX_ENROLLMENTS: int = int(_env("ENGAGE_SYNC_MAX_ENROLLMENTS", "50000"))
 ENGAGE_RECOMMENDATION_MIN_PEERS = int(_env("ENGAGE_RECOMMENDATION_MIN_PEERS", "3"))
-ENGAGE_PUBLIC_BASE_URL = _env("ENGAGE_PUBLIC_BASE_URL", "http://testserver")
+# Deep Linking launch URLs are built from this. The placeholder is only a development default;
+# outside DEBUG it stays empty, and engage_doctor fails until the operator sets the public address.
+ENGAGE_PUBLIC_BASE_URL = _env("ENGAGE_PUBLIC_BASE_URL", "http://testserver" if DEBUG else "")
 
 X_FRAME_OPTIONS = "DENY"

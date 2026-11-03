@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import logging
 import re
 import secrets
@@ -472,7 +471,7 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
     """Render an auto-submitting POST form returning selected items to the LMS.
 
     Args:
-        request: Incoming HTTP request containing JWT.
+        request: Incoming HTTP request. Its body is never used to choose the JWT.
         session_id: Primary key of the DeepLinkSession.
 
     Returns:
@@ -488,17 +487,8 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
     if not session.is_consumed or session.is_expired:
         return HttpResponseBadRequest("Deep link session is invalid, expired, or not yet consumed.")
 
-    jwt_token = request.POST.get("JWT") or request.POST.get("jwt") or ""
-    if not jwt_token and request.content_type == "application/json":
-        try:
-            data = json.loads(request.body)
-            jwt_token = data.get("JWT") or data.get("jwt") or ""
-        except Exception:
-            pass
-
-    if not jwt_token:
-        jwt_token = session.signed_jwt
-
+    # Only the JWT this server signed is forwarded. A client-supplied value is never used.
+    jwt_token = session.signed_jwt
     if not jwt_token:
         return HttpResponseBadRequest("Missing required JWT parameter.")
 

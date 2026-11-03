@@ -73,6 +73,24 @@ def can_manage_organization(
     return _is_staff(user) or _active_officer(user, organization)
 
 
+def roster_is_visible_to(user: User | AnonymousUser | object, organization: Organization) -> bool:
+    """Decide whether a user may read an organization's member roster.
+
+    A course, group or program space lists the names and user IDs of everyone enrolled, so its
+    roster is for managers only. A club's roster is open to anyone who can see the club.
+
+    Args:
+        user: The requesting user.
+        organization: Organization whose roster is requested.
+
+    Returns:
+        True if the roster may be read, False otherwise.
+    """
+    if organization.kind == Organization.Kind.COURSE_SPACE:
+        return can_manage_organization(user, organization)
+    return True
+
+
 def visible_organizations_for(
     user: User | AnonymousUser | object, *, include_former_course_spaces: bool = False
 ) -> QuerySet[Organization]:
@@ -580,6 +598,21 @@ def request_membership(organization: Organization, user: User) -> Membership:
     return membership
 
 
+def _pin_manual_for_staff(membership: Membership, actor: User) -> None:
+    """Pin a synced row to manual, but only when campus staff made the change.
+
+    Staff decisions override the upstream roster, so sync stops owning the row. An officer's
+    change does not, and the row stays under sync, so the next reconcile still applies the
+    roster. Callers must hold the row lock.
+
+    Args:
+        membership: Locked membership being changed in place.
+        actor: User who made the change.
+    """
+    if membership.origin == Membership.Origin.SYNC and _is_staff(actor):
+        membership.origin = Membership.Origin.MANUAL
+
+
 def _require_membership_manager(actor: User, membership: Membership) -> None:
     """Ensure acting user can manage memberships of the organization.
 
@@ -717,8 +750,7 @@ def remove_member(actor: User, membership: Membership) -> Membership:
     if old_role != locked.role:
         locked.role_changed_by = actor
         locked.role_changed_at = timezone.now()
-    if locked.origin == Membership.Origin.SYNC:
-        locked.origin = Membership.Origin.MANUAL
+    _pin_manual_for_staff(locked, actor)
     locked.save()
     _notify_membership(locked, locked.State.REMOVED)
     return locked
@@ -749,8 +781,7 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
     locked.officer_title = ""
     locked.restored_by = actor
     locked.restored_at = timezone.now()
-    if locked.origin == Membership.Origin.SYNC:
-        locked.origin = Membership.Origin.MANUAL
+    _pin_manual_for_staff(locked, actor)
     locked.save()
     _notify_membership(locked, locked.State.ACTIVE)
     return locked
@@ -783,8 +814,7 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
     locked.officer_title = title
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
-    if locked.origin == Membership.Origin.SYNC:
-        locked.origin = Membership.Origin.MANUAL
+    _pin_manual_for_staff(locked, actor)
     locked.save()
     return locked
 
@@ -812,8 +842,7 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
     locked.officer_title = ""
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
-    if locked.origin == Membership.Origin.SYNC:
-        locked.origin = Membership.Origin.MANUAL
+    _pin_manual_for_staff(locked, actor)
     locked.save()
     return locked
 

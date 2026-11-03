@@ -121,6 +121,7 @@ Crucial environment variables in `.env`:
 - `POSTGRES_ADMIN_PASSWORD`: Superuser password for initial DB setup.
 - `ENGAGE_DB_PASSWORD`: Password for the restricted `engage_app` runtime role.
 - `APP_PUBLIC_HOSTS`: Domain names hosting Engage (e.g., `engage.institution.edu`).
+- `ENGAGE_PUBLIC_BASE_URL`: The public HTTPS address of Engage (e.g., `https://engage.institution.edu`). Deep Linking builds its launch URLs from it, and `engage-init` fails while it is empty.
 
 #### Service Boot & Idempotent Initialization
 
@@ -144,7 +145,8 @@ The `engage-init` task runs idempotently on every deployment:
 1. Executes `service/scripts/ensure_db_role.py` via `DATABASE_ADMIN_URL` to create the database and non-superuser role (`ENGAGE_DB_USER`) with least privilege.
 2. Applies pending schema migrations (`manage.py migrate --noinput`).
 3. Purges stale transient records (`manage.py engage_purge_expired`).
-4. Executes the diagnostic doctor (`manage.py engage_doctor`) to verify configuration integrity before traffic is admitted.
+4. Creates the LTI 1.3 tool signing key if none is active (`manage.py engage_rotate_tool_key --if-missing`). Without it, `/lti/jwks/` publishes no keys and Deep Linking cannot sign.
+5. Executes the diagnostic doctor (`manage.py engage_doctor`) to verify configuration integrity before traffic is admitted.
 
 #### Network & Security Isolation
 
@@ -193,6 +195,7 @@ export DJANGO_SECRET_KEY="generate-a-strong-random-production-secret"
 export DJANGO_DEBUG="0"
 export APP_PUBLIC_HOSTS="engage.institution.edu"
 export CSRF_TRUSTED_ORIGINS="https://engage.institution.edu"
+export ENGAGE_PUBLIC_BASE_URL="https://engage.institution.edu"
 export ENGAGE_TRUST_PROXY="1"
 
 # 5. Apply database migrations
@@ -201,7 +204,9 @@ python service/manage.py migrate --noinput
 # 6. Collect static assets
 python service/manage.py collectstatic --noinput
 
-# 7. Run diagnostic doctor (unconfigured LMS warning is expected until LMS integration is configured)
+# 7. Create the LTI tool key if none is active, then run the diagnostic doctor.
+#    An unconfigured LMS warning is expected until LMS integration is configured.
+python service/manage.py engage_rotate_tool_key --if-missing
 python service/manage.py engage_doctor
 
 # 8. Launch Gunicorn WSGI server
@@ -284,7 +289,7 @@ Login providers configured via the Django admin or initialization scripts read t
 | `ENGAGE_SYNC_MAX_ENROLLMENTS` | Integer | `50000` | Largest roster one course sync reads. A larger course fails with `too_large` and is not fetched in full. |
 | `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
 | `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
-| `ENGAGE_PUBLIC_BASE_URL` | String | `http://testserver` | Public base URL of this install, used to build the launch URL in Deep Linking responses. Set it to the public HTTPS address of Engage. The default is a placeholder. |
+| `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses. Set it to the public HTTPS address of Engage. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking, and `engage_doctor` fails. |
 
 ---
 
@@ -410,7 +415,7 @@ The picker session expires 30 minutes after it is created, and only the user who
 
 The response is signed as an RS256 JWT with the active tool key, and the key ID is in the JWT header. The public keys are at `/lti/jwks/`: the active key and any key retired in the last 7 days. Each selected item is an `ltiResourceLink` whose URL is `ENGAGE_PUBLIC_BASE_URL` plus `/lti/launch/`, and it opens in a new window. The return page posts the JWT to the return URL, and its Content Security Policy allows the form to post only to that URL's origin.
 
-For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_BASE_URL` must be the public HTTPS address of Engage. Its default, `http://testserver`, is a placeholder. Nothing in this repository sets it except the Playwright config, and `engage_doctor` does not check it, so set it explicitly.
+For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_BASE_URL` must be the public HTTPS address of Engage. It has no usable default outside `DJANGO_DEBUG`: with it empty, Deep Linking returns 503 and does not build a relative launch URL. `http://testserver`, the development default, is refused by `engage_doctor`, which fails on both an empty value and the placeholder and warns on `http://` outside `DJANGO_DEBUG`. Tutor sets it from `ENGAGE_HOST` and `ENABLE_HTTPS`, and Docker Compose reads it from `.env`.
 
 The endpoints are `GET /api/v1/deep-links/<id>/`, `GET /api/v1/deep-links/<id>/candidates/` and `POST /api/v1/deep-links/<id>/respond/`. They require a signed-in user who owns the session, and for a course-context session, an active elevated launch.
 
@@ -458,6 +463,8 @@ python service/manage.py engage_doctor
 - **Secret Entropy**: Validates `DJANGO_SECRET_KEY` length and ensures default/placeholder secrets are not deployed in production (`DJANGO_DEBUG=0`).
 - **Database Least-Privilege**: Verifies database connectivity and queries `pg_roles` to ensure the runtime application role is **not** a PostgreSQL superuser (`rolsuper = False`).
 - **Applied Migrations**: Checks Django's migration graph to confirm all database migrations are applied without unmigrated schema drift.
+- **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
+- **LTI Tool Key**: Checks that an active LTI tool signing key exists. Without one, `/lti/jwks/` publishes no keys and Deep Linking returns 503. Fix it with `engage_rotate_tool_key --if-missing`.
 - **Static Assets Manifest**: In production, checks that `STATIC_ROOT` exists and contains a valid `staticfiles.json` manifest generated by `collectstatic`.
 - **Identity Provider Secrets**: Iterates over all enabled `LoginProvider` instances and validates that their corresponding client secret environment variables are non-empty.
 - **LMS Endpoint Reachability**: Probes upstream LMS OpenID Connect JWKS endpoints and OAuth2 token endpoints with a 3-second network timeout.
@@ -625,6 +632,8 @@ docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > engage_pre_
 docker compose pull engage engage-init
 
 # 3. Apply schema migrations via the idempotent init runner
+#    Before this step, set ENGAGE_PUBLIC_BASE_URL in .env (see Environment Setup). engage-init
+#    fails in engage_doctor until it is set.
 docker compose run --rm engage-init
 
 # 4. Restart web service with zero-downtime recreation

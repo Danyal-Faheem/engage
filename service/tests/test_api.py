@@ -477,6 +477,62 @@ def test_public_member_serializer_ferpa_privacy(
 
 
 @pytest.mark.django_db
+def test_course_space_roster_is_visible_only_to_managers(
+    api_client: APIClient, staff_user: User, learner_user: User, second_learner: User
+) -> None:
+    """Course, group and program spaces list their roster for managers only.
+
+    Clubs keep the public roster for members (covered by the FERPA test above).
+    """
+    space = Organization.objects.create(
+        slug="space-roster",
+        name="Intro to CS",
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.UNLISTED,
+        membership_policy=Organization.MembershipPolicy.CLOSED,
+    )
+    Membership.objects.create(
+        organization=space,
+        user=learner_user,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    Membership.objects.create(
+        organization=space,
+        user=second_learner,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        officer_title="Teaching assistant",
+    )
+    outsider = User.objects.create_user(email="outsider@example.edu", display_name="Outsider")
+    url = f"/api/v1/organizations/{space.pk}/members/"
+
+    # A member (learner) is refused: the roster is not theirs to read.
+    res = api_client.get(url, **auth_header_for_user(learner_user))
+    assert res.status_code == 403
+
+    # The officer and campus staff both read the roster.
+    officer_res = api_client.get(url, **auth_header_for_user(second_learner))
+    assert officer_res.status_code == 200
+    assert len(officer_res.json()) == 2
+
+    staff_res = api_client.get(url, **auth_header_for_user(staff_user))
+    assert staff_res.status_code == 200
+    assert len(staff_res.json()) == 2
+
+    # A non-member cannot see an unlisted space at all.
+    unlisted_res = api_client.get(url, **auth_header_for_user(outsider))
+    assert unlisted_res.status_code == 404
+
+    # A listed course space is visible to everyone, but its roster is still manager-only.
+    space.visibility = Organization.Visibility.LISTED
+    space.save(update_fields=["visibility"])
+    listed_res = api_client.get(url, **auth_header_for_user(outsider))
+    assert listed_res.status_code == 403
+    assert "Outsider" not in listed_res.content.decode()
+
+
+@pytest.mark.django_db
 def test_context_association_api(
     client: Any, staff_user: User, learner_user: User, lti_infra: tuple[LaunchGrant, LTIContext]
 ) -> None:

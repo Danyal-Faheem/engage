@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import io
 import threading
@@ -108,6 +109,7 @@ def test_login_provider(db: Any) -> LoginProvider:
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_clean_skip_network_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test doctor runs clean and reports OK under standard secure settings."""
     monkeypatch.setattr(settings, "DEBUG", False)
@@ -125,6 +127,43 @@ def test_doctor_clean_skip_network_passes(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.django_db
+def test_doctor_fails_without_active_tool_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an active LTI tool key the JWKS is empty and Deep Linking cannot sign."""
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")
+    out = io.StringIO()
+    with pytest.raises(CommandError) as exc_info:
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
+    assert "[FAIL] No active LTI tool key" in out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("base_url", "debug", "expected_line"),
+    [
+        ("", False, "[FAIL] ENGAGE_PUBLIC_BASE_URL is not set"),
+        ("http://testserver", False, "[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder"),
+        ("http://testserver", True, "[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder"),
+        ("http://engage.example.edu", False, "[WARN] ENGAGE_PUBLIC_BASE_URL uses http://"),
+        ("https://engage.example.edu", False, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
+        ("http://engage.example.edu", True, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
+    ],
+)
+def test_doctor_checks_the_public_base_url(
+    monkeypatch: pytest.MonkeyPatch, base_url: str, debug: bool, expected_line: str
+) -> None:
+    """The public base URL must be real: unset or the placeholder fails; http warns off DEBUG."""
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
+    monkeypatch.setattr(settings, "DEBUG", debug)
+    out = io.StringIO()
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert expected_line in out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_unapplied_migrations_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test doctor exits with code 1 if unapplied migrations exist."""
     mock_migration = MagicMock()
@@ -148,6 +187,7 @@ def test_doctor_unapplied_migrations_fails(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_postgres_superuser_warns(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test doctor issues warning if PostgreSQL user is superuser."""
     monkeypatch.setattr(connection, "vendor", "postgresql")
@@ -163,6 +203,7 @@ def test_doctor_postgres_superuser_warns(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_missing_secret_env_fails(
     test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -179,6 +220,7 @@ def test_doctor_missing_secret_env_fails(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_unreachable_network_endpoint_warns(
     test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -197,6 +239,7 @@ def test_doctor_unreachable_network_endpoint_warns(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_strict_exits_on_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test --strict flag causes command to exit with code 1 on warnings."""
     monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", None)
@@ -209,6 +252,7 @@ def test_doctor_strict_exits_on_warning(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_proxy_warning_when_trust_proxy_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,6 +269,7 @@ def test_doctor_proxy_warning_when_trust_proxy_off(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_secret_key_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test SECRET_KEY checks across DEBUG=True and DEBUG=False."""
     monkeypatch.setattr(settings, "DEBUG", False)
@@ -258,6 +303,7 @@ def test_doctor_secret_key_checks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("status_code", [404, 500])
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_network_probe_http_error_warns(
     test_login_provider: LoginProvider,
     monkeypatch: pytest.MonkeyPatch,
@@ -285,6 +331,7 @@ def test_doctor_network_probe_http_error_warns(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("status_code", [200, 401, 403, 405])
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_network_probe_provider_allowed_status_passes(
     test_login_provider: LoginProvider,
     monkeypatch: pytest.MonkeyPatch,
@@ -321,6 +368,7 @@ def test_doctor_network_probe_provider_allowed_status_passes(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_login_provider_probes_internal_base_url_when_set(
     test_login_provider: LoginProvider,
     monkeypatch: pytest.MonkeyPatch,
@@ -351,6 +399,7 @@ def test_doctor_login_provider_probes_internal_base_url_when_set(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_lti_jwks_probe_success(
     test_lti_registration: LTIRegistration,
     monkeypatch: pytest.MonkeyPatch,
@@ -370,6 +419,7 @@ def test_doctor_lti_jwks_probe_success(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_lti_jwks_probe_404_warns(
     test_lti_registration: LTIRegistration,
     monkeypatch: pytest.MonkeyPatch,
@@ -397,6 +447,7 @@ def test_doctor_lti_jwks_probe_404_warns(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_staticfiles_check_debug_false(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -434,6 +485,7 @@ def test_doctor_staticfiles_check_debug_false(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_warns_when_no_providers_or_lti(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -448,6 +500,7 @@ def test_doctor_warns_when_no_providers_or_lti(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_connector_same_client_id_warns(
     test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -478,6 +531,7 @@ def test_doctor_connector_same_client_id_warns(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_connector_distinct_client_id_no_warning(
     test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1205,6 +1259,7 @@ def test_purge_expired_deletes_enrollment_before_external_user_in_same_run(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_warns_on_stale_running_sync_job(
     test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1237,6 +1292,7 @@ def test_doctor_warns_on_stale_running_sync_job(
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_staticfiles_skipped_for_s3(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -1288,6 +1344,7 @@ def redirecting_lms() -> Iterator[tuple[str, list[str]]]:
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_counts_a_redirect_as_reachable_and_never_follows_it(
     redirecting_lms: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -25,7 +25,7 @@ Stored per LMS user:
 | Group memberships | `CourseGroupMembership` | Cohort and team memberships only. |
 | Link to an Engage account | `ExternalUser.user` | Set when the person signs in through the connector's login provider. |
 
-Derived data in Engage: a sync also creates memberships in the course's spaces (`Membership` with origin `sync`), which record the Engage account, the space role and the state. Sync job rows store counters and error codes, not learner data.
+Derived data in Engage: a sync also creates memberships in the course's spaces (`Membership` with origin `sync`), which record the Engage account, the space role and the state. Only managers of a space can read its roster (section 7). Sync job rows store counters and error codes, not learner data.
 
 Not stored, per LMS user:
 
@@ -158,6 +158,7 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 
 - **`GET /api/v1/me/course-data/`** returns one entry per enrolment linked to the signed-in user's account. Each entry has `course_id` (the Engage course UUID, not the LMS key), `title`, `role`, `is_active`, `synced_at` and `groups` (kind and name). It has no LMS username and no LMS identifier. Only the signed-in user can call it, and it returns only that user's own enrolments, including for staff.
 - **Who sees what.** A person who never signed in has no linked account, so this endpoint shows them nothing. Other people cannot read their rows through it.
+- **Who sees a course space's roster.** `GET /api/v1/organizations/{id}/members/` lists a course, group or program space's members only for managers: campus staff, and active officers of that space. Teaching staff are officers when `course_staff_manage_spaces` is on, so the course's teaching team sees the roster. Every other caller gets 403, including enrolled learners and members of the space. The space page hides the roster from them, and only the member count is shown. Managers see each member's display name, Engage user ID, role and officer title, and the full membership record, which includes the member's email address. Club rosters are unchanged: any member of a club can read its active roster.
 - **My Involvement** has a "Your courses" section. Its "Course data Engage holds" disclosure says Engage keeps the LMS username, the enrolment role and the group memberships, and does not keep email, name, grades or progress. It shows the last sync date. It does not mention the numeric LMS account ID or the link to the Engage account, which Engage also stores. Put both in your own user notice.
 - **The recommendation opt-out** is the switch "Count me in course recommendations" in the same section. It sets `share_course_signals`, which defaults to on. Turning it off removes the user from other people's peer counts from the next request. It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's recommendation rail is shown whenever the API returns clubs, so the switch does not hide it either. It does not change course-space membership or the course data the user sees. The implementation plan's e2e flow 4 expected the rail to disappear after opt-out. The code does not do that, and the e2e suite does not test it.
 

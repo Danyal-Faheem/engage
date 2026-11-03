@@ -1,5 +1,9 @@
 name: engage
 
+# ENGAGE_PUBLIC_BASE_URL is the public HTTPS address of Engage, for example
+# https://engage.institution.edu. Deep Linking builds its launch URLs from it, and
+# engage-init's engage_doctor fails while it is unset. See .env.example and the README.
+
 x-engage-build: &engage-build
   context: .
   dockerfile: service/Dockerfile
@@ -31,6 +35,7 @@ services:
       DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       DATABASE_ADMIN_URL: "postgresql://${POSTGRES_ADMIN_USER:-engage_admin}:${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       APP_PUBLIC_HOSTS: ${APP_PUBLIC_HOSTS:-localhost,127.0.0.1}
+      ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}
       CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
       EMAIL_HOST: ${EMAIL_HOST:-localhost}
       EMAIL_PORT: ${EMAIL_PORT:-25}
@@ -43,7 +48,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["sh", "-c", "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_doctor"]
+    command: ["sh", "-c", "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor"]
 
   engage:
     image: ${ENGAGE_IMAGE:-engage:local}
@@ -57,6 +62,7 @@ services:
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-30}
       DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       APP_PUBLIC_HOSTS: ${APP_PUBLIC_HOSTS:-localhost,127.0.0.1}
+      ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}
       CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
       EMAIL_HOST: ${EMAIL_HOST:-localhost}
       EMAIL_PORT: ${EMAIL_PORT:-25}

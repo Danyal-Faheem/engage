@@ -1064,7 +1064,8 @@ export interface paths {
      *
      *     Managers (campus staff and active officers) see memberships in the state named by
      *     `?status=` (default active; `pending` is the approval queue). Everyone else sees the
-     *     public roster of active members.
+     *     public roster of active members, except in a course, group or program space, where
+     *     only managers may read the roster and everyone else gets 403.
      *
      *     Args:
      *         request: The incoming HTTP request.
@@ -1072,6 +1073,9 @@ export interface paths {
      *
      *     Returns:
      *         Response containing list of member records.
+     *
+     *     Raises:
+     *         PermissionDenied: If the organization is a course space and the caller is not a manager.
      */
     get: operations["organizations_members_retrieve"];
     put?: never;

@@ -98,6 +98,10 @@ def rotate_tool_key(*, if_missing: bool = False) -> ToolKey | None:
     return new_key
 
 
+class MissingToolKeyError(RuntimeError):
+    """Raised when a response must be signed but no LTI tool key is active."""
+
+
 def get_active_tool_key() -> ToolKey:
     """Retrieve the currently active ToolKey for signing.
 
@@ -105,11 +109,13 @@ def get_active_tool_key() -> ToolKey:
         The active ToolKey instance.
 
     Raises:
-        RuntimeError: If no active tool key is configured in the database.
+        MissingToolKeyError: If no active tool key is configured in the database.
     """
     active = ToolKey.objects.filter(is_active=True).first()
     if active is None:
-        raise RuntimeError("No active LTI tool key configured. Run engage_rotate_tool_key.")
+        raise MissingToolKeyError(
+            "No active LTI tool key configured. Run engage_rotate_tool_key --if-missing."
+        )
     return active
 
 

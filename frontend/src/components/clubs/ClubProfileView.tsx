@@ -79,7 +79,6 @@ export const ClubProfileView: React.FC = () => {
   const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
 
   const { data: organization, isLoading, isError } = useOrganization(slug, contextId);
-  const { data: members, isLoading: isLoadingMembers } = useOrganizationMembers(slug);
 
   const isStaff = Boolean(user?.is_staff);
   const isOfficer = Boolean(organization?.is_officer || organization?.can_manage || isStaff);
@@ -87,6 +86,11 @@ export const ClubProfileView: React.FC = () => {
   const isApprovalRequired = organization?.membership_policy === "approval";
   // Course spaces take their members from enrolment, so they never get a Join button.
   const isCourseSpace = organization?.kind === "course_space";
+  // A course space's roster (names and user IDs) is for managers only. The API refuses others.
+  const rosterVisible = Boolean(organization) && (!isCourseSpace || canManage);
+  const { data: members, isLoading: isLoadingMembers } = useOrganizationMembers(
+    rosterVisible ? slug : null,
+  );
 
   // Fetch pending members if manager and membership policy requires approval
   const { data: pendingMembers, isLoading: isLoadingPending } = useOrganizationMembers(
@@ -421,182 +425,184 @@ export const ClubProfileView: React.FC = () => {
             </div>
           )}
 
-          {/* Member Roster Section */}
-          <div className="mt-8 pt-6 border-t border-stone-100 dark:border-stone-800">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                Leadership & Officers
-              </h2>
-              <span className="text-xs text-stone-500 dark:text-stone-400">
-                {officers.length} active
-              </span>
-            </div>
-
-            {isLoadingMembers ? (
-              <div className="space-y-2">
-                <Skeleton className="w-full h-10 rounded-xl" />
-                <Skeleton className="w-full h-10 rounded-xl" />
-              </div>
-            ) : officers.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-6">
-                {officers.map((officer) => {
-                  const officerName = getMemberName(officer);
-                  return (
-                    <div
-                      key={officer.id}
-                      className="flex items-center gap-3 p-3 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60"
-                    >
-                      <div className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs">
-                        {officerName.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
-                          {officerName}
-                        </p>
-                        <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
-                          {officer.officer_title || "Officer"}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-xs text-stone-500 dark:text-stone-400 italic mb-6">
-                No officers listed yet.
-              </p>
-            )}
-
-            {/* Member Roster Header & Manager Tabs */}
-            <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-              <div className="flex items-center gap-2">
+          {/* Member Roster Section: hidden from non-managers of a course space */}
+          {rosterVisible && (
+            <div className="mt-8 pt-6 border-t border-stone-100 dark:border-stone-800">
+              <div className="flex items-center justify-between mb-4">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                  Member Roster
+                  Leadership & Officers
                 </h2>
-                {canManage && (
-                  <div className="inline-flex rounded-lg bg-stone-100 dark:bg-stone-800 p-0.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setRosterTab("active")}
-                      className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                        rosterTab === "active"
-                          ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
-                          : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
-                      }`}
-                    >
-                      Active ({regularMembers.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRosterTab("removed")}
-                      className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                        rosterTab === "removed"
-                          ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
-                          : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
-                      }`}
-                    >
-                      Removed ({removedMembers?.length ?? 0})
-                    </button>
-                  </div>
+                <span className="text-xs text-stone-500 dark:text-stone-400">
+                  {officers.length} active
+                </span>
+              </div>
+
+              {isLoadingMembers ? (
+                <div className="space-y-2">
+                  <Skeleton className="w-full h-10 rounded-xl" />
+                  <Skeleton className="w-full h-10 rounded-xl" />
+                </div>
+              ) : officers.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-6">
+                  {officers.map((officer) => {
+                    const officerName = getMemberName(officer);
+                    return (
+                      <div
+                        key={officer.id}
+                        className="flex items-center gap-3 p-3 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60"
+                      >
+                        <div className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs">
+                          {officerName.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
+                            {officerName}
+                          </p>
+                          <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+                            {officer.officer_title || "Officer"}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-stone-500 dark:text-stone-400 italic mb-6">
+                  No officers listed yet.
+                </p>
+              )}
+
+              {/* Member Roster Header & Manager Tabs */}
+              <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                    Member Roster
+                  </h2>
+                  {canManage && (
+                    <div className="inline-flex rounded-lg bg-stone-100 dark:bg-stone-800 p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setRosterTab("active")}
+                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                          rosterTab === "active"
+                            ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
+                            : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
+                        }`}
+                      >
+                        Active ({regularMembers.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRosterTab("removed")}
+                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                          rosterTab === "removed"
+                            ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
+                            : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
+                        }`}
+                      >
+                        Removed ({removedMembers?.length ?? 0})
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {!canManage && (
+                  <span className="text-xs text-stone-500 dark:text-stone-400">
+                    {regularMembers.length} enrolled
+                  </span>
                 )}
               </div>
-              {!canManage && (
-                <span className="text-xs text-stone-500 dark:text-stone-400">
-                  {regularMembers.length} enrolled
-                </span>
-              )}
-            </div>
 
-            {/* Active Members View */}
-            {rosterTab === "active" &&
-              (regularMembers.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                  {regularMembers.map((member) => {
-                    const memberName = getMemberName(member);
-                    const isUpdating =
-                      updateMemberStatusMutation.isPending && updatingMemberId === member.id;
-                    return (
-                      <div
-                        key={member.id}
-                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50/50 dark:bg-stone-800/30 border border-stone-200/40 dark:border-stone-800 text-xs text-stone-700 dark:text-stone-300"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="w-5 h-5 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-[10px] flex-shrink-0">
-                            {memberName.charAt(0).toUpperCase()}
+              {/* Active Members View */}
+              {rosterTab === "active" &&
+                (regularMembers.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {regularMembers.map((member) => {
+                      const memberName = getMemberName(member);
+                      const isUpdating =
+                        updateMemberStatusMutation.isPending && updatingMemberId === member.id;
+                      return (
+                        <div
+                          key={member.id}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50/50 dark:bg-stone-800/30 border border-stone-200/40 dark:border-stone-800 text-xs text-stone-700 dark:text-stone-300"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-5 h-5 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-[10px] flex-shrink-0">
+                              {memberName.charAt(0).toUpperCase()}
+                            </div>
+                            <span className="truncate">{memberName}</span>
                           </div>
-                          <span className="truncate">{memberName}</span>
-                        </div>
 
-                        {canManage && (
+                          {canManage && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              isLoading={isUpdating}
+                              onClick={() => handleUpdateMember(member, "remove")}
+                              className="text-[11px] h-6 px-1.5 text-stone-500 hover:text-rose-600 dark:text-stone-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
+                              aria-label={`Remove ${memberName}`}
+                            >
+                              <UserMinus className="w-3 h-3 mr-0.5" />
+                              <span>Remove</span>
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-stone-500 dark:text-stone-400 italic">
+                    No active members enrolled.
+                  </p>
+                ))}
+
+              {/* Removed Members View (Officers/Managers) */}
+              {canManage &&
+                rosterTab === "removed" &&
+                (isLoadingRemoved ? (
+                  <div className="space-y-2">
+                    <Skeleton className="w-full h-8 rounded-lg" />
+                    <Skeleton className="w-full h-8 rounded-lg" />
+                  </div>
+                ) : removedMembers && removedMembers.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {removedMembers.map((member) => {
+                      const memberName = getMemberName(member);
+                      const isUpdating =
+                        updateMemberStatusMutation.isPending && updatingMemberId === member.id;
+                      return (
+                        <div
+                          key={member.id}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50/50 dark:bg-stone-800/30 border border-stone-200/40 dark:border-stone-800 text-xs text-stone-700 dark:text-stone-300 opacity-75 hover:opacity-100 transition-opacity"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-5 h-5 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-500 dark:text-stone-400 flex items-center justify-center font-medium text-[10px] flex-shrink-0">
+                              {memberName.charAt(0).toUpperCase()}
+                            </div>
+                            <span className="truncate">{memberName}</span>
+                          </div>
+
                           <Button
                             size="sm"
-                            variant="ghost"
+                            variant="outline"
                             isLoading={isUpdating}
-                            onClick={() => handleUpdateMember(member, "remove")}
-                            className="text-[11px] h-6 px-1.5 text-stone-500 hover:text-rose-600 dark:text-stone-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
-                            aria-label={`Remove ${memberName}`}
+                            onClick={() => handleUpdateMember(member, "restore")}
+                            className="text-[11px] h-6 px-1.5 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded"
+                            aria-label={`Restore ${memberName}`}
                           >
-                            <UserMinus className="w-3 h-3 mr-0.5" />
-                            <span>Remove</span>
+                            <RotateCcw className="w-3 h-3 mr-0.5" />
+                            <span>Restore</span>
                           </Button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-                  No active members enrolled.
-                </p>
-              ))}
-
-            {/* Removed Members View (Officers/Managers) */}
-            {canManage &&
-              rosterTab === "removed" &&
-              (isLoadingRemoved ? (
-                <div className="space-y-2">
-                  <Skeleton className="w-full h-8 rounded-lg" />
-                  <Skeleton className="w-full h-8 rounded-lg" />
-                </div>
-              ) : removedMembers && removedMembers.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                  {removedMembers.map((member) => {
-                    const memberName = getMemberName(member);
-                    const isUpdating =
-                      updateMemberStatusMutation.isPending && updatingMemberId === member.id;
-                    return (
-                      <div
-                        key={member.id}
-                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50/50 dark:bg-stone-800/30 border border-stone-200/40 dark:border-stone-800 text-xs text-stone-700 dark:text-stone-300 opacity-75 hover:opacity-100 transition-opacity"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="w-5 h-5 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-500 dark:text-stone-400 flex items-center justify-center font-medium text-[10px] flex-shrink-0">
-                            {memberName.charAt(0).toUpperCase()}
-                          </div>
-                          <span className="truncate">{memberName}</span>
                         </div>
-
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          isLoading={isUpdating}
-                          onClick={() => handleUpdateMember(member, "restore")}
-                          className="text-[11px] h-6 px-1.5 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded"
-                          aria-label={`Restore ${memberName}`}
-                        >
-                          <RotateCcw className="w-3 h-3 mr-0.5" />
-                          <span>Restore</span>
-                        </Button>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-                  No removed or inactive members.
-                </p>
-              ))}
-          </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-stone-500 dark:text-stone-400 italic">
+                    No removed or inactive members.
+                  </p>
+                ))}
+            </div>
+          )}
         </div>
       </div>
 
