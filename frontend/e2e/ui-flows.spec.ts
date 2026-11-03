@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { reseedDemoData } from "./support/demo";
 
+const WRONG_CODE = "That code isn't right. Check it with the event officer and try again.";
+
 /**
  * Signs in through the fake Campus edX provider as the seeded learner and waits for the shell.
  *
@@ -170,13 +172,15 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(checkInBtn).toBeVisible();
     await checkInBtn.click();
 
-    // Keypad modal enters the seeded 6-digit PIN 482913; the sixth digit auto-submits.
-    for (const digit of "482913") {
-      await page.getByRole("button", { name: digit, exact: true }).click();
-    }
+    // The dialog has one real code input; type the seeded 6-digit PIN and submit.
+    const dialog = page.getByRole("dialog", { name: "Check in to Autonomous Rover Showcase" });
+    await dialog.getByRole("textbox", { name: "Check-in code" }).fill("482913");
+    await dialog.getByRole("button", { name: "Check in", exact: true }).click();
 
-    // Success alert verified
-    await expect(page.getByText("Successfully checked in! Attendance recorded.")).toBeVisible();
+    // Success state names the event and offers Done
+    await expect(dialog.getByText("You're checked in.", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(dialog).toHaveCount(0);
   });
 
   test("Flow 8: Officer Event Roster & PIN Rotation", async ({ page }) => {
@@ -328,7 +332,7 @@ test.describe("Engage E2E Automation Suite", () => {
 
   // Both check-in error flows use the seeded "PIN Retry Drill" event, whose failure cap is
   // separate from the Rover flow above.
-  test("Flow 17: A wrong check-in PIN explains itself, clears the keypad and allows a retry", async ({
+  test("Flow 17: A wrong check-in code explains itself, keeps the code and allows a retry", async ({
     page,
   }) => {
     await page.goto("/login?next=/events");
@@ -337,19 +341,19 @@ test.describe("Engage E2E Automation Suite", () => {
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
     await card.getByRole("button", { name: /Check in for/ }).click();
-    const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
+    const dialog = page.getByRole("dialog", { name: "Check in to PIN Retry Drill" });
     await expect(dialog).toBeVisible();
 
-    for (const digit of "000000") {
-      await dialog.getByRole("button", { name: digit, exact: true }).click();
-    }
-    await expect(dialog.getByText("Invalid check-in PIN.", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("•")).toHaveCount(6);
+    const code = dialog.getByRole("textbox", { name: "Check-in code" });
+    await code.fill("000000");
+    await dialog.getByRole("button", { name: "Check in", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(WRONG_CODE);
+    // The code stays so it can be corrected.
+    await expect(code).toHaveValue("000000");
 
-    for (const digit of "246810") {
-      await dialog.getByRole("button", { name: digit, exact: true }).click();
-    }
-    await expect(dialog.getByText("Successfully checked in! Attendance recorded.")).toBeVisible();
+    await code.fill("246810");
+    await dialog.getByRole("button", { name: "Check in", exact: true }).click();
+    await expect(dialog.getByText("You're checked in.", { exact: true })).toBeVisible();
   });
 
   test("Flow 18: After a failed check-in, Escape and the close button dismiss the dialog", async ({
@@ -360,12 +364,11 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
-    const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
+    const dialog = page.getByRole("dialog", { name: "Check in to PIN Retry Drill" });
     await card.getByRole("button", { name: /Check in for/ }).click();
-    for (const digit of "111111") {
-      await dialog.getByRole("button", { name: digit, exact: true }).click();
-    }
-    await expect(dialog.getByText("Invalid check-in PIN.", { exact: true })).toBeVisible();
+    await dialog.getByRole("textbox", { name: "Check-in code" }).fill("111111");
+    await dialog.getByRole("button", { name: "Check in", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(WRONG_CODE);
 
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -375,6 +378,28 @@ test.describe("Engage E2E Automation Suite", () => {
     await dialog.getByRole("button", { name: "Close modal" }).click();
     await expect(dialog).toHaveCount(0);
   });
+  test("Flow 20: on a touch device the keypad fills the same code input", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 375, height: 812 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+
+    const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
+    await card.getByRole("button", { name: /Check in for/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Check in to PIN Retry Drill" });
+    for (const digit of "2468") {
+      await dialog.getByRole("button", { name: digit, exact: true }).tap();
+    }
+    await dialog.getByRole("button", { name: "Delete last digit" }).tap();
+    await expect(dialog.getByRole("textbox", { name: "Check-in code" })).toHaveValue("246");
+    await context.close();
+  });
+
   test("Flow 19: on a phone the check-in dialog is a bottom sheet with a Close button", async ({
     page,
   }) => {
@@ -384,7 +409,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
-    const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
+    const dialog = page.getByRole("dialog", { name: "Check in to PIN Retry Drill" });
     await card.getByRole("button", { name: /Check in for/ }).click();
     await expect(dialog).toBeVisible();
 

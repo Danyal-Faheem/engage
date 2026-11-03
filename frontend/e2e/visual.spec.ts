@@ -125,7 +125,9 @@ const SCREENS: Screen[] = [
     open: async (page) => {
       await openRoverDetail(page);
       await page.getByRole("button", { name: "Check in", exact: true }).click();
-      await expect(page.getByRole("dialog", { name: "Attendance Check-In" })).toBeVisible();
+      await expect(
+        page.getByRole("dialog", { name: "Check in to Autonomous Rover Showcase" }),
+      ).toBeVisible();
       await settle(page);
     },
   },

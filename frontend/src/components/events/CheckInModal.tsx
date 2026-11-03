@@ -1,10 +1,14 @@
-import { CheckCircle2, Delete, KeyRound, Loader2 } from "lucide-react";
+import { CheckCircle2, Delete } from "lucide-react";
 import { motion } from "motion/react";
-import React, { useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { useSelfCheckInMutation } from "../../hooks/useEvents";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
-import { fluidSpring } from "../../lib/motion";
+import { fluidSpring, tapScale } from "../../lib/motion";
+import { cn } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
+import { Alert } from "../common/Alert";
+import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
 
 export interface CheckInModalProps {
@@ -13,172 +17,180 @@ export interface CheckInModalProps {
   onClose: () => void;
 }
 
+/** What the service answers when the code is wrong or check-in is refused. */
+const SERVER_REFUSED = "Invalid check-in PIN.";
+
+const WRONG_CODE = "That code isn't right. Check it with the event officer and try again.";
+
+const KEYPAD_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "spacer", "0", "del"];
+
 /**
- * Tactile iOS Passcode-inspired numeric PIN entry keypad (CHECKIN_PIN_LENGTH digits)
- * for student event attendance self-check-in.
+ * Check-in dialog (bottom sheet under 640px, modal above). The code goes into one real
+ * `<input inputmode="numeric" autocomplete="one-time-code">`, so typing, paste, SMS autofill and
+ * screen readers all work (WCAG 3.3.8). The six boxes only mirror it. A phone-style keypad shows
+ * on touch devices only (`pointer: coarse`); desktop users type.
+ *
+ * @param props - The event to check in to, open state and close handler.
+ * @returns The dialog, or null without an event.
  */
 export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClose }) => {
   const [pin, setPin] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [checkedIn, setCheckedIn] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const helperId = useId();
+  const errorId = useId();
+  const isTouch = useMediaQuery("(pointer: coarse)");
 
   const checkInMutation = useSelfCheckInMutation();
+  const isPending = checkInMutation.isPending;
 
-  // Reset state when modal is opened/closed
+  // Reset state when the dialog opens.
   React.useEffect(() => {
     if (isOpen) {
       setPin("");
       setErrorMsg(null);
-      setSuccessMsg(null);
+      setCheckedIn(false);
     }
   }, [isOpen]);
 
   if (!event) return null;
 
-  const handleKeyPress = (digit: string) => {
-    if (pin.length < CHECKIN_PIN_LENGTH) {
-      const nextPin = pin + digit;
-      setPin(nextPin);
-      setErrorMsg(null);
-      if (nextPin.length === CHECKIN_PIN_LENGTH) {
-        submitPin(nextPin);
-      }
-    }
-  };
-
-  const handleBackspace = () => {
-    setPin((prev) => prev.slice(0, -1));
+  const changePin = (next: string): void => {
+    setPin(next.replace(/\D/g, "").slice(0, CHECKIN_PIN_LENGTH));
     setErrorMsg(null);
   };
 
-  const submitPin = (pinToSubmit: string) => {
+  const submit = (e: React.FormEvent): void => {
+    e.preventDefault();
+    if (pin.length !== CHECKIN_PIN_LENGTH || isPending) return;
     checkInMutation.mutate(
-      { eventId: event.id, pin: pinToSubmit },
+      { eventId: event.id, pin },
       {
-        onSuccess: () => {
-          setSuccessMsg("Successfully checked in! Attendance recorded.");
-          setTimeout(() => {
-            onClose();
-          }, 1800);
-        },
+        onSuccess: () => setCheckedIn(true),
         onError: (err: Error) => {
-          setErrorMsg(err.message || "Invalid PIN code. Please try again.");
-          setPin("");
+          setErrorMsg(!err.message || err.message === SERVER_REFUSED ? WRONG_CODE : err.message);
+          inputRef.current?.focus();
         },
       },
     );
   };
 
-  const keypadKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "spacer", "0", "del"];
-
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Attendance Check-In"
-      subtitle={event.title}
+      title={`Check in to ${event.title}`}
       maxWidth="sm"
+      // Touch devices get the keypad instead of the OS keyboard, so do not pop that up.
+      initialFocusRef={isTouch ? undefined : inputRef}
     >
-      <div className="flex flex-col items-center text-center">
-        {/* Clean Key Icon */}
-        <div className="w-12 h-12 rounded-control bg-surface-subtle text-text flex items-center justify-center mb-3 border border-border">
-          <KeyRound className="w-5 h-5" />
-        </div>
-        <p className="text-xs text-muted max-w-xs mb-6 leading-relaxed">
-          Enter the {CHECKIN_PIN_LENGTH}-digit PIN provided by event organizers in{" "}
-          <strong className="text-text">{event.location}</strong>.
-        </p>
-
-        {/* High-Contrast Digit Display Boxes, one per PIN digit */}
-        <div className="flex items-center gap-2 mb-6">
-          {Array.from({ length: CHECKIN_PIN_LENGTH }, (_, index) => index).map((index) => {
-            const digit = pin[index];
-            const isCurrent = pin.length === index;
-            return (
-              <motion.div
-                key={`digit-${index}`}
-                animate={digit ? { scale: [1, 1.08, 1] } : {}}
-                transition={fluidSpring}
-                className={`w-11 h-14 rounded-control border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
-                  digit
-                    ? "bg-primary text-on-primary border-primary shadow-xs"
-                    : isCurrent
-                      ? "bg-surface-raised border-primary ring-2 ring-border text-text"
-                      : "bg-surface-subtle border-border text-muted"
-                }`}
-              >
-                {digit ?? "•"}
-              </motion.div>
-            );
-          })}
-        </div>
-
-        {/* Error or Success Alerts */}
-        {errorMsg && (
-          <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="text-xs text-danger-text font-medium mb-4 px-3 py-1.5 rounded-lg bg-danger-bg border border-danger/30"
-          >
-            {errorMsg}
-          </motion.div>
-        )}
-
-        {successMsg && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="flex items-center gap-2 text-xs text-success-text font-semibold mb-4 px-3.5 py-2 rounded-xl bg-success-bg border border-success/30"
-          >
-            <CheckCircle2 className="w-4 h-4 text-success-text flex-shrink-0" />
-            <span>{successMsg}</span>
-          </motion.div>
-        )}
-
-        {/* iOS Passcode Tactile Keypad */}
-        <div className="grid grid-cols-3 gap-3 w-full max-w-[260px] mb-4">
-          {keypadKeys.map((key) => {
-            if (key === "spacer") {
-              return <div key="spacer" />;
-            }
-            if (key === "del") {
-              return (
-                <motion.button
-                  key="del"
-                  type="button"
-                  whileTap={{ scale: 0.96 }}
-                  onClick={handleBackspace}
-                  disabled={checkInMutation.isPending}
-                  aria-label="Delete last digit"
-                  className="h-14 rounded-control bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-medium transition-colors cursor-pointer select-none"
-                >
-                  <Delete className="w-5 h-5" />
-                </motion.button>
-              );
-            }
-            return (
-              <motion.button
-                key={key}
-                type="button"
-                whileTap={{ scale: 0.96 }}
-                onClick={() => handleKeyPress(key)}
-                disabled={checkInMutation.isPending}
-                aria-label={key}
-                className="h-14 rounded-control bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-bold text-xl transition-colors cursor-pointer select-none"
-              >
-                {key}
-              </motion.button>
-            );
-          })}
-        </div>
-
-        {checkInMutation.isPending && (
-          <div className="flex items-center gap-2 text-xs text-muted mt-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
-            <span>Verifying check-in...</span>
+      {checkedIn ? (
+        <div role="status" className="flex flex-col items-center gap-4 text-center">
+          <CheckCircle2 className="size-10 text-success-text" aria-hidden="true" />
+          <div>
+            <p className="text-heading text-text">You're checked in.</p>
+            <p className="mt-1 text-body text-muted">{event.title}</p>
           </div>
-        )}
-      </div>
+          <Button type="button" onClick={onClose} className="w-full">
+            Done
+          </Button>
+        </div>
+      ) : (
+        <form onSubmit={submit} className="flex flex-col items-center gap-5">
+          <p id={helperId} className="text-body text-muted text-center">
+            Enter the {CHECKIN_PIN_LENGTH}-digit code the event officer shows.
+          </p>
+
+          {/* The real input sits over the boxes (invisible, 16px so iOS does not zoom). */}
+          <div className="relative">
+            <div className="flex items-center gap-2" aria-hidden="true">
+              {Array.from({ length: CHECKIN_PIN_LENGTH }, (_, index) => index).map((index) => {
+                const digit = pin[index];
+                const isCurrent = focused && pin.length === index;
+                return (
+                  <motion.div
+                    key={`digit-${index}`}
+                    animate={digit ? { scale: [1, 1.08, 1] } : {}}
+                    transition={fluidSpring}
+                    className={cn(
+                      "flex h-14 w-11 items-center justify-center rounded-control border bg-surface text-title font-semibold tabular-nums text-text",
+                      errorMsg ? "border-danger" : "border-control",
+                      isCurrent && "border-primary ring-2 ring-primary",
+                    )}
+                  >
+                    {digit}
+                  </motion.div>
+                );
+              })}
+            </div>
+            <input
+              ref={inputRef}
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]*"
+              maxLength={CHECKIN_PIN_LENGTH}
+              aria-label="Check-in code"
+              aria-describedby={errorMsg ? `${helperId} ${errorId}` : helperId}
+              aria-invalid={errorMsg ? true : undefined}
+              value={pin}
+              readOnly={isPending}
+              onChange={(e) => changePin(e.target.value)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              className="absolute inset-0 size-full cursor-text bg-transparent text-[16px] text-transparent caret-transparent opacity-0"
+            />
+          </div>
+
+          {errorMsg && (
+            <Alert variant="danger" id={errorId} className="w-full">
+              {errorMsg}
+            </Alert>
+          )}
+
+          {isTouch && (
+            <div className="grid w-full max-w-[16.5rem] grid-cols-3 gap-3">
+              {KEYPAD_KEYS.map((key) => {
+                if (key === "spacer") return <div key="spacer" />;
+                const isDelete = key === "del";
+                return (
+                  <motion.button
+                    key={key}
+                    type="button"
+                    whileTap={tapScale}
+                    onClick={() => changePin(isDelete ? pin.slice(0, -1) : pin + key)}
+                    disabled={isPending}
+                    aria-label={isDelete ? "Delete last digit" : key}
+                    className="flex h-14 cursor-pointer select-none items-center justify-center rounded-control bg-surface-subtle text-title font-semibold text-text transition-colors hover:bg-border disabled:opacity-50"
+                  >
+                    {isDelete ? <Delete className="size-6" aria-hidden="true" /> : key}
+                  </motion.button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex w-full gap-3 sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onClose}
+              className="flex-1 sm:flex-none"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={pin.length !== CHECKIN_PIN_LENGTH || isPending}
+              className="flex-1 sm:flex-none"
+            >
+              {isPending ? "Checking in..." : "Check in"}
+            </Button>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 };
