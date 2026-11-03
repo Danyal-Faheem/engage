@@ -253,12 +253,12 @@ export const ClubProfileView: React.FC = () => {
                   ) : isPendingApproval ? (
                     <>
                       <Clock className="w-3.5 h-3.5 text-warning-text" />
-                      <span>Request Pending</span>
+                      <span>Request pending</span>
                     </>
                   ) : (
                     <>
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Join Club</span>
+                      <span>Join club</span>
                     </>
                   )}
                 </Button>

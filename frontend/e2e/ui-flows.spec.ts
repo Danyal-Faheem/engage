@@ -73,7 +73,7 @@ test.describe("Engage E2E Automation Suite", () => {
       page.getByRole("heading", { name: "Robotics & Autonomous Systems Society" }),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: /Join Club/i }).click();
+    await page.getByRole("button", { name: /Join club/i }).click();
     await expect(page.getByRole("button", { name: /Joined/i })).toBeVisible();
   });
 
@@ -85,8 +85,8 @@ test.describe("Engage E2E Automation Suite", () => {
       page.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: /Join Club/i }).click();
-    await expect(page.getByRole("button", { name: "Request Pending" })).toBeDisabled();
+    await page.getByRole("button", { name: /Join club/i }).click();
+    await expect(page.getByRole("button", { name: "Request pending" })).toBeDisabled();
   });
 
   test("Flow 5: Officer approves a member request", async ({ browser }) => {
@@ -94,8 +94,8 @@ test.describe("Engage E2E Automation Suite", () => {
     const learnerContext = await browser.newContext();
     const learner = await learnerContext.newPage();
     await signInAsLearner(learner, "/clubs/culinary-guild");
-    await learner.getByRole("button", { name: /Join Club/i }).click();
-    await expect(learner.getByRole("button", { name: "Request Pending" })).toBeDisabled();
+    await learner.getByRole("button", { name: /Join club/i }).click();
+    await expect(learner.getByRole("button", { name: "Request pending" })).toBeDisabled();
 
     const officerContext = await browser.newContext();
     const officer = await officerContext.newPage();
@@ -268,31 +268,29 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toBeVisible();
   });
 
-  test("Flow 13: Club category pills send backend category values", async ({ page }) => {
+  test("Flow 13: The club category select sends backend category values", async ({ page }) => {
     await signInAsLearner(page);
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toBeVisible();
 
-    const pills = [
+    const categories = [
       { label: "Academic", value: "academic" },
       { label: "Engineering & Tech", value: "engineering_tech" },
       { label: "Arts & Media", value: "arts_media" },
       { label: "Sports & Wellness", value: "sports_wellness" },
       { label: "Social & Community", value: "social_community" },
     ];
-    for (const { label, value } of pills) {
+    for (const { label, value } of categories) {
       // Wait for the request itself: a negative error check passes before the response lands.
       const [response] = await Promise.all([
         page.waitForResponse(
           (res) =>
             res.url().includes("/api/v1/organizations/") && res.url().includes(`category=${value}`),
         ),
-        page.getByRole("button", { name: label, exact: true }).click(),
+        page.getByRole("combobox", { name: "Category" }).selectOption({ label }),
       ]);
       expect(response.status(), `category=${value}`).toBe(200);
-      await expect(page.getByRole("heading", { name: "Failed to load student clubs" })).toHaveCount(
-        0,
-      );
+      await expect(page.getByText("Clubs could not be loaded.")).toHaveCount(0);
     }
   });
 

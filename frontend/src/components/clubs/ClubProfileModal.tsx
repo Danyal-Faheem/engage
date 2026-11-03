@@ -110,7 +110,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
               ) : (
                 <>
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Join Club</span>
+                  <span>Join club</span>
                 </>
               )}
             </Button>
