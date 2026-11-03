@@ -2,7 +2,7 @@
  * Staff form for creating a campus club at /manage/clubs/new.
  */
 
-import { MoveLeft, Save } from "lucide-react";
+import { MoveLeft } from "lucide-react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -16,9 +16,9 @@ import type {
   OrganizationVisibility,
   OrganizationWrite,
 } from "../../types";
-import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { controlClassName, FormField } from "../common/FormField";
+import { FormErrorSummary, FormFooter, FormSection } from "../common/FormParts";
 
 /** Editable club fields; keys match the OrganizationWrite request body. */
 interface ClubFormValues {
@@ -66,6 +66,19 @@ const MEMBERSHIP_OPTIONS: { value: OrganizationMembershipPolicy; label: string }
 const MEMBERSHIP_HINT =
   "With approval, officers review each request. When closed, nobody can join.";
 
+/** Server error key, control id and label for the error summary, in form order. */
+const FIELD_LABELS: readonly [string, string, string][] = [
+  ["name", "club-name", "Club name"],
+  ["slug", "club-slug", "Web address"],
+  ["category", "club-category", "Category"],
+  ["contact_email", "club-contact-email", "Contact email"],
+  ["tagline", "club-tagline", "Tagline"],
+  ["description", "club-description", "Description"],
+  ["website_url", "club-website", "Website"],
+  ["visibility", "club-visibility", "Visibility"],
+  ["membership_policy", "club-membership", "Joining"],
+];
+
 /**
  * Creates a campus organization and opens its profile on success. Server errors are mapped to
  * the field they name; anything else is shown once above the form.
@@ -88,6 +101,11 @@ export const CreateClubPage: React.FC = () => {
     }
   }, [createMutation.error]);
 
+  const summaryErrors = FIELD_LABELS.flatMap(([key, id, label]) => {
+    const message = fields[key];
+    return message ? [{ id, label, message }] : [];
+  });
+
   const update = <K extends keyof ClubFormValues>(key: K, value: ClubFormValues[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
   };
@@ -107,216 +125,211 @@ export const CreateClubPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
+    <div className="max-w-[640px] mx-auto space-y-6">
       <Link
         to="/"
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-text transition-colors"
+        className="inline-flex items-center gap-1.5 text-small font-semibold text-muted hover:text-text transition-colors"
       >
         <MoveLeft className="w-4 h-4" aria-hidden="true" />
         <span>Back to Clubs</span>
       </Link>
 
       <div className="space-y-2">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">New club</h1>
-        <p className="text-sm text-muted">
+        <h1 className="text-title text-text">New club</h1>
+        <p className="text-body text-muted">
           Create a campus organization. Its visibility controls who can find it in the directory.
         </p>
       </div>
 
-      <form
-        ref={formRef}
-        onSubmit={handleSubmit}
-        className="rounded-3xl bg-surface-raised border border-border shadow-md p-6 sm:p-8 space-y-6"
-      >
-        {formError && <Alert variant="danger">{formError}</Alert>}
+      <form ref={formRef} onSubmit={handleSubmit} className="space-y-8">
+        <FormErrorSummary errors={summaryErrors} formError={formError ?? undefined} />
 
-        <FormField id="club-name" label="Club name" error={fields.name}>
-          {(a11y) => (
-            <input
-              {...a11y}
-              type="text"
-              required
-              maxLength={255}
-              value={values.name}
-              onChange={(e) => handleNameChange(e.target.value)}
-              placeholder="Name of the organization"
-              className={controlClassName}
-            />
-          )}
-        </FormField>
-
-        <FormField
-          id="club-slug"
-          label="Web address"
-          hint={`Shown in the club's link: /clubs/${values.slug || "club-name"}`}
-          error={fields.slug}
-        >
-          {(a11y) => (
-            <input
-              {...a11y}
-              type="text"
-              required
-              maxLength={120}
-              pattern="[-a-zA-Z0-9_]+"
-              title="Use letters, numbers, hyphens or underscores."
-              value={values.slug}
-              onChange={(e) => {
-                setSlugEdited(true);
-                update("slug", e.target.value);
-              }}
-              className={controlClassName}
-            />
-          )}
-        </FormField>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-          <FormField id="club-category" label="Category" error={fields.category}>
-            {(a11y) => (
-              <select
-                {...a11y}
-                value={values.category}
-                onChange={(e) => update("category", e.target.value as OrganizationCategory)}
-                className={controlClassName}
-              >
-                {CATEGORY_OPTIONS.map((value) => (
-                  <option key={value} value={value}>
-                    {ORGANIZATION_CATEGORY_LABELS[value]}
-                  </option>
-                ))}
-              </select>
-            )}
-          </FormField>
-
-          <FormField
-            id="club-contact-email"
-            label="Contact email"
-            optional
-            error={fields.contact_email}
-          >
+        <FormSection legend="Basics">
+          <FormField id="club-name" label="Club name" error={fields.name}>
             {(a11y) => (
               <input
                 {...a11y}
-                type="email"
-                maxLength={254}
-                value={values.contact_email}
-                onChange={(e) => update("contact_email", e.target.value)}
-                placeholder="club@campus.edu"
+                type="text"
+                required
+                maxLength={255}
+                value={values.name}
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="Name of the organization"
                 className={controlClassName}
               />
             )}
           </FormField>
-        </div>
 
-        <FormField
-          id="club-tagline"
-          label="Tagline"
-          optional
-          hint="One line shown on club cards."
-          error={fields.tagline}
-        >
-          {(a11y) => (
-            <input
-              {...a11y}
-              type="text"
-              maxLength={255}
-              value={values.tagline}
-              onChange={(e) => update("tagline", e.target.value)}
-              placeholder="Building autonomous rovers and drones"
-              className={controlClassName}
-            />
-          )}
-        </FormField>
-
-        <FormField id="club-description" label="Description" optional error={fields.description}>
-          {(a11y) => (
-            <textarea
-              {...a11y}
-              rows={5}
-              value={values.description}
-              onChange={(e) => update("description", e.target.value)}
-              placeholder="Meetings, mission, projects and activities"
-              className={`${controlClassName} resize-y`}
-            />
-          )}
-        </FormField>
-
-        <FormField id="club-website" label="Website" optional error={fields.website_url}>
-          {(a11y) => (
-            <input
-              {...a11y}
-              type="url"
-              maxLength={500}
-              value={values.website_url}
-              onChange={(e) => update("website_url", e.target.value)}
-              placeholder="https://"
-              className={controlClassName}
-            />
-          )}
-        </FormField>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
           <FormField
-            id="club-visibility"
-            label="Visibility"
-            hint={VISIBILITY_HINT}
-            error={fields.visibility}
+            id="club-slug"
+            label="Web address"
+            hint={`Shown in the club's link: /clubs/${values.slug || "club-name"}`}
+            error={fields.slug}
           >
             {(a11y) => (
-              <select
+              <input
                 {...a11y}
-                value={values.visibility}
-                onChange={(e) => update("visibility", e.target.value as OrganizationVisibility)}
+                type="text"
+                required
+                maxLength={120}
+                pattern="[-a-zA-Z0-9_]+"
+                title="Use letters, numbers, hyphens or underscores."
+                value={values.slug}
+                onChange={(e) => {
+                  setSlugEdited(true);
+                  update("slug", e.target.value);
+                }}
                 className={controlClassName}
-              >
-                {VISIBILITY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              />
+            )}
+          </FormField>
+        </FormSection>
+
+        <FormSection legend="Details">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <FormField id="club-category" label="Category" error={fields.category}>
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  value={values.category}
+                  onChange={(e) => update("category", e.target.value as OrganizationCategory)}
+                  className={controlClassName}
+                >
+                  {CATEGORY_OPTIONS.map((value) => (
+                    <option key={value} value={value}>
+                      {ORGANIZATION_CATEGORY_LABELS[value]}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+
+            <FormField
+              id="club-contact-email"
+              label="Contact email"
+              optional
+              error={fields.contact_email}
+            >
+              {(a11y) => (
+                <input
+                  {...a11y}
+                  type="email"
+                  maxLength={254}
+                  value={values.contact_email}
+                  onChange={(e) => update("contact_email", e.target.value)}
+                  placeholder="club@campus.edu"
+                  className={controlClassName}
+                />
+              )}
+            </FormField>
+          </div>
+
+          <FormField
+            id="club-tagline"
+            label="Tagline"
+            optional
+            hint="One line shown on club cards."
+            error={fields.tagline}
+          >
+            {(a11y) => (
+              <input
+                {...a11y}
+                type="text"
+                maxLength={255}
+                value={values.tagline}
+                onChange={(e) => update("tagline", e.target.value)}
+                placeholder="Building autonomous rovers and drones"
+                className={controlClassName}
+              />
             )}
           </FormField>
 
-          <FormField
-            id="club-membership"
-            label="Joining"
-            hint={MEMBERSHIP_HINT}
-            error={fields.membership_policy}
-          >
+          <FormField id="club-description" label="Description" optional error={fields.description}>
             {(a11y) => (
-              <select
+              <textarea
                 {...a11y}
-                value={values.membership_policy}
-                onChange={(e) =>
-                  update("membership_policy", e.target.value as OrganizationMembershipPolicy)
-                }
-                className={controlClassName}
-              >
-                {MEMBERSHIP_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                rows={5}
+                value={values.description}
+                onChange={(e) => update("description", e.target.value)}
+                placeholder="Meetings, mission, projects and activities"
+                className={`${controlClassName} resize-y`}
+              />
             )}
           </FormField>
-        </div>
 
-        <div className="pt-5 border-t border-border flex items-center justify-end gap-2.5">
-          <Button type="button" variant="outline" size="sm" onClick={() => navigate("/")}>
+          <FormField id="club-website" label="Website" optional error={fields.website_url}>
+            {(a11y) => (
+              <input
+                {...a11y}
+                type="url"
+                maxLength={500}
+                value={values.website_url}
+                onChange={(e) => update("website_url", e.target.value)}
+                placeholder="https://"
+                className={controlClassName}
+              />
+            )}
+          </FormField>
+        </FormSection>
+
+        <FormSection legend="Access">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <FormField
+              id="club-visibility"
+              label="Visibility"
+              hint={VISIBILITY_HINT}
+              error={fields.visibility}
+            >
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  value={values.visibility}
+                  onChange={(e) => update("visibility", e.target.value as OrganizationVisibility)}
+                  className={controlClassName}
+                >
+                  {VISIBILITY_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+
+            <FormField
+              id="club-membership"
+              label="Joining"
+              hint={MEMBERSHIP_HINT}
+              error={fields.membership_policy}
+            >
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  value={values.membership_policy}
+                  onChange={(e) =>
+                    update("membership_policy", e.target.value as OrganizationMembershipPolicy)
+                  }
+                  className={controlClassName}
+                >
+                  {MEMBERSHIP_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
+        </FormSection>
+
+        <FormFooter>
+          <Button type="button" variant="secondary" onClick={() => navigate("/")}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            isLoading={createMutation.isPending}
-            className="gap-1.5"
-          >
-            <Save className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Create club</span>
+          <Button type="submit" variant="primary" isLoading={createMutation.isPending}>
+            Create club
           </Button>
-        </div>
+        </FormFooter>
       </form>
     </div>
   );

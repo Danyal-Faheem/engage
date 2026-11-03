@@ -80,7 +80,9 @@ test.describe("staff manage screens", () => {
       "aria-invalid",
       "true",
     );
-    await expect(page.getByText(/already exists/i)).toBeVisible();
+    await expect(page.locator("#club-slug-error")).toContainText(/already exists/i);
+    // The summary at the top of the form links to the rejected field.
+    await expect(page.getByRole("alert").getByRole("link", { name: "Web address" })).toBeVisible();
     await expect(page).toHaveURL(/\/manage\/clubs\/new$/);
   });
 
@@ -156,7 +158,10 @@ test.describe("staff manage screens", () => {
     await page.getByLabel("Ends", { exact: true }).fill(`${EVENT_YEAR}-12-03T17:00`);
     await page.getByRole("button", { name: "Create event" }).click();
 
-    await expect(page.getByText("The event must end after it starts.")).toBeVisible();
+    await expect(page.locator("#event-ends-error")).toHaveText(
+      "The event must end after it starts.",
+    );
+    await expect(page.getByRole("alert").getByRole("link", { name: "Ends" })).toBeVisible();
     await expect(page.getByLabel("Ends", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(page).toHaveURL(/\/manage\/events\/new$/);
   });
