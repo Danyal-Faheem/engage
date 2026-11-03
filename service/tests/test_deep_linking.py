@@ -1002,7 +1002,7 @@ def test_deep_link_return_view_form_and_csp(
     )
     assert res_other.status_code == 403
 
-    # 3. Access by owner -> 200 with CSP frame-ancestors
+    # 3. Access by owner -> 200 with CSP frame-ancestors. A client-supplied JWT is ignored.
     client.force_login(instructor)
     res = client.post(
         f"/lti/deep-link/{session.id}/return/",
@@ -1018,7 +1018,8 @@ def test_deep_link_return_view_form_and_csp(
 
     body = res.content.decode("utf-8")
     assert 'action="https://lms.example.test/courses/101/deep-link"' in body
-    assert 'value="mock-signed-jwt-token"' in body
+    assert 'value="signed-jwt-from-respond"' in body
+    assert "mock-signed-jwt-token" not in body
     assert 'document.getElementById("lti-dl-form").submit()' in body
     assert "Return to course" in body
 
@@ -1085,7 +1086,8 @@ def test_deep_link_return_view_xss_escaping_and_netloc_validation(
     assert res.status_code == 200
     body = res.content.decode("utf-8")
     assert 'action="https://lms.example.test/dl&quot; onmouseover=&quot;alert(1)&quot;"' in body
-    assert 'value="token&quot; onfocus=&quot;alert(3)&quot;"' in body
+    assert 'value="jwt&quot; onfocus=&quot;alert(2)"' in body
+    assert "alert(3)" not in body
     assert '" onfocus="alert' not in body
     assert '" onmouseover="alert' not in body
 
@@ -1137,3 +1139,48 @@ def test_associate_organization_and_event_consumed_deep_link_session(
         PermissionDenied, match="A valid unexpired deep linking session is required"
     ):
         associate_event(instructor, context, club_event, deep_link_session=session)
+
+
+@pytest.mark.django_db
+def test_deep_link_return_view_never_forwards_a_client_jwt(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+) -> None:
+    """A JWT sent by the client is never rendered; only the server-held signed JWT is."""
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/courses/101/deep-link",
+        signed_jwt="",
+        consumed_at=timezone.now(),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    url = f"/lti/deep-link/{session.id}/return/"
+    client.force_login(instructor)
+
+    # No server-held JWT: a forged form or JSON JWT must not stand in for it.
+    forged_form = client.post(url, {"JWT": "attacker-forged-jwt"})
+    assert forged_form.status_code == 400
+    assert b"attacker-forged-jwt" not in forged_form.content
+
+    forged_json = client.post(
+        url,
+        data=json.dumps({"JWT": "attacker-forged-jwt"}),
+        content_type="application/json",
+    )
+    assert forged_json.status_code == 400
+    assert b"attacker-forged-jwt" not in forged_json.content
+
+    # With a server-held JWT, the forged value is still ignored.
+    session.signed_jwt = "server-signed-jwt"
+    session.save(update_fields=["signed_jwt"])
+    res = client.post(url, {"JWT": "attacker-forged-jwt"})
+    assert res.status_code == 200
+    body = res.content.decode("utf-8")
+    assert 'value="server-signed-jwt"' in body
+    assert "attacker-forged-jwt" not in body
