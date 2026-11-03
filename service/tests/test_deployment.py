@@ -371,3 +371,17 @@ def test_dockerignore_keeps_local_state_out_of_the_build_context() -> None:
         ".playwright-mcp",
     }
     assert required <= entries, sorted(required - entries)
+
+
+def test_compose_init_bootstraps_the_tool_key_before_doctor() -> None:
+    """A plain Compose install needs an active LTI tool key before engage_doctor runs.
+
+    Without one, /lti/jwks/ returns no keys and Deep Linking cannot sign. Tutor's init already
+    creates the key, so compose must do the same, after the migrations and before the doctor.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = (repo_root / "compose.yml").read_text(encoding="utf-8")
+    migrate = compose.index("python service/manage.py migrate --noinput")
+    rotate = compose.index("python service/manage.py engage_rotate_tool_key --if-missing")
+    doctor = compose.index("python service/manage.py engage_doctor")
+    assert migrate < rotate < doctor

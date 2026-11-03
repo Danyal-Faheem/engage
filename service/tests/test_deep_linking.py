@@ -1184,3 +1184,43 @@ def test_deep_link_return_view_never_forwards_a_client_jwt(
     body = res.content.decode("utf-8")
     assert 'value="server-signed-jwt"' in body
     assert "attacker-forged-jwt" not in body
+
+
+@pytest.mark.django_db
+def test_deep_link_respond_without_tool_key_is_503_and_rolls_back(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+) -> None:
+    """With no active tool key, respond is a clean 503 that changes nothing.
+
+    The association is written before signing, so the failed signing must roll it back and
+    leave the session open for a retry once the key exists.
+    """
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    _elevated_grant(client, instructor, context)
+
+    res = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        {"items": [{"type": "org", "id": str(club.id)}]},
+        content_type="application/json",
+    )
+
+    assert res.status_code == 503
+    assert res.json()["detail"] == (
+        "Deep Linking is not configured on this server. The operator must check engage_doctor."
+    )
+    session.refresh_from_db()
+    assert not session.is_consumed
+    assert session.signed_jwt == ""
+    assert not ContextOrganization.objects.filter(context=context, organization=club).exists()

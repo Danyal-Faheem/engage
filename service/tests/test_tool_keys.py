@@ -14,11 +14,19 @@ from django.utils import timezone
 from engage.lti.admin import ToolKeyAdmin
 from engage.lti.models import ToolKey
 from engage.lti.tool_keys import (
+    MissingToolKeyError,
     active_and_recent_public_jwks,
     generate_tool_key_pair,
     get_active_tool_key,
     rotate_tool_key,
 )
+
+
+@pytest.mark.django_db
+def test_get_active_tool_key_without_a_key_raises_missing_key_error() -> None:
+    """With no active key, signing gets a typed error that names the bootstrap command."""
+    with pytest.raises(MissingToolKeyError, match="engage_rotate_tool_key --if-missing"):
+        get_active_tool_key()
 
 
 @pytest.mark.django_db

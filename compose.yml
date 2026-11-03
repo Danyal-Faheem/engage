@@ -43,7 +43,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["sh", "-c", "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_doctor"]
+    command: ["sh", "-c", "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor"]
 
   engage:
     image: ${ENGAGE_IMAGE:-engage:local}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import logging
 import secrets
 import uuid
 from collections.abc import Iterator
@@ -21,7 +22,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.request import Request
@@ -55,6 +56,7 @@ from engage.events.services import (
 from engage.lti.deep_linking import sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role
+from engage.lti.tool_keys import MissingToolKeyError
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -100,6 +102,8 @@ from .serializers import (
     UserMeSerializer,
     UserPreferencesSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SchemaAccessPermission(BasePermission):
@@ -1769,6 +1773,16 @@ class EventViewSet(viewsets.ModelViewSet):
         )
 
 
+class DeepLinkUnavailable(APIException):
+    """Deep Linking cannot sign a response until the server is configured for it."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = (
+        "Deep Linking is not configured on this server. The operator must check engage_doctor."
+    )
+    default_code = "deep_link_unavailable"
+
+
 @extend_schema_view(
     retrieve=extend_schema(
         summary="Retrieve deep link session metadata",
@@ -2045,7 +2059,12 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                         }
                     )
 
-            signed_jwt = sign_deep_linking_response(session, content_items)
+            try:
+                signed_jwt = sign_deep_linking_response(session, content_items)
+            except MissingToolKeyError as exc:
+                # Raised inside the atomic block, so the associations above roll back too.
+                logger.error("Deep Linking response not signed: %s", exc)
+                raise DeepLinkUnavailable() from exc
             session.consumed_at = timezone.now()
             session.signed_jwt = signed_jwt
             session.save(update_fields=["consumed_at", "signed_jwt"])

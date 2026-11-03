@@ -19,7 +19,7 @@ from django.utils import timezone
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
 from engage.identity.models import LoginProvider
-from engage.lti.models import LTIRegistration
+from engage.lti.models import LTIRegistration, ToolKey
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
     {
@@ -456,6 +456,19 @@ class Command(BaseCommand):
             f"{REPEATED_FAILURE_ATTEMPTS}+ attempts): " + "; ".join(described) + suffix + "."
         )
 
+    def check_tool_key(self) -> None:
+        """Verify that an active LTI tool key exists.
+
+        Without one, /lti/jwks/ publishes no keys and Deep Linking cannot sign its responses.
+        """
+        if ToolKey.objects.filter(is_active=True).exists():
+            self._ok("An active LTI tool key exists.")
+        else:
+            self._fail(
+                "No active LTI tool key: /lti/jwks/ publishes no keys and Deep Linking cannot "
+                "sign responses. Run 'engage_rotate_tool_key --if-missing'."
+            )
+
     def check_proxy_ssl(self) -> None:
         """Verify reverse proxy SSL header configuration."""
         header = getattr(settings, "SECURE_PROXY_SSL_HEADER", None)
@@ -483,6 +496,7 @@ class Command(BaseCommand):
         self.check_migrations()
         self.check_staticfiles()
         self.check_login_providers_and_lti(skip_network=skip_network)
+        self.check_tool_key()
         self.check_proxy_ssl()
 
         self.stdout.write(
