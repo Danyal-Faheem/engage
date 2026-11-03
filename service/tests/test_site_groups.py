@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from django.core.management import call_command
 from django.utils import timezone
-from tests.moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
 from engage.accounts.models import User
 from engage.connectors.http import ConnectorHttpError
@@ -29,6 +28,7 @@ from engage.connectors.services import (
 )
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.organizations.models import Membership, Organization
+from moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
 
 @pytest.fixture

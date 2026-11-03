@@ -7,7 +7,6 @@ import datetime
 import pytest
 from django.core.exceptions import ValidationError
 from django.utils import timezone
-from tests.moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
 from engage.accounts.models import User
 from engage.connectors.models import Connector, Course, Enrollment, ExternalUser, SyncJob
@@ -15,6 +14,7 @@ from engage.connectors.services import SyncResult, link_external_users, note_lau
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.lti.models import LTIContext, LTIDeployment, LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership
+from moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
 ISSUER = "https://moodle.example.edu"
 

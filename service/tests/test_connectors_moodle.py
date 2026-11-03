@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 from django.test import override_settings
-from tests.moodle_support import TOKEN, FakeMoodle, fixture, student, teacher
 
 from engage.connectors.adapters import Capability, get_adapter
 from engage.connectors.adapters.moodle import (
@@ -17,6 +16,7 @@ from engage.connectors.adapters.moodle import (
 from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
 from engage.connectors.models import Connector, Course
 from engage.identity.models import LoginProvider
+from moodle_support import TOKEN, FakeMoodle, fixture, student, teacher
 
 BASE = "https://moodle.example.edu"
 
