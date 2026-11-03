@@ -70,10 +70,10 @@ export const ClubDirectory: React.FC = () => {
       {/* Hero Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
             Discover Campus Clubs
           </h1>
-          <p className="text-sm text-stone-500 dark:text-stone-400 mt-1">
+          <p className="text-sm text-muted mt-1">
             Explore active student organizations, engineering teams, and campus guilds.
           </p>
         </div>
@@ -106,8 +106,8 @@ export const ClubDirectory: React.FC = () => {
                 className={cn(
                   "px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors border",
                   isSelected
-                    ? "bg-stone-900 text-stone-50 border-stone-900 dark:bg-stone-100 dark:text-stone-900 dark:border-stone-100 shadow-xs"
-                    : "bg-white dark:bg-stone-900 text-stone-600 dark:text-stone-300 border-stone-200 dark:border-stone-800 hover:bg-stone-50 dark:hover:bg-stone-800",
+                    ? "bg-primary text-on-primary border-primary shadow-xs"
+                    : "bg-surface-raised text-muted border-border hover:bg-surface-subtle",
                 )}
               >
                 {cat.label}
@@ -122,14 +122,12 @@ export const ClubDirectory: React.FC = () => {
         <div
           role="alert"
           aria-live="assertive"
-          className="rounded-2xl p-6 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-center space-y-3"
+          className="rounded-2xl p-6 bg-danger-bg border border-danger/30 text-center space-y-3"
         >
           <div className="flex flex-col items-center gap-2">
-            <AlertCircle className="w-8 h-8 text-rose-600 dark:text-rose-400" />
-            <h2 className="text-sm font-semibold text-rose-900 dark:text-rose-200">
-              Failed to load student clubs
-            </h2>
-            <p className="text-xs text-rose-700/80 dark:text-rose-300/80 max-w-sm">
+            <AlertCircle className="w-8 h-8 text-danger-text" />
+            <h2 className="text-sm font-semibold text-danger-text">Failed to load student clubs</h2>
+            <p className="text-xs text-danger-text max-w-sm">
               {error instanceof Error
                 ? error.message
                 : "An unexpected network error occurred while loading the directory."}
@@ -139,7 +137,7 @@ export const ClubDirectory: React.FC = () => {
             variant="outline"
             size="sm"
             onClick={() => refetch()}
-            className="text-xs border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+            className="text-xs border-danger/30 text-danger-text hover:bg-danger-bg"
           >
             Retry
           </Button>
@@ -149,7 +147,7 @@ export const ClubDirectory: React.FC = () => {
           {SKELETON_SLOTS.map((slotKey) => (
             <div
               key={slotKey}
-              className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 p-5 space-y-4"
+              className="rounded-2xl bg-surface-raised border border-border p-5 space-y-4"
             >
               <div className="flex items-start justify-between">
                 <Skeleton className="w-14 h-14 rounded-2xl" />
@@ -157,7 +155,7 @@ export const ClubDirectory: React.FC = () => {
               </div>
               <Skeleton className="w-3/4 h-5 rounded-md" />
               <Skeleton className="w-full h-10 rounded-md" />
-              <div className="pt-4 border-t border-stone-100 dark:border-stone-800 flex justify-between">
+              <div className="pt-4 border-t border-border flex justify-between">
                 <Skeleton className="w-20 h-4 rounded-md" />
                 <Skeleton className="w-16 h-7 rounded-lg" />
               </div>
@@ -194,7 +192,7 @@ export const ClubDirectory: React.FC = () => {
         </>
       ) : (
         <EmptyState
-          icon={<Compass className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
+          icon={<Compass className="w-6 h-6 text-muted" />}
           title="No clubs found"
           description={
             search

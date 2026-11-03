@@ -12,7 +12,7 @@ import { ManageMenu } from "./ManageMenu";
 import { UserMenu } from "./UserMenu";
 
 /**
- * Geometric academic crest emblem SVG in solid stone monochrome.
+ * Geometric academic crest emblem SVG in a single solid colour.
  */
 const AcademicCrest: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
   <svg
@@ -59,20 +59,18 @@ export const Header: React.FC = () => {
   ];
 
   return (
-    <header className="sticky top-0 z-30 w-full bg-white/80 dark:bg-stone-900/80 backdrop-blur-md border-b border-stone-200/60 dark:border-stone-800/60 transition-colors">
+    <header className="sticky top-0 z-30 w-full bg-surface-raised backdrop-blur-md border-b border-border transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
         {/* Brand / Logo */}
         <div className="flex items-center gap-3">
           <Link to={homePath} className="flex items-center gap-2.5 select-none">
-            <div className="w-9 h-9 rounded-xl bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center shadow-xs flex-shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-primary text-on-primary flex items-center justify-center shadow-xs flex-shrink-0">
               <AcademicCrest className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-baseline gap-1.5">
-                <span className="font-bold text-lg tracking-tight text-stone-900 dark:text-stone-50">
-                  Engage
-                </span>
-                <span className="hidden sm:inline text-xs text-stone-500 dark:text-stone-400 font-medium">
+                <span className="font-bold text-lg tracking-tight text-text">Engage</span>
+                <span className="hidden sm:inline text-xs text-muted font-medium">
                   Student Life
                 </span>
               </div>
@@ -81,15 +79,15 @@ export const Header: React.FC = () => {
 
           {/* Active Course Context Pill */}
           {contextId && (
-            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-800 dark:text-amber-200 border border-amber-500/25 text-xs font-semibold ml-2">
-              <GraduationCap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-warning-bg text-warning-text border border-warning/30 text-xs font-semibold ml-2">
+              <GraduationCap className="w-3.5 h-3.5 text-warning-text" />
               <span className="truncate max-w-[180px]">{contextTitle}</span>
             </div>
           )}
         </div>
 
         {/* View Tabs */}
-        <nav className="flex items-center gap-1 bg-stone-100/80 dark:bg-stone-800/60 p-1 rounded-xl border border-stone-200/50 dark:border-stone-700/50">
+        <nav className="flex items-center gap-1 bg-surface-subtle p-1 rounded-xl border border-border">
           {navLinks.map((link) => (
             <NavLink
               key={link.path}
@@ -100,8 +98,8 @@ export const Header: React.FC = () => {
                 cn(
                   "relative flex items-center gap-2 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
                   isActive
-                    ? "text-stone-900 dark:text-stone-100 bg-white dark:bg-stone-900 shadow-xs border border-stone-200/60 dark:border-stone-700/60"
-                    : "text-stone-600 hover:text-stone-900 dark:text-stone-300 dark:hover:text-stone-100",
+                    ? "text-text bg-surface-raised shadow-xs border border-border"
+                    : "text-muted hover:text-text",
                 )
               }
             >

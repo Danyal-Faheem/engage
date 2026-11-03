@@ -66,12 +66,12 @@ export const ClubCard: React.FC<ClubCardProps> = ({
   return (
     <motion.div
       whileHover={cardHover}
-      className="group relative flex h-full flex-col justify-between rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 overflow-hidden transition-colors"
+      className="group relative flex h-full flex-col justify-between rounded-2xl bg-surface-raised border border-border p-5 overflow-hidden transition-colors"
     >
       <div>
         {/* Top row: emblem plus badges */}
         <div className="flex items-start justify-between gap-3 mb-3.5">
-          <div className="w-13 h-13 rounded-2xl overflow-hidden bg-stone-100 dark:bg-stone-800 border border-stone-200/80 dark:border-stone-700/80 flex-shrink-0">
+          <div className="w-13 h-13 rounded-2xl overflow-hidden bg-surface-subtle border border-border flex-shrink-0">
             <OrganizationLogo
               name={organization.name}
               logoUrl={organization.logo_url}
@@ -81,7 +81,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({
 
           <div className="flex flex-col items-end gap-1.5">
             {peerBucketBadge && (
-              <span className="text-[10px] font-bold text-amber-900 dark:text-amber-200 bg-amber-100/90 dark:bg-amber-950/80 px-2 py-0.5 rounded-full border border-amber-300/60 dark:border-amber-700/60">
+              <span className="text-[10px] font-bold text-warning-text bg-warning-bg px-2 py-0.5 rounded-full border border-warning/30">
                 {peerBucketBadge}
               </span>
             )}
@@ -99,11 +99,11 @@ export const ClubCard: React.FC<ClubCardProps> = ({
         </div>
 
         {/* Club title and one-line tagline, with the stretched navigation overlay */}
-        <h3 className="text-base font-bold text-stone-900 dark:text-stone-100 tracking-tight line-clamp-1 group-hover:text-stone-600 dark:group-hover:text-stone-300 transition-colors">
+        <h3 className="text-base font-bold text-text tracking-tight line-clamp-1 group-hover:text-muted transition-colors">
           <Link
             to={targetPath}
             onClick={() => onOpenDetails?.(organization)}
-            className="focus-visible:outline-none focus-visible:underline"
+            className="focus-visible:underline"
             aria-label={`${organization.name} - ${organization.tagline || categoryLabel}`}
           >
             <span className="absolute inset-0 z-0" aria-hidden="true" />
@@ -111,13 +111,13 @@ export const ClubCard: React.FC<ClubCardProps> = ({
           </Link>
         </h3>
         {organization.tagline && (
-          <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 line-clamp-1 leading-relaxed">
+          <p className="text-xs text-muted mt-1 line-clamp-1 leading-relaxed">
             {organization.tagline}
           </p>
         )}
 
         {/* Inline metadata */}
-        <p className="text-xs text-stone-500 dark:text-stone-400 mt-2 font-medium">
+        <p className="text-xs text-muted mt-2 font-medium">
           {categoryLabel}
           {typeof organization.member_count === "number" &&
             ` · ${organization.member_count} ${pluralize(organization.member_count, "member")}`}
@@ -125,9 +125,9 @@ export const ClubCard: React.FC<ClubCardProps> = ({
       </div>
 
       {/* Footer: a join or leave action for clubs, a status line for course spaces */}
-      <div className="mt-5 pt-4 border-t border-stone-100 dark:border-stone-800/80 flex items-center justify-end relative z-10">
+      <div className="mt-5 pt-4 border-t border-border flex items-center justify-end relative z-10">
         {isCourseSpace ? (
-          <span className="text-[11px] font-medium text-stone-600 dark:text-stone-300">
+          <span className="text-[11px] font-medium text-muted">
             {isMember ? "You are in this space" : "Joins through enrolment"}
           </span>
         ) : (
@@ -143,13 +143,13 @@ export const ClubCard: React.FC<ClubCardProps> = ({
               {/* Each accessible name starts with the visible label, so speech input can target it. */}
               {isMember ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <Check className="w-3.5 h-3.5 text-success-text" />
                   <span>Joined</span>
                   <span className="sr-only">, leave {organization.name}</span>
                 </>
               ) : isPendingApproval ? (
                 <>
-                  <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <Clock className="w-3.5 h-3.5 text-warning-text" />
                   <span>Pending</span>
                   <span className="sr-only"> approval for {organization.name}</span>
                 </>

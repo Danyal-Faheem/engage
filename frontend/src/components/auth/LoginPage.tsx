@@ -76,18 +76,16 @@ export const LoginPage: React.FC = () => {
   }, [user, isAuthLoading, next, navigate]);
 
   return (
-    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 flex flex-col justify-center items-center p-4 antialiased">
-      <div className="max-w-md w-full bg-white dark:bg-stone-900 rounded-3xl p-8 border border-stone-200/90 dark:border-stone-800 shadow-xl space-y-8">
+    <div className="min-h-screen bg-surface-subtle flex flex-col justify-center items-center p-4 antialiased">
+      <div className="max-w-md w-full bg-surface-raised rounded-3xl p-8 border border-border shadow-xl space-y-8">
         {/* Crest & Title Header */}
         <div className="text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 mx-auto flex items-center justify-center shadow-md">
+          <div className="w-14 h-14 rounded-2xl bg-primary text-on-primary mx-auto flex items-center justify-center shadow-md">
             <AcademicCrest className="w-7 h-7" />
           </div>
           <div>
-            <h1 className="text-2xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
-              Engage Campus Life
-            </h1>
-            <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400 mt-1">
+            <h1 className="text-2xl font-extrabold text-text tracking-tight">Engage Campus Life</h1>
+            <p className="text-xs sm:text-sm text-muted mt-1">
               Sign in with your campus credentials to access student organizations, events, and
               involvement.
             </p>
@@ -118,12 +116,12 @@ export const LoginPage: React.FC = () => {
               );
             })
           ) : (
-            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-center space-y-2">
-              <ShieldAlert className="w-6 h-6 text-amber-600 dark:text-amber-400 mx-auto" />
-              <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+            <div className="p-4 rounded-2xl bg-warning-bg border border-warning/30 text-center space-y-2">
+              <ShieldAlert className="w-6 h-6 text-warning-text mx-auto" />
+              <p className="text-xs font-semibold text-warning-text">
                 No external login providers enabled
               </p>
-              <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+              <p className="text-[11px] text-warning-text">
                 Please launch Engage through your LMS course or contact a campus administrator.
               </p>
             </div>
@@ -131,8 +129,8 @@ export const LoginPage: React.FC = () => {
         </div>
 
         {/* Security & Footer Notice */}
-        <div className="pt-4 border-t border-stone-100 dark:border-stone-800 text-center">
-          <p className="text-[11px] text-stone-500 dark:text-stone-400">
+        <div className="pt-4 border-t border-border text-center">
+          <p className="text-[11px] text-muted">
             Protected by university single sign-on & PKCE OAuth2 authentication.
           </p>
         </div>

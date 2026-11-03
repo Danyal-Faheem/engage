@@ -22,17 +22,15 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center text-center p-12 rounded-2xl border border-dashed border-stone-200 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-900/40",
+        "flex flex-col items-center justify-center text-center p-12 rounded-2xl border border-dashed border-border bg-surface-subtle",
         className,
       )}
     >
-      <div className="w-12 h-12 rounded-2xl bg-white dark:bg-stone-800 border border-stone-200/80 dark:border-stone-700/80 shadow-xs flex items-center justify-center text-stone-500 dark:text-stone-400 mb-4">
+      <div className="w-12 h-12 rounded-2xl bg-surface-raised border border-border shadow-xs flex items-center justify-center text-muted mb-4">
         {icon}
       </div>
-      <h4 className="text-base font-semibold text-stone-900 dark:text-stone-100 tracking-tight">
-        {title}
-      </h4>
-      <p className="text-sm text-stone-500 dark:text-stone-400 mt-1 max-w-sm">{description}</p>
+      <h4 className="text-base font-semibold text-text tracking-tight">{title}</h4>
+      <p className="text-sm text-muted mt-1 max-w-sm">{description}</p>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );

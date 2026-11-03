@@ -38,16 +38,14 @@ const ManageMenuItem: React.FC<ManageMenuItemProps> = ({
     role="menuitem"
     to={to}
     onClick={onSelect}
-    className="flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-transform duration-75 active:scale-[0.97] hover:bg-stone-100 dark:hover:bg-stone-800/60 focus-visible:bg-stone-100 dark:focus-visible:bg-stone-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+    className="flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-transform duration-75 active:scale-[0.97] hover:bg-surface-subtle focus-visible:bg-surface-subtle"
   >
-    <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-200">
+    <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-surface-subtle text-text">
       {icon}
     </span>
     <span className="min-w-0">
-      <span className="block text-xs font-semibold text-stone-900 dark:text-stone-100">
-        {title}
-      </span>
-      <span className="block text-[11px] text-stone-500 dark:text-stone-400">{description}</span>
+      <span className="block text-xs font-semibold text-text">{title}</span>
+      <span className="block text-[11px] text-muted">{description}</span>
     </span>
   </Link>
 );
@@ -141,15 +139,15 @@ export const ManageMenu: React.FC = () => {
         className={cn(
           "flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors cursor-pointer select-none",
           isOpen
-            ? "bg-stone-100 dark:bg-stone-800 border-stone-300 dark:border-stone-700 text-stone-900 dark:text-stone-100"
-            : "bg-white/80 dark:bg-stone-900/80 hover:bg-stone-100/90 dark:hover:bg-stone-800/90 border-stone-200/90 dark:border-stone-800 text-stone-700 dark:text-stone-200",
+            ? "bg-surface-subtle border-border text-text"
+            : "bg-surface-raised hover:bg-surface-subtle border-border text-text",
         )}
       >
         <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
         <span className="hidden sm:inline">Manage</span>
         <ChevronDown
           className={cn(
-            "hidden sm:block w-3.5 h-3.5 text-stone-400 transition-transform duration-200",
+            "hidden sm:block w-3.5 h-3.5 text-muted transition-transform duration-200",
             isOpen && "rotate-180",
           )}
           aria-hidden="true"
@@ -168,7 +166,7 @@ export const ManageMenu: React.FC = () => {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -4 }}
             transition={fluidSpring}
-            className="absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-2xl bg-white/95 dark:bg-stone-900/95 backdrop-blur-xl border border-stone-200/90 dark:border-stone-800 shadow-xl p-1.5 z-50"
+            className="absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-2xl bg-surface-raised backdrop-blur-xl border border-border shadow-xl p-1.5 z-50"
           >
             {isStaff && (
               <ManageMenuItem

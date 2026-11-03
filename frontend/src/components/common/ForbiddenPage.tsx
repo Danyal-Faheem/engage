@@ -25,16 +25,14 @@ export const ForbiddenPage: React.FC<ForbiddenPageProps> = ({ title, description
 
   return (
     <div className="min-h-[60vh] flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white dark:bg-stone-900 rounded-3xl p-8 border border-stone-200/90 dark:border-stone-800 shadow-xl text-center space-y-6">
-        <div className="w-16 h-16 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200/60 dark:border-rose-900/60 mx-auto flex items-center justify-center">
+      <div className="max-w-md w-full bg-surface-raised rounded-3xl p-8 border border-border shadow-xl text-center space-y-6">
+        <div className="w-16 h-16 rounded-2xl bg-danger-bg text-danger-text border border-danger/30 mx-auto flex items-center justify-center">
           <ShieldAlert className="w-8 h-8" aria-hidden="true" />
         </div>
 
         <div className="space-y-2">
-          <h1 className="text-2xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
-            {title}
-          </h1>
-          <p className="text-sm text-stone-500 dark:text-stone-400">{description}</p>
+          <h1 className="text-2xl font-extrabold text-text tracking-tight">{title}</h1>
+          <p className="text-sm text-muted">{description}</p>
         </div>
 
         <div className="pt-2 flex justify-center">

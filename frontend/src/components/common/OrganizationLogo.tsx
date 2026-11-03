@@ -58,7 +58,7 @@ export const OrganizationLogo: React.FC<OrganizationLogoProps> = ({
     );
   }
   const tileClassName = cn(
-    "flex items-center justify-center bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300 font-bold select-none",
+    "flex items-center justify-center bg-surface-subtle text-muted font-bold select-none",
     textClassName,
     className,
   );

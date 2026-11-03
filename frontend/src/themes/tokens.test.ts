@@ -47,6 +47,8 @@ const TEXT_PAIRS: ReadonlyArray<[string, string]> = [
   ["primary", "surface-tint"],
   ["on-primary", "primary"],
   ["on-primary", "primary-hover"],
+  ["on-success", "success"],
+  ["on-success", "success-text"],
   ["on-danger", "danger"],
   ["on-danger", "danger-hover"],
   ["link", "surface"],

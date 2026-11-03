@@ -47,18 +47,15 @@ export const CourseSpaceMembership: React.FC<CourseSpaceMembershipProps> = ({ or
   return (
     <section
       aria-labelledby="course-space-membership"
-      className="mt-5 rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-stone-50/60 dark:bg-stone-800/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      className="mt-5 rounded-2xl border border-border bg-surface-subtle p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
       <div className="min-w-0 space-y-1">
-        <h2
-          id="course-space-membership"
-          className="text-sm font-semibold text-stone-900 dark:text-stone-100"
-        >
+        <h2 id="course-space-membership" className="text-sm font-semibold text-text">
           {isMember ? "You are in this space" : "How people join this space"}
         </h2>
-        <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">{explanation}</p>
+        <p className="text-xs text-muted leading-relaxed">{explanation}</p>
         {leaveMutation.isError && (
-          <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">
+          <p role="alert" className="text-xs text-danger-text">
             {leaveMutation.error.message}
           </p>
         )}
@@ -109,21 +106,18 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
   const eventBase = contextId ? `/c/${contextId}/events` : "/events";
 
   return (
-    <section
-      aria-labelledby="course-space-events"
-      className="mt-8 pt-6 border-t border-stone-100 dark:border-stone-800"
-    >
+    <section aria-labelledby="course-space-events" className="mt-8 pt-6 border-t border-border">
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <h2
           id="course-space-events"
-          className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400"
+          className="text-xs font-bold uppercase tracking-wider text-muted"
         >
           Upcoming events
         </h2>
         {canCreate && (
           <Link
             to={`/manage/events/new?organization=${organization.id}&audience=member`}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-900 dark:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Create event</span>
@@ -134,7 +128,7 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
       {isError ? (
         <div
           role="alert"
-          className="rounded-2xl p-4 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3"
+          className="rounded-2xl p-4 bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center justify-between gap-3"
         >
           <span>Could not load this space&apos;s events.</span>
           <Button variant="outline" size="sm" onClick={() => refetch()} className="text-xs">
@@ -147,25 +141,23 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
           <Skeleton className="w-full h-16 rounded-xl" />
         </div>
       ) : events.length > 0 ? (
-        <ul className="divide-y divide-stone-100 dark:divide-stone-800 rounded-2xl border border-stone-200/80 dark:border-stone-800 bg-white dark:bg-stone-900 overflow-hidden">
+        <ul className="divide-y divide-border rounded-2xl border border-border bg-surface-raised overflow-hidden">
           {events.map((event) => (
             <li key={event.id}>
               <Link
                 to={`${eventBase}/${event.id}`}
-                className="flex items-start justify-between gap-4 p-4 hover:bg-stone-50 dark:hover:bg-stone-800/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+                className="flex items-start justify-between gap-4 p-4 hover:bg-surface-subtle transition-colors"
               >
                 <div className="min-w-0 space-y-1">
-                  <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
-                    {event.title}
-                  </p>
-                  <p className="flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300">
+                  <p className="text-sm font-semibold text-text truncate">{event.title}</p>
+                  <p className="flex items-center gap-1.5 text-xs text-muted">
                     <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" />
                     <span>
                       {formatEventSchedule(event.starts_at, event.ends_at, event.timezone)}
                     </span>
                   </p>
                   {event.location && (
-                    <p className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
+                    <p className="flex items-center gap-1.5 text-xs text-muted">
                       <MapPin className="w-3.5 h-3.5 flex-shrink-0" />
                       <span className="truncate">{event.location}</span>
                     </p>
@@ -182,7 +174,7 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
         </ul>
       ) : (
         <EmptyState
-          icon={<CalendarDays className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
+          icon={<CalendarDays className="w-6 h-6 text-muted" />}
           title="No upcoming events"
           description="Events this course space schedules will appear here."
         />

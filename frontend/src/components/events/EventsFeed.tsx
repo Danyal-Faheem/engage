@@ -77,16 +77,16 @@ export const EventsFeed: React.FC = () => {
       {/* Header and Filter Pills */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
             Campus Events & Activities
           </h1>
-          <p className="text-sm text-stone-500 dark:text-stone-400 mt-1">
+          <p className="text-sm text-muted mt-1">
             Join workshops, guest lectures, hackathons, and community gatherings.
           </p>
         </div>
 
         {/* Filter Tabs */}
-        <div className="flex items-center gap-1 bg-stone-100/80 dark:bg-stone-800/60 p-1 rounded-xl border border-stone-200/50 dark:border-stone-700/50 self-start sm:self-auto">
+        <div className="flex items-center gap-1 bg-surface-subtle p-1 rounded-xl border border-border self-start sm:self-auto">
           {filterTabs.map((tab) => {
             const isSelected = activeTab === tab.id;
             return (
@@ -97,16 +97,14 @@ export const EventsFeed: React.FC = () => {
                 onClick={() => handleTabChange(tab.id)}
                 className={cn(
                   "relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
-                  isSelected
-                    ? "text-stone-900 dark:text-stone-100"
-                    : "text-stone-600 hover:text-stone-900 dark:text-stone-300 dark:hover:text-stone-100",
+                  isSelected ? "text-text" : "text-muted hover:text-text",
                 )}
               >
                 {isSelected && (
                   <motion.div
                     layoutId="activeEventTab"
                     transition={fluidSpring}
-                    className="absolute inset-0 bg-white dark:bg-stone-900 rounded-lg shadow-xs border border-stone-200/60 dark:border-stone-700/60"
+                    className="absolute inset-0 bg-surface-raised rounded-lg shadow-xs border border-border"
                   />
                 )}
                 <span className="relative z-10 flex items-center gap-1.5">
@@ -124,14 +122,12 @@ export const EventsFeed: React.FC = () => {
         <div
           role="alert"
           aria-live="assertive"
-          className="rounded-2xl p-6 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-center space-y-3"
+          className="rounded-2xl p-6 bg-danger-bg border border-danger/30 text-center space-y-3"
         >
           <div className="flex flex-col items-center gap-2">
-            <AlertCircle className="w-8 h-8 text-rose-600 dark:text-rose-400" />
-            <h2 className="text-sm font-semibold text-rose-900 dark:text-rose-200">
-              Failed to load campus events
-            </h2>
-            <p className="text-xs text-rose-700/80 dark:text-rose-300/80 max-w-sm">
+            <AlertCircle className="w-8 h-8 text-danger-text" />
+            <h2 className="text-sm font-semibold text-danger-text">Failed to load campus events</h2>
+            <p className="text-xs text-danger-text max-w-sm">
               {error
                 ? (error as Error).message
                 : "An unexpected error occurred while loading campus events."}
@@ -141,7 +137,7 @@ export const EventsFeed: React.FC = () => {
             variant="outline"
             size="sm"
             onClick={() => refetch()}
-            className="text-xs border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/40"
+            className="text-xs border-danger/30 text-danger-text hover:bg-danger-bg"
           >
             Retry
           </Button>
@@ -151,7 +147,7 @@ export const EventsFeed: React.FC = () => {
           {SKELETON_SLOTS.map((slotKey) => (
             <div
               key={slotKey}
-              className="rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 p-5 space-y-4"
+              className="rounded-2xl bg-surface-raised border border-border p-5 space-y-4"
             >
               <div className="flex items-start justify-between">
                 <Skeleton className="w-12 h-14 rounded-xl" />
@@ -159,7 +155,7 @@ export const EventsFeed: React.FC = () => {
               </div>
               <Skeleton className="w-3/4 h-5 rounded-md" />
               <Skeleton className="w-full h-8 rounded-md" />
-              <div className="pt-4 border-t border-stone-100 dark:border-stone-800 flex justify-between">
+              <div className="pt-4 border-t border-border flex justify-between">
                 <Skeleton className="w-20 h-6 rounded-lg" />
                 <Skeleton className="w-16 h-6 rounded-lg" />
               </div>
@@ -201,7 +197,7 @@ export const EventsFeed: React.FC = () => {
         </>
       ) : (
         <EmptyState
-          icon={<Calendar className="w-6 h-6 text-stone-500 dark:text-stone-400" />}
+          icon={<Calendar className="w-6 h-6 text-muted" />}
           title={
             activeTab === "mine"
               ? "No active RSVPs"

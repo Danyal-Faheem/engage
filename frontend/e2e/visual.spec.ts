@@ -36,23 +36,24 @@ type ViewportName = keyof typeof VIEWPORTS;
  * @property persona - Seeded user to sign in as, or null for an anonymous visitor.
  * @property open - Navigates to the screen and waits until it is ready to capture.
  * @property mask - Locators for regions that legitimately change between runs.
- * @property knownLightViolation - Existing light-mode contrast defect on this screen. The axe test
- *   is then expected to fail (`test.fail`), so it flips red the moment the defect is fixed and the
- *   marker must be removed. The assertion itself is never weakened.
  */
 interface Screen {
   name: string;
   persona: Persona | "Admin" | null;
   open: (page: Page) => Promise<void>;
   mask?: (page: Page) => Locator[];
-  knownLightViolation?: string;
 }
 
 /** Waits for the network to settle so lists and skeletons have resolved. */
 async function settle(page: Page): Promise<void> {
   await page.waitForLoadState("networkidle");
+  // Web fonts swap in after first paint; pixels and metrics are only stable once they have.
+  await page.evaluate(() => document.fonts.ready);
   // Dialogs and lists fade in; contrast and pixels are only meaningful once that has finished.
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+  // A cancelled animation (an unmounted skeleton, say) rejects `finished`; it is gone, so ignore it.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
 }
 
 /** Opens the Autonomous Rover Showcase detail page from the events list. */
@@ -115,8 +116,6 @@ const SCREENS: Screen[] = [
     },
     // The check-in PIN is a live secret that rotates; never bake it into a baseline.
     mask: (page) => [page.getByText("482913", { exact: true })],
-    knownLightViolation:
-      "amber-600 seats-left text on white is 3.19:1 (needs 4.5:1); fixed by the token phases.",
   },
   {
     name: "check-in-modal",
@@ -127,8 +126,6 @@ const SCREENS: Screen[] = [
       await expect(page.getByRole("dialog", { name: "Attendance Check-In" })).toBeVisible();
       await settle(page);
     },
-    knownLightViolation:
-      "amber-600 seats-left (3.19:1) and emerald-500 (3.65:1) text on white; fixed by the token phases.",
   },
   {
     name: "my-activity",
@@ -299,10 +296,6 @@ for (const scheme of SCHEMES) {
   test.describe(`accessibility, ${scheme}`, () => {
     for (const screen of SCREENS) {
       test(`${screen.name} has no serious axe violations`, async ({ browser }) => {
-        test.fail(
-          scheme === "light" && Boolean(screen.knownLightViolation),
-          screen.knownLightViolation,
-        );
         const context = await deterministicContext(browser, {
           viewport: VIEWPORTS["1280"],
           colorScheme: scheme,

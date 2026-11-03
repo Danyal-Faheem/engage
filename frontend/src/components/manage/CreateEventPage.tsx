@@ -167,17 +167,15 @@ export const CreateEventPage: React.FC = () => {
     <div className="max-w-2xl mx-auto space-y-6">
       <Link
         to="/events"
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 transition-colors"
+        className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-text transition-colors"
       >
         <MoveLeft className="w-4 h-4" aria-hidden="true" />
         <span>Back to Events</span>
       </Link>
 
       <div className="space-y-2">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
-          New event
-        </h1>
-        <p className="text-sm text-stone-500 dark:text-stone-400">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">New event</h1>
+        <p className="text-sm text-muted">
           Events start as drafts. Publish one from its page when members should see it.
         </p>
       </div>
@@ -205,12 +203,12 @@ export const CreateEventPage: React.FC = () => {
         <form
           ref={formRef}
           onSubmit={handleSubmit}
-          className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 shadow-md p-6 sm:p-8 space-y-6"
+          className="rounded-3xl bg-surface-raised border border-border shadow-md p-6 sm:p-8 space-y-6"
         >
           {serverErrors.formError && (
             <div
               role="alert"
-              className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-700 dark:text-rose-300"
+              className="rounded-2xl border border-danger/30 bg-danger-bg px-4 py-3 text-sm text-danger-text"
             >
               {serverErrors.formError}
             </div>
@@ -407,10 +405,8 @@ export const CreateEventPage: React.FC = () => {
             </FormField>
           </div>
 
-          <div className="pt-5 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-4 flex-wrap">
-            <p className="text-xs text-stone-500 dark:text-stone-400">
-              Saved as a draft until you publish it.
-            </p>
+          <div className="pt-5 border-t border-border flex items-center justify-between gap-4 flex-wrap">
+            <p className="text-xs text-muted">Saved as a draft until you publish it.</p>
             <div className="flex items-center gap-2.5">
               <Button type="button" variant="outline" size="sm" onClick={() => navigate("/events")}>
                 Cancel

@@ -161,7 +161,7 @@ export const ClubProfileView: React.FC = () => {
     return (
       <div className="max-w-md mx-auto pt-12">
         <EmptyState
-          icon={<Users className="w-8 h-8 text-stone-500 dark:text-stone-400" />}
+          icon={<Users className="w-8 h-8 text-muted" />}
           title="Club not found"
           description="The student organization you are looking for does not exist or may have been unlisted."
           action={
@@ -186,7 +186,7 @@ export const ClubProfileView: React.FC = () => {
       <div>
         <Link
           to={backPath}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-text transition-colors"
         >
           <MoveLeft className="w-4 h-4" />
           <span>Back to Directory</span>
@@ -194,21 +194,21 @@ export const ClubProfileView: React.FC = () => {
       </div>
 
       {/* Main Profile Card */}
-      <div className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 shadow-md overflow-hidden">
+      <div className="rounded-3xl bg-surface-raised border border-border shadow-md overflow-hidden">
         {/* Banner Cover Image */}
-        <div className="relative h-52 sm:h-64 w-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
+        <div className="relative h-52 sm:h-64 w-full bg-border overflow-hidden">
           {organization.cover_image_url ? (
             <img src={organization.cover_image_url} alt="" className="w-full h-full object-cover" />
           ) : (
-            <div className="w-full h-full bg-stone-800 dark:bg-stone-900" />
+            <div className="w-full h-full bg-primary" />
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-scrim via-transparent to-transparent" />
         </div>
 
         <div className="px-6 sm:px-8 pb-8 pt-0 relative">
           {/* Floating Logo & Quick Actions */}
           <div className="flex items-end justify-between -mt-14 mb-5 flex-wrap gap-4">
-            <div className="w-24 h-24 rounded-3xl overflow-hidden bg-white dark:bg-stone-900 border-4 border-white dark:border-stone-900 shadow-md">
+            <div className="w-24 h-24 rounded-3xl overflow-hidden bg-surface-raised border-4 border-surface shadow-md">
               <OrganizationLogo
                 name={organization.name}
                 logoUrl={organization.logo_url}
@@ -223,7 +223,7 @@ export const ClubProfileView: React.FC = () => {
                   variant="outline"
                   size="sm"
                   onClick={() => setIsArchiveModalOpen(true)}
-                  className="gap-1.5 text-xs text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  className="gap-1.5 text-xs text-danger-text border-danger/30 hover:bg-danger-bg"
                   aria-label="Archive Club"
                 >
                   <Archive className="w-3.5 h-3.5" />
@@ -254,12 +254,12 @@ export const ClubProfileView: React.FC = () => {
                 >
                   {isMember ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <Check className="w-3.5 h-3.5 text-success-text" />
                       <span>Joined</span>
                     </>
                   ) : isPendingApproval ? (
                     <>
-                      <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <Clock className="w-3.5 h-3.5 text-warning-text" />
                       <span>Request Pending</span>
                     </>
                   ) : (
@@ -276,7 +276,7 @@ export const ClubProfileView: React.FC = () => {
           {/* Titles & Meta */}
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
                 {organization.name}
               </h1>
               <Badge variant={organization.category}>
@@ -286,13 +286,11 @@ export const ClubProfileView: React.FC = () => {
               {isOfficer && <Badge variant="officer">Officer Access</Badge>}
               {organization.status === "archived" && <Badge variant="danger">Archived</Badge>}
             </div>
-            <p className="text-sm sm:text-base font-medium text-stone-600 dark:text-stone-300">
-              {organization.tagline}
-            </p>
+            <p className="text-sm sm:text-base font-medium text-muted">{organization.tagline}</p>
           </div>
 
           {/* Contact Links */}
-          <div className="flex items-center gap-4 mt-4 text-xs text-stone-500 dark:text-stone-400 flex-wrap">
+          <div className="flex items-center gap-4 mt-4 text-xs text-muted flex-wrap">
             <div className="flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5" />
               <span>
@@ -303,7 +301,7 @@ export const ClubProfileView: React.FC = () => {
             {organization.contact_email && (
               <a
                 href={`mailto:${organization.contact_email}`}
-                className="flex items-center gap-1 hover:text-stone-800 dark:hover:text-stone-200 transition-colors"
+                className="flex items-center gap-1 hover:text-text transition-colors"
               >
                 <Mail className="w-3.5 h-3.5" />
                 <span>{organization.contact_email}</span>
@@ -314,7 +312,7 @@ export const ClubProfileView: React.FC = () => {
                 href={organization.website_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1 hover:text-stone-800 dark:hover:text-stone-200 transition-colors"
+                className="flex items-center gap-1 hover:text-text transition-colors"
               >
                 <Globe className="w-3.5 h-3.5" />
                 <span>Website</span>
@@ -327,11 +325,11 @@ export const ClubProfileView: React.FC = () => {
 
           {/* Description Body */}
           {organization.description && (
-            <div className="mt-6 pt-6 border-t border-stone-100 dark:border-stone-800">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2">
+            <div className="mt-6 pt-6 border-t border-border">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-muted mb-2">
                 About the Organization
               </h2>
-              <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed whitespace-pre-line">
+              <p className="text-sm text-text leading-relaxed whitespace-pre-line">
                 {organization.description}
               </p>
             </div>
@@ -345,14 +343,14 @@ export const ClubProfileView: React.FC = () => {
 
           {/* Pending Member Requests Section (Approval Required Policy) */}
           {canManage && isApprovalRequired && (
-            <div className="mt-8 pt-6 border-t border-stone-100 dark:border-stone-800">
+            <div className="mt-8 pt-6 border-t border-border">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-warning-text">
                     Pending Member Requests
                   </h2>
                   {pendingMembers && pendingMembers.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-200 border border-amber-300/60 dark:border-amber-700/60">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-warning-bg text-warning-text border border-warning/30">
                       {pendingMembers.length}
                     </span>
                   )}
@@ -365,7 +363,7 @@ export const ClubProfileView: React.FC = () => {
                   <Skeleton className="w-full h-12 rounded-xl" />
                 </div>
               ) : pendingMembers && pendingMembers.length > 0 ? (
-                <div className="divide-y divide-stone-100 dark:divide-stone-800 rounded-xl border border-stone-200/80 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-900/50 overflow-hidden">
+                <div className="divide-y divide-border rounded-xl border border-border bg-surface-subtle overflow-hidden">
                   {pendingMembers.map((member) => {
                     const memberName = getMemberName(member);
                     const isUpdating =
@@ -373,17 +371,15 @@ export const ClubProfileView: React.FC = () => {
                     return (
                       <div
                         key={member.id}
-                        className="p-3.5 flex items-center justify-between gap-3 flex-wrap hover:bg-stone-100/40 dark:hover:bg-stone-800/30 transition-colors"
+                        className="p-3.5 flex items-center justify-between gap-3 flex-wrap hover:bg-surface-subtle transition-colors"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 flex items-center justify-center font-bold text-xs flex-shrink-0">
+                          <div className="w-8 h-8 rounded-full bg-warning-bg text-warning-text flex items-center justify-center font-bold text-xs flex-shrink-0">
                             {memberName.slice(0, 2).toUpperCase()}
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
-                              {memberName}
-                            </p>
-                            <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                            <p className="text-xs font-semibold text-text truncate">{memberName}</p>
+                            <p className="text-[11px] text-muted">
                               Requested {new Date(member.created_at).toLocaleDateString()}
                             </p>
                           </div>
@@ -395,7 +391,7 @@ export const ClubProfileView: React.FC = () => {
                             variant="outline"
                             isLoading={isUpdating}
                             onClick={() => handleUpdateMember(member, "decline")}
-                            className="text-xs gap-1 text-stone-600 dark:text-stone-300 hover:text-rose-600 dark:hover:text-rose-400"
+                            className="text-xs gap-1 text-muted hover:text-danger-text"
                             aria-label={`Decline request from ${memberName}`}
                           >
                             <X className="w-3.5 h-3.5" />
@@ -406,7 +402,7 @@ export const ClubProfileView: React.FC = () => {
                             variant="primary"
                             isLoading={isUpdating}
                             onClick={() => handleUpdateMember(member, "approve")}
-                            className="text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                            className="text-xs gap-1 bg-success hover:bg-success-text text-on-success"
                             aria-label={`Approve request from ${memberName}`}
                           >
                             <Check className="w-3.5 h-3.5" />
@@ -418,23 +414,19 @@ export const ClubProfileView: React.FC = () => {
                   })}
                 </div>
               ) : (
-                <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-                  No pending membership requests.
-                </p>
+                <p className="text-xs text-muted italic">No pending membership requests.</p>
               )}
             </div>
           )}
 
           {/* Member Roster Section: hidden from non-managers of a course space */}
           {rosterVisible && (
-            <div className="mt-8 pt-6 border-t border-stone-100 dark:border-stone-800">
+            <div className="mt-8 pt-6 border-t border-border">
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-muted">
                   Leadership & Officers
                 </h2>
-                <span className="text-xs text-stone-500 dark:text-stone-400">
-                  {officers.length} active
-                </span>
+                <span className="text-xs text-muted">{officers.length} active</span>
               </div>
 
               {isLoadingMembers ? (
@@ -449,16 +441,14 @@ export const ClubProfileView: React.FC = () => {
                     return (
                       <div
                         key={officer.id}
-                        className="flex items-center gap-3 p-3 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60"
+                        className="flex items-center gap-3 p-3 rounded-xl bg-surface-subtle border border-border"
                       >
-                        <div className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs">
+                        <div className="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center font-bold text-xs">
                           {officerName.slice(0, 2).toUpperCase()}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
-                            {officerName}
-                          </p>
-                          <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+                          <p className="text-xs font-semibold text-text truncate">{officerName}</p>
+                          <p className="text-[11px] text-warning-text font-medium">
                             {officer.officer_title || "Officer"}
                           </p>
                         </div>
@@ -467,26 +457,24 @@ export const ClubProfileView: React.FC = () => {
                   })}
                 </div>
               ) : (
-                <p className="text-xs text-stone-500 dark:text-stone-400 italic mb-6">
-                  No officers listed yet.
-                </p>
+                <p className="text-xs text-muted italic mb-6">No officers listed yet.</p>
               )}
 
               {/* Member Roster Header & Manager Tabs */}
               <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted">
                     Member Roster
                   </h2>
                   {canManage && (
-                    <div className="inline-flex rounded-lg bg-stone-100 dark:bg-stone-800 p-0.5 text-xs">
+                    <div className="inline-flex rounded-lg bg-surface-subtle p-0.5 text-xs">
                       <button
                         type="button"
                         onClick={() => setRosterTab("active")}
                         className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                           rosterTab === "active"
-                            ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
-                            : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
+                            ? "bg-surface-raised text-text shadow-xs"
+                            : "text-muted hover:text-text"
                         }`}
                       >
                         Active ({regularMembers.length})
@@ -496,8 +484,8 @@ export const ClubProfileView: React.FC = () => {
                         onClick={() => setRosterTab("removed")}
                         className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                           rosterTab === "removed"
-                            ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-xs"
-                            : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
+                            ? "bg-surface-raised text-text shadow-xs"
+                            : "text-muted hover:text-text"
                         }`}
                       >
                         Removed ({removedMembers?.length ?? 0})
@@ -506,9 +494,7 @@ export const ClubProfileView: React.FC = () => {
                   )}
                 </div>
                 {!canManage && (
-                  <span className="text-xs text-stone-500 dark:text-stone-400">
-                    {regularMembers.length} enrolled
-                  </span>
+                  <span className="text-xs text-muted">{regularMembers.length} enrolled</span>
                 )}
               </div>
 
@@ -523,10 +509,10 @@ export const ClubProfileView: React.FC = () => {
                       return (
                         <div
                           key={member.id}
-                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50/50 dark:bg-stone-800/30 border border-stone-200/40 dark:border-stone-800 text-xs text-stone-700 dark:text-stone-300"
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface-subtle border border-border text-xs text-text"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-5 h-5 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-[10px] flex-shrink-0">
+                            <div className="w-5 h-5 rounded-full bg-border text-muted flex items-center justify-center font-medium text-[10px] flex-shrink-0">
                               {memberName.charAt(0).toUpperCase()}
                             </div>
                             <span className="truncate">{memberName}</span>
@@ -538,7 +524,7 @@ export const ClubProfileView: React.FC = () => {
                               variant="ghost"
                               isLoading={isUpdating}
                               onClick={() => handleUpdateMember(member, "remove")}
-                              className="text-[11px] h-6 px-1.5 text-stone-500 hover:text-rose-600 dark:text-stone-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
+                              className="text-[11px] h-6 px-1.5 text-muted hover:text-danger-text hover:bg-danger-bg rounded"
                               aria-label={`Remove ${memberName}`}
                             >
                               <UserMinus className="w-3 h-3 mr-0.5" />
@@ -550,9 +536,7 @@ export const ClubProfileView: React.FC = () => {
                     })}
                   </div>
                 ) : (
-                  <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-                    No active members enrolled.
-                  </p>
+                  <p className="text-xs text-muted italic">No active members enrolled.</p>
                 ))}
 
               {/* Removed Members View (Officers/Managers) */}
@@ -572,10 +556,10 @@ export const ClubProfileView: React.FC = () => {
                       return (
                         <div
                           key={member.id}
-                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50/50 dark:bg-stone-800/30 border border-stone-200/40 dark:border-stone-800 text-xs text-stone-700 dark:text-stone-300 opacity-75 hover:opacity-100 transition-opacity"
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-surface-subtle border border-border text-xs text-text opacity-75 hover:opacity-100 transition-opacity"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-5 h-5 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-500 dark:text-stone-400 flex items-center justify-center font-medium text-[10px] flex-shrink-0">
+                            <div className="w-5 h-5 rounded-full bg-border text-muted flex items-center justify-center font-medium text-[10px] flex-shrink-0">
                               {memberName.charAt(0).toUpperCase()}
                             </div>
                             <span className="truncate">{memberName}</span>
@@ -586,7 +570,7 @@ export const ClubProfileView: React.FC = () => {
                             variant="outline"
                             isLoading={isUpdating}
                             onClick={() => handleUpdateMember(member, "restore")}
-                            className="text-[11px] h-6 px-1.5 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded"
+                            className="text-[11px] h-6 px-1.5 text-success-text border-success/30 hover:bg-success-bg rounded"
                             aria-label={`Restore ${memberName}`}
                           >
                             <RotateCcw className="w-3 h-3 mr-0.5" />
@@ -597,9 +581,7 @@ export const ClubProfileView: React.FC = () => {
                     })}
                   </div>
                 ) : (
-                  <p className="text-xs text-stone-500 dark:text-stone-400 italic">
-                    No removed or inactive members.
-                  </p>
+                  <p className="text-xs text-muted italic">No removed or inactive members.</p>
                 ))}
             </div>
           )}
@@ -628,18 +610,18 @@ export const ClubProfileView: React.FC = () => {
           {archiveMutation.isError && (
             <div
               role="alert"
-              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+              className="p-3 rounded-xl bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center gap-2"
             >
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+              <AlertCircle className="w-4 h-4 text-danger-text flex-shrink-0" />
               <span>{archiveMutation.error.message}</span>
             </div>
           )}
-          <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+          <p className="text-xs text-muted leading-relaxed">
             Are you sure you want to archive <strong>{organization.name}</strong>? Archiving hides
             the club from the campus directory and prevents students from joining or creating
             events.
           </p>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
             <Button
               variant="ghost"
               size="sm"
@@ -663,7 +645,7 @@ export const ClubProfileView: React.FC = () => {
                   },
                 });
               }}
-              className="text-xs bg-rose-600 hover:bg-rose-700 text-white"
+              className="text-xs bg-danger hover:bg-danger-hover text-on-danger"
             >
               Yes, Archive Club
             </Button>

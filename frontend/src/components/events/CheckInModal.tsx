@@ -81,12 +81,12 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
     >
       <div className="flex flex-col items-center text-center">
         {/* Clean Key Icon */}
-        <div className="w-12 h-12 rounded-2xl bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-stone-100 flex items-center justify-center mb-3 border border-stone-200/80 dark:border-stone-700/80">
+        <div className="w-12 h-12 rounded-2xl bg-surface-subtle text-text flex items-center justify-center mb-3 border border-border">
           <KeyRound className="w-5 h-5" />
         </div>
-        <p className="text-xs text-stone-500 dark:text-stone-400 max-w-xs mb-6 leading-relaxed">
+        <p className="text-xs text-muted max-w-xs mb-6 leading-relaxed">
           Enter the {CHECKIN_PIN_LENGTH}-digit PIN provided by event organizers in{" "}
-          <strong className="text-stone-800 dark:text-stone-200">{event.location}</strong>.
+          <strong className="text-text">{event.location}</strong>.
         </p>
 
         {/* High-Contrast Digit Display Boxes, one per PIN digit */}
@@ -101,10 +101,10 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 transition={fluidSpring}
                 className={`w-11 h-14 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
                   digit
-                    ? "bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 border-stone-900 dark:border-stone-100 shadow-xs"
+                    ? "bg-primary text-on-primary border-primary shadow-xs"
                     : isCurrent
-                      ? "bg-white dark:bg-stone-900 border-stone-900 dark:border-stone-100 ring-2 ring-stone-900/10 dark:ring-stone-100/10 text-stone-900 dark:text-stone-100"
-                      : "bg-stone-100/70 dark:bg-stone-800/70 border-stone-200 dark:border-stone-700 text-stone-400"
+                      ? "bg-surface-raised border-primary ring-2 ring-border text-text"
+                      : "bg-surface-subtle border-border text-muted"
                 }`}
               >
                 {digit ?? "•"}
@@ -118,7 +118,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
           <motion.div
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
-            className="text-xs text-red-600 dark:text-red-400 font-medium mb-4 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200/50 dark:border-red-800/50"
+            className="text-xs text-danger-text font-medium mb-4 px-3 py-1.5 rounded-lg bg-danger-bg border border-danger/30"
           >
             {errorMsg}
           </motion.div>
@@ -128,9 +128,9 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold mb-4 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/60"
+            className="flex items-center gap-2 text-xs text-success-text font-semibold mb-4 px-3.5 py-2 rounded-xl bg-success-bg border border-success/30"
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-success-text flex-shrink-0" />
             <span>{successMsg}</span>
           </motion.div>
         )}
@@ -150,7 +150,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                   onClick={handleBackspace}
                   disabled={checkInMutation.isPending}
                   aria-label="Delete last digit"
-                  className="h-14 rounded-2xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 flex items-center justify-center text-stone-700 dark:text-stone-300 font-medium transition-colors cursor-pointer select-none"
+                  className="h-14 rounded-2xl bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-medium transition-colors cursor-pointer select-none"
                 >
                   <Delete className="w-5 h-5" />
                 </motion.button>
@@ -164,7 +164,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 onClick={() => handleKeyPress(key)}
                 disabled={checkInMutation.isPending}
                 aria-label={key}
-                className="h-14 rounded-2xl bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 flex items-center justify-center text-stone-900 dark:text-stone-100 font-bold text-xl transition-colors cursor-pointer select-none"
+                className="h-14 rounded-2xl bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-bold text-xl transition-colors cursor-pointer select-none"
               >
                 {key}
               </motion.button>
@@ -173,8 +173,8 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
         </div>
 
         {checkInMutation.isPending && (
-          <div className="flex items-center gap-2 text-xs text-stone-500 mt-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-stone-500" />
+          <div className="flex items-center gap-2 text-xs text-muted mt-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
             <span>Verifying check-in...</span>
           </div>
         )}

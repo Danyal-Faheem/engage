@@ -39,13 +39,13 @@ export const CourseSpaceHero: React.FC<CourseSpaceHeroProps> = ({ space }) => {
   return (
     <section
       aria-labelledby="course-space-hero-heading"
-      className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 shadow-sm p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
+      className="rounded-3xl bg-surface-raised border border-border shadow-sm p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
     >
       <div className="min-w-0 space-y-3">
         <div className="flex items-center gap-2.5 flex-wrap">
           <h2
             id="course-space-hero-heading"
-            className="text-xl sm:text-2xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight"
+            className="text-xl sm:text-2xl font-extrabold text-text tracking-tight"
           >
             {space.name}
           </h2>
@@ -57,40 +57,34 @@ export const CourseSpaceHero: React.FC<CourseSpaceHeroProps> = ({ space }) => {
         {isLoading ? (
           <Skeleton className="h-4 w-56 rounded-md" />
         ) : isError ? (
-          <p className="text-xs text-rose-700 dark:text-rose-300">
-            The next event could not be loaded.
-          </p>
+          <p className="text-xs text-danger-text">The next event could not be loaded.</p>
         ) : nextEvent ? (
           <Link
             to={contextId ? `/c/${contextId}/events/${nextEvent.id}` : `/events/${nextEvent.id}`}
-            className="block space-y-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+            className="block space-y-1 rounded-lg"
           >
-            <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">
-              Next: {nextEvent.title}
-            </p>
-            <p className="flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-300">
+            <p className="text-sm font-semibold text-text">Next: {nextEvent.title}</p>
+            <p className="flex items-center gap-1.5 text-xs text-muted">
               <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" />
               <span>
                 {formatEventSchedule(nextEvent.starts_at, nextEvent.ends_at, nextEvent.timezone)}
               </span>
             </p>
             {nextEvent.location && (
-              <p className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
+              <p className="flex items-center gap-1.5 text-xs text-muted">
                 <MapPin className="w-3.5 h-3.5 flex-shrink-0" />
                 <span>{nextEvent.location}</span>
               </p>
             )}
           </Link>
         ) : (
-          <p className="text-sm text-stone-600 dark:text-stone-300">
-            No upcoming events in this space yet.
-          </p>
+          <p className="text-sm text-muted">No upcoming events in this space yet.</p>
         )}
       </div>
 
       <Link
         to={spacePath}
-        className="inline-flex items-center justify-center gap-1.5 self-start sm:self-auto flex-shrink-0 text-xs font-semibold px-3.5 py-2 rounded-xl bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+        className="inline-flex items-center justify-center gap-1.5 self-start sm:self-auto flex-shrink-0 text-xs font-semibold px-3.5 py-2 rounded-xl bg-primary text-on-primary hover:bg-primary-hover transition-colors"
       >
         Open space
       </Link>

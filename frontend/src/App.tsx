@@ -62,7 +62,7 @@ function AppShell() {
   const contextId = match?.[1] ? decodeURIComponent(match[1]) : null;
 
   if (isLoading) {
-    return <div aria-busy="true" className="min-h-screen bg-stone-50 dark:bg-stone-950" />;
+    return <div aria-busy="true" className="min-h-screen bg-surface-subtle" />;
   }
   if (!user) {
     const next = encodeURIComponent(location.pathname + location.search);
@@ -71,7 +71,7 @@ function AppShell() {
 
   return (
     <CourseContext.Provider value={contextId}>
-      <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col antialiased">
+      <div className="min-h-screen bg-surface-subtle text-text flex flex-col antialiased">
         <Header />
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-16">
           <Outlet />

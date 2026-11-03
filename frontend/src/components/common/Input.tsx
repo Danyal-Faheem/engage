@@ -15,7 +15,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
     return (
       <div className="relative flex items-center w-full">
         {icon && (
-          <div className="absolute left-3.5 text-stone-400 dark:text-stone-500 pointer-events-none flex items-center justify-center">
+          <div className="absolute left-3.5 text-muted pointer-events-none flex items-center justify-center">
             {icon}
           </div>
         )}
@@ -23,7 +23,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           ref={ref}
           value={value}
           className={cn(
-            "w-full bg-stone-100/80 dark:bg-stone-900/80 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 text-sm rounded-xl py-2.5 transition-all duration-200 outline-none border border-transparent focus:border-stone-300 dark:focus:border-stone-700 focus:bg-white dark:focus:bg-stone-900 focus:ring-4 focus:ring-stone-200/50 dark:focus:ring-stone-800/50",
+            "w-full bg-surface-subtle text-text placeholder:text-muted text-sm rounded-xl py-2.5 transition-all duration-200 outline-none border border-transparent focus:border-control focus:bg-surface-raised",
             icon ? "pl-10" : "pl-3.5",
             onClear && value ? "pr-9" : "pr-3.5",
             className,
@@ -34,7 +34,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           <button
             type="button"
             onClick={onClear}
-            className="absolute right-3 p-1 rounded-full text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 transition-colors"
+            className="absolute right-3 p-1 rounded-full text-muted hover:text-muted transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>

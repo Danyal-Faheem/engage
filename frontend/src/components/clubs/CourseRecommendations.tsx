@@ -28,13 +28,13 @@ export const CourseRecommendations: React.FC = () => {
   return (
     <section
       aria-labelledby="course-recommendations-heading"
-      className="space-y-4 pt-8 border-t border-stone-100 dark:border-stone-800"
+      className="space-y-4 pt-8 border-t border-border"
     >
       <h2
         id="course-recommendations-heading"
-        className="text-lg font-bold text-stone-900 dark:text-stone-100 tracking-tight flex items-center gap-2"
+        className="text-lg font-bold text-text tracking-tight flex items-center gap-2"
       >
-        <Users className="w-4 h-4 text-stone-500 dark:text-stone-400" />
+        <Users className="w-4 h-4 text-muted" />
         <span>Popular with people in your courses</span>
       </h2>
       <ul className="flex gap-4 overflow-x-auto snap-x snap-mandatory pb-3 scroll-px-1">

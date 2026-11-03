@@ -121,7 +121,7 @@ export const EventDetailView: React.FC = () => {
     return (
       <div className="max-w-md mx-auto pt-12">
         <EmptyState
-          icon={<Calendar className="w-8 h-8 text-stone-500 dark:text-stone-400" />}
+          icon={<Calendar className="w-8 h-8 text-muted" />}
           title="Event not found"
           description="The event you are looking for does not exist or may have been cancelled."
           action={
@@ -145,7 +145,7 @@ export const EventDetailView: React.FC = () => {
       <div className="flex items-center justify-between">
         <Link
           to={backPath}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-text transition-colors"
         >
           <MoveLeft className="w-4 h-4" />
           <span>Back to Events</span>
@@ -158,7 +158,7 @@ export const EventDetailView: React.FC = () => {
       </div>
 
       {/* Main Event Card */}
-      <div className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 shadow-md p-6 sm:p-8 space-y-6">
+      <div className="rounded-3xl bg-surface-raised border border-border shadow-md p-6 sm:p-8 space-y-6">
         {/* Organization Emblem & Category Pill */}
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <Link
@@ -169,7 +169,7 @@ export const EventDetailView: React.FC = () => {
             }
             className="flex items-center gap-2.5 group"
           >
-            <div className="w-9 h-9 rounded-xl overflow-hidden bg-stone-100 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 flex-shrink-0">
+            <div className="w-9 h-9 rounded-xl overflow-hidden bg-surface-subtle border border-border flex-shrink-0">
               <OrganizationLogo
                 name={event.organization.name}
                 logoUrl={event.organization.logo_url}
@@ -177,10 +177,10 @@ export const EventDetailView: React.FC = () => {
               />
             </div>
             <div>
-              <p className="text-xs font-bold text-stone-900 dark:text-stone-100 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+              <p className="text-xs font-bold text-text group-hover:text-warning-text transition-colors">
                 {event.organization.name}
               </p>
-              <p className="text-[11px] text-stone-500 dark:text-stone-400">Hosting Organization</p>
+              <p className="text-[11px] text-muted">Hosting Organization</p>
             </div>
           </Link>
 
@@ -194,33 +194,33 @@ export const EventDetailView: React.FC = () => {
 
         {/* Title */}
         <div className="space-y-2">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
             {event.title}
           </h1>
         </div>
 
         {/* Schedule & Location Pills */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-2xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-2xl bg-surface-subtle border border-border">
           <div className="flex items-start gap-3">
-            <Clock className="w-4 h-4 text-stone-500 mt-0.5 flex-shrink-0" />
+            <Clock className="w-4 h-4 text-muted mt-0.5 flex-shrink-0" />
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">Schedule</p>
-              <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">{scheduleText}</p>
+              <p className="text-xs font-semibold text-text">Schedule</p>
+              <p className="text-xs text-muted mt-0.5">{scheduleText}</p>
             </div>
           </div>
 
           <div className="flex items-start gap-3">
-            <MapPin className="w-4 h-4 text-stone-500 mt-0.5 flex-shrink-0" />
+            <MapPin className="w-4 h-4 text-muted mt-0.5 flex-shrink-0" />
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">Location</p>
-              <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">{event.location}</p>
+              <p className="text-xs font-semibold text-text">Location</p>
+              <p className="text-xs text-muted mt-0.5">{event.location}</p>
             </div>
           </div>
         </div>
 
         {/* Attendee Actions Bar */}
-        <div className="flex items-center justify-between gap-4 pt-2 border-t border-stone-100 dark:border-stone-800 flex-wrap">
-          <div className="flex items-center gap-3 text-xs text-stone-500 dark:text-stone-400">
+        <div className="flex items-center justify-between gap-4 pt-2 border-t border-border flex-wrap">
+          <div className="flex items-center gap-3 text-xs text-muted">
             <div className="flex items-center gap-1.5 font-medium">
               <Users className="w-4 h-4" />
               <span>
@@ -229,7 +229,7 @@ export const EventDetailView: React.FC = () => {
               </span>
             </div>
             {event.spots_left !== null && event.spots_left !== undefined && (
-              <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+              <span className="text-[11px] font-semibold text-warning-text">
                 ({event.spots_left} {pluralize(event.spots_left, "spot")} left)
               </span>
             )}
@@ -241,7 +241,7 @@ export const EventDetailView: React.FC = () => {
                 variant="outline"
                 size="sm"
                 onClick={() => setIsCheckInOpen(true)}
-                className="gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                className="gap-1.5 text-xs text-success-text border-success/30"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Check In</span>
@@ -258,7 +258,7 @@ export const EventDetailView: React.FC = () => {
               >
                 {isRegistered ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <Check className="w-3.5 h-3.5 text-success-text" />
                     <span>RSVP'd</span>
                   </>
                 ) : (
@@ -271,11 +271,11 @@ export const EventDetailView: React.FC = () => {
 
         {/* Officer Management Section */}
         {isOfficerOrAdmin && (
-          <div className="p-5 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 space-y-4">
+          <div className="p-5 rounded-2xl bg-warning-bg border border-warning/30 space-y-4">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-amber-700 dark:text-amber-300" />
-                <h3 className="text-xs font-bold text-amber-900 dark:text-amber-100 uppercase tracking-wider">
+                <KeyRound className="w-4 h-4 text-warning-text" />
+                <h3 className="text-xs font-bold text-warning-text uppercase tracking-wider">
                   Officer Event & Attendance Controls
                 </h3>
               </div>
@@ -287,7 +287,7 @@ export const EventDetailView: React.FC = () => {
                     variant="primary"
                     isLoading={publishMutation.isPending}
                     onClick={() => publishMutation.mutate(event.id)}
-                    className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                    className="gap-1.5 text-xs bg-success hover:bg-success-text text-on-success"
                     aria-label="Publish Event"
                   >
                     <Radio className="w-3.5 h-3.5" />
@@ -300,7 +300,7 @@ export const EventDetailView: React.FC = () => {
                     size="sm"
                     variant="outline"
                     onClick={() => setIsCancelModalOpen(true)}
-                    className="gap-1.5 text-xs text-rose-600 dark:text-rose-400 border-rose-300 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/40 bg-white dark:bg-stone-900"
+                    className="gap-1.5 text-xs text-danger-text border-danger/30 hover:bg-danger-bg bg-surface-raised"
                     aria-label="Cancel Event"
                   >
                     <Ban className="w-3.5 h-3.5" />
@@ -312,7 +312,7 @@ export const EventDetailView: React.FC = () => {
                   variant="outline"
                   size="sm"
                   onClick={() => setIsRosterOpen(true)}
-                  className="text-xs bg-white dark:bg-stone-900"
+                  className="text-xs bg-surface-raised"
                   aria-label="View Full Roster"
                 >
                   <Users className="w-3.5 h-3.5 mr-1" />
@@ -322,12 +322,10 @@ export const EventDetailView: React.FC = () => {
             </div>
 
             {/* Check-In PIN Card */}
-            <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-white dark:bg-stone-900 border border-amber-500/30">
+            <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-surface-raised border border-warning/30">
               <div>
-                <p className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">
-                  Self Check-In PIN Code
-                </p>
-                <p className="text-xl font-mono font-extrabold text-stone-900 dark:text-stone-100 tracking-widest mt-0.5">
+                <p className="text-[11px] font-semibold text-muted">Self Check-In PIN Code</p>
+                <p className="text-xl font-mono font-extrabold text-text tracking-widest mt-0.5">
                   {event.checkin_pin || "----"}
                 </p>
               </div>
@@ -362,11 +360,11 @@ export const EventDetailView: React.FC = () => {
         )}
 
         {/* Description */}
-        <div className="pt-6 border-t border-stone-100 dark:border-stone-800 space-y-2">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+        <div className="pt-6 border-t border-border space-y-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-muted">
             About This Event
           </h2>
-          <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed whitespace-pre-line">
+          <p className="text-sm text-text leading-relaxed whitespace-pre-line">
             {event.description}
           </p>
         </div>
@@ -397,17 +395,17 @@ export const EventDetailView: React.FC = () => {
           {cancelMutation.isError && (
             <div
               role="alert"
-              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+              className="p-3 rounded-xl bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center gap-2"
             >
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+              <AlertCircle className="w-4 h-4 text-danger-text flex-shrink-0" />
               <span>{cancelMutation.error.message}</span>
             </div>
           )}
-          <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+          <p className="text-xs text-muted leading-relaxed">
             Are you sure you want to cancel <strong>{event.title}</strong>? All registered attendees
             will see the event marked as cancelled.
           </p>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
             <Button
               variant="ghost"
               size="sm"
@@ -428,7 +426,7 @@ export const EventDetailView: React.FC = () => {
                   onSuccess: () => setIsCancelModalOpen(false),
                 });
               }}
-              className="text-xs bg-rose-600 hover:bg-rose-700 text-white"
+              className="text-xs bg-danger hover:bg-danger-hover text-on-danger"
             >
               Yes, Cancel Event
             </Button>

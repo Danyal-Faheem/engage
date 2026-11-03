@@ -67,10 +67,7 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
     >
       <form onSubmit={handleSave} className="space-y-4">
         <div>
-          <label
-            htmlFor="club-tagline"
-            className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
-          >
+          <label htmlFor="club-tagline" className="block text-xs font-semibold text-text mb-1.5">
             Tagline (Short Pitch)
           </label>
           <Input
@@ -85,7 +82,7 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
         <div>
           <label
             htmlFor="club-description"
-            className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+            className="block text-xs font-semibold text-text mb-1.5"
           >
             Detailed Description
           </label>
@@ -94,7 +91,7 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={4}
-            className="w-full bg-stone-100/80 dark:bg-stone-900/80 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 text-sm rounded-xl p-3 outline-none border border-transparent focus:border-stone-300 dark:focus:border-stone-700 focus:bg-white dark:focus:bg-stone-900 focus:ring-4 focus:ring-stone-200/50 dark:focus:ring-stone-800/50 resize-none transition-all"
+            className="w-full bg-surface-subtle text-text placeholder:text-muted text-sm rounded-xl p-3 outline-none border border-transparent focus:border-control focus:bg-surface-raised resize-none transition-all"
             placeholder="Explain meetings, mission, projects, and activities..."
             required
           />
@@ -104,7 +101,7 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           <div>
             <label
               htmlFor="club-contact-email"
-              className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+              className="block text-xs font-semibold text-text mb-1.5"
             >
               Officer Contact Email
             </label>
@@ -118,10 +115,7 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
             />
           </div>
           <div>
-            <label
-              htmlFor="club-website"
-              className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
-            >
+            <label htmlFor="club-website" className="block text-xs font-semibold text-text mb-1.5">
               Official Website URL
             </label>
             <Input
@@ -134,7 +128,7 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           </div>
         </div>
 
-        <div className="mt-6 pt-4 border-t border-stone-100 dark:border-stone-800 flex items-center justify-end gap-2.5">
+        <div className="mt-6 pt-4 border-t border-border flex items-center justify-end gap-2.5">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Cancel
           </Button>

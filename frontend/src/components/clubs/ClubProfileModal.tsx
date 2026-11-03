@@ -59,19 +59,19 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
   return (
     <Modal isOpen={isOpen} onClose={onClose} maxWidth="xl" className="p-0">
       {/* Banner Cover Image */}
-      <div className="relative h-44 w-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
+      <div className="relative h-44 w-full bg-border overflow-hidden">
         {organization.cover_image_url ? (
           <img src={organization.cover_image_url} alt="" className="w-full h-full object-cover" />
         ) : (
-          <div className="w-full h-full bg-stone-800 dark:bg-stone-900" />
+          <div className="w-full h-full bg-primary" />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-scrim via-transparent to-transparent" />
       </div>
 
       <div className="px-6 pb-6 pt-0 relative">
         {/* Floating Logo & Quick Actions */}
         <div className="flex items-end justify-between -mt-12 mb-4">
-          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white dark:bg-stone-900 border-2 border-white dark:border-stone-800 shadow-sm">
+          <div className="w-20 h-20 rounded-2xl overflow-hidden bg-surface-raised border-2 border-surface shadow-sm">
             <OrganizationLogo
               name={organization.name}
               logoUrl={organization.logo_url}
@@ -105,7 +105,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
             >
               {isMember ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <Check className="w-3.5 h-3.5 text-success-text" />
                   <span>Joined</span>
                 </>
               ) : (
@@ -121,21 +121,17 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
         {/* Club Titles & Meta */}
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-xl font-bold text-stone-900 dark:text-stone-100 tracking-tight">
-              {organization.name}
-            </h2>
+            <h2 className="text-xl font-bold text-text tracking-tight">{organization.name}</h2>
             <Badge variant={organization.category}>
               {organizationCategoryLabel(organization.category)}
             </Badge>
             {isOfficer && <Badge variant="officer">Officer Access</Badge>}
           </div>
-          <p className="text-sm font-medium text-stone-600 dark:text-stone-300">
-            {organization.tagline}
-          </p>
+          <p className="text-sm font-medium text-muted">{organization.tagline}</p>
         </div>
 
         {/* Contact Links */}
-        <div className="flex items-center gap-4 mt-3 text-xs text-stone-500 dark:text-stone-400 flex-wrap">
+        <div className="flex items-center gap-4 mt-3 text-xs text-muted flex-wrap">
           <div className="flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5" />
             <span>
@@ -145,7 +141,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
           {organization.contact_email && (
             <a
               href={`mailto:${organization.contact_email}`}
-              className="flex items-center gap-1 hover:text-stone-800 dark:hover:text-stone-200 transition-colors"
+              className="flex items-center gap-1 hover:text-text transition-colors"
             >
               <Mail className="w-3.5 h-3.5" />
               <span>{organization.contact_email}</span>
@@ -156,7 +152,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
               href={organization.website_url}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center gap-1 hover:text-stone-800 dark:hover:text-stone-200 transition-colors"
+              className="flex items-center gap-1 hover:text-text transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Official Site</span>
@@ -165,20 +161,18 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
         </div>
 
         {/* Description Body: natural title case */}
-        <div className="mt-5 pt-5 border-t border-stone-100 dark:border-stone-800/80">
-          <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-100 mb-2">
-            About this organization
-          </h3>
-          <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed whitespace-pre-line">
+        <div className="mt-5 pt-5 border-t border-border">
+          <h3 className="text-xs font-semibold text-text mb-2">About this organization</h3>
+          <p className="text-sm text-text leading-relaxed whitespace-pre-line">
             {organization.description}
           </p>
         </div>
 
         {/* Leadership & Members Roster: natural title case */}
         {rosterVisible && (
-          <div className="mt-6 pt-5 border-t border-stone-100 dark:border-stone-800/80">
-            <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-100 mb-3 flex items-center gap-1.5">
-              <Shield className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+          <div className="mt-6 pt-5 border-t border-border">
+            <h3 className="text-xs font-semibold text-text mb-3 flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 text-muted" />
               <span>Leadership & Officers</span>
             </h3>
 
@@ -194,16 +188,14 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
                   return (
                     <div
                       key={officer.id}
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200/60 dark:border-stone-700/60"
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-surface-subtle border border-border"
                     >
-                      <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
+                      <div className="w-7 h-7 rounded-full bg-border text-text flex items-center justify-center font-bold text-xs">
                         {name.charAt(0)}
                       </div>
                       <div>
-                        <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-                          {name}
-                        </p>
-                        <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                        <p className="text-xs font-semibold text-text">{name}</p>
+                        <p className="text-[11px] text-muted">
                           {officer.officer_title || "Club Officer"}
                         </p>
                       </div>
@@ -216,18 +208,14 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
                   return (
                     <div
                       key={member.id}
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-200/50 dark:border-stone-800"
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-surface-subtle border border-border"
                     >
-                      <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-xs">
+                      <div className="w-7 h-7 rounded-full bg-border text-muted flex items-center justify-center font-medium text-xs">
                         {name.charAt(0)}
                       </div>
                       <div>
-                        <p className="text-xs font-medium text-stone-800 dark:text-stone-200">
-                          {name}
-                        </p>
-                        <p className="text-[10px] text-stone-500 dark:text-stone-400">
-                          Active Member
-                        </p>
+                        <p className="text-xs font-medium text-text">{name}</p>
+                        <p className="text-[10px] text-muted">Active Member</p>
                       </div>
                     </div>
                   );

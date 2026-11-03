@@ -44,22 +44,22 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-stone-50 dark:bg-stone-950 flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-white dark:bg-stone-900 rounded-3xl p-8 border border-stone-200/90 dark:border-stone-800 shadow-xl text-center space-y-6">
-            <div className="w-16 h-16 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 mx-auto flex items-center justify-center">
+        <div className="min-h-screen bg-surface-subtle flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-surface-raised rounded-3xl p-8 border border-border shadow-xl text-center space-y-6">
+            <div className="w-16 h-16 rounded-2xl bg-warning-bg text-warning-text border border-warning/30 mx-auto flex items-center justify-center">
               <AlertTriangle className="w-8 h-8" />
             </div>
 
             <div className="space-y-2">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-text tracking-tight">
                 Something went wrong
               </h1>
-              <p className="text-sm text-stone-500 dark:text-stone-400">
+              <p className="text-sm text-muted">
                 An unexpected error occurred while rendering this view. You can retry the operation
                 or reload the application.
               </p>
               {this.state.error?.message && (
-                <div className="p-3 rounded-xl bg-stone-100 dark:bg-stone-800/60 text-xs font-mono text-stone-700 dark:text-stone-300 text-left overflow-x-auto max-h-32">
+                <div className="p-3 rounded-xl bg-surface-subtle text-xs font-mono text-text text-left overflow-x-auto max-h-32">
                   {this.state.error.message}
                 </div>
               )}

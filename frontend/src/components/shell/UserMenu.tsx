@@ -96,7 +96,7 @@ export const UserMenu: React.FC = () => {
   };
 
   if (isLoading) {
-    return <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-800 animate-pulse" />;
+    return <div className="w-8 h-8 rounded-full bg-border animate-pulse" />;
   }
 
   if (!user) {
@@ -105,7 +105,7 @@ export const UserMenu: React.FC = () => {
         <Button
           variant="outline"
           size="sm"
-          className="text-xs font-semibold rounded-full px-3.5 py-1.5 gap-1.5 border-stone-200/90 dark:border-stone-800"
+          className="text-xs font-semibold rounded-full px-3.5 py-1.5 gap-1.5 border-border"
         >
           <LogIn className="w-3.5 h-3.5" />
           <span>Sign In</span>
@@ -127,32 +127,32 @@ export const UserMenu: React.FC = () => {
         className={cn(
           "flex items-center gap-2.5 p-1 sm:px-2.5 sm:py-1.5 rounded-full border transition-all cursor-pointer select-none",
           isOpen
-            ? "bg-stone-100 dark:bg-stone-800 border-stone-300 dark:border-stone-700 ring-2 ring-stone-900/10 dark:ring-stone-100/10"
-            : "bg-white/80 dark:bg-stone-900/80 hover:bg-stone-100/90 dark:hover:bg-stone-800/90 border-stone-200/90 dark:border-stone-800",
+            ? "bg-surface-subtle border-border ring-2 ring-border"
+            : "bg-surface-raised hover:bg-surface-subtle border-border",
         )}
       >
         {/* Avatar */}
         <div
           aria-hidden="true"
-          className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs select-none shadow-xs"
+          className="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center font-bold text-xs select-none shadow-xs"
         >
           {initials}
         </div>
 
         {/* Name and role. Visually hidden on small screens but kept in the accessible name. */}
         <div className="sr-only sm:not-sr-only sm:flex flex-col items-start text-left leading-tight pr-0.5">
-          <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate max-w-[140px]">
+          <span className="text-xs font-semibold text-text truncate max-w-[140px]">
             {displayName}
           </span>
-          <span className="text-[11px] text-stone-500 dark:text-stone-400 font-normal">
+          <span className="text-[11px] text-muted font-normal">
             {user?.is_staff ? "Campus Staff" : "Member"}
           </span>
         </div>
 
         <ChevronDown
           className={cn(
-            "hidden sm:block w-3.5 h-3.5 text-stone-400 transition-transform duration-200",
-            isOpen && "rotate-180 text-stone-700 dark:text-stone-200",
+            "hidden sm:block w-3.5 h-3.5 text-muted transition-transform duration-200",
+            isOpen && "rotate-180 text-text",
           )}
         />
       </motion.button>
@@ -166,18 +166,16 @@ export const UserMenu: React.FC = () => {
             exit={{ opacity: 0, scale: 0.96, y: -4 }}
             transition={fluidSpring}
             role="menu"
-            className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-white/95 dark:bg-stone-900/95 backdrop-blur-xl border border-stone-200/90 dark:border-stone-800 shadow-xl p-3 z-50 overflow-hidden"
+            className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-surface-raised backdrop-blur-xl border border-border shadow-xl p-3 z-50 overflow-hidden"
           >
             {/* User Profile Header */}
-            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60">
-              <div className="w-10 h-10 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-sm shadow-xs flex-shrink-0">
+            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-surface-subtle border border-border">
+              <div className="w-10 h-10 rounded-full bg-primary text-on-primary flex items-center justify-center font-bold text-sm shadow-xs flex-shrink-0">
                 {initials}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <p className="text-xs font-bold text-stone-900 dark:text-stone-100 truncate">
-                    {displayName}
-                  </p>
+                  <p className="text-xs font-bold text-text truncate">{displayName}</p>
                   {user?.is_staff ? (
                     <Badge variant="admin" size="sm">
                       <Shield className="w-3 h-3 inline mr-0.5" />
@@ -191,7 +189,7 @@ export const UserMenu: React.FC = () => {
                   )}
                 </div>
                 {displayEmail && (
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400 font-normal truncate mt-0.5">
+                  <p className="text-[11px] text-muted font-normal truncate mt-0.5">
                     {displayEmail}
                   </p>
                 )}
@@ -199,12 +197,12 @@ export const UserMenu: React.FC = () => {
             </div>
 
             {/* Logout Action */}
-            <div className="mt-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+            <div className="mt-2 pt-2 border-t border-border">
               <button
                 type="button"
                 onClick={handleLogout}
                 disabled={isLoggingOut}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer select-none disabled:opacity-50"
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold text-danger-text hover:bg-danger-bg transition-colors cursor-pointer select-none disabled:opacity-50"
               >
                 <LogOut className="w-4 h-4 flex-shrink-0" />
                 <span>{isLoggingOut ? "Signing out..." : "Log out"}</span>

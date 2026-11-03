@@ -136,7 +136,7 @@ export const Modal: React.FC<ModalProps> = ({
             animate="visible"
             exit="exit"
             onClick={onClose}
-            className="fixed inset-0 bg-stone-900/40 dark:bg-black/60 backdrop-blur-md"
+            className="fixed inset-0 bg-scrim backdrop-blur-md"
           />
 
           {/* Modal Content Window */}
@@ -150,33 +150,28 @@ export const Modal: React.FC<ModalProps> = ({
             animate="visible"
             exit="exit"
             className={cn(
-              "relative w-full rounded-2xl bg-white dark:bg-stone-900 border border-stone-200/80 dark:border-stone-800 shadow-2xl overflow-hidden z-10 flex flex-col",
+              "relative w-full rounded-2xl bg-surface-raised border border-border shadow-2xl overflow-hidden z-10 flex flex-col",
               maxWidthStyles[maxWidth],
               className,
             )}
           >
             {/* Header */}
             {(title || subtitle) && (
-              <div className="flex items-center justify-between px-6 pt-5 pb-3 border-b border-stone-100 dark:border-stone-800/80">
+              <div className="flex items-center justify-between px-6 pt-5 pb-3 border-b border-border">
                 <div>
                   {title && (
-                    <h3
-                      id="modal-title"
-                      className="text-lg font-semibold text-stone-900 dark:text-stone-100 tracking-tight"
-                    >
+                    <h3 id="modal-title" className="text-lg font-semibold text-text tracking-tight">
                       {title}
                     </h3>
                   )}
-                  {subtitle && (
-                    <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">{subtitle}</p>
-                  )}
+                  {subtitle && <p className="text-xs text-muted mt-0.5">{subtitle}</p>}
                 </div>
                 <button
                   ref={closeButtonRef}
                   type="button"
                   onClick={onClose}
                   aria-label="Close modal"
-                  className="p-1.5 rounded-full text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                  className="p-1.5 rounded-full text-muted hover:text-text hover:bg-surface-subtle transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -188,7 +183,7 @@ export const Modal: React.FC<ModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Close modal"
-                className="absolute top-3.5 right-3.5 z-20 p-1.5 rounded-full bg-stone-100/80 hover:bg-stone-200 dark:bg-stone-800/80 dark:hover:bg-stone-700 text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-100 backdrop-blur-md transition-colors"
+                className="absolute top-3.5 right-3.5 z-20 p-1.5 rounded-full bg-surface-subtle hover:bg-border text-muted hover:text-text backdrop-blur-md transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>

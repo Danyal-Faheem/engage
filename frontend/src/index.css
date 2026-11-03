@@ -7,12 +7,14 @@
  * Design tokens (docs/UI_REVAMP_PLAN.md sections 5.2, 7.1 and 7.4; DESIGN.md).
  *
  * Components use only these semantic names (bg-surface, text-muted, border-control, bg-primary,
- * rounded-control). The raw Tailwind palette is removed on purpose, so a stray `stone-*` or
- * `amber-*` class no longer compiles to anything. Light values live here on :root; dark values
+ * rounded-control). The raw Tailwind palette is removed on purpose, so a stray raw palette
+ * class no longer compiles to anything. Light values live here on :root; dark values
  * follow the OS in the media query below. Presets (themes/*.css) and the institution override
  * (lib/theme.ts) may redefine only the whitelist in section 5.3.
  */
 @theme static {
+  --color-*: initial;
+
   /* Surfaces */
   --color-surface: #ffffff;
   --color-surface-raised: #ffffff;
@@ -37,6 +39,7 @@
   --color-success: #178253;
   --color-success-bg: #e6f4ec;
   --color-success-text: #0f6b43;
+  --color-on-success: #ffffff;
   --color-danger: #b3261e;
   --color-danger-hover: #8f1f18;
   --color-on-danger: #ffffff;
@@ -124,6 +127,7 @@
     --color-success: #4cc38a;
     --color-success-bg: #14352a;
     --color-success-text: #6fd6a4;
+    --color-on-success: #0b2a1c;
     --color-danger: #ff8a94;
     --color-danger-hover: #ffa8af;
     --color-on-danger: #2a0709;
