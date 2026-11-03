@@ -463,7 +463,7 @@ def test_space_detail_exposes_the_cohort_name_only(connector: Connector) -> None
     detail = APIClient().get(f"/api/v1/organizations/{space.slug}/", **headers).json()
     assert detail["site_group"] == {"id": str(group.pk), "name": "Class of 2029"}
     assert detail["course"] is None
-    assert "77" not in str(detail["site_group"])
+    assert set(detail["site_group"]) == {"id", "name"}  # no LMS external id field
 
 
 def test_scheduler_queues_the_first_catalogue_job_so_cohorts_can_be_listed(
