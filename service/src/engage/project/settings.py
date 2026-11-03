@@ -8,6 +8,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 
+from engage.branding import DEFAULT_NAME, load_brand_settings
+
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_BASE_DIR = _SOURCE_ROOT if (_SOURCE_ROOT / "manage.py").exists() else Path.cwd()
@@ -298,6 +300,12 @@ EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS")
 EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL")
 DEFAULT_FROM_EMAIL = _env("DEFAULT_FROM_EMAIL", "engage@localhost")
 
+# Branding (validated; invalid values are ignored with a warning).
+_BRAND = load_brand_settings(os.environ)
+ENGAGE_THEME_PRESET: str = _BRAND["preset"]
+ENGAGE_BRAND_PRIMARY_COLOR: str = _BRAND["primary"]
+ENGAGE_BRAND_LOGO_URL: str = _BRAND["logo_url"]
+ENGAGE_BRAND_NAME: str = _BRAND["name"] or DEFAULT_NAME
 ENGAGE_SPACE_ARCHIVE_AFTER_DAYS = int(_env("ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", "180"))
 ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS", "30"))
 ENGAGE_SYNC_MAX_ENROLLMENTS: int = int(_env("ENGAGE_SYNC_MAX_ENROLLMENTS", "50000"))

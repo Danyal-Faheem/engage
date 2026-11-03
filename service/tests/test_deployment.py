@@ -365,6 +365,7 @@ def test_built_spa_from_env_is_used_for_templates_and_static(tmp_path: Path) -> 
     assert templates.index(str(spa_dir)) < templates.index(found["package_templates"])
 
 
+@pytest.mark.django_db
 def test_spa_view_serves_built_index_when_present(client, tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text(
         '<script type="module" src="/static/assets/app.js"></script>', encoding="utf-8"

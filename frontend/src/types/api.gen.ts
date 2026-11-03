@@ -1168,6 +1168,31 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/theme/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the resolved preset, primary colour, logo URL and brand name.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with the theme and a public ``Cache-Control`` header.
+     */
+    get: operations["theme_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1780,6 +1805,14 @@ export interface components {
     PatchedUserPreferences: {
       share_course_signals?: boolean;
     };
+    /**
+     * @description * `neutral` - neutral
+     *     * `openedx` - openedx
+     *     * `moodle` - moodle
+     *     * `canvas` - canvas
+     * @enum {string}
+     */
+    PresetEnum: "neutral" | "openedx" | "moodle" | "canvas";
     /** @description Serializer for recommended organizations with peer count bucket and reason. */
     Recommendation: {
       readonly organization: components["schemas"]["OrganizationShort"];
@@ -1823,6 +1856,13 @@ export interface components {
      * @enum {string}
      */
     StateEnum: "pending" | "active" | "declined" | "left" | "removed";
+    /** @description Resolved institution theme (GET /api/v1/theme/). */
+    Theme: {
+      readonly preset: components["schemas"]["PresetEnum"];
+      readonly primary: string | null;
+      readonly logoUrl: string | null;
+      readonly name: string;
+    };
     /**
      * @description * `org` - org
      *     * `event` - event
@@ -3228,6 +3268,25 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OrganizationDetail"];
+        };
+      };
+    };
+  };
+  theme_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Theme"];
         };
       };
     };

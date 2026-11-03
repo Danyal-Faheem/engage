@@ -7,6 +7,7 @@ from typing import Any
 from rest_framework import serializers
 
 from engage.accounts.models import User
+from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
 from engage.organizations.models import Membership, Organization
@@ -608,3 +609,12 @@ class CourseDataCourseSerializer(serializers.Serializer):
     is_active = serializers.BooleanField()
     synced_at = serializers.DateTimeField(allow_null=True)
     groups = CourseDataGroupSerializer(many=True)
+
+
+class ThemeSerializer(serializers.Serializer[dict[str, object]]):
+    """Resolved institution theme (GET /api/v1/theme/)."""
+
+    preset = serializers.ChoiceField(choices=PRESETS, read_only=True)
+    primary = serializers.CharField(read_only=True, allow_null=True)
+    logoUrl = serializers.CharField(read_only=True, allow_null=True)  # noqa: N815
+    name = serializers.CharField(read_only=True)

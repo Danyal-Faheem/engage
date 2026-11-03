@@ -18,6 +18,7 @@ from .views import (
     MyInvolvementView,
     OrganizationViewSet,
     SchemaAccessPermission,
+    ThemeView,
     UserCalendarFeedView,
     UserPreferencesView,
     UserRecommendationsView,
@@ -30,6 +31,7 @@ router.register(r"events", EventViewSet, basename="event")
 router.register(r"deep-links", DeepLinkViewSet, basename="deep-link")
 
 urlpatterns = [
+    path("theme/", ThemeView.as_view(), name="theme"),
     path("auth/me/", AuthMeView.as_view(), name="auth-me"),
     path("me/involvement/", MyInvolvementView.as_view(), name="my-involvement"),
     path("me/calendar-token/", CalendarTokenView.as_view(), name="calendar-token"),
