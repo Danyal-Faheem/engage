@@ -239,6 +239,47 @@ class CourseGroup(models.Model):
         return f"{self.name} [{self.get_kind_display()}] ({course_name})"
 
 
+class SiteGroup(models.Model):
+    """Mirror of a site-level group that is not tied to one course, such as a Moodle cohort.
+
+    Only groups staff mark as tracked get members mirrored (data minimisation).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    connector = models.ForeignKey(
+        Connector,
+        on_delete=models.PROTECT,
+        related_name="site_groups",
+    )
+    external_id = models.CharField(max_length=255)
+    name = models.CharField(max_length=255)
+    tracked = models.BooleanField(
+        default=False,
+        help_text="Staff opt-in: only tracked groups have members mirrored and a space.",
+    )
+    space = models.OneToOneField(
+        "organizations.Organization",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="site_group",
+    )
+    synced_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("connector", "name", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("connector", "external_id"),
+                name="connectors_site_group_uniq",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Return human-readable representation."""
+        return f"{self.name} ({self.connector.name})"
+
+
 class ExternalUser(models.Model):
     """Mirror record for an upstream LMS user discovered in rosters."""
 
@@ -369,6 +410,35 @@ class CourseGroupMembership(models.Model):
     def __str__(self) -> str:
         """Return human-readable representation."""
         return f"GroupMembership {self.enrollment_id} in {self.group.name}"
+
+
+class SiteGroupMembership(models.Model):
+    """Membership of a mirrored external user in a tracked site group."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    site_group = models.ForeignKey(
+        SiteGroup,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    external_user = models.ForeignKey(
+        ExternalUser,
+        on_delete=models.CASCADE,
+        related_name="site_group_memberships",
+    )
+
+    class Meta:
+        ordering = ("site_group", "external_user", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("site_group", "external_user"),
+                name="connectors_site_group_member_uniq",
+            )
+        ]
+
+    def __str__(self) -> str:
+        """Return human-readable representation."""
+        return f"SiteGroupMembership {self.external_user_id} in {self.site_group_id}"
 
 
 class Program(models.Model):

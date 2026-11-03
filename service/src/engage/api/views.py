@@ -461,6 +461,7 @@ class EventAttendanceCsvView(APIView):
                 "organization",
                 "organization__course__connector",
                 "organization__course_group__course__connector",
+                "organization__site_group__connector",
                 "organization__program",
             ),
             pk=event_id,
@@ -485,11 +486,14 @@ class EventAttendanceCsvView(APIView):
             ext_user_qs = ExternalUser.objects.filter(user=OuterRef("user_id"))
             course = getattr(event.organization, "course", None)
             course_group = getattr(event.organization, "course_group", None)
+            site_group = getattr(event.organization, "site_group", None)
             program = getattr(event.organization, "program", None)
             if course is not None:
                 ext_user_qs = ext_user_qs.filter(connector=course.connector)
             elif course_group is not None:
                 ext_user_qs = ext_user_qs.filter(connector=course_group.course.connector)
+            elif site_group is not None:
+                ext_user_qs = ext_user_qs.filter(connector=site_group.connector)
             elif program is not None:
                 ext_user_qs = ext_user_qs.filter(connector__courses__programs=program).distinct()
             lms_username_subquery = Subquery(ext_user_qs.values("username")[:1])

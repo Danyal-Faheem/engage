@@ -5,9 +5,10 @@ from __future__ import annotations
 import datetime
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
@@ -15,7 +16,7 @@ from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.adapters import Capability, RemoteGroup, get_adapter
+from engage.connectors.adapters import Capability, RemoteGroup, SiteGroupAdapter, get_adapter
 from engage.connectors.http import ConnectorHttpError
 from engage.connectors.models import (
     Connector,
@@ -25,6 +26,8 @@ from engage.connectors.models import (
     Enrollment,
     ExternalUser,
     Program,
+    SiteGroup,
+    SiteGroupMembership,
     SyncJob,
 )
 from engage.identity.models import ProviderAccount
@@ -265,6 +268,317 @@ def reconcile_program_space(program: Program) -> SpaceChanges:
             desired[user_id] = Membership.Role.MEMBER
 
     return reconcile_space_memberships(locked_space, desired)
+
+
+@transaction.atomic
+def reconcile_site_group_space(site_group: SiteGroup) -> SpaceChanges:
+    """Reconcile the organization space of a tracked site group.
+
+    Members of a site group are always plain members: a cohort carries no teaching authority,
+    so nobody becomes an officer through it.
+
+    Args:
+        site_group: Tracked SiteGroup whose space should match its mirrored members.
+
+    Returns:
+        SpaceChanges summarizing the membership modifications.
+    """
+    space = ensure_space(site_group)
+    locked = Organization.objects.select_for_update().get(pk=space.pk)
+    if locked.status == Organization.Status.ARCHIVED:
+        return SpaceChanges()
+    desired: dict[uuid.UUID, str] = {
+        user_id: Membership.Role.MEMBER
+        for user_id in SiteGroupMembership.objects.filter(
+            site_group=site_group, external_user__user__isnull=False
+        ).values_list("external_user__user_id", flat=True)
+    }
+    return reconcile_space_memberships(locked, desired)
+
+
+def _site_groups_drained(
+    tracked_ids: set[str], members: dict[str, tuple[Any, ...]], connector: Connector
+) -> bool:
+    """Return True when every tracked group that had members now has none.
+
+    One emptied cohort is normal; all of them emptying at once is far more likely an upstream
+    fault (a permission change, a partial outage), so the sync refuses it.
+
+    Args:
+        tracked_ids: Upstream ids of tracked groups still present upstream.
+        members: Fetched members per group id.
+        connector: Connector being synchronized.
+
+    Returns:
+        True when at least one tracked group had members and none of them has any now.
+    """
+    if not tracked_ids:
+        return False
+    had_members = SiteGroupMembership.objects.filter(
+        site_group__connector=connector, site_group__tracked=True
+    ).exists()
+    if not had_members:
+        return False
+    return not any(members.get(ext_id) for ext_id in tracked_ids)
+
+
+def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
+    """Synchronize site groups (Moodle cohorts) for the connector of a catalogue job.
+
+    Every group is mirrored by name so staff can pick. Members are fetched and mirrored only for
+    tracked groups, and tracked groups get a member-only space.
+
+    Args:
+        job: Claimed catalogue SyncJob.
+        allow_shrink: Bypass the drained-groups guard.
+
+    Returns:
+        SyncResult for the job.
+    """
+    connector = job.connector
+    adapter = cast(SiteGroupAdapter, get_adapter(connector))
+    try:
+        remote_groups = list(adapter.iter_site_groups())
+        existing = {g.external_id: g for g in SiteGroup.objects.filter(connector=connector)}
+        remote_ids = {g.external_id for g in remote_groups}
+        tracked_ids = {
+            ext_id for ext_id, g in existing.items() if g.tracked and ext_id in remote_ids
+        }
+        members = adapter.get_site_group_members(sorted(tracked_ids)) if tracked_ids else {}
+    except ConnectorHttpError as exc:
+        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error fetching site groups")
+        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+
+    if not allow_shrink and not remote_groups and existing:
+        return _handle_job_failure(
+            job,
+            "suspicious_empty",
+            error_detail="site group list was empty while groups were mirrored",
+        )
+    if not allow_shrink and _site_groups_drained(tracked_ids, members, connector):
+        return _handle_job_failure(
+            job, "suspicious_empty", error_detail="site group memberships fell to zero"
+        )
+
+    try:
+        with transaction.atomic():
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
+            now = timezone.now()
+            rows = {
+                g.external_id: g
+                for g in SiteGroup.objects.select_for_update().filter(connector=connector)
+            }
+            for remote in remote_groups:
+                row = rows.get(remote.external_id)
+                if row is None:
+                    rows[remote.external_id] = SiteGroup.objects.create(
+                        connector=connector,
+                        external_id=remote.external_id,
+                        name=remote.name,
+                        synced_at=now,
+                    )
+                elif (
+                    row.name != remote.name
+                    or row.synced_at is None
+                    or row.synced_at <= now - LAST_SEEN_REFRESH
+                ):
+                    row.name = remote.name
+                    row.synced_at = now
+                    row.save(update_fields=["name", "synced_at"])
+
+            removed = 0
+            for ext_id, row in list(rows.items()):
+                if ext_id in remote_ids:
+                    continue
+                if row.space_id is not None:
+                    Organization.objects.filter(pk=row.space_id).update(
+                        status=Organization.Status.ARCHIVED, updated_at=now
+                    )
+                    row.space = None
+                    row.save(update_fields=["space"])
+                row.delete()
+                removed += 1
+                del rows[ext_id]
+
+            # Members are mirrored for tracked groups only; all other groups keep none.
+            member_ids = {
+                m.external_user_id
+                for ext_id in tracked_ids
+                for m in members.get(ext_id, ())
+                if m.external_user_id
+            }
+            _upsert_external_users(connector, member_ids, now)
+            ext_pk = dict(
+                ExternalUser.objects.filter(
+                    connector=connector, external_user_id__in=member_ids
+                ).values_list("external_user_id", "id")
+            )
+            desired: set[tuple[Any, Any]] = set()
+            for ext_id in tracked_ids:
+                group = rows[ext_id]
+                for m in members.get(ext_id, ()):
+                    pk = ext_pk.get(str(m.external_user_id))
+                    if pk is not None:
+                        desired.add((group.pk, pk))
+            current = {
+                (g_id, u_id): m_id
+                for m_id, g_id, u_id in SiteGroupMembership.objects.filter(
+                    site_group__connector=connector
+                ).values_list("id", "site_group_id", "external_user_id")
+            }
+            SiteGroupMembership.objects.bulk_create(
+                [
+                    SiteGroupMembership(site_group_id=g_id, external_user_id=u_id)
+                    for g_id, u_id in desired - current.keys()
+                ],
+                ignore_conflicts=True,
+            )
+            stale = [m_id for key, m_id in current.items() if key not in desired]
+            if stale:
+                SiteGroupMembership.objects.filter(id__in=stale).delete()
+
+            link_external_users(connector, member_ids)
+
+            # Spaces: tracked groups get one; untracked groups lose theirs (archived).
+            for row in rows.values():
+                if row.tracked and connector.create_group_spaces:
+                    reconcile_site_group_space(row)
+                elif not row.tracked and row.space_id is not None:
+                    Organization.objects.filter(pk=row.space_id).update(
+                        status=Organization.Status.ARCHIVED, updated_at=now
+                    )
+
+            counters = {
+                "site_groups_total": len(remote_groups),
+                "site_groups_tracked": len(tracked_ids),
+                "site_groups_removed": removed,
+                "site_group_memberships": len(desired),
+            }
+            job.status = SyncJob.Status.SUCCEEDED
+            job.error_code = ""
+            job.error_detail = ""
+            job.finished_at = now
+            job.counters = counters
+            job.save(
+                update_fields=["status", "error_code", "error_detail", "finished_at", "counters"]
+            )
+            return SyncResult(status="succeeded", counters=counters)
+    except Exception as exc:
+        logger.exception("Apply phase failed for site groups of connector %s", connector.pk)
+        return _handle_job_failure(
+            job, "apply_error", counters={}, error_detail=_failure_detail(exc)
+        )
+
+
+def _upsert_external_users(
+    connector: Connector, external_ids: set[str], now: datetime.datetime
+) -> None:
+    """Create missing ExternalUser rows and refresh last_seen_at at most daily.
+
+    Args:
+        connector: Owning connector.
+        external_ids: Upstream user ids to ensure.
+        now: Reference timestamp.
+    """
+    if not external_ids:
+        return
+    stale_before = now - LAST_SEEN_REFRESH
+    existing = {
+        row["external_user_id"]: row
+        for row in ExternalUser.objects.filter(
+            connector=connector, external_user_id__in=list(external_ids)
+        ).values("id", "external_user_id", "last_seen_at")
+    }
+    to_write: list[ExternalUser] = []
+    for ext_id in sorted(external_ids):
+        prior = existing.get(ext_id)
+        last_seen = prior["last_seen_at"] if prior is not None else None
+        if prior is not None and last_seen is not None and last_seen > stale_before:
+            continue
+        to_write.append(
+            ExternalUser(
+                id=prior["id"] if prior is not None else uuid.uuid4(),
+                connector=connector,
+                external_user_id=ext_id,
+                last_seen_at=now,
+            )
+        )
+    if to_write:
+        ExternalUser.objects.bulk_create(
+            to_write,
+            update_conflicts=True,
+            unique_fields=["connector", "external_user_id"],
+            update_fields=["last_seen_at"],
+        )
+
+
+def link_external_users(connector: Connector, external_ids: Collection[str]) -> int:
+    """Link unlinked ExternalUser rows to Engage users through ProviderAccount.
+
+    Args:
+        connector: Connector whose rows are linked.
+        external_ids: Upstream user ids to consider.
+
+    Returns:
+        Number of rows linked.
+    """
+    if not external_ids or connector.login_provider_id is None:
+        return 0
+    provider_id = connector.login_provider_id
+    pa_subquery = ProviderAccount.objects.filter(
+        provider_id=provider_id,
+        external_user_id=OuterRef("external_user_id"),
+    ).values("user_id")[:1]
+    matching = ProviderAccount.objects.filter(provider_id=provider_id).values("external_user_id")
+    return (
+        ExternalUser.objects.filter(
+            connector=connector,
+            user__isnull=True,
+            external_user_id__in=list(external_ids),
+        )
+        .filter(external_user_id__in=Subquery(matching))
+        .update(user=Subquery(pa_subquery))
+    )
+
+
+def set_site_group_tracked(group: SiteGroup, *, tracked: bool, actor: User) -> SiteGroup:
+    """Turn member mirroring of one site group on or off and queue a catalogue sync.
+
+    Args:
+        group: Site group to change.
+        tracked: Desired state.
+        actor: Staff user making the change.
+
+    Returns:
+        The updated SiteGroup.
+    """
+    if group.tracked != tracked:
+        group.tracked = tracked
+        group.save(update_fields=["tracked"])
+        already_queued = SyncJob.objects.filter(
+            connector=group.connector,
+            course__isnull=True,
+            program__isnull=True,
+            status=SyncJob.Status.QUEUED,
+        ).exists()
+        if group.connector.enabled and not already_queued:
+            SyncJob.objects.bulk_create(
+                [
+                    SyncJob(
+                        connector=group.connector,
+                        course=None,
+                        program=None,
+                        reason=SyncJob.Reason.MANUAL,
+                        status=SyncJob.Status.QUEUED,
+                        not_before=timezone.now(),
+                    )
+                ],
+                ignore_conflicts=True,
+            )
+    return group
 
 
 def discover_courses(connector: Connector) -> list[Course]:
@@ -774,6 +1088,8 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 job.save(update_fields=["status", "finished_at"])
             return SyncResult(status="succeeded")
         discover_courses(job.connector)
+        if Capability.SITE_GROUPS in get_adapter(job.connector).capabilities():
+            return sync_site_groups(job, allow_shrink=allow_shrink)
         with transaction.atomic():
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
@@ -1439,6 +1755,46 @@ def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
                 with transaction.atomic():
                     created = SyncJob.objects.bulk_create(jobs_to_create, ignore_conflicts=True)
                     all_enqueued.extend(created)
+            except IntegrityError:
+                pass
+
+        # Tracked site groups (Moodle cohorts) are synced by the connector's catalogue job.
+        site_groups_due = (
+            SiteGroup.objects.filter(connector=connector, tracked=True)
+            .filter(models.Q(synced_at__isnull=True) | models.Q(synced_at__lte=cutoff))
+            .exists()
+        )
+        recent_catalogue_failure = SyncJob.objects.filter(
+            connector=connector,
+            course__isnull=True,
+            program__isnull=True,
+            status=SyncJob.Status.FAILED,
+            finished_at__gte=cutoff,
+        ).exists()
+        catalogue_queued = SyncJob.objects.filter(
+            connector=connector,
+            course__isnull=True,
+            program__isnull=True,
+            status=SyncJob.Status.QUEUED,
+        ).exists()
+        if site_groups_due and not recent_catalogue_failure and not catalogue_queued:
+            try:
+                with transaction.atomic():
+                    all_enqueued.extend(
+                        SyncJob.objects.bulk_create(
+                            [
+                                SyncJob(
+                                    connector=connector,
+                                    course=None,
+                                    program=None,
+                                    reason=SyncJob.Reason.SCHEDULE,
+                                    status=SyncJob.Status.QUEUED,
+                                    not_before=now,
+                                )
+                            ],
+                            ignore_conflicts=True,
+                        )
+                    )
             except IntegrityError:
                 pass
 

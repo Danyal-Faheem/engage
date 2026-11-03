@@ -1,0 +1,326 @@
+"""Tests for the site-group (Moodle cohort) mirror, sync, spaces, retention and deletion."""
+
+from __future__ import annotations
+
+import datetime
+from io import StringIO
+from typing import Any
+
+import pytest
+from django.core.management import call_command
+from django.utils import timezone
+from tests.moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
+
+from engage.accounts.models import User
+from engage.connectors.http import ConnectorHttpError
+from engage.connectors.models import (
+    Connector,
+    Course,
+    Enrollment,
+    ExternalUser,
+    SiteGroup,
+    SiteGroupMembership,
+    SyncJob,
+)
+from engage.connectors.services import (
+    enqueue_due,
+    set_site_group_tracked,
+    sync_course,
+)
+from engage.identity.models import LoginProvider, ProviderAccount
+from engage.organizations.models import Membership, Organization
+
+
+@pytest.fixture
+def connector(db: None, monkeypatch: pytest.MonkeyPatch) -> Connector:
+    """Create a Moodle connector."""
+    monkeypatch.setenv("TEST_MOODLE_WS_TOKEN", TOKEN)
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Moodle",
+        base_url="https://moodle.example.edu",
+        client_id="c",
+        client_secret_env="TEST_MOODLE_SECRET",
+    )
+    return Connector.objects.create(
+        kind=Connector.Kind.MOODLE,
+        name="Moodle",
+        login_provider=provider,
+        base_url="https://moodle.example.edu",
+        client_secret_env="TEST_MOODLE_WS_TOKEN",
+    )
+
+
+@pytest.fixture
+def site() -> FakeMoodle:
+    """Create a fake site with three cohorts."""
+    fake = FakeMoodle()
+    fake.cohorts = [{"id": i, "name": f"Cohort {i}"} for i in (1, 2, 3)]
+    fake.cohort_members = {1: [4, 5, 3], 2: [6], 3: [4]}
+    return fake
+
+
+def run_catalogue(
+    connector: Connector, site: FakeMoodle, mp: pytest.MonkeyPatch, **kwargs: Any
+) -> Any:
+    """Run a catalogue job against the fake site.
+
+    Args:
+        connector: Connector to sync.
+        site: Fake Moodle.
+        mp: Monkeypatch fixture.
+        **kwargs: Extra sync_course arguments.
+
+    Returns:
+        The SyncResult.
+    """
+    adapter = make_adapter(connector, site)
+    mp.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    return sync_course(job, **kwargs)
+
+
+def login(connector: Connector, external_id: str, email: str) -> User:
+    """Create an Engage user bound to a Moodle id through the provider."""
+    user = User.objects.create_user(email=email, display_name=email)
+    ProviderAccount.objects.create(
+        provider=connector.login_provider, external_user_id=external_id, user=user, username=email
+    )
+    return user
+
+
+def track(group_external_id: str, connector: Connector) -> SiteGroup:
+    """Mark a mirrored cohort as tracked."""
+    group = SiteGroup.objects.get(connector=connector, external_id=group_external_id)
+    group.tracked = True
+    group.save(update_fields=["tracked"])
+    return group
+
+
+@pytest.mark.django_db
+def test_first_sync_mirrors_names_only_and_fetches_no_members(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Untracked cohorts are listed by name; no member is fetched or stored."""
+    result = run_catalogue(connector, site, monkeypatch)
+    assert result.status == "succeeded"
+    assert SiteGroup.objects.filter(connector=connector, tracked=False).count() == 3
+    assert not SiteGroupMembership.objects.exists()
+    assert not ExternalUser.objects.exists()
+    assert "core_cohort_get_cohort_members" not in [c["wsfunction"] for c in site.calls]
+
+
+@pytest.mark.django_db
+def test_only_tracked_cohorts_get_members_and_a_member_only_space(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracked cohort mirrors its members; its space holds linked users as members only."""
+    run_catalogue(connector, site, monkeypatch)
+    alice = login(connector, "4", "alice@example.edu")
+    teacher_user = login(connector, "3", "teacher@example.edu")
+    # The teacher is course staff elsewhere, which must not make them an officer here.
+    course = Course.objects.get(connector=connector, external_id="2")
+    ext_teacher = ExternalUser.objects.create(
+        connector=connector, external_user_id="3", user=teacher_user
+    )
+    Enrollment.objects.create(
+        course=course, external_user=ext_teacher, role=Enrollment.Role.TEACHING_STAFF
+    )
+    group = track("1", connector)
+    site.calls.clear()
+
+    result = run_catalogue(connector, site, monkeypatch)
+    assert result.status == "succeeded", result
+    fetched = [c for c in site.calls if c["wsfunction"] == "core_cohort_get_cohort_members"]
+    assert [c["cohortids[0]"] for c in fetched] == ["1"]
+    assert set(
+        SiteGroupMembership.objects.values_list("external_user__external_user_id", flat=True)
+    ) == {"3", "4", "5"}
+    group.refresh_from_db()
+    assert group.space is not None
+    memberships = {m.user_id: m for m in Membership.objects.filter(organization=group.space)}
+    assert set(memberships) == {alice.pk, teacher_user.pk}
+    assert {m.role for m in memberships.values()} == {Membership.Role.MEMBER}
+    assert SiteGroup.objects.get(external_id="2").space is None
+
+
+@pytest.mark.django_db
+def test_removed_member_leaves_the_space_and_untracking_archives_it(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cohort member removed upstream loses the space; untracking archives the space."""
+    run_catalogue(connector, site, monkeypatch)
+    alice = login(connector, "4", "alice@example.edu")
+    bob = login(connector, "5", "bob@example.edu")
+    group = track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    group.refresh_from_db()
+    assert group.space is not None
+    space_pk = group.space.pk
+    assert (
+        Membership.objects.filter(
+            organization=space_pk, user__in=[alice, bob], state=Membership.State.ACTIVE
+        ).count()
+        == 2
+    )
+
+    site.cohort_members[1] = [4]
+    run_catalogue(connector, site, monkeypatch)
+    assert not Membership.objects.filter(
+        organization=space_pk, user=bob, state=Membership.State.ACTIVE
+    ).exists()
+
+    group.tracked = False
+    group.save(update_fields=["tracked"])
+    run_catalogue(connector, site, monkeypatch)
+    assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
+    assert not SiteGroupMembership.objects.exists()
+
+
+@pytest.mark.django_db
+def test_cohort_deleted_upstream_is_removed_and_its_space_archived(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cohort missing upstream is deleted; its space is archived, not deleted."""
+    run_catalogue(connector, site, monkeypatch)
+    login(connector, "4", "alice@example.edu")
+    track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    space_pk = SiteGroup.objects.get(external_id="1").space_id
+    site.cohorts = [c for c in site.cohorts if c["id"] != 1]
+    result = run_catalogue(connector, site, monkeypatch)
+    assert result.status == "succeeded"
+    assert not SiteGroup.objects.filter(external_id="1").exists()
+    assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_empty_cohort_list_is_refused(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty answer while groups are mirrored is suspicious and changes nothing."""
+    run_catalogue(connector, site, monkeypatch)
+    site.cohorts = []
+    result = run_catalogue(connector, site, monkeypatch)
+    assert result.error_code == "suspicious_empty"
+    assert SiteGroup.objects.count() == 3
+    allowed = run_catalogue(connector, site, monkeypatch, allow_shrink=True)
+    assert allowed.status == "succeeded"
+    assert SiteGroup.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_all_tracked_cohorts_draining_at_once_is_refused(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every tracked cohort losing every member in one response keeps the mirror intact."""
+    run_catalogue(connector, site, monkeypatch)
+    track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    site.cohort_members = {1: []}
+    result = run_catalogue(connector, site, monkeypatch)
+    assert result.error_code == "suspicious_empty"
+    assert SiteGroupMembership.objects.count() == 3
+
+
+@pytest.mark.django_db
+def test_moodle_error_fails_the_job_without_changes(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forbidden cohort call fails the job with the stable code."""
+    run_catalogue(connector, site, monkeypatch)
+    site.error = {"exception": "x", "errorcode": "nopermissions", "message": "m"}
+    with pytest.raises(ConnectorHttpError) as excinfo:
+        run_catalogue(connector, site, monkeypatch)
+    assert excinfo.value.error_code == "forbidden"
+    assert SiteGroup.objects.count() == 3
+
+
+@pytest.mark.django_db
+def test_tracking_queues_a_catalogue_job_and_scheduler_picks_due_groups(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tracking queues a catalogue job once; enqueue_due queues one for a due tracked group."""
+    run_catalogue(connector, site, monkeypatch)
+    actor = User.objects.create_user(email="staff@example.edu", display_name="Staff")
+    group = SiteGroup.objects.get(external_id="1")
+    set_site_group_tracked(group, tracked=True, actor=actor)
+    set_site_group_tracked(group, tracked=True, actor=actor)
+    queued = SyncJob.objects.filter(
+        connector=connector, course__isnull=True, program__isnull=True, status="queued"
+    )
+    assert queued.count() == 1
+    queued.delete()
+
+    SiteGroup.objects.filter(pk=group.pk).update(
+        synced_at=timezone.now() - datetime.timedelta(days=2)
+    )
+    enqueue_due()
+    enqueue_due()
+    assert queued.count() == 1
+
+
+@pytest.mark.django_db
+def test_retention_keeps_users_in_site_groups_and_forget_removes_them(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Purge skips external users with site-group rows; forgetting one deletes the rows."""
+    run_catalogue(connector, site, monkeypatch)
+    track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    old = timezone.now() - datetime.timedelta(days=90)
+    ExternalUser.objects.update(last_seen_at=old)
+    call_command("engage_purge_expired", stdout=StringIO())
+    assert ExternalUser.objects.count() == 3
+
+    out = StringIO()
+    call_command("engage_forget_lms_user", str(connector.id), "4", stdout=out)
+    assert "site group membership" in out.getvalue()
+    assert not SiteGroupMembership.objects.filter(external_user__external_user_id="4").exists()
+    assert not ExternalUser.objects.filter(external_user_id="4").exists()
+
+
+@pytest.mark.django_db
+def test_connector_purge_removes_site_groups_and_archives_spaces(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Purging a connector removes its site groups and archives their spaces."""
+    run_catalogue(connector, site, monkeypatch)
+    login(connector, "4", "alice@example.edu")
+    track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    space_pk = SiteGroup.objects.get(external_id="1").space_id
+    call_command("engage_connector_purge", str(connector.id), stdout=StringIO())
+    assert not SiteGroup.objects.exists()
+    assert not ExternalUser.objects.exists()
+    assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_course_sync_still_works_alongside_site_groups(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Course rosters and cohorts share ExternalUser rows without duplicates."""
+    site.rosters["2"] = [teacher(3), student(4), student(5)]
+    run_catalogue(connector, site, monkeypatch)
+    track("1", connector)
+    course = Course.objects.get(connector=connector, external_id="2")
+    course.tracked = True
+    course.save(update_fields=["tracked"])
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    assert sync_course(job).status == "succeeded"
+    run_catalogue(connector, site, monkeypatch)
+    assert ExternalUser.objects.filter(connector=connector).count() == 3

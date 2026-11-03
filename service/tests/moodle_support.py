@@ -203,3 +203,25 @@ def form_of(url_data: str) -> dict[str, str]:
         Flat mapping.
     """
     return dict(urllib.parse.parse_qsl(url_data))
+
+
+def make_adapter(connector: Any, site: FakeMoodle) -> Any:
+    """Build a Moodle adapter over a fake site, without retries.
+
+    Args:
+        connector: Moodle Connector.
+        site: Fake site serving the web-service calls.
+
+    Returns:
+        A MoodleConnectorAdapter whose HTTP client talks to the fake.
+    """
+    from engage.connectors.adapters.moodle import MOODLE_ALLOWLIST, MoodleConnectorAdapter
+    from engage.connectors.http import ConnectorHttpClient
+
+    client = ConnectorHttpClient(
+        connector=connector,
+        allowlist=MOODLE_ALLOWLIST,
+        session=site,  # type: ignore[arg-type]
+        max_attempts=1,
+    )
+    return MoodleConnectorAdapter(connector, client=client)

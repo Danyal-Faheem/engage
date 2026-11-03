@@ -17,6 +17,7 @@ from engage.connectors.models import (
     Enrollment,
     ExternalUser,
     Program,
+    SiteGroup,
     SyncJob,
 )
 from engage.connectors.services import reconcile_program_space
@@ -76,7 +77,8 @@ class Command(BaseCommand):
 
         course_spaces = Organization.objects.filter(course__connector=connector)
         group_spaces = Organization.objects.filter(course_group__course__connector=connector)
-        all_spaces = (course_spaces | group_spaces).distinct()
+        site_group_spaces = Organization.objects.filter(site_group__connector=connector)
+        all_spaces = (course_spaces | group_spaces | site_group_spaces).distinct()
         # A program can span several connectors, so its space is handled after the purge.
         affected_programs = list(Program.objects.filter(courses__connector=connector).distinct())
 
@@ -86,6 +88,7 @@ class Command(BaseCommand):
         enrollments = Enrollment.objects.filter(course__connector=connector)
         external_users = ExternalUser.objects.filter(connector=connector)
         sync_jobs = SyncJob.objects.filter(connector=connector)
+        site_groups = SiteGroup.objects.filter(connector=connector)
 
         spaces_count = all_spaces.count()
         courses_count = courses.count()
@@ -94,6 +97,7 @@ class Command(BaseCommand):
         group_memberships_count = group_memberships.count()
         external_users_count = external_users.count()
         sync_jobs_count = sync_jobs.count()
+        site_groups_count = site_groups.count()
 
         prefix = "[DRY-RUN] " if dry_run else ""
 
@@ -107,6 +111,7 @@ class Command(BaseCommand):
                 f"{prefix}CourseGroupMemberships: {group_memberships_count} would be purged."
             )
             self.stdout.write(f"{prefix}ExternalUsers: {external_users_count} would be purged.")
+            self.stdout.write(f"{prefix}SiteGroups: {site_groups_count} would be purged.")
             self.stdout.write(f"{prefix}SyncJobs: {sync_jobs_count} would be purged.")
             return
 
@@ -118,6 +123,7 @@ class Command(BaseCommand):
             course_groups.delete()
             enrollments.delete()
             courses.delete()
+            site_groups.delete()  # cascades their memberships; spaces were archived above
             external_users.delete()
             sync_jobs.delete()
             now = timezone.now()
@@ -137,5 +143,6 @@ class Command(BaseCommand):
             f"- {enrollments_count} enrollment(s) purged.\n"
             f"- {group_memberships_count} group membership(s) purged.\n"
             f"- {external_users_count} external user(s) purged.\n"
+            f"- {site_groups_count} site group(s) purged.\n"
             f"- {sync_jobs_count} sync job(s) purged."
         )

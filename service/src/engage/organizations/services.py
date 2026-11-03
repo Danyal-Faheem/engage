@@ -15,7 +15,7 @@ from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.models import Course, CourseGroup, Enrollment, Program
+from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications import queue_email
@@ -328,11 +328,11 @@ SPACE_NAME_MAX_LENGTH = 255
 
 
 @transaction.atomic
-def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
+def ensure_space(owner: Course | CourseGroup | SiteGroup | Program) -> Organization:
     """Create or retrieve the organization space associated with an owner.
 
     Args:
-        owner: Mirrored Course, CourseGroup, or Program instance.
+        owner: Mirrored Course, CourseGroup, SiteGroup, or Program instance.
 
     Returns:
         The Organization space associated with the owner.
@@ -362,6 +362,8 @@ def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
         suffix = f" · {owner.name}"
         # The group name tells sibling groups apart, so the course prefix gives way first.
         name = f"{prefix[: max(SPACE_NAME_MAX_LENGTH - len(suffix), 0)]}{suffix}"
+    elif isinstance(owner, SiteGroup):
+        name = owner.name
     elif isinstance(owner, Program):
         name = owner.name
     else:
@@ -397,7 +399,7 @@ def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
         raise RuntimeError("Failed to generate unique slug for space after 3 attempts.")
 
     owner.space = created_space
-    if isinstance(owner, CourseGroup):
+    if isinstance(owner, CourseGroup | SiteGroup):
         owner.save(update_fields=["space"])
     else:
         owner.save(update_fields=["space", "updated_at"])
