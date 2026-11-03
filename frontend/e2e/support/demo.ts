@@ -1,4 +1,4 @@
-import { type ExecSyncOptions, execSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +10,15 @@ const projectRoot = path.resolve(supportDir, "../../..");
  * LTI platform under this origin, so launches and deep-link returns can reach it from the browser.
  */
 export const FRONTEND_URL = process.env.ENGAGE_FRONTEND_URL || "http://localhost:5173";
+
+/**
+ * Direct origin of the Django backend. Django admin is served here, because the Vite dev server
+ * does not proxy `/admin`. playwright.config.ts starts the backend on this port.
+ */
+export const BACKEND_URL = `http://127.0.0.1:${process.env.ENGAGE_BACKEND_PORT || "8002"}`;
+
+/** Client secret of the demo connector. The fake Open edX token endpoint checks the same value. */
+export const DEMO_CONNECTOR_SECRET = "fake-connector-secret";
 
 /**
  * Environment for every Django command that the e2e suite runs against its throwaway database.
@@ -32,7 +41,38 @@ export function djangoEnv(): NodeJS.ProcessEnv {
     ENGAGE_ALLOW_INSECURE_DEV: "1",
     ENGAGE_TEST_FAKE_OAUTH: "1",
     ENGAGE_TEST_FAKE_LMS: "1",
+    ENGAGE_DEMO_CONNECTOR_SECRET: DEMO_CONNECTOR_SECRET,
   };
+}
+
+/**
+ * Runs a Django management command against the e2e database. Standard error is returned after
+ * standard output, because the sync logs its failures there even when it exits 0.
+ *
+ * @param args - Arguments after `manage.py`, such as `engage_sync --once`.
+ * @returns Standard output followed by standard error. A non-zero exit throws, so the test fails.
+ */
+export function runManage(args: string): string {
+  const result = spawnSync(
+    "uv",
+    ["run", "--package", "engage-service", "python", "service/manage.py", ...args.split(" ")],
+    { cwd: projectRoot, env: djangoEnv(), encoding: "utf8" },
+  );
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  if (result.status !== 0) {
+    throw new Error(`manage.py ${args} exited with ${result.status}:\n${output}`);
+  }
+  return output;
+}
+
+/**
+ * Options for `reseedDemoData`.
+ *
+ * @property untrackedCourse - Seed the demo course discovered but not tracked, with no mirror rows
+ *   and no course space. A spec then tracks it and runs the real sync.
+ */
+export interface ReseedOptions {
+  untrackedCourse?: boolean;
 }
 
 /**
@@ -42,17 +82,12 @@ export function djangoEnv(): NodeJS.ProcessEnv {
  *
  * The reset is Django's own `flush`, not the seed's `--flush`: specs create clubs and events under
  * the demo users, and those rows block the seed from deleting the users. The database is a
- * disposable e2e file, so emptying every table is safe here.
+ * disposable e2e file, so emptying every table is safe here. The fake roster is reset by the seed.
+ *
+ * @param options - Seed variant. The default seeds the course already tracked and mirrored.
  */
-export function reseedDemoData(): void {
-  const options: ExecSyncOptions = {
-    cwd: projectRoot,
-    env: djangoEnv(),
-    stdio: ["ignore", "pipe", "pipe"],
-  };
-  execSync("uv run --package engage-service python service/manage.py flush --noinput", options);
-  execSync(
-    `uv run --package engage-service python service/manage.py engage_seed_demo --backend-url ${FRONTEND_URL}`,
-    options,
-  );
+export function reseedDemoData(options: ReseedOptions = {}): void {
+  runManage("flush --noinput");
+  const untracked = options.untrackedCourse ? " --untracked-course" : "";
+  runManage(`engage_seed_demo --backend-url ${FRONTEND_URL}${untracked}`);
 }
