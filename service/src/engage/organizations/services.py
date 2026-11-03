@@ -73,6 +73,24 @@ def can_manage_organization(
     return _is_staff(user) or _active_officer(user, organization)
 
 
+def roster_is_visible_to(user: User | AnonymousUser | object, organization: Organization) -> bool:
+    """Decide whether a user may read an organization's member roster.
+
+    A course, group or program space lists the names and user IDs of everyone enrolled, so its
+    roster is for managers only. A club's roster is open to anyone who can see the club.
+
+    Args:
+        user: The requesting user.
+        organization: Organization whose roster is requested.
+
+    Returns:
+        True if the roster may be read, False otherwise.
+    """
+    if organization.kind == Organization.Kind.COURSE_SPACE:
+        return can_manage_organization(user, organization)
+    return True
+
+
 def visible_organizations_for(
     user: User | AnonymousUser | object, *, include_former_course_spaces: bool = False
 ) -> QuerySet[Organization]:

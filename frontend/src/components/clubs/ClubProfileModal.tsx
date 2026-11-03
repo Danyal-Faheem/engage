@@ -31,8 +31,10 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
   onClose,
   onOpenEdit,
 }) => {
+  // A course space's roster is for managers only. The API refuses anyone else, so do not ask.
+  const rosterVisible = organization?.kind !== "course_space" || Boolean(organization?.can_manage);
   const { data: members, isLoading: isLoadingMembers } = useOrganizationMembers(
-    organization?.slug ?? null,
+    rosterVisible ? (organization?.slug ?? null) : null,
   );
   const joinMutation = useJoinOrganization();
   const leaveMutation = useLeaveOrganization();
@@ -173,65 +175,67 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
         </div>
 
         {/* Leadership & Members Roster: natural title case */}
-        <div className="mt-6 pt-5 border-t border-stone-100 dark:border-stone-800/80">
-          <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-100 mb-3 flex items-center gap-1.5">
-            <Shield className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
-            <span>Leadership & Officers</span>
-          </h3>
+        {rosterVisible && (
+          <div className="mt-6 pt-5 border-t border-stone-100 dark:border-stone-800/80">
+            <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-100 mb-3 flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+              <span>Leadership & Officers</span>
+            </h3>
 
-          {isLoadingMembers ? (
-            <div className="space-y-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {officers.map((officer) => {
-                const name = officer.display_name || officer.user?.display_name || "Officer";
-                return (
-                  <div
-                    key={officer.id}
-                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200/60 dark:border-stone-700/60"
-                  >
-                    <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
-                      {name.charAt(0)}
+            {isLoadingMembers ? (
+              <div className="space-y-2">
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {officers.map((officer) => {
+                  const name = officer.display_name || officer.user?.display_name || "Officer";
+                  return (
+                    <div
+                      key={officer.id}
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 border border-stone-200/60 dark:border-stone-700/60"
+                    >
+                      <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-800 dark:text-stone-200 flex items-center justify-center font-bold text-xs">
+                        {name.charAt(0)}
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+                          {name}
+                        </p>
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                          {officer.officer_title || "Club Officer"}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-xs font-semibold text-stone-900 dark:text-stone-100">
-                        {name}
-                      </p>
-                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                        {officer.officer_title || "Club Officer"}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
 
-              {regularMembers.slice(0, 4).map((member) => {
-                const name = member.display_name || member.user?.display_name || "Member";
-                return (
-                  <div
-                    key={member.id}
-                    className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-200/50 dark:border-stone-800"
-                  >
-                    <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-xs">
-                      {name.charAt(0)}
+                {regularMembers.slice(0, 4).map((member) => {
+                  const name = member.display_name || member.user?.display_name || "Member";
+                  return (
+                    <div
+                      key={member.id}
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/30 border border-stone-200/50 dark:border-stone-800"
+                    >
+                      <div className="w-7 h-7 rounded-full bg-stone-200 dark:bg-stone-700 text-stone-600 dark:text-stone-300 flex items-center justify-center font-medium text-xs">
+                        {name.charAt(0)}
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium text-stone-800 dark:text-stone-200">
+                          {name}
+                        </p>
+                        <p className="text-[10px] text-stone-500 dark:text-stone-400">
+                          Active Member
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-xs font-medium text-stone-800 dark:text-stone-200">
-                        {name}
-                      </p>
-                      <p className="text-[10px] text-stone-500 dark:text-stone-400">
-                        Active Member
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   );

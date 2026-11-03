@@ -71,6 +71,7 @@ from engage.organizations.services import (
     remove_officer_role,
     request_membership,
     restore_membership,
+    roster_is_visible_to,
     update_organization,
     visible_organizations_for,
 )
@@ -950,7 +951,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
         Managers (campus staff and active officers) see memberships in the state named by
         `?status=` (default active; `pending` is the approval queue). Everyone else sees the
-        public roster of active members.
+        public roster of active members, except in a course, group or program space, where
+        only managers may read the roster and everyone else gets 403.
 
         Args:
             request: The incoming HTTP request.
@@ -958,11 +960,16 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
         Returns:
             Response containing list of member records.
+
+        Raises:
+            PermissionDenied: If the organization is a course space and the caller is not a manager.
         """
         user = cast(User, request.user)
         # Skip filter backends: `status` here is a membership state, not the organization filter.
         org = get_object_or_404(self.get_queryset(), self._lookup_filter(pk))
         self.check_object_permissions(self.request, org)
+        if not roster_is_visible_to(user, org):
+            raise PermissionDenied("Only managers can see this course space's roster.")
         memberships = Membership.objects.filter(organization=org).select_related("user")
         if can_manage_organization(user, org):
             state = request.query_params.get("status", Membership.State.ACTIVE)
