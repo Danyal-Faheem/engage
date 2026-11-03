@@ -179,9 +179,14 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
         (errorData?.detail === "Authentication credentials were not provided." ||
           errorData?.code === "not_authenticated"));
 
+    // A framed picker has no login to go back to: the frame cannot show /login, and the redirect
+    // would carry the picker URL (with its token) in `next`. The picker shows "expired" instead.
+    const isFramedPicker = deepLinkToken !== null && path.startsWith("/api/v1/deep-links/");
+
     if (
       isUnauthenticated &&
       !isAuthCheck &&
+      !isFramedPicker &&
       typeof window !== "undefined" &&
       !window.location.pathname.startsWith("/login")
     ) {

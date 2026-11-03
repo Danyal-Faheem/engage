@@ -143,7 +143,9 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
     );
   }
 
-  const expired = session.error instanceof ApiError && session.error.status === 404;
+  const expired =
+    session.error instanceof ApiError &&
+    (session.error.status === 404 || (Boolean(framedSessionId) && session.error.status === 401));
   if (expired) {
     return (
       <div className="max-w-md mx-auto pt-10">
