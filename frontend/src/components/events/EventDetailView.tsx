@@ -258,7 +258,7 @@ export const EventDetailView: React.FC = () => {
                     <span>RSVP'd</span>
                   </>
                 ) : (
-                  <span>RSVP to Attend</span>
+                  <span>RSVP</span>
                 )}
               </Button>
             )}

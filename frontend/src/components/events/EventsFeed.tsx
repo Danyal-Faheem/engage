@@ -1,30 +1,59 @@
 /**
- * Campus events feed view featuring filter tabs, RSVP states,
- * attendance PIN check-in keypad modal, and officer roster management.
+ * Events list: a "Next up" strip, in-page tabs (Upcoming, My RSVPs, Past) and date-grouped rows
+ * with RSVP and check-in actions, plus the check-in and officer roster dialogs.
  */
 
-import { Calendar, CheckCircle2, History } from "lucide-react";
-import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useEvents } from "../../hooks/useEvents";
-import { fluidSpring, microTapScale } from "../../lib/motion";
-import { cn } from "../../lib/utils";
+import { useInvolvement } from "../../hooks/useInvolvement";
+import { useNow } from "../../hooks/useNow";
+import { groupEventsByDay, pickNextUp } from "../../lib/eventList";
 import type { CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
+import { Tabs, tabPanelProps } from "../common/Tabs";
 import { CheckInModal } from "./CheckInModal";
 import { EventCard } from "./EventCard";
+import { NextUpStrip } from "./NextUpStrip";
 import { OfficerRosterModal } from "./OfficerRosterModal";
 
 type EventFilterTab = "upcoming" | "mine" | "past";
 
-const SKELETON_SLOTS = ["ev-sk-1", "ev-sk-2", "ev-sk-3", "ev-sk-4", "ev-sk-5", "ev-sk-6"];
+const TABS: { id: EventFilterTab; label: string }[] = [
+  { id: "upcoming", label: "Upcoming" },
+  { id: "mine", label: "My RSVPs" },
+  { id: "past", label: "Past" },
+];
 
+const SKELETON_SLOTS = ["ev-sk-1", "ev-sk-2", "ev-sk-3", "ev-sk-4", "ev-sk-5"];
+
+/** Empty-state copy per tab: what is empty and what to do next. */
+const EMPTY_COPY: Record<EventFilterTab, { title: string; description: string }> = {
+  upcoming: {
+    title: "No upcoming events",
+    description: "Events from your clubs appear here once they are published.",
+  },
+  mine: {
+    title: "No RSVPs yet",
+    description: "RSVP to an upcoming event and it will appear here.",
+  },
+  past: {
+    title: "No past events",
+    description: "Events you can see appear here after they end.",
+  },
+};
+
+/**
+ * Events page body. The tab is kept in the `tab` query parameter, so a link or reload returns
+ * to the same tab.
+ *
+ * @returns The events list view.
+ */
 export const EventsFeed: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab");
@@ -44,168 +73,130 @@ export const EventsFeed: React.FC = () => {
   const [officerRosterEvent, setOfficerRosterEvent] = useState<CampusEvent | null>(null);
 
   const contextId = useCourseContext() ?? undefined;
-  const navigate = useNavigate();
+  const now = useNow();
 
-  const {
-    data,
-    isLoading,
-    isError,
-    error,
-    refetch,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-  } = useEvents({
-    tab: activeTab,
-    context: contextId,
-  });
+  const { data, isLoading, isError, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } =
+    useEvents({ tab: activeTab, context: contextId });
+
+  // "Next up" reads the Upcoming list (already loaded on that tab, so no extra request there).
+  const upcoming = useEvents({ tab: "upcoming", context: contextId });
+  const nextUp = pickNextUp(upcoming.data?.pages.flatMap((page) => page.results) ?? [], now);
+
+  // Attendance records say which events the student has already checked in to.
+  const { data: involvement } = useInvolvement();
+  const checkedInIds = new Set(
+    (involvement?.attendances ?? [])
+      .filter((attendance) => !attendance.is_voided)
+      .map((attendance) => attendance.registration.event.id),
+  );
 
   const events = data?.pages.flatMap((page) => page.results) ?? [];
-
-  const filterTabs: { id: EventFilterTab; label: string; icon: React.ReactNode }[] = [
-    { id: "upcoming", label: "Upcoming Events", icon: <Calendar className="w-3.5 h-3.5" /> },
-    { id: "mine", label: "My RSVPs", icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
-    { id: "past", label: "Past Events", icon: <History className="w-3.5 h-3.5" /> },
-  ];
-
-  const handleOpenDetails = (event: CampusEvent) => {
-    const path = contextId ? `/c/${contextId}/events/${event.id}` : `/events/${event.id}`;
-    navigate(path);
-  };
+  const groups = groupEventsByDay(events, now);
+  const eventPath = (event: CampusEvent) =>
+    contextId ? `/c/${contextId}/events/${event.id}` : `/events/${event.id}`;
+  const empty = EMPTY_COPY[activeTab];
 
   return (
     <div className="space-y-6">
-      {/* Header and Filter Pills */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">Events</h1>
-          <p className="text-sm text-muted mt-1">
-            Join workshops, guest lectures, hackathons, and community gatherings.
-          </p>
-        </div>
+      <h1 className="text-title text-text">Events</h1>
 
-        {/* Filter Tabs */}
-        <div className="flex items-center gap-1 bg-surface-subtle p-1 rounded-xl border border-border self-start sm:self-auto">
-          {filterTabs.map((tab) => {
-            const isSelected = activeTab === tab.id;
-            return (
-              <motion.button
-                key={tab.id}
-                type="button"
-                whileTap={microTapScale}
-                onClick={() => handleTabChange(tab.id)}
-                className={cn(
-                  "relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer select-none",
-                  isSelected ? "text-text" : "text-muted hover:text-text",
-                )}
-              >
-                {isSelected && (
-                  <motion.div
-                    layoutId="activeEventTab"
-                    transition={fluidSpring}
-                    className="absolute inset-0 bg-surface-raised rounded-lg shadow-xs border border-border"
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  {tab.icon}
-                  <span>{tab.label}</span>
-                </span>
-              </motion.button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Events Grid */}
-      {isError ? (
-        <Alert
-          variant="danger"
-          aria-live="assertive"
-          title="Failed to load campus events"
-          action={
-            <Button variant="outline" size="sm" onClick={() => refetch()}>
-              Retry
-            </Button>
-          }
-        >
-          {error
-            ? (error as Error).message
-            : "An unexpected error occurred while loading campus events."}
-        </Alert>
-      ) : isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {SKELETON_SLOTS.map((slotKey) => (
-            <div
-              key={slotKey}
-              className="rounded-2xl bg-surface-raised border border-border p-5 space-y-4"
-            >
-              <div className="flex items-start justify-between">
-                <Skeleton className="w-12 h-14 rounded-xl" />
-                <Skeleton className="w-16 h-5 rounded-full" />
-              </div>
-              <Skeleton className="w-3/4 h-5 rounded-md" />
-              <Skeleton className="w-full h-8 rounded-md" />
-              <div className="pt-4 border-t border-border flex justify-between">
-                <Skeleton className="w-20 h-6 rounded-lg" />
-                <Skeleton className="w-16 h-6 rounded-lg" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : events.length > 0 ? (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {events.map((evt) => (
-              <div key={evt.id}>
-                <EventCard
-                  event={evt}
-                  onOpenCheckIn={setCheckInEvent}
-                  onOpenOfficerRoster={setOfficerRosterEvent}
-                  onClickDetails={handleOpenDetails}
-                />
-              </div>
-            ))}
-          </div>
-
-          {hasNextPage && (
-            <div className="flex justify-center pt-4">
-              <Button
-                variant="outline"
-                onClick={() => fetchNextPage()}
-                isLoading={isFetchingNextPage}
-                className="text-xs"
-              >
-                Load more events
-              </Button>
-            </div>
-          )}
-        </>
-      ) : (
-        <EmptyState
-          icon={<Calendar className="w-6 h-6 text-muted" />}
-          title={
-            activeTab === "mine"
-              ? "No active RSVPs"
-              : activeTab === "past"
-                ? "No past events recorded"
-                : "No upcoming events scheduled"
-          }
-          description={
-            activeTab === "mine"
-              ? "Browse the upcoming events directory and RSVP to reserve your spot!"
-              : "Check back later for newly announced student club activities and workshops."
-          }
+      {nextUp && activeTab !== "mine" && (
+        <NextUpStrip
+          event={nextUp}
+          to={eventPath(nextUp)}
+          now={now}
+          onOpenCheckIn={setCheckInEvent}
         />
       )}
 
-      {/* Check-In Keypad Modal */}
+      <Tabs
+        label="Events"
+        idPrefix="events"
+        tabs={TABS}
+        value={activeTab}
+        onChange={(id) => handleTabChange(id as EventFilterTab)}
+      />
+
+      <div {...tabPanelProps("events", activeTab)} aria-busy={isLoading || undefined}>
+        {isError ? (
+          <Alert
+            variant="danger"
+            action={
+              <Button variant="outline" size="sm" onClick={() => refetch()}>
+                Retry
+              </Button>
+            }
+          >
+            Events could not be loaded. Check your connection and try again.
+          </Alert>
+        ) : isLoading ? (
+          <div role="status" className="space-y-1">
+            <span className="sr-only">Loading events</span>
+            {SKELETON_SLOTS.map((slotKey) => (
+              <div key={slotKey} className="flex min-h-(--row-height) items-center gap-3 py-3">
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-5 w-2/3" />
+                  <Skeleton className="h-4 w-1/2" />
+                </div>
+                <Skeleton className="h-11 w-20" />
+              </div>
+            ))}
+          </div>
+        ) : events.length > 0 ? (
+          <div className="space-y-6">
+            {groups.map((group) => (
+              <section key={group.key} aria-labelledby={`events-day-${group.key}`}>
+                <h2 id={`events-day-${group.key}`} className="mb-1 text-subheading text-text">
+                  {group.label}
+                </h2>
+                <ul className="border-t border-border">
+                  {group.events.map((evt) => (
+                    <EventCard
+                      key={evt.id}
+                      event={evt}
+                      now={now}
+                      checkedIn={checkedInIds.has(evt.id)}
+                      onOpenCheckIn={setCheckInEvent}
+                      onOpenOfficerRoster={setOfficerRosterEvent}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
+
+            {hasNextPage && (
+              <div className="flex justify-center pt-2">
+                <Button
+                  variant="outline"
+                  onClick={() => fetchNextPage()}
+                  isLoading={isFetchingNextPage}
+                >
+                  Load more events
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <EmptyState
+            title={empty.title}
+            description={empty.description}
+            action={
+              activeTab === "mine" ? (
+                <Button variant="secondary" onClick={() => handleTabChange("upcoming")}>
+                  Browse upcoming events
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
+      </div>
+
       <CheckInModal
         event={checkInEvent}
         isOpen={Boolean(checkInEvent)}
         onClose={() => setCheckInEvent(null)}
       />
 
-      {/* Officer Roster & PIN Modal */}
       <OfficerRosterModal
         event={officerRosterEvent}
         isOpen={Boolean(officerRosterEvent)}

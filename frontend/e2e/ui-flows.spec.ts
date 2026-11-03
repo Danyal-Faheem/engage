@@ -123,23 +123,23 @@ test.describe("Engage E2E Automation Suite", () => {
 
     await expect(page.getByRole("heading", { name: "Events", exact: true })).toBeVisible();
 
-    // Switch to Past Events tab
-    await page.getByRole("button", { name: "Past Events" }).click();
+    // Switch to Past tab
+    await page.getByRole("tab", { name: "Past", exact: true }).click();
     await expect(page.getByText("ROS2 Navigation Workshop", { exact: true })).toBeVisible();
 
-    // Switch to Upcoming Events tab
-    await page.getByRole("button", { name: "Upcoming Events" }).click();
+    // Switch to Upcoming tab
+    await page.getByRole("tab", { name: "Upcoming", exact: true }).click();
     await expect(page.getByText("Future of AI in Space Robotics", { exact: true })).toBeVisible();
 
     // Open event detail and RSVP. The learner has no registration for this event in the seed,
-    // so the detail page always starts in the "RSVP to Attend" state.
+    // so the detail page always starts in the "RSVP" state.
     await page.getByText("Future of AI in Space Robotics", { exact: true }).click();
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]+$/);
     // Wait for the detail page heading; the list cards are still unmounting until then.
     await expect(
       page.getByRole("heading", { level: 1, name: "Future of AI in Space Robotics" }),
     ).toBeVisible();
-    await page.getByRole("button", { name: /RSVP to Attend/i }).click();
+    await page.getByRole("button", { name: "RSVP", exact: true }).click();
     await expect(page.getByRole("button", { name: /RSVP'd/i })).toBeVisible();
 
     // Switch to My RSVPs tab
@@ -147,7 +147,7 @@ test.describe("Engage E2E Automation Suite", () => {
       .getByRole("navigation", { name: "Primary" })
       .getByRole("link", { name: "Events", exact: true })
       .click();
-    await page.getByRole("button", { name: "My RSVPs" }).click();
+    await page.getByRole("tab", { name: "My RSVPs", exact: true }).click();
     await expect(page.getByText("Future of AI in Space Robotics", { exact: true })).toBeVisible();
   });
 
@@ -301,13 +301,13 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
 
-    const draftCard = page.locator("article", { hasText: "Robotics Hackathon Planning" });
+    const draftCard = page.getByRole("listitem").filter({ hasText: "Robotics Hackathon Planning" });
     await expect(draftCard).toBeVisible();
     await expect(draftCard.getByText("Draft", { exact: true })).toBeVisible();
     // The list payload carries the PIN for managers; the card must show it, not "----".
     await expect(draftCard.getByText("735091", { exact: true })).toBeVisible();
     await expect(draftCard.getByRole("button", { name: /RSVP/ })).toHaveCount(0);
-    await expect(draftCard.getByRole("button", { name: /Check In/ })).toHaveCount(0);
+    await expect(draftCard.getByRole("button", { name: /Check in/ })).toHaveCount(0);
   });
 
   test("Flow 16: Students never see draft events", async ({ page }) => {
@@ -328,8 +328,8 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    const card = page.locator("article", { hasText: "PIN Retry Drill" });
-    await card.getByRole("button", { name: /Check In for/ }).click();
+    const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
+    await card.getByRole("button", { name: /Check in for/ }).click();
     const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
     await expect(dialog).toBeVisible();
 
@@ -352,9 +352,9 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    const card = page.locator("article", { hasText: "PIN Retry Drill" });
+    const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
     const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
-    await card.getByRole("button", { name: /Check In for/ }).click();
+    await card.getByRole("button", { name: /Check in for/ }).click();
     for (const digit of "111111") {
       await dialog.getByRole("button", { name: digit, exact: true }).click();
     }
@@ -363,7 +363,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
-    await card.getByRole("button", { name: /Check In for/ }).click();
+    await card.getByRole("button", { name: /Check in for/ }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "Close modal" }).click();
     await expect(dialog).toHaveCount(0);
@@ -376,9 +376,9 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    const card = page.locator("article", { hasText: "PIN Retry Drill" });
+    const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
     const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
-    await card.getByRole("button", { name: /Check In for/ }).click();
+    await card.getByRole("button", { name: /Check in for/ }).click();
     await expect(dialog).toBeVisible();
 
     // Sheet: flush with the bottom edge and the full width of the viewport.
@@ -401,7 +401,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(dialog).toHaveCount(0);
 
     // Dragging is never the only way out: Close is visible and closes the sheet.
-    await card.getByRole("button", { name: /Check In for/ }).click();
+    await card.getByRole("button", { name: /Check in for/ }).click();
     const close = dialog.getByRole("button", { name: "Close modal" });
     await expect(close).toBeVisible();
     await close.click();

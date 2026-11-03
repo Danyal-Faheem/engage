@@ -1,0 +1,205 @@
+import { describe, expect, it } from "vitest";
+import type { CampusEvent } from "../types";
+import { isCheckInOpen } from "./checkin";
+import { deriveEventRowState, groupEventsByDay, pickNextUp } from "./eventList";
+import { formatEventDayHeading, formatEventTimeRange } from "./eventTime";
+
+// Intl separates time and AM/PM with a narrow no-break space; collapse all whitespace.
+const squash = (text: string): string => text.replace(/\s+/g, " ");
+
+const NOW = new Date("2026-11-04T12:00:00Z");
+
+/** Builds an event relative to NOW; offsets are in minutes. */
+function makeEvent(overrides: Partial<CampusEvent> = {}, startMin = 120, lengthMin = 120) {
+  const start = new Date(NOW.getTime() + startMin * 60_000);
+  const end = new Date(start.getTime() + lengthMin * 60_000);
+  return {
+    id: "e1",
+    organization: { id: "o1", name: "Club", slug: "club" },
+    title: "Event",
+    description: "",
+    category: "workshop",
+    status: "published",
+    audience: "campus",
+    starts_at: start.toISOString(),
+    ends_at: end.toISOString(),
+    timezone: "UTC",
+    location: "Room 1",
+    capacity: null,
+    active_registrations_count: 0,
+    spots_left: null,
+    is_registered: false,
+    ...overrides,
+  } as CampusEvent;
+}
+
+describe("formatEventTimeRange", () => {
+  it("drops the first AM/PM when both times share it and names the zone once", () => {
+    expect(
+      squash(formatEventTimeRange("2026-11-04T18:00:00Z", "2026-11-04T20:00:00Z", "UTC")),
+    ).toBe("6:00–8:00 PM UTC");
+  });
+
+  it("keeps both AM/PM when the range crosses noon", () => {
+    expect(
+      squash(formatEventTimeRange("2026-11-04T11:00:00Z", "2026-11-04T13:00:00Z", "UTC")),
+    ).toBe("11:00 AM–1:00 PM UTC");
+  });
+
+  it("keeps both AM/PM when the range crosses midnight", () => {
+    expect(
+      squash(formatEventTimeRange("2026-11-04T21:26:00Z", "2026-11-05T00:36:00Z", "UTC")),
+    ).toBe("9:26 PM–12:36 AM UTC");
+  });
+
+  it("reads the event's zone, not the runtime's", () => {
+    expect(
+      squash(
+        formatEventTimeRange("2026-11-04T23:00:00Z", "2026-11-05T01:00:00Z", "America/New_York"),
+      ),
+    ).toBe("6:00–8:00 PM EST");
+  });
+});
+
+describe("formatEventDayHeading", () => {
+  it("formats as weekday day month without a comma", () => {
+    expect(formatEventDayHeading("2026-11-04T18:00:00Z", "UTC", NOW)).toBe("Wed 4 November");
+  });
+
+  it("adds the year only when it is not the current year", () => {
+    expect(formatEventDayHeading("2025-11-04T18:00:00Z", "UTC", NOW)).toBe("Tue 4 November 2025");
+  });
+
+  it("reads the day in the event's zone", () => {
+    // 02:00Z on 5 Nov is still the evening of 4 Nov in New York.
+    expect(formatEventDayHeading("2026-11-05T02:00:00Z", "America/New_York", NOW)).toBe(
+      "Wed 4 November",
+    );
+  });
+});
+
+describe("groupEventsByDay", () => {
+  it("groups consecutive events on one calendar day and keeps order", () => {
+    const a = makeEvent({ id: "a" }, 60);
+    const b = makeEvent({ id: "b" }, 180);
+    const c = makeEvent({ id: "c" }, 60 * 30);
+    const groups = groupEventsByDay([a, b, c], NOW);
+    expect(groups.map((g) => g.events.map((e) => e.id))).toEqual([["a", "b"], ["c"]]);
+    expect(groups.map((g) => g.label)).toEqual(["Wed 4 November", "Thu 5 November"]);
+  });
+
+  it("returns no groups for no events", () => {
+    expect(groupEventsByDay([], NOW)).toEqual([]);
+  });
+});
+
+describe("isCheckInOpen", () => {
+  it("opens 30 minutes before the start and closes at the end", () => {
+    const start = "2026-11-04T18:00:00Z";
+    const end = "2026-11-04T20:00:00Z";
+    expect(isCheckInOpen(start, end, new Date("2026-11-04T17:29:00Z"))).toBe(false);
+    expect(isCheckInOpen(start, end, new Date("2026-11-04T17:30:00Z"))).toBe(true);
+    expect(isCheckInOpen(start, end, new Date("2026-11-04T19:59:00Z"))).toBe(true);
+    expect(isCheckInOpen(start, end, new Date("2026-11-04T20:00:00Z"))).toBe(false);
+  });
+});
+
+describe("deriveEventRowState", () => {
+  it("offers RSVP and a going count to an unregistered student", () => {
+    const state = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 12, spots_left: 28 }),
+      false,
+      NOW,
+    );
+    expect(state).toMatchObject({
+      status: null,
+      goingLabel: "12 of 40 going",
+      primary: "rsvp",
+      secondary: null,
+    });
+  });
+
+  it("shows nothing for an empty uncapped event except RSVP", () => {
+    const state = deriveEventRowState(makeEvent(), false, NOW);
+    expect(state.goingLabel).toBeNull();
+    expect(state.primary).toBe("rsvp");
+  });
+
+  it("offers walk-in check-in as the quieter action once the window is open", () => {
+    const state = deriveEventRowState(makeEvent({}, -10), false, NOW);
+    expect(state.primary).toBe("rsvp");
+    expect(state.secondary).toBe("check_in");
+  });
+
+  it("makes Check in the primary action for a registered student when the window is open", () => {
+    const state = deriveEventRowState(makeEvent({ is_registered: true }, -10), false, NOW);
+    expect(state).toMatchObject({ status: "going", primary: "check_in", secondary: "cancel_rsvp" });
+  });
+
+  it("disables Check in until the window opens for a registered student", () => {
+    const state = deriveEventRowState(makeEvent({ is_registered: true }, 120), false, NOW);
+    expect(state.status).toBe("going");
+    expect(state.primary).toBeNull();
+    expect(state.checkInDisabledUntil?.toISOString()).toBe("2026-11-04T13:30:00.000Z");
+  });
+
+  it("shows Full with a reason and no RSVP at capacity", () => {
+    const state = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 40, spots_left: 0 }),
+      false,
+      NOW,
+    );
+    expect(state).toMatchObject({ status: "full", primary: null, full: true });
+  });
+
+  it("does not call a registered student's own event Full", () => {
+    const state = deriveEventRowState(
+      makeEvent({ capacity: 40, spots_left: 0, is_registered: true }),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("going");
+    expect(state.full).toBe(false);
+  });
+
+  it("shows Checked in with no further action", () => {
+    const state = deriveEventRowState(makeEvent({ is_registered: true }, -10), true, NOW);
+    expect(state).toMatchObject({ status: "checked_in", primary: null, secondary: null });
+  });
+
+  it("shows Ended for a finished event and Checked in when the student attended", () => {
+    const ended = makeEvent({}, -300);
+    expect(deriveEventRowState(ended, false, NOW)).toMatchObject({
+      status: "ended",
+      primary: null,
+    });
+    expect(deriveEventRowState(ended, true, NOW).status).toBe("checked_in");
+  });
+
+  it("shows Cancelled and Draft with no actions", () => {
+    expect(deriveEventRowState(makeEvent({ status: "cancelled" }), false, NOW)).toMatchObject({
+      status: "cancelled",
+      primary: null,
+    });
+    expect(deriveEventRowState(makeEvent({ status: "draft" }), false, NOW)).toMatchObject({
+      status: "draft",
+      primary: null,
+      secondary: null,
+    });
+  });
+});
+
+describe("pickNextUp", () => {
+  it("returns the first registered, published, unfinished event", () => {
+    const notRegistered = makeEvent({ id: "a" }, 30);
+    const cancelled = makeEvent({ id: "b", is_registered: true, status: "cancelled" }, 40);
+    const going = makeEvent({ id: "c", is_registered: true }, 90);
+    const later = makeEvent({ id: "d", is_registered: true }, 300);
+    expect(pickNextUp([notRegistered, cancelled, going, later], NOW)?.id).toBe("c");
+  });
+
+  it("returns null when the student has no upcoming RSVP", () => {
+    expect(pickNextUp([makeEvent({ id: "a" }, 30)], NOW)).toBeNull();
+    expect(pickNextUp([], NOW)).toBeNull();
+  });
+});

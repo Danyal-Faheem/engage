@@ -1,0 +1,140 @@
+/**
+ * Pure helpers for the events list: date grouping and the status and actions each row shows.
+ */
+
+import type { StatusKind } from "../components/common/StatusBadge";
+import type { CampusEvent } from "../types";
+import { checkInOpensAt, isCheckInOpen } from "./checkin";
+import { eventDayKey, formatEventDayHeading } from "./eventTime";
+
+/** Events that fall on one calendar day (in each event's own zone). */
+export interface EventDayGroup {
+  /** "YYYY-MM-DD"; unique per group. */
+  key: string;
+  /** Heading text such as "Wed 4 November". */
+  label: string;
+  events: CampusEvent[];
+}
+
+/**
+ * Groups an already ordered event list into consecutive calendar days. Order is kept, so the
+ * Upcoming tab reads soonest first and the Past tab most recent first.
+ *
+ * @param events - Events in display order.
+ * @param now - Reference instant for the heading's year check.
+ * @returns One group per run of events on the same day.
+ */
+export function groupEventsByDay(events: CampusEvent[], now: Date = new Date()): EventDayGroup[] {
+  const groups: EventDayGroup[] = [];
+  for (const event of events) {
+    const key = eventDayKey(event.starts_at, event.timezone);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) {
+      last.events.push(event);
+    } else {
+      groups.push({
+        key,
+        label: formatEventDayHeading(event.starts_at, event.timezone, now),
+        events: [event],
+      });
+    }
+  }
+  return groups;
+}
+
+/** What a list row shows for one event and the signed-in student. */
+export interface EventRowState {
+  /** Status label, or null when none applies. */
+  status: StatusKind | null;
+  /** "12 of 40 going" style count; only set when there is no status label. */
+  goingLabel: string | null;
+  /** The single filled action, or null. */
+  primary: "check_in" | "rsvp" | null;
+  /** A quieter second action: walk-in check-in for an unregistered student, or cancelling. */
+  secondary: "check_in" | "cancel_rsvp" | null;
+  /** When set, a disabled Check in is shown with "Check-in opens <time>"; this is that instant. */
+  checkInDisabledUntil: Date | null;
+  /** The event is at capacity and the student is not registered: explain instead of RSVP. */
+  full: boolean;
+}
+
+/**
+ * Derives a row's status and actions from fields the API really returns. Nothing is invented:
+ * "Checked in" needs an attendance record, "Full" needs capacity and no spots left.
+ *
+ * @param event - Event from the list payload.
+ * @param checkedIn - True when the student has a non-voided attendance for this event.
+ * @param now - Reference instant for ended and check-in window checks.
+ * @returns The state to render.
+ */
+export function deriveEventRowState(
+  event: CampusEvent,
+  checkedIn: boolean,
+  now: Date = new Date(),
+): EventRowState {
+  const registered = Boolean(event.is_registered);
+  const ended = new Date(event.ends_at) < now;
+  const atCapacity = event.capacity !== null && event.spots_left === 0 && !registered;
+
+  let status: StatusKind | null = null;
+  if (event.status === "cancelled") status = "cancelled";
+  else if (event.status === "draft") status = "draft";
+  else if (checkedIn) status = "checked_in";
+  else if (ended) status = "ended";
+  else if (registered) status = "going";
+  else if (atCapacity) status = "full";
+
+  let goingLabel: string | null = null;
+  if (status === null) {
+    if (event.capacity !== null) {
+      goingLabel = `${event.active_registrations_count} of ${event.capacity} going`;
+    } else if (event.active_registrations_count > 0) {
+      goingLabel = `${event.active_registrations_count} going`;
+    }
+  }
+
+  const state: EventRowState = {
+    status,
+    goingLabel,
+    primary: null,
+    secondary: null,
+    checkInDisabledUntil: null,
+    full: false,
+  };
+  if (event.status !== "published" || ended) return state;
+
+  const open = isCheckInOpen(event.starts_at, event.ends_at, now);
+  if (registered) {
+    if (checkedIn) return state;
+    state.secondary = "cancel_rsvp";
+    if (open) {
+      state.primary = "check_in";
+    } else {
+      state.checkInDisabledUntil = checkInOpensAt(event.starts_at);
+    }
+  } else if (atCapacity) {
+    state.full = true;
+  } else {
+    state.primary = "rsvp";
+    if (open) state.secondary = "check_in";
+  }
+  return state;
+}
+
+/**
+ * The soonest upcoming event the student is registered for, for the "Next up" strip.
+ *
+ * @param events - Upcoming events, soonest first.
+ * @param now - Reference instant.
+ * @returns The event, or null when the student has no upcoming RSVP.
+ */
+export function pickNextUp(events: CampusEvent[], now: Date = new Date()): CampusEvent | null {
+  return (
+    events.find(
+      (event) =>
+        event.status === "published" &&
+        Boolean(event.is_registered) &&
+        new Date(event.ends_at) >= now,
+    ) ?? null
+  );
+}

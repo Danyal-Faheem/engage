@@ -115,7 +115,7 @@ test.describe("staff manage screens", () => {
 
     await page.getByRole("button", { name: "Publish Event" }).click();
     await expect(page.getByText("Draft", { exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /RSVP to Attend/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: "RSVP", exact: true })).toBeVisible();
   });
 
   test("an officer schedules an event for their own club from the Manage menu", async ({
