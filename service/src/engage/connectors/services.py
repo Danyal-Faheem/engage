@@ -609,6 +609,49 @@ def _requeue(job: SyncJob, now: datetime.datetime) -> bool:
     return True
 
 
+# last_seen_at on mirror rows moves at most once a day (the apply phase skips rewrites within a
+# day), so a learner still on the roster can look up to a day old.
+LAST_SEEN_REFRESH = datetime.timedelta(days=1)
+
+
+def _trusted_external_user_ids(
+    connector: Connector, usernames: set[str], *, now: datetime.datetime
+) -> dict[str, str]:
+    """Return the stored username to LMS id mappings that can be used without an accounts lookup.
+
+    A username is trusted only when exactly one stored row carries it, and that row was seen
+    within the connector's sync interval plus the last_seen refresh lag. Usernames that are
+    ambiguous, stale or never seen are left out. The caller resolves them through the accounts
+    endpoint, so the choice never rests on sort order.
+
+    Args:
+        connector: Connector whose mirror rows are searched.
+        usernames: Roster usernames that do not carry an id in the roster.
+        now: Reference timestamp for the freshness horizon.
+
+    Returns:
+        Mapping of username to external user id for the trusted usernames.
+    """
+    if not usernames:
+        return {}
+    found: dict[str, list[tuple[str, datetime.datetime | None]]] = {}
+    rows = ExternalUser.objects.filter(connector=connector, username__in=usernames).values_list(
+        "username", "external_user_id", "last_seen_at"
+    )
+    for username, external_user_id, last_seen_at in rows:
+        found.setdefault(username, []).append((external_user_id, last_seen_at))
+
+    horizon = now - (connector.sync_interval + LAST_SEEN_REFRESH)
+    trusted: dict[str, str] = {}
+    for username, candidates in found.items():
+        if len(candidates) != 1:
+            continue
+        external_user_id, last_seen_at = candidates[0]
+        if last_seen_at is not None and last_seen_at >= horizon:
+            trusted[username] = external_user_id
+    return trusted
+
+
 def _group_memberships_drained(
     course: Course, raw_groups: list[RemoteGroup], user_id_map: dict[str, str]
 ) -> bool:
@@ -781,37 +824,43 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             if m.username:
                 roster_usernames.add(m.username)
 
-    known_ext_users: dict[str, str] = dict(
-        ExternalUser.objects.filter(
-            connector=job.connector,
-            username__in=roster_usernames,
-        ).values_list("username", "external_user_id")
-    )
-
     known_ids = {
         e.member.username
         for e in raw_enrollments
         if e.member.username and e.member.external_user_id
     }
-    unresolved: list[str] = [
-        u for u in roster_usernames if u not in known_ext_users and u not in known_ids
-    ]
+    # A stored mapping is used only when it is unambiguous and recent. Anything else goes to
+    # the accounts endpoint, which is the authority on which account holds a username now.
+    trusted = _trusted_external_user_ids(
+        job.connector, roster_usernames - known_ids, now=timezone.now()
+    )
+    unresolved = sorted(u for u in roster_usernames - known_ids if u not in trusted)
+    can_resolve = Capability.USER_IDS_IN_ROSTER not in adapter.capabilities()
     resolved: dict[str, str] = {}
-    if unresolved and Capability.USER_IDS_IN_ROSTER not in adapter.capabilities():
-        try:
+    try:
+        if unresolved and can_resolve:
             resolved = adapter.resolve_user_ids(unresolved)
-        except ConnectorHttpError as exc:
-            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
-        except Exception as exc:
-            logger.exception("Unexpected error resolving user accounts")
-            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+        # A trusted id that the endpoint now gives to another username was reassigned, so the
+        # stored row is stale. Resolve those usernames too.
+        claimed = set(resolved.values())
+        reassigned = sorted(u for u, ext_id in trusted.items() if ext_id in claimed)
+        if reassigned:
+            resolved.update(adapter.resolve_user_ids(reassigned))
+            for username in reassigned:
+                del trusted[username]
+    except ConnectorHttpError as exc:
+        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error resolving user accounts")
+        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
 
+    # Precedence: an id the roster carries, then an accounts lookup, then a trusted stored row.
     user_id_map: dict[str, str] = {}
+    user_id_map.update(trusted)
+    user_id_map.update(resolved)
     for e in raw_enrollments:
         if e.member.external_user_id:
             user_id_map[e.member.username] = str(e.member.external_user_id)
-    user_id_map.update(known_ext_users)
-    user_id_map.update(resolved)
 
     unresolved_count = sum(
         1
@@ -888,7 +937,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
             now = timezone.now()
-            stale_before = now - datetime.timedelta(days=1)
+            stale_before = now - LAST_SEEN_REFRESH
 
             # Course: status is computed once, so an archived course is not flipped to active
             # and back

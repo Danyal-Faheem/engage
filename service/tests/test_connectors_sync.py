@@ -52,7 +52,7 @@ from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import resolve_provider_user
 from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
-from engage.organizations.models import Organization
+from engage.organizations.models import Membership, Organization
 from engage.organizations.services import ensure_space
 
 
@@ -2833,3 +2833,188 @@ def test_group_memberships_are_not_drained_by_an_empty_group_response(
     assert result.status == "failed"
     assert result.error_code == "suspicious_empty"
     assert CourseGroupMembership.objects.filter(group=cohort).count() == 1
+
+
+class _ResolveSpyAdapter(FakeConnectorAdapter):
+    """Records every accounts lookup, so a test can assert which usernames were resolved."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.resolve_calls: list[list[str]] = []
+
+    def resolve_user_ids(self, usernames: Any) -> dict[str, str]:
+        self.resolve_calls.append(sorted(usernames))
+        return super().resolve_user_ids(usernames)
+
+
+def _linked_learner(
+    connector: Connector, course: Course, *, ext_id: str, username: str, seen: datetime.datetime
+) -> tuple[User, ExternalUser]:
+    """Create a linked Engage user whose LMS identity is already mirrored and enrolled."""
+    user = User.objects.create_user(email=f"{username}@example.edu", display_name=username)
+    ProviderAccount.objects.create(
+        provider=connector.login_provider, external_user_id=ext_id, user=user
+    )
+    ext_user = ExternalUser.objects.create(
+        connector=connector,
+        external_user_id=ext_id,
+        username=username,
+        user=user,
+        last_seen_at=seen,
+    )
+    Enrollment.objects.create(course=course, external_user=ext_user, role="learner")
+    return user, ext_user
+
+
+def _active_external_ids(course: Course) -> set[str]:
+    """Return the LMS ids of a course's active enrolments."""
+    return set(
+        Enrollment.objects.filter(course=course, is_active=True).values_list(
+            "external_user__external_user_id", flat=True
+        )
+    )
+
+
+@pytest.mark.django_db
+def test_reused_username_does_not_keep_the_previous_holders_account(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A username freed by a retired account must resolve to its new holder, not the old id."""
+    now = timezone.now()
+    old_user, _ = _linked_learner(
+        connector, course, ext_id="101", username="sam", seen=now - datetime.timedelta(days=2)
+    )
+    new_user = User.objects.create_user(email="new-sam@example.edu", display_name="New Sam")
+    ProviderAccount.objects.create(
+        provider=connector.login_provider, external_user_id="202", user=new_user
+    )
+    adapter = _ResolveSpyAdapter(
+        course=_remote_course(course),
+        enrollments=[
+            RemoteEnrollment(member=RemoteMember(username="sam"), role="learner", is_active=True)
+        ],
+        resolved_users={"sam": "202"},
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    assert adapter.resolve_calls == [["sam"]]
+    assert _active_external_ids(course) == {"202"}
+    assert not Membership.objects.filter(user=old_user, state=Membership.State.ACTIVE).exists()
+
+
+@pytest.mark.django_db
+def test_renamed_learner_keeps_the_same_account(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A renamed learner is found by id, so the mirror row and the linked account move with it."""
+    now = timezone.now()
+    bob, _ = _linked_learner(
+        connector, course, ext_id="102", username="bob", seen=now - datetime.timedelta(hours=1)
+    )
+    adapter = _ResolveSpyAdapter(
+        course=_remote_course(course),
+        enrollments=[
+            RemoteEnrollment(member=RemoteMember(username="robert"), role="learner", is_active=True)
+        ],
+        resolved_users={"robert": "102"},
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    assert _active_external_ids(course) == {"102"}
+    row = ExternalUser.objects.get(connector=connector, external_user_id="102")
+    assert row.username == "robert"
+    assert row.user_id == bob.pk
+    assert ExternalUser.objects.filter(connector=connector).count() == 1
+
+
+@pytest.mark.django_db
+def test_rename_and_reuse_in_one_sync_map_each_username_to_its_own_id(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob renamed to robert while a new learner took the name bob: each name gets its own id."""
+    now = timezone.now()
+    _linked_learner(
+        connector, course, ext_id="102", username="bob", seen=now - datetime.timedelta(hours=1)
+    )
+    new_bob = User.objects.create_user(email="new-bob@example.edu", display_name="New Bob")
+    ProviderAccount.objects.create(
+        provider=connector.login_provider, external_user_id="555", user=new_bob
+    )
+    adapter = _ResolveSpyAdapter(
+        course=_remote_course(course),
+        enrollments=[
+            RemoteEnrollment(
+                member=RemoteMember(username="robert"), role="learner", is_active=True
+            ),
+            RemoteEnrollment(member=RemoteMember(username="bob"), role="learner", is_active=True),
+        ],
+        resolved_users={"robert": "102", "bob": "555"},
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    assert _active_external_ids(course) == {"102", "555"}
+    assert (
+        ExternalUser.objects.get(connector=connector, external_user_id="555").user_id == new_bob.pk
+    )
+    assert (
+        ExternalUser.objects.get(connector=connector, external_user_id="102").username == "robert"
+    )
+
+
+@pytest.mark.django_db
+def test_ambiguous_username_is_resolved_rather_than_guessed(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two stored rows share one username, so the accounts endpoint decides, not the sort order."""
+    now = timezone.now()
+    for ext_id in ("900", "1000"):
+        ExternalUser.objects.create(
+            connector=connector, external_user_id=ext_id, username="ann", last_seen_at=now
+        )
+    adapter = _ResolveSpyAdapter(
+        course=_remote_course(course),
+        enrollments=[
+            RemoteEnrollment(member=RemoteMember(username="ann"), role="learner", is_active=True)
+        ],
+        resolved_users={"ann": "1000"},
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    assert adapter.resolve_calls == [["ann"]]
+    assert _active_external_ids(course) == {"1000"}
+
+
+@pytest.mark.django_db
+def test_recently_seen_learner_is_not_resolved_again(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A learner refreshed yesterday keeps its mapping, so routine syncs make no accounts calls."""
+    now = timezone.now()
+    _linked_learner(
+        connector, course, ext_id="303", username="pat", seen=now - datetime.timedelta(days=1)
+    )
+    adapter = _ResolveSpyAdapter(
+        course=_remote_course(course),
+        enrollments=[
+            RemoteEnrollment(member=RemoteMember(username="pat"), role="learner", is_active=True)
+        ],
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    assert adapter.resolve_calls == []
+    assert _active_external_ids(course) == {"303"}
