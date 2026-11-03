@@ -32,9 +32,6 @@ export function sanitizeNextPath(raw: string | null): string {
   return raw;
 }
 
-/** Compatibility alias for sanitizeNextPath. */
-export const getSafeNextPath = sanitizeNextPath;
-
 export const LoginPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();

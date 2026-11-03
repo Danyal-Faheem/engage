@@ -4,7 +4,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { MyInvolvementData, OrganizationShort } from "../types";
+import type { MyInvolvementData } from "../types";
 
 /**
  * Options for the involvement query.
@@ -26,18 +26,4 @@ export function useInvolvement(options: UseInvolvementOptions = {}) {
     staleTime: 1000 * 60,
     enabled: options.enabled ?? true,
   });
-}
-
-/**
- * Clubs where the user is an active officer. Officers may schedule events for exactly these.
- *
- * @param involvement - Involvement payload, or undefined while it loads.
- * @returns Organizations with an active officer membership.
- */
-export function officerOrganizations(
-  involvement: MyInvolvementData | undefined,
-): OrganizationShort[] {
-  return (involvement?.memberships ?? [])
-    .filter((membership) => membership.role === "officer" && membership.state === "active")
-    .map((membership) => membership.organization);
 }

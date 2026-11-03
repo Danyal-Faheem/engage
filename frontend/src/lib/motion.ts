@@ -38,14 +38,6 @@ export const tapScale = {
 } as const;
 
 /**
- * Micro-scale press response for subtle icon buttons and inline controls.
- */
-export const microTapScale = {
-  scale: 0.95,
-  transition: { duration: 0.08, ease: "easeOut" },
-} as const;
-
-/**
  * Scrim fade for dialogs and sheets. A flat colour fade: no blur.
  */
 export const scrimVariants: Variants = {

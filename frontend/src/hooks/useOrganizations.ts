@@ -85,11 +85,6 @@ export function useOrganization(slugOrId?: string | null, context?: string) {
 }
 
 /**
- * Compatibility alias for useOrganization.
- */
-export const useOrganizationDetail = useOrganization;
-
-/**
  * Hook for retrieving members of an organization.
  *
  * @param slugOrId - Organization slug or UUID.
