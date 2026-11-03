@@ -40,11 +40,13 @@ export const Header: React.FC = () => {
 
   return (
     <>
-      <header className="sticky top-0 z-30 w-full border-b border-border bg-surface">
+      {/* Colours come from the header tokens (--header-*) so a preset can restyle the bar. Presets
+          must not add a shadow here: the neutral header is flat by design (DESIGN.md). */}
+      <header className="sticky top-0 z-30 w-full border-b border-(--header-border) bg-(--header-bg) text-(color:--header-fg)">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <Link
             to={base || "/"}
-            className="inline-flex min-h-11 select-none items-center text-heading font-bold tracking-tight text-text"
+            className="inline-flex min-h-11 select-none items-center text-heading font-bold tracking-tight text-(color:--header-fg)"
           >
             {showLogo ? (
               <img
