@@ -2759,3 +2759,77 @@ def test_reclaimed_worker_failure_does_not_overwrite_the_new_claim(
     # Only the reclaim's own requeue counted: the stale worker added no attempt.
     assert stale_job.attempts == 1
     assert stale_job.error_code == ""
+
+
+def _seed_active_enrollments(connector: Connector, course: Course, prefix: str, count: int) -> None:
+    """Mirror active learners that match the _learners(prefix, count) roster."""
+    for i in range(count):
+        ext_user = ExternalUser.objects.create(
+            connector=connector,
+            external_user_id=f"{prefix}-id-{i}",
+            username=f"{prefix}{i}",
+        )
+        Enrollment.objects.create(course=course, external_user=ext_user, role="learner")
+
+
+@pytest.mark.django_db
+def test_empty_roster_is_refused_until_allow_shrink(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A roster that comes back empty must not drain an existing course (3 < 20 active)."""
+    _seed_active_enrollments(connector, course, "er", 3)
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=[])
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    job = _running_job(connector, course)
+    result = sync_course(job)
+
+    assert result.status == "failed"
+    assert result.error_code == "suspicious_empty"
+    assert Enrollment.objects.filter(course=course, is_active=True).count() == 3
+    job.refresh_from_db()
+    assert job.status == SyncJob.Status.FAILED
+
+    result = sync_course(_running_job(connector, course), allow_shrink=True)
+    assert result.status == "succeeded"
+    assert Enrollment.objects.filter(course=course, is_active=True).count() == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "groups_response",
+    [
+        pytest.param("emptied", id="cohort-still-listed-with-no-members"),
+        pytest.param("vanished", id="groups-endpoint-returns-nothing"),
+    ],
+)
+def test_group_memberships_are_not_drained_by_an_empty_group_response(
+    connector: Connector,
+    course: Course,
+    groups_response: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group members that all disappear from the group response are refused, not removed."""
+    _seed_active_enrollments(connector, course, "gd", 2)
+    cohort = CourseGroup.objects.create(
+        course=course, kind=CourseGroup.Kind.COHORT, external_id="cohort-1", name="Cohort"
+    )
+    CourseGroupMembership.objects.create(
+        group=cohort,
+        enrollment=Enrollment.objects.get(course=course, external_user__username="gd0"),
+    )
+    groups: list[RemoteGroup] = []
+    if groups_response == "emptied":
+        groups = [RemoteGroup(kind="cohort", external_id="cohort-1", name="Cohort", members=())]
+    adapter = FakeConnectorAdapter(
+        course=_remote_course(course),
+        enrollments=_learners("gd", 2),
+        groups=groups,
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "failed"
+    assert result.error_code == "suspicious_empty"
+    assert CourseGroupMembership.objects.filter(group=cohort).count() == 1

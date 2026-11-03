@@ -15,7 +15,7 @@ from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.adapters import Capability, get_adapter
+from engage.connectors.adapters import Capability, RemoteGroup, get_adapter
 from engage.connectors.http import ConnectorHttpError
 from engage.connectors.models import (
     Connector,
@@ -517,7 +517,7 @@ def _record_job_failure(
         job.counters = counters
 
     requeued = False
-    if job.attempts >= 5 or error_code in {"suspicious_shrink", "too_large"}:
+    if job.attempts >= 5 or error_code in {"suspicious_shrink", "suspicious_empty", "too_large"}:
         job.status = SyncJob.Status.FAILED
         job.finished_at = now
     elif _has_queued_sibling(job):
@@ -609,6 +609,43 @@ def _requeue(job: SyncJob, now: datetime.datetime) -> bool:
     return True
 
 
+def _group_memberships_drained(
+    course: Course, raw_groups: list[RemoteGroup], user_id_map: dict[str, str]
+) -> bool:
+    """Return True when a group that has members now resolves to none, in an empty response.
+
+    Two shapes count as drained: a group still listed with no resolvable members, and a response
+    in which no group member resolves at all. A group deleted upstream with its members is not
+    drained, so it keeps syncing as before.
+
+    Args:
+        course: Course whose mirrored group memberships are compared.
+        raw_groups: Groups returned by the upstream snapshot.
+        user_id_map: Username to external user id mapping for this sync.
+
+    Returns:
+        True when the snapshot would remove every membership of at least one non-empty group.
+    """
+    had_members = set(
+        CourseGroupMembership.objects.filter(group__course=course)
+        .order_by()
+        .values_list("group__kind", "group__external_id")
+        .distinct()
+    )
+    if not had_members:
+        return False
+
+    resolvable = {
+        (rg.kind, rg.external_id)
+        for rg in raw_groups
+        if any(m.external_user_id or user_id_map.get(m.username) for m in rg.members)
+    }
+    if not resolvable:
+        return True
+    listed = {(rg.kind, rg.external_id) for rg in raw_groups}
+    return any(key in listed and key not in resolvable for key in had_members)
+
+
 def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     """Synchronize course metadata, enrollments, and groups from upstream LMS.
 
@@ -617,8 +654,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
        groups, and unmapped usernames. Guarantees no database transaction is active.
        At most ENGAGE_SYNC_MAX_ENROLLMENTS + 1 enrollments are read, so an oversize roster
        stops early.
-    2. Shrink guard: Aborts with 'suspicious_shrink' if active enrollments drop
-       by more than 50% on a course with >= 20 enrollments, unless allow_shrink is True.
+    2. Shrink guard: Aborts with 'suspicious_empty' if the roster response is empty while the
+       course has active enrollments, or if a group that had members resolves to none. It aborts
+       with 'suspicious_shrink' if active enrollments drop by more than 50% on a course with
+       >= 20 enrollments. allow_shrink bypasses all three.
     3. Apply: Single database transaction. It writes only rows whose content changed, so an
        unchanged rerun writes no mirror or membership rows.
 
@@ -807,6 +846,24 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     # 2. Shrink guard phase
     snapshot_active_count = sum(1 for _, _, is_active in snapshot_enrollments.values() if is_active)
     current_active_count = Enrollment.objects.filter(course=course, is_active=True).count()
+
+    if not allow_shrink and current_active_count > 0 and not snapshot_enrollments:
+        # An empty roster response is far more often an upstream fault than a real change. Rows
+        # that are all inactive still apply, so a learner who withdraws is not refused.
+        return _handle_job_failure(
+            job,
+            "suspicious_empty",
+            error_detail="roster response was empty while the course had active enrolments",
+            counters={"current_active": current_active_count, "snapshot_active": 0},
+        )
+
+    if not allow_shrink and _group_memberships_drained(course, raw_groups, user_id_map):
+        return _handle_job_failure(
+            job,
+            "suspicious_empty",
+            error_detail="group memberships fell to zero",
+            counters={"current_active": current_active_count},
+        )
 
     if (
         current_active_count >= 20

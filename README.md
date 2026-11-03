@@ -535,6 +535,7 @@ python service/manage.py engage_sync --discover --connector <connector-uuid>
 - `--interval` is in seconds and applies only to `--loop`.
 - `--allow-shrink` is read only with `--course`. `--once` and `--loop` never bypass the guard.
 - **Shrink guard:** a sync fails with `suspicious_shrink` when a course has at least 20 active enrolments and the new roster has fewer than half of them. Check the LMS first. A shrink failure is not retried. Re-run with `--course <uuid> --allow-shrink` only when the change is real.
+- **Empty-roster guard:** a sync fails with `suspicious_empty` when the roster response is empty while the course has active enrolments, or when a group that had members resolves to none. Check the LMS first. It is not retried either, and `--allow-shrink` bypasses it.
 - **Size cap:** a roster larger than `ENGAGE_SYNC_MAX_ENROLLMENTS` (50000 by default) fails with `too_large` and is not retried. Raising the cap is the only way to sync such a course.
 - **Other errors** are retried after a delay of 2 to the power of the attempt number, in minutes, capped at 360. The job fails after five attempts.
 - **Worker placement:** on Tutor, the worker is controlled by `ENGAGE_SYNC_ENABLED` (true by default) and `ENGAGE_WORKER_INTERVAL` (30 by default). This repository's Docker Compose files define no worker service, and the standalone path has none either. Run `engage_sync --loop` as a long-running process or container of your own.
