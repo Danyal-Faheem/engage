@@ -110,6 +110,8 @@ class Connector(models.Model):
         super().clean()
         if self.login_provider_id is None:
             self._require_lti_linking()
+        self._require_https_for_moodle()
+        self._require_lti_registration_on_same_site()
         if self.base_url:
             self.base_url = self.base_url.rstrip("/")
         if self.internal_base_url:
@@ -138,6 +140,59 @@ class Connector(models.Model):
             raise ValidationError(
                 {"registration": "An LTI registration is required when there is no login provider."}
             )
+
+    def _require_lti_registration_on_same_site(self) -> None:
+        """Check that the LTI registration belongs to the LMS this connector reads.
+
+        LTI-identity linking treats the LTI subject as the connector's user id, which only holds
+        when both come from the same site. Attaching site A's registration to site B's connector
+        would link A's user 5 to B's roster id 5.
+
+        Raises:
+            ValidationError: If the registration issuer and the base URL have different origins.
+        """
+        from engage.connectors.adapters import Capability, get_adapter
+        from engage.http_guard import origin_of
+
+        registration = self.registration
+        if registration is None or not self.base_url:
+            return
+        try:
+            capabilities = get_adapter(self).capabilities()
+        except ValueError:
+            return
+        if Capability.LTI_SUBJECT_IS_USER_ID not in capabilities:
+            return
+        try:
+            same = origin_of(registration.issuer) == origin_of(self.base_url)
+        except ValueError:
+            same = False
+        if not same:
+            raise ValidationError(
+                {
+                    "registration": (
+                        "The LTI registration issuer must be on the same origin as the "
+                        "connector base URL, otherwise users of two sites would be mixed up."
+                    )
+                }
+            )
+
+    def _require_https_for_moodle(self) -> None:
+        """Refuse a plain-http Moodle connector outside DEBUG: its token would travel in clear.
+
+        Raises:
+            ValidationError: If a Moodle connector URL is not https and DEBUG is off.
+        """
+        if self.kind != self.Kind.MOODLE or settings.DEBUG:
+            return
+        for field, value in (
+            ("base_url", self.base_url),
+            ("internal_base_url", self.internal_base_url),
+        ):
+            if value and not value.lower().startswith("https://"):
+                raise ValidationError(
+                    {field: "A Moodle connector must use https: the web-service token is a secret."}
+                )
 
     @property
     def client_secret(self) -> str:
