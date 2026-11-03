@@ -6,6 +6,7 @@ and ``ENGAGE_DEV_OAUTH_CLIENT_ID``. Only the names of the secret environment var
 Idempotent.
 """
 
+import datetime
 import os
 
 from engage.connectors.models import Connector
@@ -41,6 +42,8 @@ connector, _ = Connector.objects.update_or_create(
         "client_secret_env": "ENGAGE_CONNECTOR_MOODLE_TOKEN",
         "registration": registration,
         "login_provider": provider,
+        # Short so a launching user is reconciled into the course space within a minute or two.
+        "sync_interval": datetime.timedelta(minutes=1),
     },
 )
 print(f"connector {connector.id} provider {provider.id}")

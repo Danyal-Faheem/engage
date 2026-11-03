@@ -5,6 +5,7 @@
 #   scripts/moodle-dev.sh down   stop Moodle and Engage (keeps data, `up` resumes quickly)
 #   scripts/moodle-dev.sh reset  remove containers, volumes and .moodle-dev/<version>/
 #   scripts/moodle-dev.sh status
+#   scripts/moodle-dev.sh manage <args>  run Engage's manage.py against this stack's database
 #   scripts/moodle-dev.sh creds  print where the generated passwords file is (not the passwords)
 #
 # Moodle runs in moodle-docker (PostgreSQL). Engage runs on the host as the Django DEBUG dev
@@ -12,13 +13,14 @@
 # live and the compose dev stack would add a second PostgreSQL and an image build for no gain.
 # Everything generated lives under the gitignored .moodle-dev/<version>/ (secrets mode 600).
 #
-# Why Engage is http://engage.localhost:8140: the same URL must work for the browser (Chromium and
-# Firefox resolve *.localhost to loopback) and for the Moodle container, which fetches Engage's
-# jwks_uri itself. curl treats *.localhost as loopback, so a socat sidecar in the Moodle
-# container's network namespace forwards that port to the host (via host.docker.internal). Plain
-# "localhost" would collide with other Engage dev servers' cookies, and host.docker.internal does
-# not resolve in the host's browser. On Linux the host-gateway address is not loopback, so Engage
-# binds 0.0.0.0 there: set ENGAGE_BIND=<docker bridge ip> to narrow it.
+# Why Engage is http://localhost:8140: Engage's LTI launch cookie is SameSite=Lax under DEBUG, so
+# Engage must be same-site with Moodle (cookies ignore ports) or the browser drops it on Moodle's
+# cross-site POST. The Moodle container fetches Engage's jwks_uri itself, and inside the container
+# "localhost" is the container, so a socat sidecar in its network namespace forwards that port to
+# the host-side Engage (via host.docker.internal). Side effect: Engage's sessionid/csrftoken
+# cookies are shared with other Engage dev servers on localhost (tutor dev on :8010).
+# On Linux the host-gateway address is not loopback, so Engage binds 0.0.0.0 there: set
+# ENGAGE_BIND=<docker bridge ip> to narrow it.
 set -euo pipefail
 
 # ---- pinned third-party sources (bump deliberately) --------------------------------------------
@@ -35,7 +37,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 HELPERS="$HERE/moodle-dev"
 E2E="$ROOT/.github/moodle-e2e"
 ENGAGE_PORT="${ENGAGE_PORT:-8140}"
-ENGAGE_HOST="engage.localhost"
+ENGAGE_HOST="localhost"
 ENGAGE_URL="http://${ENGAGE_HOST}:${ENGAGE_PORT}"
 if [ -z "${ENGAGE_BIND:-}" ]; then
   [ "$(uname -s)" = "Darwin" ] && ENGAGE_BIND="127.0.0.1" || ENGAGE_BIND="0.0.0.0"
@@ -44,11 +46,13 @@ STAFF_EMAIL="engage-admin@example.com"
 
 BRANCH="MOODLE_405_STABLE"
 CMD=""
+MANAGE_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
     --branch=*) BRANCH="${1#--branch=}"; shift ;;
     up|down|reset|status|creds) CMD="$1"; shift ;;
+    manage) CMD="manage"; shift; MANAGE_ARGS=("$@"); break ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -117,12 +121,10 @@ services:
       APACHE_DOCUMENT_ROOT: "$docroot"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-      - "${ENGAGE_HOST}:127.0.0.1"
     volumes:
       - "$ROOT/moodle-plugin/local_engage:/var/www/html/$PLUGIN_ROOT/engage:ro"
-  # curl resolves *.localhost to loopback itself, ignoring /etc/hosts, so inside the Moodle
-  # container "engage.localhost" is 127.0.0.1. This sidecar shares the webserver's network
-  # namespace and forwards that loopback port to the host-side Engage.
+  # Inside the Moodle container "localhost" is the container. This sidecar shares the
+  # webserver's network namespace and forwards that loopback port to the host-side Engage.
   engage-bridge:
     image: alpine/socat:1.8.0.3
     network_mode: "service:webserver"
@@ -400,6 +402,8 @@ cmd_reset() {
   rmdir "$BASE" 2> /dev/null || true
   log "reset: containers, volumes and ${DIR} removed"
 }
+
+cmd_manage() { engage_manage "${MANAGE_ARGS[@]}"; }
 
 cmd_status() {
   [ -d "$DIR" ] || { echo "no stack in $DIR (run '$0 up')"; return; }

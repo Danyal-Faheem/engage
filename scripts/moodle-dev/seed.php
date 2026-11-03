@@ -84,4 +84,9 @@ foreach ($students as $student) {
     cohort_add_member($cohort->id, $student->id);
 }
 
+// First-visit user tours cover the page and get in the way of a demo, so switch them off.
+if ($DB->get_manager()->table_exists('tool_usertours_tours')) {
+    $DB->set_field('tool_usertours_tours', 'enabled', 0);
+}
+
 echo json_encode(['course_id' => (int) $course->id, 'cohort_id' => (int) $cohort->id]), "\n";
