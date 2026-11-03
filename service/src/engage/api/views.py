@@ -12,15 +12,18 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import Http404, HttpResponse, StreamingHttpResponse
+from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status, viewsets
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
@@ -78,6 +81,7 @@ from engage.organizations.services import (
     visible_organizations_for,
 )
 
+from .authentication import DeepLinkTokenAuthentication
 from .serializers import (
     AttendanceSerializer,
     AuthMeSerializer,
@@ -1839,16 +1843,53 @@ class DeepLinkUnavailable(APIException):
         responses={200: DeepLinkRespondResponseSerializer},
     ),
 )
-@method_decorator(ensure_csrf_cookie, name="dispatch")
 class DeepLinkViewSet(viewsets.GenericViewSet):
-    """Viewset for LTI Deep Linking 2.0 item picker and response submission."""
+    """Viewset for LTI Deep Linking 2.0 item picker and response submission.
+
+    Two callers reach it. The top-level picker uses the browser session. The framed picker
+    (stage 7.6) sends the ``X-Engage-Deep-Link`` token instead and may use ``pk="current"``. The
+    token authenticates only on this viewset and writes no cookie.
+    """
 
     queryset = DeepLinkSession.objects.none()
+    # Session first keeps the existing 403 for anonymous callers. A token request has no session
+    # user, so SessionAuthentication yields None and the token authenticator takes over.
+    authentication_classes = [SessionAuthentication, DeepLinkTokenAuthentication]
     permission_classes = [IsAuthenticated]
     serializer_class = DeepLinkSessionSerializer
     lookup_field = "pk"
 
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        """Set the CSRF cookie for session callers only, then run the usual DRF checks.
+
+        Args:
+            request: The DRF request.
+            *args: Positional arguments passed to the handler.
+            **kwargs: Keyword arguments passed to the handler.
+        """
+        super().initial(request, *args, **kwargs)
+        if not isinstance(request.auth, DeepLinkSession):
+            get_token(request._request)
+
+    def _token_session(self) -> DeepLinkSession | None:
+        """Return the framed session the request authenticated with, if any."""
+        auth = self.request.auth
+        return auth if isinstance(auth, DeepLinkSession) else None
+
+    def _viewer(self) -> Any:  # noqa: ANN401
+        """Return the user whose visibility rules apply to candidates and selections."""
+        token_session = self._token_session()
+        if token_session is None:
+            return self.request.user
+        return token_session.user if token_session.user is not None else AnonymousUser()
+
     def _get_valid_session(self, pk: str | uuid.UUID) -> DeepLinkSession:
+        token_session = self._token_session()
+        if token_session is not None:
+            # A token reaches only its own session, by id or by the "current" alias.
+            if str(pk) not in ("current", str(token_session.pk)):
+                raise Http404("Deep link session not found.")
+            return token_session
         user = cast(User, self.request.user)
         try:
             session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
@@ -1896,7 +1937,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
     def candidates(self, request: Request, pk: str | None = None) -> Response:
         """List candidate organizations or events for deep link selection."""
         self._get_valid_session(pk or "")
-        user = cast(User, request.user)
+        user = self._viewer()
         cand_type = request.query_params.get("type", "org")
         search = (request.query_params.get("search") or "").strip()
 
@@ -1972,24 +2013,32 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
         serializer = DeepLinkRespondRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         items = serializer.validated_data["items"]
-        user = cast(User, request.user)
+        token_session = self._token_session()
+        viewer = self._viewer()
+        user = cast(User, viewer)
 
-        try:
-            session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
-        except (ValueError, TypeError, AttributeError):
-            raise Http404("Deep link session not found.") from None
+        if token_session is not None:
+            session_uuid = self._get_valid_session(pk or "").pk
+        else:
+            try:
+                session_uuid = pk if isinstance(pk, uuid.UUID) else uuid.UUID(str(pk))
+            except (ValueError, TypeError, AttributeError):
+                raise Http404("Deep link session not found.") from None
 
         with transaction.atomic():
-            session = (
-                DeepLinkSession.objects.select_for_update(of=("self",))
-                .select_related("context", "registration", "deployment")
-                .filter(pk=session_uuid, user=user)
-                .first()
+            locked = DeepLinkSession.objects.select_for_update(of=("self",)).select_related(
+                "context", "registration", "deployment"
             )
+            if token_session is not None:
+                session = locked.filter(pk=session_uuid, framed=True).first()
+            else:
+                session = locked.filter(pk=session_uuid, user=cast(User, request.user)).first()
             if session is None or session.is_consumed or session.is_expired:
                 raise Http404("Deep link session is invalid, expired, or already consumed.")
 
-            if session.context:
+            # A framed session has no browser session to hold a launch grant. Its elevated
+            # authority was checked when the signed launch was validated (learners are rejected).
+            if session.context and token_session is None:
                 grant = grant_for_context(request, session.context.id)
                 now = timezone.now()
                 if (
@@ -2023,7 +2072,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                         raise PermissionDenied(f"Event {item_id} is not visible.")
                     validated_items.append(("event", ev))
 
-            if session.context:
+            if session.context and session.user is not None:
                 for item_type, obj in validated_items:
                     if item_type == "org":
                         associate_organization(

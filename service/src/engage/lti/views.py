@@ -51,13 +51,18 @@ from .models import (
 from .registration import RegistrationError, frame_origin_for, register_platform
 from .services import (
     CORRELATION_COOKIE,
+    DEEP_LINKING_REQUEST_MESSAGE,
+    FRAMED_DOCUMENT_TARGETS,
+    FramedDeepLinkInactiveUserError,
     LTIError,
     LTIValidationError,
     _digest,
     append_correlation_binding,
     authorization_url,
     correlation_matches,
+    create_framed_deep_link_session,
     create_oidc_transaction,
+    is_framed_deep_link,
     issue_launch_grant,
     normalize_target,
     resolve_post_launch_destination,
@@ -267,6 +272,13 @@ def launch_view(request: HttpRequest) -> HttpResponse:
             document_target = "window"
             if isinstance(launch_presentation, dict):
                 document_target = str(launch_presentation.get("document_target", "window"))
+            # Moodle sends no document_target on Deep Linking requests but runs "Select content"
+            # in a modal iframe, which the browser reports in Sec-Fetch-Dest (stage 7.0 spike).
+            if (
+                launch.message_type == DEEP_LINKING_REQUEST_MESSAGE
+                and request.headers.get("Sec-Fetch-Dest", "").lower() in FRAMED_DOCUMENT_TARGETS
+            ):
+                document_target = "iframe"
 
             PendingLaunch.objects.create(
                 token_hash=token_hash,
@@ -288,8 +300,16 @@ def launch_view(request: HttpRequest) -> HttpResponse:
 
         continue_url = reverse("lti:continue", kwargs={"token": token})
 
+        framed_deep_link = (
+            launch.message_type == DEEP_LINKING_REQUEST_MESSAGE
+            and document_target in FRAMED_DOCUMENT_TARGETS
+        )
         if document_target == "window":
             response: HttpResponse = HttpResponseSeeOther(continue_url)
+        elif framed_deep_link:
+            # The picker must run inside the frame, so there is no new-tab landing page. The
+            # correlation value travels in the query because third-party cookies may be blocked.
+            response = HttpResponseSeeOther(f"{continue_url}?c={correlation}")
         else:
             continue_url = f"{continue_url}?c={correlation}"
             response = render(
@@ -356,6 +376,17 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 token_hash[:16],
             )
             return _invalid("Security check failed: correlation verification failed.")
+
+        if is_framed_deep_link(pending):
+            try:
+                _dl_session, dl_token = create_framed_deep_link_session(pending)
+            except FramedDeepLinkInactiveUserError:
+                return _invalid("Your account has been deactivated.", status_code=403)
+            pending.consumed_at = timezone.now()
+            pending.save(update_fields=["consumed_at"])
+            response = redirect(reverse("lti:deep_link_picker", kwargs={"token": dl_token}))
+            response["Referrer-Policy"] = "no-referrer"
+            return response
 
         if pending.registration.login_provider:
             identity = LTIIdentity.objects.filter(
@@ -525,6 +556,58 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
         f"default-src 'none'; frame-ancestors {issuer_origin}; "
         f"script-src 'nonce-{script_nonce}'; form-action {return_origin};"
     )
+    return response
+
+
+def _origin_of(url: str) -> str:
+    """Return the ``scheme://netloc`` origin of an absolute URL.
+
+    Args:
+        url: Absolute URL.
+
+    Returns:
+        The origin string.
+    """
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+@require_GET
+@never_cache
+@xframe_options_exempt
+@sensitive_variables("token")
+def deep_link_picker_view(request: HttpRequest, token: str) -> HttpResponse:
+    """Serve the SPA shell for the framed Deep Linking picker (stage 7.6).
+
+    The single-use token in the path identifies a framed ``DeepLinkSession``. The page is
+    frameable only by that registration's issuer origin and may submit forms only to itself and
+    to the platform's return URL. No session or CSRF cookie is written, and the Referer is
+    suppressed so the token never leaves this origin.
+
+    Args:
+        request: Incoming HTTP GET request.
+        token: Raw bearer token minted by the continue view.
+
+    Returns:
+        The SPA index page, or a bare 404 that cannot be framed.
+    """
+    session = (
+        DeepLinkSession.objects.select_related("registration")
+        .filter(token_hash=_digest(token), framed=True)
+        .first()
+    )
+    if session is None or not session.is_valid or not session.registration.enabled:
+        denied = HttpResponse("Deep link is invalid, expired, or already used.", status=404)
+        denied["Content-Security-Policy"] = "frame-ancestors 'none'"
+        denied["Referrer-Policy"] = "no-referrer"
+        vars(denied)["_has_been_logged"] = True
+        return denied
+    response = render(request, "index.html")
+    response["Content-Security-Policy"] = (
+        f"frame-ancestors {_origin_of(session.registration.issuer)}; "
+        f"form-action 'self' {_origin_of(session.return_url)}"
+    )
+    response["Referrer-Policy"] = "no-referrer"
     return response
 
 

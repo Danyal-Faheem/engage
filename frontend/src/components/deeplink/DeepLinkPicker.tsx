@@ -15,7 +15,7 @@ import {
   useDeepLinkSession,
   useRespondDeepLink,
 } from "../../hooks/useDeepLink";
-import { ApiError } from "../../lib/api";
+import { ApiError, setDeepLinkToken } from "../../lib/api";
 import { fluidSpring, tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { DeepLinkCandidate } from "../../types";
@@ -64,13 +64,50 @@ function handleOptionKey(event: React.KeyboardEvent<HTMLElement>, onToggle: () =
 }
 
 /**
+ * Posts the signed Deep Linking response to the LMS return URL from inside the frame.
+ *
+ * @param action - LMS return URL from the respond endpoint.
+ * @param jwt - Signed Deep Linking response.
+ */
+function postSignedResponse(action: string, jwt: string): void {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = action;
+  const input = document.createElement("input");
+  input.type = "hidden";
+  input.name = "JWT";
+  input.value = jwt;
+  form.appendChild(input);
+  document.body.appendChild(form);
+  form.submit();
+}
+
+/**
+ * The framed picker route (/lti/deep-link/:token/picker). The LMS shows it in a modal iframe, so
+ * it authenticates with the URL token instead of a session and renders without the app shell.
+ *
+ * @returns Deep link picker for the framed session.
+ */
+export const FramedDeepLinkPicker: React.FC = () => {
+  const { token } = useParams<{ token: string }>();
+  // Set during render so the first API request already carries the header.
+  setDeepLinkToken(token ?? null);
+  return (
+    <div className="min-h-screen bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 px-4 py-6 antialiased">
+      <DeepLinkPicker framedSessionId="current" />
+    </div>
+  );
+};
+
+/**
  * The picker screen. Selection persists across the Clubs and Events views. With one item allowed,
  * a new choice replaces the old one, which the footer states.
  *
  * @returns Deep link picker page.
  */
-export const DeepLinkPicker: React.FC = () => {
-  const { sessionId } = useParams<{ sessionId: string }>();
+export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedSessionId }) => {
+  const params = useParams<{ sessionId: string }>();
+  const sessionId = framedSessionId ?? params.sessionId;
   const session = useDeepLinkSession(sessionId);
   const respond = useRespondDeepLink(sessionId ?? "");
 
@@ -159,7 +196,13 @@ export const DeepLinkPicker: React.FC = () => {
     respond.mutate(
       { items: picked.map(({ type, id }) => ({ type, id })) },
       {
-        onSuccess: () => {
+        onSuccess: (response) => {
+          if (framedSessionId) {
+            // Framed picker: there is no session for the top-level return page, so the frame
+            // posts the signed response to the LMS itself.
+            postSignedResponse(response.form_action, response.jwt);
+            return;
+          }
           // The top-level return page auto-posts the signed response to the LMS. The respond
           // endpoint returns only the signed form, so the return path is built from the session.
           window.location.assign(`/lti/deep-link/${sessionId}/return/`);
