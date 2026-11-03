@@ -498,15 +498,25 @@ class Command(BaseCommand):
             )
 
     def check_proxy_ssl(self) -> None:
-        """Verify reverse proxy SSL header configuration."""
+        """Verify reverse proxy SSL header configuration.
+
+        The header only matters behind a TLS-terminating proxy. A DEBUG install on plain http has
+        none (the dev stack publishes runserver directly), so an unset header is expected there and
+        is not a warning. Every other install with the header unset still warns.
+        """
         header = getattr(settings, "SECURE_PROXY_SSL_HEADER", None)
-        if header is None:
-            self._warn(
-                "SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); "
-                "reverse proxy deployments must set ENGAGE_TRUST_PROXY=1."
-            )
-        else:
+        if header is not None:
             self._ok("SECURE_PROXY_SSL_HEADER is configured.")
+            return
+        debug: bool = getattr(settings, "DEBUG", False)
+        base_url = str(getattr(settings, "ENGAGE_PUBLIC_BASE_URL", "") or "").strip()
+        if debug and base_url.startswith("http://"):
+            self._ok("SECURE_PROXY_SSL_HEADER is unset; DEBUG on plain http has no TLS proxy.")
+            return
+        self._warn(
+            "SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); "
+            "reverse proxy deployments must set ENGAGE_TRUST_PROXY=1."
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Execute doctor diagnostic suite and evaluate exit conditions.

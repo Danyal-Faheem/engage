@@ -9,6 +9,8 @@ engage-job:
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
     ENGAGE_PUBLIC_BASE_URL: "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}"
     PYTHONPATH: "/app/service/src"
+    # No ENGAGE_TRUST_PROXY here: the dev web service is published straight from runserver, with
+    # no proxy in front, so trusting X-Forwarded-Proto would be wrong.
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
     # Tutor dev serves the LMS over plain HTTP on :8000 (lms/envs/tutor/development.py).

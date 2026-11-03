@@ -268,6 +268,42 @@ def test_doctor_proxy_warning_when_trust_proxy_off(
     assert "[OK]   SECURE_PROXY_SSL_HEADER is configured." in out.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("debug", "base_url", "expect_warning"),
+    [
+        pytest.param(True, "http://engage.example.edu", False, id="debug-plain-http"),
+        pytest.param(False, "http://engage.example.edu", True, id="production-plain-http"),
+        pytest.param(True, "https://engage.example.edu", True, id="debug-behind-tls"),
+        pytest.param(False, "https://engage.example.edu", True, id="production-behind-tls"),
+    ],
+)
+def test_doctor_proxy_warning_skips_only_debug_plain_http(
+    monkeypatch: pytest.MonkeyPatch, debug: bool, base_url: str, expect_warning: bool
+) -> None:
+    """The proxy header matters only behind a TLS proxy.
+
+    A DEBUG install on plain http has no proxy in front (the dev stack publishes the runserver
+    port directly), so a missing header is expected there. Every other install still warns.
+    """
+    from engage.accounts.management.commands.engage_doctor import Command
+
+    monkeypatch.setattr(settings, "DEBUG", debug)
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", None)
+    out = io.StringIO()
+    command = Command(stdout=out, no_color=True)
+
+    command.check_proxy_ssl()
+
+    if expect_warning:
+        assert command.warn_count == 1
+        assert "[WARN] SECURE_PROXY_SSL_HEADER is None" in out.getvalue()
+    else:
+        assert command.warn_count == 0
+        assert command.ok_count == 1
+        assert "SECURE_PROXY_SSL_HEADER is unset" in out.getvalue()
+
+
 @pytest.mark.django_db
 @pytest.mark.usefixtures("doctor_ready")
 def test_doctor_secret_key_checks(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -453,6 +453,18 @@ def test_dev_worker_has_no_source_mounts_without_source_dir(tutor_config):
     assert "volumes" not in dev["services"]["engage-worker"]
 
 
+def test_init_job_trusts_the_proxy_only_where_one_fronts_engage(tutor_config):
+    """Local Engage sits behind Caddy, so its init job trusts X-Forwarded-Proto as the web does.
+
+    The dev stack publishes runserver directly with no proxy, so its init job must not trust it.
+    """
+    _, env, config = tutor_config
+    local_job = yaml.safe_load(env.render_file(config, "local", "docker-compose.jobs.yml"))
+    dev_job = yaml.safe_load(env.render_file(config, "dev", "docker-compose.jobs.yml"))
+    assert local_job["services"]["engage-job"]["environment"]["ENGAGE_TRUST_PROXY"] == "1"
+    assert "ENGAGE_TRUST_PROXY" not in dev_job["services"]["engage-job"]["environment"]
+
+
 def test_lms_init_task_renders_connector_configuration(tutor_config):
     import ast
     import re

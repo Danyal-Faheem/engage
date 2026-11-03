@@ -3,6 +3,9 @@ engage-job:
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
     DJANGO_DEBUG: "0"
+    # Local Engage is served through Caddy, so the init job's doctor must trust the proxy header
+    # just as the web service does.
+    ENGAGE_TRUST_PROXY: "1"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     DATABASE_ADMIN_URL: "postgresql://{{ ENGAGE_DB_ADMIN_USER }}:{{ ENGAGE_DB_ADMIN_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
