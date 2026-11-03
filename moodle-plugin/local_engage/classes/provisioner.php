@@ -393,11 +393,7 @@ class provisioner {
         global $CFG, $DB;
         require_once($CFG->dirroot . '/mod/lti/locallib.php');
         $matched = [];
-        $types = $DB->get_records('lti_types', ['course' => get_site()->id, 'ltiversion' => LTI_VERSION_1P3]);
-        foreach ($types as $type) {
-            if (engage_config::normalise_origin(self::origin_of((string) $type->baseurl)) !== $engageorigin) {
-                continue;
-            }
+        foreach (self::find_lti_types($engageorigin) as $type) {
             $matched[] = (int) $type->id;
             $config = $DB->get_record('lti_types_config', ['typeid' => $type->id, 'name' => 'launchcontainer']);
             if ($config) {
@@ -414,6 +410,137 @@ class provisioner {
             $DB->update_record('lti_types', (object) $changes);
         }
         return $matched;
+    }
+
+    /**
+     * Find the LTI 1.3 tool types that were registered from an Engage origin, newest first.
+     *
+     * @param string $engageorigin The normalised Engage origin.
+     * @return \stdClass[] The lti_types records, keyed by id.
+     */
+    public static function find_lti_types(string $engageorigin): array {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/lti/locallib.php');
+        $found = [];
+        $types = $DB->get_records(
+            'lti_types',
+            ['course' => get_site()->id, 'ltiversion' => LTI_VERSION_1P3],
+            'id DESC'
+        );
+        foreach ($types as $type) {
+            if (engage_config::normalise_origin(self::origin_of((string) $type->baseurl)) === $engageorigin) {
+                $found[$type->id] = $type;
+            }
+        }
+        return $found;
+    }
+
+    /**
+     * The tool type that identifies this site to Engage: the newest one that was not rejected.
+     *
+     * Its client id is the "aud" of the signed credential push.
+     *
+     * @param string $engageorigin The normalised Engage origin.
+     * @return \stdClass|null The lti_types record, or null when none is registered.
+     */
+    public static function find_lti_type(string $engageorigin): ?\stdClass {
+        global $CFG;
+        require_once($CFG->dirroot . '/mod/lti/locallib.php');
+        foreach (self::find_lti_types($engageorigin) as $type) {
+            if ((int) $type->state !== LTI_TOOL_STATE_REJECTED && !empty($type->clientid)) {
+                return $type;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The id of the connector account, if it exists.
+     *
+     * @return int|null The user id, or null.
+     */
+    public static function get_connector_userid(): ?int {
+        global $CFG, $DB;
+        $id = $DB->get_field('user', 'id', [
+            'username' => self::USERNAME, 'mnethostid' => $CFG->mnet_localhost_id, 'deleted' => 0,
+        ]);
+        return $id ? (int) $id : null;
+    }
+
+    /**
+     * Read the connector's current web service token from Moodle's token table.
+     *
+     * @return string|null The token, or null when none exists.
+     */
+    public static function get_token(): ?string {
+        global $DB;
+        $userid = self::get_connector_userid();
+        $service = $DB->get_record('external_services', ['shortname' => self::SERVICE_SHORTNAME]);
+        if ($userid === null || !$service) {
+            return null;
+        }
+        $token = $DB->get_field_select(
+            'external_tokens',
+            'token',
+            'userid = ? AND externalserviceid = ? AND tokentype = ?',
+            [$userid, $service->id, EXTERNAL_TOKEN_PERMANENT],
+            IGNORE_MULTIPLE
+        );
+        return $token ? (string) $token : null;
+    }
+
+    /**
+     * Delete the connector's web service token(s).
+     *
+     * @return int The number of tokens removed.
+     */
+    public static function revoke_token(): int {
+        global $DB;
+        $userid = self::get_connector_userid();
+        $service = $DB->get_record('external_services', ['shortname' => self::SERVICE_SHORTNAME]);
+        if ($userid === null || !$service) {
+            return 0;
+        }
+        $params = ['userid' => $userid, 'externalserviceid' => $service->id];
+        $count = $DB->count_records('external_tokens', $params);
+        $DB->delete_records('external_tokens', $params);
+        return $count;
+    }
+
+    /**
+     * Read the Engage OAuth client from local_oauth2, if it exists.
+     *
+     * @return array{client_id: string, client_secret: string}|null
+     */
+    public static function read_oauth_client(): ?array {
+        global $DB;
+        if (!self::oauth_available()) {
+            return null;
+        }
+        $client = $DB->get_record('local_oauth2_client', ['client_id' => self::OAUTH_CLIENT_ID]);
+        if (!$client || (string) $client->client_secret === '') {
+            return null;
+        }
+        return ['client_id' => (string) $client->client_id, 'client_secret' => (string) $client->client_secret];
+    }
+
+    /**
+     * Point the existing Engage OAuth client at its final callback URL.
+     *
+     * @param string $redirecturi The Engage callback URL.
+     * @return bool Whether a client was updated.
+     */
+    public static function update_oauth_redirect_uri(string $redirecturi): bool {
+        global $DB;
+        if (!self::oauth_available()) {
+            return false;
+        }
+        $client = $DB->get_record('local_oauth2_client', ['client_id' => self::OAUTH_CLIENT_ID]);
+        if (!$client) {
+            return false;
+        }
+        $DB->set_field('local_oauth2_client', 'redirect_uri', $redirecturi, ['id' => $client->id]);
+        return true;
     }
 
     /**
