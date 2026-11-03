@@ -49,15 +49,18 @@ class connect_page {
     }
 
     /**
-     * The language string that describes a push result.
+     * The language string that describes a push result, as HTML for a notification.
+     *
+     * Moodle renders notifications as HTML, so the detail (which comes from Engage, an external
+     * server) is escaped here. Without this, markup such as links would reach the admin page.
      *
      * @param push_result $result The result.
-     * @return string Plain text, with the server's detail appended when there is one.
+     * @return string HTML: the language string, with the escaped server detail appended when there is one.
      */
     public static function describe(push_result $result): string {
         $text = get_string($result->get_string_identifier(), 'local_engage');
         if (!$result->is_success() && !$result->is_pending() && $result->detail !== '') {
-            $text .= ' (' . $result->detail . ')';
+            $text .= ' (' . s($result->detail) . ')';
         }
         return $text;
     }
