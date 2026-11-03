@@ -2964,6 +2964,35 @@ def test_engage_sync_once_fails_a_raising_discovery_job_without_its_message(
 
 
 @pytest.mark.django_db
+def test_engage_sync_once_keeps_a_connector_error_code_for_a_discovery_job(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A discovery job whose fetch raises ConnectorHttpError keeps that error code, as courses do.
+
+    too_large is terminal on the course path, so it must be terminal here too.
+    """
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=timezone.now(),
+    )
+
+    def discover(conn: Connector) -> list[Course]:
+        raise ConnectorHttpError("too_large", message="catalogue exceeds the page cap")
+
+    monkeypatch.setattr(
+        "engage.connectors.management.commands.engage_sync.discover_courses", discover
+    )
+
+    call_command("engage_sync", "--once", stdout=io.StringIO())
+
+    job.refresh_from_db()
+    assert job.status == SyncJob.Status.FAILED
+    assert job.error_code == "too_large"
+
+
+@pytest.mark.django_db
 def test_long_course_title_syncs_and_its_space_name_fits_the_field(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:

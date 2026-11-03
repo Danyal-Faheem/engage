@@ -509,16 +509,20 @@ def fail_job_after_exception(job: SyncJob, error_code: str, exc: BaseException) 
     hung-job recovery. The detail is the exception class name (or the HTTP detail of a
     ConnectorHttpError), never its message.
 
+    A ConnectorHttpError keeps its own error_code, as on the course path, so a too_large
+    catalogue is terminal and an auth failure backs off the same way.
+
     Args:
         job: Claimed SyncJob whose run raised.
-        error_code: Error category, such as "apply_error" or "upstream_error".
+        error_code: Error category for any other exception, such as "apply_error".
         exc: The exception the run raised.
 
     Returns:
         SyncResult for the failed job, which is requeued with backoff or marked failed.
     """
-    logger.exception("Sync job %s raised; recording it as %s", job.id, error_code)
-    return _handle_job_failure(job, error_code, error_detail=_failure_detail(exc))
+    code = exc.error_code if isinstance(exc, ConnectorHttpError) else error_code
+    logger.exception("Sync job %s raised; recording it as %s", job.id, code)
+    return _handle_job_failure(job, code, error_detail=_failure_detail(exc))
 
 
 def _record_job_failure(
