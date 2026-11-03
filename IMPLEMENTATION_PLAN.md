@@ -1916,6 +1916,7 @@ is recorded in `moodle-plugin/local_engage/README.md`; scrubbed samples are in
 | 7.7 | Packaging, CI and install docs | M | `ci: test local_engage with moodle-plugin-ci`, `ci: run moodle e2e nightly`, `docs: add moodle install guide` |
 | 7.8 | Frontend | S | `feat: show moodle provider on login`, `feat: show cohort spaces` |
 | 7.9 | Real Moodle acceptance and review | M | — |
+| 7.10 | Moodle connect wizard (owner decision 2026-11-04: encrypted secrets in the database) | L | see 7.10 |
 
 ### 7.0 Spike (S)
 
@@ -2327,6 +2328,86 @@ verified, fixed or recorded before the stage is marked DONE.
   origin match, which may reject unusual platform setups. The error message says why.
 
 ---
+
+### 7.10 Moodle connect wizard (L)
+
+**Owner decision (2026-11-04):** connector and login-provider secrets may be stored in Engage's
+database, encrypted. The "env only" rule is dropped for the wizard path. Env-named secrets
+(`client_secret_env`) stay supported and win when set.
+
+**Goal:** a Moodle admin connects a site without a shell. Install the plugin, open
+*Site administration > Server > Engage > Connect to Engage*, paste the invite URL, press
+**Connect**, wait for Engage staff to approve once, press **Finish setup**. No CLI, no copying of
+tokens.
+
+**Design:**
+1. **Encrypted secrets in Engage.** `ENGAGE_SECRETS_KEY` (env) holds one Fernet key, or a
+   comma-separated list for rotation: the first encrypts, all decrypt (`MultiFernet` from
+   `cryptography`, declared explicitly in `service/pyproject.toml`). `Connector` and
+   `LoginProvider` get `client_secret_encrypted` (text, blank, not editable, so it never reaches
+   an admin or DRF form) and `client_secret_env` becomes optional. `client_secret` resolves the
+   env var named by `client_secret_env` when set and non-empty, else the decrypted column. A
+   missing or invalid key makes the push endpoint refuse (503 `secrets_key_missing`) and
+   `engage_doctor` fail. `manage.py engage_reencrypt_secrets` re-encrypts all rows under the first
+   key. Migrations are additive.
+2. **Push endpoint** `POST /lti/platform/connect/`, CSRF-exempt, JSON, bound to a Dynamic
+   Registration. Auth is a short-lived RS256 JWT in `Authorization: Bearer`, signed by Moodle's own
+   LTI platform private key (the one behind its JWKS):
+   - header `kid`; claims `iss` = the platform issuer, `aud` = Engage's `client_id` for that
+     registration (string), `iat`, `exp` (at most 300 s after `iat`), `jti` (16+ chars), `bsh` =
+     lowercase hex SHA-256 of the raw request body. Engage looks the registration up by
+     (`iss`, `aud`), unverified, only to find the JWKS URL, then verifies the signature against the
+     registration's `platform_jwks_url`, fetched through `http_guard.guarded_request`.
+   - the registration must be `source=dynamic`. Otherwise 409 `not_dynamic`. If it is not yet
+     enabled: 409 `pending_approval` (the plugin shows "waiting for approval"). Disabled after
+     approval, it also returns `pending_approval`; the plugin text says "not approved or
+     disabled".
+   - `jti` is stored (`lti.ConnectAssertion`, unique per registration) and a replay is refused
+     with 401 `replayed`. Rows are purged by `engage_purge_expired`.
+   - body (max 16 KiB, else 413): `{"base_url": "...", "ws_token": "...", "oauth": {"client_id":
+     "...", "client_secret": "..."}}`. `oauth` is optional. `base_url` must have the same origin
+     as `iss` (compared by parsed components). OIDC endpoints are derived from `base_url` by the
+     existing Moodle adapter, so they are not sent.
+   - effects, in one transaction holding a row lock on the registration: create or update the
+     Moodle `Connector` (linked to the registration) and, when `oauth` is present, the Moodle
+     `LoginProvider` (linked to the registration), both with encrypted secrets; queue the first
+     sync. A repeat push updates in place (rotation). Response: `{"status": "connected",
+     "connector_id": ..., "login_provider_id": ... or null}`. Never echo secrets.
+   - errors are JSON `{"error": "<code>", "detail": "<text>"}`; codes: `invalid_json`,
+     `too_large`, `missing_assertion`, `invalid_assertion`, `unknown_registration`,
+     `bad_signature`, `expired`, `replayed`, `not_dynamic`, `pending_approval`,
+     `base_url_mismatch`, `invalid_payload`, `secrets_key_missing`, `rate_limited`,
+     `connector_conflict`, `jwks_unavailable`.
+   - rate limit: 10 attempts per registration per minute (cache counter).
+3. **Moodle plugin.** Admin external page "Connect to Engage" (`moodle/site:config`, sesskey on
+   every POST). States: not configured, registration started, waiting for approval, ready to
+   finish, connected, error. Buttons: **Connect** (validate the invite with `engage_config`, then
+   Moodle's own Dynamic Registration flow), **Finish setup** (activate the tool, container New
+   window, `coursevisible`, then the existing `provisioner` for the connector user, role, service,
+   token and the `local_oauth2` client if installed, then push), **Rotate credentials** (new token
+   and push), **Disconnect** (revoke the token; tells the admin to disable the registration in
+   Engage). A `pusher` class does the signed POST through Moodle's `curl` class and returns a
+   result code; an optional scheduled task retries a failed push. The CLIs keep working.
+
+**Security rules:**
+- A secret is never logged, never in an admin form field, never in an API response, never in an
+  exception message or a `repr`.
+- The JWT must verify against the registration's own JWKS; the push endpoint trusts nothing in the
+  body for identity. Constant-time comparisons for hashes; the replay check is a unique index.
+- The Moodle page only accepts POST with a valid sesskey and `moodle/site:config`. The token lives
+  in Moodle's `external_tokens` table only; the plugin stores no copy.
+- The wizard path accepts plain `http` only when `DEBUG` is on, as the rest of Dynamic Registration.
+
+**Acceptance:** a unit test per rejection path (bad signature, wrong `aud`/`iss`, expired,
+over-long lifetime, replayed `jti`, pending, disabled, manual registration, `base_url` mismatch,
+oversize body, no key configured, rate limit), the happy path, rotation, and a PostgreSQL run of
+the push tests. Live: on Moodle 4.5, invite, Connect, approve in Engage admin, Finish setup, a
+student launch and a sync run, with no CLI. Reduced pass on Moodle 5.3.
+
+**Planned commits:** `docs: plan the moodle connect wizard`, `build: declare cryptography`,
+`feat: store connector secrets encrypted`, `feat: accept moodle credentials from a signed push`,
+`feat: report secret key health in doctor`, `feat: add connect to engage settings page`,
+`feat: push credentials from moodle`, `docs: document the moodle connect wizard`.
 
 ## Roadmap (re-plan in detail before starting)
 
