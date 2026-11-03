@@ -24,7 +24,8 @@ In the release zip the top folder is `engage/`.
    The invite URL is shown once and is single use.
 2. In Moodle open *Site administration > Plugins > Local plugins > Register Moodle with Engage*,
    paste the invite URL and press "Start registration". Moodle's own LTI Advantage flow does the
-   protocol work; the invite is not stored by the plugin.
+   protocol work inside a frame on that page (the same way Moodle's Manage tools page runs it), so
+   Engage's "registration finished" message reaches the page; the invite is not stored by the plugin.
 3. Engage staff approve the new registration in Engage. It is created disabled.
 4. Back on the Moodle server, finish the tool configuration. This sets the launch container to
    "New window" and makes the tool available in the activity chooser:
@@ -39,10 +40,16 @@ In the release zip the top folder is `engage/`.
 ## 4. Provision the connector
 
 ```
+umask 077
 php local/engage/cli/provision.php --engage-url=https://engage.example.edu \
+    --ip-restriction=203.0.113.7 \
     [--oauth --provider-id=<engage login provider uuid>] \
-    [--ip-restriction=203.0.113.7] [--hidden-courses] > connector.json
+    [--hidden-courses] [--adopt-existing] > connector.json
+chmod 600 connector.json   # holds the token and OAuth secret; delete it once the values are in the Engage environment
 ```
+
+`--ip-restriction` is optional but strongly recommended: without it the command warns on stderr
+that anyone holding the token can use it from anywhere.
 
 The command is idempotent. Re-running it **rotates** the web service token (and the OAuth client
 secret with `--oauth`), so update the Engage environment afterwards. Its only stdout output is
@@ -56,11 +63,18 @@ What it creates:
   `moodle/course:view`, `moodle/course:enrolreview`, `moodle/user:viewdetails`,
   `moodle/cohort:view`, `moodle/site:accessallgroups` (plus `moodle/course:viewhiddencourses` with
   `--hidden-courses`). It does not hold `moodle/course:managegroups`.
-* User `engage_connector` with manual authentication and a random password nobody knows. Moodle
-  refuses web service tokens for accounts with the `nologin` plugin, so manual is required.
+* User `engage_connector` with manual authentication and a random password nobody knows (it never
+  logs in; only its token is used). Moodle refuses tokens for `nologin` accounts, and for the
+  `webservice` authentication plugin only on 5.3 unless an administrator enabled it site-wide, so
+  manual is used. The plugin marks the account it creates with a user preference. If a user named
+  `engage_connector` already exists that the plugin did not create, provisioning stops with an
+  error rather than giving it the connector role (on a site with self-registration someone else
+  may control the name). Pass `--adopt-existing` to take it over deliberately: its password is
+  replaced and it must hold no other role assignment.
 * The restricted external service `local_engage_connector` (declared in `db/services.php`) with
   exactly these functions: `core_course_get_courses_by_field`, `core_enrol_get_enrolled_users`,
-  `core_cohort_search_cohorts`, `core_cohort_get_cohorts`, `core_cohort_get_cohort_members`.
+  `core_cohort_search_cohorts`, `core_cohort_get_cohort_members` (the same four functions as Engage's
+  Moodle adapter allowlist).
 * A permanent token for that user, optionally restricted to the given IP addresses or CIDR ranges
   (use Engage's egress address).
 * With `--oauth`, if the optional `local_oauth2` plugin is installed, an OAuth client `engage`

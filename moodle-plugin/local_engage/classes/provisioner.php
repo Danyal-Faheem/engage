@@ -35,6 +35,12 @@ class provisioner {
     /** @var string Username of the connector account. */
     public const USERNAME = 'engage_connector';
 
+    /** @var string Authentication plugin of the connector account (see ensure_user() for why not webservice). */
+    public const AUTH = 'manual';
+
+    /** @var string User preference marking the connector account as created by this plugin. */
+    public const MARKER_PREFERENCE = 'local_engage_connector_account';
+
     /** @var string Shortname of the external service declared in db/services.php. */
     public const SERVICE_SHORTNAME = 'local_engage_connector';
 
@@ -67,7 +73,6 @@ class provisioner {
         'core_course_get_courses_by_field',
         'core_enrol_get_enrolled_users',
         'core_cohort_search_cohorts',
-        'core_cohort_get_cohorts',
         'core_cohort_get_cohort_members',
     ];
 
@@ -121,21 +126,57 @@ class provisioner {
     }
 
     /**
-     * Create the connector user if missing.
+     * Create the connector user if missing, or re-activate the one this plugin created.
      *
-     * The account uses the manual authentication plugin with a random password nobody knows,
-     * because Moodle refuses web service tokens for accounts with the nologin plugin. An
-     * existing account is re-activated but its password is never touched.
+     * The account uses the manual authentication plugin with a random password nobody knows.
+     * Moodle refuses web service tokens for the nologin plugin. The "webservice" plugin, which
+     * would also refuse interactive logins, works with tokens on 4.5 only: on 5.3 the token is
+     * refused (wsaccessusernologin) unless the administrator has enabled that plugin site-wide,
+     * and the provisioning command should not change the site's authentication settings.
      *
+     * The plugin marks the account it creates with a user preference. An account with the same
+     * username that the plugin did not create is refused, because on a site with self-registration
+     * a stranger could have claimed the name and would inherit the connector role. With $adopt the
+     * operator takes the account over explicitly: its password is replaced, and it must hold no
+     * other role assignment.
+     *
+     * @param bool $adopt Take over an existing account that this plugin did not create.
      * @return int The user id.
+     * @throws \moodle_exception When an unmarked account exists and cannot be adopted.
      */
-    public static function ensure_user(): int {
+    public static function ensure_user(bool $adopt = false): int {
         global $CFG, $DB;
         $user = $DB->get_record('user', ['username' => self::USERNAME, 'mnethostid' => $CFG->mnet_localhost_id]);
         if ($user) {
-            if ($user->deleted || $user->suspended || $user->auth !== 'manual') {
+            $marked = (bool) get_user_preferences(self::MARKER_PREFERENCE, null, $user->id);
+            if (!$marked) {
+                if (!$adopt) {
+                    throw new \moodle_exception('connectoruserexists', 'local_engage');
+                }
+                $systemcontext = \context_system::instance();
+                $others = $DB->count_records_select(
+                    'role_assignments',
+                    'userid = :userid AND NOT (roleid = :roleid AND contextid = :contextid)',
+                    [
+                        'userid' => $user->id,
+                        'roleid' => (int) $DB->get_field('role', 'id', ['shortname' => self::ROLE_SHORTNAME]),
+                        'contextid' => $systemcontext->id,
+                    ]
+                );
+                if ($others > 0) {
+                    throw new \moodle_exception('connectoruserhasroles', 'local_engage');
+                }
                 $DB->update_record('user', (object) [
-                    'id' => $user->id, 'deleted' => 0, 'suspended' => 0, 'auth' => 'manual',
+                    'id' => $user->id, 'deleted' => 0, 'suspended' => 0, 'auth' => self::AUTH,
+                    'password' => hash_internal_user_password(random_string(40)),
+                    'timemodified' => time(),
+                ]);
+                set_user_preference(self::MARKER_PREFERENCE, 1, $user->id);
+                return (int) $user->id;
+            }
+            if ($user->deleted || $user->suspended || $user->auth !== self::AUTH) {
+                $DB->update_record('user', (object) [
+                    'id' => $user->id, 'deleted' => 0, 'suspended' => 0, 'auth' => self::AUTH,
                     'timemodified' => time(),
                 ]);
             }
@@ -148,16 +189,19 @@ class provisioner {
             'firstname' => 'Engage',
             'lastname' => 'Connector',
             'email' => 'engage-connector@example.invalid',
-            'auth' => 'manual',
+            'auth' => self::AUTH,
             'confirmed' => 1,
             'emailstop' => 1,
             'mnethostid' => $CFG->mnet_localhost_id,
         ];
         if (class_exists(\core\user::class) && method_exists(\core\user::class, 'create_user')) {
-            return (int) \core\user::create_user($newuser, false, false); // Moodle 5.3+.
+            $userid = (int) \core\user::create_user($newuser, false, false); // Moodle 5.3+.
+        } else {
+            require_once($CFG->dirroot . '/user/lib.php');
+            $userid = (int) user_create_user($newuser, false, false);
         }
-        require_once($CFG->dirroot . '/user/lib.php');
-        return (int) user_create_user($newuser, false, false);
+        set_user_preference(self::MARKER_PREFERENCE, 1, $userid);
+        return $userid;
     }
 
     /**
@@ -390,7 +434,7 @@ class provisioner {
      * Run the whole provisioning sequence.
      *
      * @param array $options Keys: ipRestriction (string), hiddenCourses (bool), oauth (bool),
-     *                       engageOrigin (string), providerId (string).
+     *                       engageOrigin (string), providerId (string), adoptExisting (bool).
      * @return array The operator-facing result: connector, login_provider and notes.
      */
     public static function provision(array $options = []): array {
@@ -398,11 +442,16 @@ class provisioner {
         $notes = [];
         self::ensure_webservices_enabled();
         $roleid = self::ensure_role(!empty($options['hiddenCourses']));
-        $userid = self::ensure_user();
+        $userid = self::ensure_user(!empty($options['adoptExisting']));
         self::ensure_role_assignment($roleid, $userid);
         $service = self::ensure_service();
         self::ensure_authorised_user($service, $userid);
-        $token = self::rotate_token($service, $userid, (string) ($options['ipRestriction'] ?? ''));
+        $iprestriction = (string) ($options['ipRestriction'] ?? '');
+        $token = self::rotate_token($service, $userid, $iprestriction);
+        if (trim($iprestriction) === '') {
+            $notes[] = get_string('noiprestrictionwarning', 'local_engage');
+        }
+        $notes[] = get_string('rotationwarning', 'local_engage', !empty($options['oauth']) ? ' and the OAuth client secret' : '');
 
         $loginprovider = null;
         if (!empty($options['oauth'])) {

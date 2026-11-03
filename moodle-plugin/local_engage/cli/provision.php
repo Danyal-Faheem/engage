@@ -40,6 +40,7 @@ require_once($CFG->libdir . '/clilib.php');
     'oauth' => false,
     'ip-restriction' => '',
     'hidden-courses' => false,
+    'adopt-existing' => false,
 ], ['h' => 'help']);
 
 if ($unrecognised) {
@@ -55,10 +56,13 @@ Options:
 --oauth                 Also create the OAuth client in local_oauth2 (rotates its secret)
 --ip-restriction=LIST   Restrict the token to these IPs/CIDRs (Engage's egress address), comma separated
 --hidden-courses        Also let the connector see hidden courses
+--adopt-existing        Take over an existing 'engage_connector' account this plugin did not create
+                        (its password is replaced; it must hold no other role assignment)
 -h, --help              Print this help
 
 Prints one JSON document with the connector token (and OAuth client secret) to stdout. Re-running
-rotates both. Keep the output secret.
+rotates both and invalidates the previous ones until the Engage environment is updated. Keep the
+output secret: run with umask 077 and redirect to a file that only you can read.
 ";
     exit(0);
 }
@@ -81,13 +85,19 @@ if (!\local_engage\provisioner::is_valid_ip_restriction((string) $options['ip-re
 
 \core\session\manager::set_user(get_admin());
 
-$result = \local_engage\provisioner::provision([
-    'ipRestriction' => $options['ip-restriction'],
-    'hiddenCourses' => (bool) $options['hidden-courses'],
-    'oauth' => (bool) $options['oauth'],
-    'engageOrigin' => $engageorigin,
-    'providerId' => (string) $options['provider-id'],
-]);
+try {
+    $result = \local_engage\provisioner::provision([
+        'ipRestriction' => $options['ip-restriction'],
+        'hiddenCourses' => (bool) $options['hidden-courses'],
+        'adoptExisting' => (bool) $options['adopt-existing'],
+        'oauth' => (bool) $options['oauth'],
+        'engageOrigin' => $engageorigin,
+        'providerId' => (string) $options['provider-id'],
+    ]);
+} catch (\moodle_exception $exception) {
+    // Nothing has been rotated or printed when the account check fails.
+    cli_error($exception->getMessage());
+}
 
 foreach ($result['notes'] as $note) {
     fwrite(STDERR, $note . "\n");
