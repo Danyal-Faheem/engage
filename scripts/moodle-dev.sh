@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-command local Moodle + Engage stack for development and side-by-side comparison.
 #
-#   scripts/moodle-dev.sh up     [--branch MOODLE_405_STABLE|MOODLE_503_STABLE]
+#   scripts/moodle-dev.sh up     [--branch MOODLE_405_STABLE|MOODLE_503_STABLE] [--wiring wizard|cli]
 #   scripts/moodle-dev.sh down   stop Moodle and Engage (keeps data, `up` resumes quickly)
 #   scripts/moodle-dev.sh reset  remove containers, volumes and .moodle-dev/<version>/
 #   scripts/moodle-dev.sh status
@@ -45,12 +45,15 @@ fi
 STAFF_EMAIL="engage-admin@example.com"
 
 BRANCH="MOODLE_405_STABLE"
+WIRING="wizard"   # wizard: the plugin's Connect to Engage page, driven headless; cli: the CLI path
 CMD=""
 MANAGE_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
     --branch=*) BRANCH="${1#--branch=}"; shift ;;
+    --wiring) WIRING="${2:?--wiring needs a value}"; shift 2 ;;
+    --wiring=*) WIRING="${1#--wiring=}"; shift ;;
     up|down|reset|status|creds) CMD="$1"; shift ;;
     manage) CMD="manage"; shift; MANAGE_ARGS=("$@"); break ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -59,6 +62,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$CMD" ] || { sed -n '2,8p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 
+case "$WIRING" in wizard|cli) ;; *) echo "unsupported --wiring $WIRING (use wizard or cli)" >&2; exit 2 ;; esac
 case "$BRANCH" in
   MOODLE_405_STABLE) SHORT=405; MOODLE_PORT=8120; OAUTH2_TAG="$OAUTH2_TAG_405"; OAUTH2_COMMIT="$OAUTH2_COMMIT_405" ;;
   MOODLE_503_STABLE) SHORT=503; MOODLE_PORT=8121; OAUTH2_TAG="$OAUTH2_TAG_503"; OAUTH2_COMMIT="$OAUTH2_COMMIT_503" ;;
@@ -217,6 +221,11 @@ prepare_engage() {
   if [ ! -f "$ENV_FILE" ]; then
     ( umask 077; printf 'DJANGO_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > "$ENV_FILE" )
   fi
+  # Key for the secrets Engage stores encrypted (the wizard's pushed token and OAuth secret): a
+  # Fernet key is 32 random bytes, url-safe base64. Written once, never printed.
+  if ! grep -q '^ENGAGE_SECRETS_KEY=' "$ENV_FILE"; then
+    ( umask 077; printf 'ENGAGE_SECRETS_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n')" >> "$ENV_FILE" )
+  fi
   if [ ! -f "$ROOT/frontend/dist/index.html" ] && [ ! -f "$ROOT/service/src/engage/spa/index.html" ]; then
     log "building the Engage frontend (npm ci + build)"
     (cd "$ROOT/frontend" && npm ci --no-audit --no-fund > /dev/null && npm run build > /dev/null)
@@ -314,12 +323,45 @@ PY
   touch "$STATE/provisioned"
 }
 
-# The single wiring entry point: today it uses the CLI path (Dynamic Registration driven in a
-# headless browser, then provision.php). Swap this body for the plugin's "Connect to Engage"
-# wizard flow when that lands; nothing else in `up` depends on how the wiring is done.
+# Wizard wiring: the plugin's "Connect to Engage" page, driven as the Moodle admin in a headless
+# browser. Engage supplies the invite and the approval; there is no CLI provisioning and no
+# connector creation here, because the Connector and LoginProvider come from Moodle's signed push.
+wizard_wire() {
+  [ -e "$STATE/provisioned" ] && return
+  # shellcheck disable=SC1090
+  . "$CREDS"
+  local invite="$STATE/invite_url"
+  ( umask 077; ENGAGE_DEV_STAFF_PASSWORD="$ENGAGE_STAFF_PASSWORD" \
+      engage_manage shell < "$HELPERS/engage_prepare.py" | tail -n 1 > "$invite" )
+  if [ "$(cat "$invite")" = "REGISTERED" ]; then
+    rm -f "$invite"; die "Engage already has an approved Moodle registration; run 'reset' first"
+  fi
+  mkdir -p "$DIR/artifacts"
+  local shots="${WIZARD_SHOT_DIR:-$DIR/artifacts}"
+  wizard_step() {
+    FRONTEND_DIR="$ROOT/frontend" MOODLE_URL="$MOODLE_URL" MOODLE_ADMIN_USER=admin \
+      MOODLE_ADMIN_PASSWORD="$MOODLE_ADMIN_PASSWORD" ARTIFACT_DIR="$shots" \
+      INVITE_URL_FILE="$invite" WIZARD_STEP="$1" node "$HELPERS/wizard_connect.mjs"
+  }
+  log "Connect to Engage page: paste the invite, Connect (Moodle's Dynamic Registration)"
+  wizard_step connect
+  rm -f "$invite"
+  log "Finish setup before approval (expecting 'waiting for approval')"
+  wizard_step finish_pending
+  engage_manage shell < "$HELPERS/engage_approve.py" > /dev/null
+  log "approved in Engage; Check again"
+  wizard_step finish
+  touch "$STATE/provisioned"
+}
+
+# The single wiring entry point: the plugin's wizard by default, the CLI path with --wiring cli.
 wire_engage() {
-  register_and_approve
-  provision_and_connect
+  if [ "$WIRING" = "cli" ]; then
+    register_and_approve
+    provision_and_connect
+  else
+    wizard_wire
+  fi
 }
 
 add_activity() {
