@@ -420,6 +420,41 @@ def _failure_detail(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _claim_is_current(job: SyncJob) -> bool:
+    """Lock the job row and report whether this worker still holds the job's claim.
+
+    The claim is current while the row is RUNNING with the claimed_at this worker was given.
+    Hung-job recovery can requeue a slow job, and another worker can then claim it, which moves
+    claimed_at. The row lock taken here blocks any such requeue until the caller's transaction
+    ends. Callers must write the job in that same transaction.
+
+    Args:
+        job: The job this worker is running.
+
+    Returns:
+        True when the row still shows this worker's claim.
+    """
+    rows = list(
+        SyncJob.objects.select_for_update().filter(pk=job.pk).values_list("status", "claimed_at")
+    )
+    return rows == [(SyncJob.Status.RUNNING, job.claimed_at)]
+
+
+def _abandon_stale_claim(job: SyncJob) -> SyncResult:
+    """Return the result for a worker whose claim was taken over, without writing anything.
+
+    Args:
+        job: The job whose claim was superseded.
+
+    Returns:
+        A skipped SyncResult with error_code "superseded_claim".
+    """
+    logger.warning(
+        "Sync job %s was reclaimed by another worker; leaving the new claim as is", job.id
+    )
+    return SyncResult(status="skipped", error_code="superseded_claim")
+
+
 def _handle_job_failure(
     job: SyncJob,
     error_code: str,
@@ -431,7 +466,8 @@ def _handle_job_failure(
     """Record a failure for a job and reschedule backoff retry or mark failed.
 
     A failed job leaves the course's synced_at alone. The enqueue paths skip a course whose
-    job failed recently, so a too-large course is not refetched on every tick.
+    job failed recently, so a too-large course is not refetched on every tick. A worker whose
+    claim was taken over records nothing.
 
     Args:
         job: SyncJob instance to fail.
@@ -439,6 +475,34 @@ def _handle_job_failure(
         counters: Metric counters or error context.
         now: Optional current timestamp.
         error_detail: Bounded, PII-free failure detail (see _failure_detail).
+
+    Returns:
+        SyncResult indicating failure, or a skipped result when the claim was superseded.
+    """
+    with transaction.atomic():
+        if not _claim_is_current(job):
+            return _abandon_stale_claim(job)
+        return _record_job_failure(
+            job, error_code, counters=counters, now=now, error_detail=error_detail
+        )
+
+
+def _record_job_failure(
+    job: SyncJob,
+    error_code: str,
+    *,
+    counters: dict[str, Any] | None,
+    now: datetime.datetime | None,
+    error_detail: str,
+) -> SyncResult:
+    """Write the failure state of a job that this worker still holds.
+
+    Args:
+        job: SyncJob instance to fail, claimed by this worker.
+        error_code: Error code category string.
+        counters: Metric counters or error context.
+        now: Optional current timestamp.
+        error_detail: Bounded, PII-free failure detail.
 
     Returns:
         SyncResult indicating failure.
@@ -567,26 +631,33 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     """
     if not job.connector.enabled:
         # Defence in depth: a job claimed before its connector was disabled never reaches the LMS.
-        job.status = SyncJob.Status.SKIPPED
-        job.error_code = "connector_disabled"
-        job.error_detail = ""
-        job.finished_at = timezone.now()
-        job.save(update_fields=["status", "error_code", "error_detail", "finished_at"])
+        with transaction.atomic():
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
+            job.status = SyncJob.Status.SKIPPED
+            job.error_code = "connector_disabled"
+            job.error_detail = ""
+            job.finished_at = timezone.now()
+            job.save(update_fields=["status", "error_code", "error_detail", "finished_at"])
         return SyncResult(status="skipped", error_code="connector_disabled")
 
     if job.course is None:
         if job.program:
-            reconcile_program_space(job.program)
-            now = timezone.now()
-            job.status = SyncJob.Status.SUCCEEDED
-            job.finished_at = now
-            job.save(update_fields=["status", "finished_at"])
+            with transaction.atomic():
+                if not _claim_is_current(job):
+                    return _abandon_stale_claim(job)
+                reconcile_program_space(job.program)
+                job.status = SyncJob.Status.SUCCEEDED
+                job.finished_at = timezone.now()
+                job.save(update_fields=["status", "finished_at"])
             return SyncResult(status="succeeded")
         discover_courses(job.connector)
-        now = timezone.now()
-        job.status = SyncJob.Status.SUCCEEDED
-        job.finished_at = now
-        job.save(update_fields=["status", "finished_at"])
+        with transaction.atomic():
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
+            job.status = SyncJob.Status.SUCCEEDED
+            job.finished_at = timezone.now()
+            job.save(update_fields=["status", "finished_at"])
         return SyncResult(status="succeeded")
 
     # 1. Fetch phase (no database writes)
@@ -605,11 +676,14 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         now = timezone.now()
         if course.status == Course.Status.ARCHIVED:
             # An archived course stays archived and keeps its updated_at, so retention can fire.
-            Course.objects.filter(pk=course.pk).update(synced_at=now)
-            job.status = SyncJob.Status.SUCCEEDED
-            job.finished_at = now
-            job.counters = {"missing": 1}
-            job.save(update_fields=["status", "finished_at", "counters"])
+            with transaction.atomic():
+                if not _claim_is_current(job):
+                    return _abandon_stale_claim(job)
+                Course.objects.filter(pk=course.pk).update(synced_at=now)
+                job.status = SyncJob.Status.SUCCEEDED
+                job.finished_at = now
+                job.counters = {"missing": 1}
+                job.save(update_fields=["status", "finished_at", "counters"])
             return SyncResult(status="succeeded", counters={"missing": 1})
         # Archived only after a second miss over 7 days: a successful sync clears missing_since.
         if course.missing_since is None:
@@ -622,14 +696,15 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         course.synced_at = now
 
         with transaction.atomic():
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
             course.save(update_fields=["status", "missing_since", "synced_at", "updated_at"])
             if course.status == Course.Status.ARCHIVED:
                 reconcile_spaces(course)
-
-        job.status = SyncJob.Status.SUCCEEDED
-        job.finished_at = now
-        job.counters = {"missing": 1}
-        job.save(update_fields=["status", "finished_at", "counters"])
+            job.status = SyncJob.Status.SUCCEEDED
+            job.finished_at = now
+            job.counters = {"missing": 1}
+            job.save(update_fields=["status", "finished_at", "counters"])
         return SyncResult(status="succeeded", counters={"missing": 1})
 
     max_enrollments = int(getattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 50000))
@@ -751,6 +826,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     # 3. Apply phase. One transaction: any exception rolls back every write in it.
     try:
         with transaction.atomic():
+            # First statement: lock the job row, so a reclaim cannot land between this check
+            # and the writes below. A reclaimed worker writes nothing.
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
             now = timezone.now()
             stale_before = now - datetime.timedelta(days=1)
 

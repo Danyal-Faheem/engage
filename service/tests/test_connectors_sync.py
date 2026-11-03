@@ -6,6 +6,7 @@ import datetime
 import io
 import json
 import threading
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock
 from urllib.parse import urlsplit
@@ -762,7 +763,11 @@ def test_claim_next_job_and_crash_recovery(connector: Connector, course: Course)
     # delay for attempt 2 is 2^2 = 4 minutes
     assert claimed.not_before == now + datetime.timedelta(minutes=4)
 
-    # 3. Permanent failure after 5 attempts
+    # 3. Permanent failure after 5 attempts. The failed job was requeued, so this worker
+    # must claim it again before failing it again.
+    reclaimed = claim_next_job("worker-test", now=now + datetime.timedelta(minutes=10))
+    assert reclaimed is not None
+    claimed = reclaimed
     claimed.attempts = 4
     _handle_job_failure(claimed, "upstream_error", now=now)
     claimed.refresh_from_db()
@@ -1794,7 +1799,10 @@ def test_too_large_course_is_not_refetched_on_every_tick(
     monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
 
     now = timezone.now()
-    job = next(j for j in enqueue_due(now=now) if j.course_id == course.id)
+    queued = next(j for j in enqueue_due(now=now) if j.course_id == course.id)
+    job = claim_next_job("worker-test", now=now)
+    assert job is not None
+    assert job.id == queued.id
     assert sync_course(job).error_code == "too_large"
 
     course.refresh_from_db()
@@ -2668,3 +2676,86 @@ def test_long_course_title_syncs_and_its_space_name_fits_the_field(
     assert course.title == long_title
     assert course.space is not None
     assert len(course.space.name) == 255
+
+
+class _ReclaimDuringFetchAdapter(FakeConnectorAdapter):
+    """Runs a callback in the fetch phase, as if another worker reclaimed the job meanwhile."""
+
+    def __init__(self, on_fetch: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._on_fetch = on_fetch
+
+    def get_course(self, external_id: str) -> RemoteCourse | None:
+        self._on_fetch()
+        return super().get_course(external_id)
+
+
+def _requeue_and_reclaim_as_another_worker(now: datetime.datetime) -> None:
+    """Act as hung-job recovery followed by a second worker that claims the requeued job."""
+    assert claim_next_job("worker-b", now=now) is None
+    assert claim_next_job("worker-b", now=now + datetime.timedelta(minutes=3)) is not None
+
+
+@pytest.mark.django_db
+def test_reclaimed_worker_does_not_apply_its_snapshot(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow worker reclaimed during its fetch commits nothing and leaves the new claim alone."""
+    now = timezone.now()
+    stale_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now - datetime.timedelta(minutes=45),
+    )
+    adapter = _ReclaimDuringFetchAdapter(
+        on_fetch=lambda: _requeue_and_reclaim_as_another_worker(now),
+        course=_remote_course(course),
+        enrollments=_learners("sw", 2),
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(stale_job)
+
+    assert result.status == "skipped"
+    assert result.error_code == "superseded_claim"
+    assert not Enrollment.objects.filter(course=course).exists()
+    course.refresh_from_db()
+    assert course.synced_at is None
+    stale_job.refresh_from_db()
+    assert stale_job.status == SyncJob.Status.RUNNING
+    assert stale_job.claimed_at == now + datetime.timedelta(minutes=3)
+
+
+@pytest.mark.django_db
+def test_reclaimed_worker_failure_does_not_overwrite_the_new_claim(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reclaimed worker whose fetch fails must not requeue the job over the newer claim."""
+    now = timezone.now()
+    stale_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now - datetime.timedelta(minutes=45),
+    )
+    adapter = _ReclaimDuringFetchAdapter(
+        on_fetch=lambda: _requeue_and_reclaim_as_another_worker(now),
+        course=_remote_course(course),
+        enrollments=_learners("sf", 2),
+        fail_with_http_error="upstream_error",
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(stale_job)
+
+    assert result.status == "skipped"
+    assert result.error_code == "superseded_claim"
+    stale_job.refresh_from_db()
+    assert stale_job.status == SyncJob.Status.RUNNING
+    assert stale_job.claimed_at == now + datetime.timedelta(minutes=3)
+    # Only the reclaim's own requeue counted: the stale worker added no attempt.
+    assert stale_job.attempts == 1
+    assert stale_job.error_code == ""
