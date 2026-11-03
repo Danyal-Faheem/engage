@@ -452,49 +452,97 @@ def _handle_job_failure(
     if counters is not None:
         job.counters = counters
 
+    requeued = False
     if job.attempts >= 5 or error_code in {"suspicious_shrink", "too_large"}:
         job.status = SyncJob.Status.FAILED
         job.finished_at = now
+    elif _has_queued_sibling(job):
+        _supersede(job, now)
     else:
-        has_queued = (
-            SyncJob.objects.filter(
-                connector_id=job.connector_id,
-                course=job.course,
-                program=job.program,
-                status=SyncJob.Status.QUEUED,
-            )
-            .exclude(id=job.id)
-            .exists()
-        )
-        if has_queued:
-            job.status = SyncJob.Status.SKIPPED
-            job.error_code = "superseded_by_newer_job"
-            job.finished_at = now
-        else:
-            delay_minutes = min(2**job.attempts, 360)
-            job.status = SyncJob.Status.QUEUED
-            job.not_before = now + datetime.timedelta(minutes=delay_minutes)
-            job.claimed_at = None
+        requeued = _requeue(job, now)
+        if not requeued:
+            _supersede(job, now)
 
-    job.save(
-        update_fields=[
-            "attempts",
-            "error_code",
-            "error_detail",
-            "counters",
-            "status",
-            "not_before",
-            "claimed_at",
-            "finished_at",
-        ]
-    )
-    result_status = "skipped" if job.status == SyncJob.Status.SKIPPED else "failed"
+    if not requeued:
+        job.save(update_fields=_FAILURE_SAVE_FIELDS)
     return SyncResult(
-        status=result_status,
+        status="skipped" if job.status == SyncJob.Status.SKIPPED else "failed",
         error_code=job.error_code,
         counters=counters or {},
         error_detail=job.error_detail,
     )
+
+
+_FAILURE_SAVE_FIELDS = (
+    "attempts",
+    "error_code",
+    "error_detail",
+    "counters",
+    "status",
+    "not_before",
+    "claimed_at",
+    "finished_at",
+)
+
+
+def _has_queued_sibling(job: SyncJob) -> bool:
+    """Return True when another queued job exists for the same connector, course and program.
+
+    Args:
+        job: The job being failed.
+
+    Returns:
+        True when a newer queued job would make this one redundant.
+    """
+    return (
+        SyncJob.objects.filter(
+            connector_id=job.connector_id,
+            course=job.course,
+            program=job.program,
+            status=SyncJob.Status.QUEUED,
+        )
+        .exclude(id=job.id)
+        .exists()
+    )
+
+
+def _supersede(job: SyncJob, now: datetime.datetime) -> None:
+    """Mark a failing job as superseded by a newer queued job for the same target.
+
+    Args:
+        job: Job to mark SKIPPED. Its counters and error fields are already set.
+        now: Timestamp recorded as the finish time.
+    """
+    job.status = SyncJob.Status.SKIPPED
+    job.error_code = "superseded_by_newer_job"
+    job.finished_at = now
+
+
+def _requeue(job: SyncJob, now: datetime.datetime) -> bool:
+    """Requeue a failed job with exponential backoff, unless a concurrent insert wins the slot.
+
+    The queued-dedupe index is only checked on write. A queued job inserted after the sibling
+    check makes this write fail, and the caller then supersedes the job. The savepoint keeps
+    the enclosing transaction usable.
+
+    Args:
+        job: Job to requeue. Its attempts count is already incremented.
+        now: Current timestamp used as the backoff origin.
+
+    Returns:
+        True when the job was requeued, False when the write lost the race.
+    """
+    claimed_at = job.claimed_at
+    job.status = SyncJob.Status.QUEUED
+    job.not_before = now + datetime.timedelta(minutes=min(2**job.attempts, 360))
+    job.claimed_at = None
+    try:
+        with transaction.atomic():
+            job.save(update_fields=_FAILURE_SAVE_FIELDS)
+    except IntegrityError:
+        job.claimed_at = claimed_at
+        return False
+    return True
 
 
 def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
@@ -1215,8 +1263,29 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
                 hung_job.status = SyncJob.Status.QUEUED
                 hung_job.claimed_at = None
                 hung_job.not_before = now + datetime.timedelta(minutes=delay_minutes)
-                hung_job.save(update_fields=["status", "claimed_at", "not_before", "attempts"])
-                newly_queued_targets.add(target_key)
+                try:
+                    with transaction.atomic():
+                        hung_job.save(
+                            update_fields=["status", "claimed_at", "not_before", "attempts"]
+                        )
+                except IntegrityError:
+                    # A queued job for this course was inserted after the check above, so the
+                    # partial unique index rejected the requeue. Keep the claim's timestamp.
+                    hung_job.status = SyncJob.Status.SKIPPED
+                    hung_job.error_code = "superseded_while_hung"
+                    hung_job.error_detail = HUNG_JOB_DETAIL
+                    hung_job.finished_at = now
+                    hung_job.save(
+                        update_fields=[
+                            "status",
+                            "error_code",
+                            "error_detail",
+                            "finished_at",
+                            "attempts",
+                        ]
+                    )
+                else:
+                    newly_queued_targets.add(target_key)
 
         # A course never has two queued jobs (partial unique index), so SKIP LOCKED on the
         # queued row stops two workers claiming one course. A second queued insert waits for

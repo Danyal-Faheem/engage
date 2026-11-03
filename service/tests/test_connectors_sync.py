@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 from urllib.parse import urlsplit
@@ -1082,6 +1083,121 @@ def test_handle_job_failure_collision_with_duplicate_queued(
     assert running_job.status == SyncJob.Status.SKIPPED
     assert running_job.error_code == "superseded_by_newer_job"
     assert running_job.finished_at == now
+
+
+def _commit_queued_job_from_another_connection(
+    connector: Connector, course: Course, not_before: datetime.datetime
+) -> None:
+    """Insert a queued job for the course from a second thread, so it commits on its own connection.
+
+    A real concurrent enqueue is a separate transaction. Inserting it on this connection would
+    put it inside the savepoint the code under test rolls back, and the race would vanish.
+
+    Args:
+        connector: Connector of the course.
+        course: Course whose queue slot is taken.
+        not_before: Earliest run time for the queued job.
+    """
+    errors: list[BaseException] = []
+
+    def insert() -> None:
+        try:
+            SyncJob.objects.create(
+                connector=connector,
+                course=course,
+                reason=SyncJob.Reason.MANUAL,
+                status=SyncJob.Status.QUEUED,
+                not_before=not_before,
+            )
+        except BaseException as exc:  # re-raised below, on the test thread
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    worker = threading.Thread(target=insert)
+    worker.start()
+    worker.join()
+    assert not errors, errors
+
+
+@pytest.mark.django_db(transaction=True)
+def test_failure_requeue_that_loses_a_race_to_a_queued_insert_is_superseded(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued job committed after the sibling check must not crash the requeue or stay RUNNING."""
+    from engage.connectors.services import _handle_job_failure
+
+    if not connection.features.supports_nulls_distinct_unique_constraints:
+        pytest.skip("requires PostgreSQL >= 15: SQLite does not enforce queued dedupe here")
+    now = timezone.now()
+    running_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+        attempts=1,
+    )
+    real_save = running_job.save
+    raced = False
+
+    def save_after_concurrent_enqueue(*args: Any, **kwargs: Any) -> None:
+        # A manual sync commits a queued job after the sibling check and before this requeue.
+        nonlocal raced
+        if not raced:
+            raced = True
+            _commit_queued_job_from_another_connection(connector, course, now)
+        real_save(*args, **kwargs)
+
+    monkeypatch.setattr(running_job, "save", save_after_concurrent_enqueue)
+
+    result = _handle_job_failure(running_job, "upstream_error", now=now)
+
+    assert raced
+    assert result.status == "skipped"
+    assert result.error_code == "superseded_by_newer_job"
+    running_job.refresh_from_db()
+    assert running_job.status == SyncJob.Status.SKIPPED
+    assert running_job.finished_at == now
+
+
+@pytest.mark.django_db(transaction=True)
+def test_hung_requeue_that_loses_a_race_to_a_queued_insert_is_superseded(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hung recovery must supersede a hung job whose requeue hits the queued-dedupe index."""
+    if not connection.features.supports_nulls_distinct_unique_constraints:
+        pytest.skip("requires PostgreSQL >= 15: SQLite does not enforce queued dedupe here")
+    now = timezone.now()
+    hung_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now - datetime.timedelta(minutes=45),
+    )
+    real_save = SyncJob.save
+    raced = False
+
+    def save_after_concurrent_enqueue(self: SyncJob, *args: Any, **kwargs: Any) -> None:
+        # A manual sync commits a queued job after the sibling check and before the requeue.
+        nonlocal raced
+        if self.pk == hung_job.pk and self.status == SyncJob.Status.QUEUED and not raced:
+            raced = True
+            _commit_queued_job_from_another_connection(connector, course, now)
+        real_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(SyncJob, "save", save_after_concurrent_enqueue)
+
+    claimed = claim_next_job("worker-test", now=now)
+
+    assert raced
+    hung_job.refresh_from_db()
+    assert hung_job.status == SyncJob.Status.SKIPPED
+    assert hung_job.error_code == "superseded_while_hung"
+    # The job committed by the concurrent insert is the one that gets claimed.
+    assert claimed is not None
+    assert claimed.id != hung_job.id
 
 
 @pytest.mark.django_db
