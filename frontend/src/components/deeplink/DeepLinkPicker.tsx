@@ -151,7 +151,7 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
     return (
       <div className="max-w-md mx-auto pt-10">
         <EmptyState
-          icon={<AlertCircle className="w-6 h-6 text-muted" />}
+          icon={<AlertCircle className="w-6 h-6 text-muted" aria-hidden="true" />}
           title="This selection has expired"
           description="Deep links are open for a short time and can be used once. Start again from your course to choose content."
         />
@@ -279,7 +279,7 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
         </div>
       ) : items.length === 0 ? (
         <EmptyState
-          icon={<Users className="w-6 h-6 text-muted" />}
+          icon={<Users className="w-6 h-6 text-muted" aria-hidden="true" />}
           title={`No ${listLabel.toLowerCase()} found`}
           description={
             debouncedSearch
@@ -335,7 +335,7 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
                         )}
                       >
                         {candidate.type === "event" && (
-                          <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" />
+                          <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
                         )}
                         <span className="truncate">{subtitle}</span>
                       </p>
@@ -352,7 +352,7 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
                         : "border-border text-transparent",
                     )}
                   >
-                    <Check className="w-4 h-4" />
+                    <Check className="w-4 h-4" aria-hidden="true" />
                   </motion.span>
                 </motion.div>
               );

@@ -41,7 +41,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             aria-label="Clear"
             className="absolute right-0 flex size-8 pointer-coarse:size-(--control-height-touch) items-center justify-center rounded-control text-muted hover:text-text transition-colors"
           >
-            <X className="size-4" />
+            <X className="size-4" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -56,7 +56,7 @@ Input.displayName = "Input";
  */
 export const SearchInput = React.forwardRef<HTMLInputElement, Omit<InputProps, "icon">>(
   (props, ref) => {
-    return <Input ref={ref} icon={<Search className="size-4" />} {...props} />;
+    return <Input ref={ref} icon={<Search className="size-4" aria-hidden="true" />} {...props} />;
   },
 );
 

@@ -49,7 +49,7 @@ export const Breadcrumbs: React.FC<BreadcrumbsProps> = ({ items }) => (
             </li>
             {!last && (
               <li aria-hidden="true" className="flex flex-shrink-0 px-1.5">
-                <ChevronRight className="h-4 w-4" />
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
               </li>
             )}
           </Fragment>

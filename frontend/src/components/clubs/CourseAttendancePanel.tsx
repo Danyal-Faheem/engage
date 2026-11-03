@@ -86,7 +86,7 @@ export const CourseAttendancePanel: React.FC<CourseAttendancePanelProps> = ({ co
         <Skeleton className="h-32 w-full rounded-card" />
       ) : !data || data.length === 0 ? (
         <EmptyState
-          icon={<ShieldCheck className="w-6 h-6 text-muted" />}
+          icon={<ShieldCheck className="w-6 h-6 text-muted" aria-hidden="true" />}
           title="No events to summarise"
           description="Attendance appears here once this space has scheduled events."
         />

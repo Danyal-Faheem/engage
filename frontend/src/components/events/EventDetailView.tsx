@@ -169,7 +169,7 @@ export const EventDetailView: React.FC = () => {
     return (
       <div className="mx-auto max-w-md pt-12">
         <EmptyState
-          icon={<Calendar />}
+          icon={<Calendar aria-hidden="true" />}
           title="Event not found"
           description="This event does not exist, or it was removed."
           action={

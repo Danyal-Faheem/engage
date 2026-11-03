@@ -122,7 +122,7 @@ export const ClubProfileView: React.FC = () => {
     return (
       <div className="mx-auto max-w-md pt-12">
         <EmptyState
-          icon={<Users />}
+          icon={<Users aria-hidden="true" />}
           title="Club not found"
           description="This club does not exist, or it is no longer listed."
           action={

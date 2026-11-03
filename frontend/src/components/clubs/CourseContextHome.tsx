@@ -65,14 +65,14 @@ export const CourseSpaceHero: React.FC<CourseSpaceHeroProps> = ({ space }) => {
           >
             <p className="text-sm font-semibold text-text">Next: {nextEvent.title}</p>
             <p className="flex items-center gap-1.5 text-xs text-muted">
-              <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" />
+              <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
               <span>
                 {formatEventSchedule(nextEvent.starts_at, nextEvent.ends_at, nextEvent.timezone)}
               </span>
             </p>
             {nextEvent.location && (
               <p className="flex items-center gap-1.5 text-xs text-muted">
-                <MapPin className="w-3.5 h-3.5 flex-shrink-0" />
+                <MapPin className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
                 <span>{nextEvent.location}</span>
               </p>
             )}
