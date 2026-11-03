@@ -1,0 +1,274 @@
+<?php
+// This file is part of Moodle - https://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace local_engage;
+
+/**
+ * The logic behind the "Connect to Engage" admin page.
+ *
+ * The wizard state is kept in plugin config (wizardstate, lasterror, lasterrordetail, lastpush).
+ * The connector web service token and the OAuth client secret are never kept there: the token
+ * lives in Moodle's external_tokens table and the secret in local_oauth2's client table, and both
+ * are read from there for each push.
+ *
+ * @package    local_engage
+ * @copyright  2026 Engage contributors
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+class connect_wizard {
+    /** @var string No Engage address is known and no registration exists. */
+    public const STATE_NOT_CONFIGURED = 'notconfigured';
+
+    /** @var string The invite was handed to Moodle's registration; the tool is not there yet. */
+    public const STATE_REGISTRATION_STARTED = 'registrationstarted';
+
+    /** @var string Credentials are ready but Engage staff have not approved the registration. */
+    public const STATE_WAITING_APPROVAL = 'waitingapproval';
+
+    /** @var string The tool is registered; "Finish setup" is the next step. */
+    public const STATE_READY = 'ready';
+
+    /** @var string Engage accepted the credentials. */
+    public const STATE_CONNECTED = 'connected';
+
+    /** @var string The last push failed for a reason other than approval. */
+    public const STATE_ERROR = 'error';
+
+    /** @var string Redirect URI placeholder until Engage reports the login provider id. */
+    public const PENDING_CALLBACK_PATH = '/auth/callback/pending/';
+
+    /** @var pusher The credential pusher. */
+    private pusher $pusher;
+
+    /**
+     * Create the wizard.
+     *
+     * @param pusher|null $pusher The pusher; the default one uses Moodle's curl.
+     */
+    public function __construct(?pusher $pusher = null) {
+        $this->pusher = $pusher ?? new pusher();
+    }
+
+    /**
+     * The URL that starts Moodle's own LTI Advantage Dynamic Registration for an invite.
+     *
+     * @param string $invite A validated invite URL.
+     * @return \moodle_url
+     */
+    public static function registration_start_url(string $invite): \moodle_url {
+        return new \moodle_url('/mod/lti/startltiadvregistration.php', [
+            'url' => trim($invite),
+            'sesskey' => sesskey(),
+        ]);
+    }
+
+    /**
+     * The current wizard state.
+     *
+     * @return string One of the STATE_* constants.
+     */
+    public function get_state(): string {
+        $stored = (string) get_config('local_engage', 'wizardstate');
+        if (in_array($stored, [self::STATE_CONNECTED, self::STATE_WAITING_APPROVAL, self::STATE_ERROR], true)) {
+            return $stored;
+        }
+        $origin = engage_config::get_base_url();
+        if ($origin !== null && provisioner::find_lti_type($origin) !== null) {
+            return self::STATE_READY;
+        }
+        return $stored === self::STATE_REGISTRATION_STARTED ? self::STATE_REGISTRATION_STARTED : self::STATE_NOT_CONFIGURED;
+    }
+
+    /**
+     * The last push error, for display.
+     *
+     * @return array{code: string, detail: string}|null Null when the last push did not fail.
+     */
+    public function get_last_error(): ?array {
+        $code = (string) get_config('local_engage', 'lasterror');
+        if ($code === '') {
+            return null;
+        }
+        return ['code' => $code, 'detail' => (string) get_config('local_engage', 'lasterrordetail')];
+    }
+
+    /**
+     * Validate an invite and remember the Engage origin; the caller then loads the start URL.
+     *
+     * @param string $invite The pasted invite URL.
+     * @return string|null A language string identifier describing the problem, or null on success.
+     */
+    public function start_registration(string $invite): ?string {
+        $this->require_admin();
+        $error = engage_config::validate_invite_url($invite);
+        if ($error !== null) {
+            return $error;
+        }
+        $parts = parse_url(trim($invite));
+        $origin = engage_config::normalise_origin(
+            $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+        );
+        if (engage_config::get_base_url() === null && $origin !== null) {
+            set_config('baseurl', $origin, 'local_engage');
+        }
+        set_config('wizardstate', self::STATE_REGISTRATION_STARTED, 'local_engage');
+        return null;
+    }
+
+    /**
+     * Finish setup: activate the tool, provision the connector, and push the credentials.
+     *
+     * @param string $iprestriction Optional comma-separated IP/CIDR list for the token.
+     * @return push_result The outcome of the push (or why it could not start).
+     * @throws \invalid_parameter_exception When the IP restriction is malformed.
+     */
+    public function finish_setup(string $iprestriction = ''): push_result {
+        $this->require_admin();
+        if (!provisioner::is_valid_ip_restriction($iprestriction)) {
+            throw new \invalid_parameter_exception('ip restriction');
+        }
+        $origin = engage_config::get_base_url();
+        if ($origin === null || !provisioner::finalize_lti_types($origin, true)) {
+            return $this->record(new push_result(push_result::NOT_READY, 0, 'no registered Engage tool'));
+        }
+        return $this->provision_and_push($origin, $iprestriction);
+    }
+
+    /**
+     * Rotate the web service token (and OAuth secret) and push the new values.
+     *
+     * @param string $iprestriction Optional comma-separated IP/CIDR list for the token.
+     * @return push_result The outcome of the push.
+     * @throws \invalid_parameter_exception When the IP restriction is malformed.
+     */
+    public function rotate(string $iprestriction = ''): push_result {
+        $this->require_admin();
+        if (!provisioner::is_valid_ip_restriction($iprestriction)) {
+            throw new \invalid_parameter_exception('ip restriction');
+        }
+        $origin = engage_config::get_base_url();
+        if ($origin === null || provisioner::find_lti_type($origin) === null) {
+            return $this->record(new push_result(push_result::NOT_READY, 0, 'no registered Engage tool'));
+        }
+        return $this->provision_and_push($origin, $iprestriction);
+    }
+
+    /**
+     * Push the credentials Moodle already holds again, without rotating them.
+     *
+     * Used by the "Check again" button and the scheduled task, which runs without a user.
+     *
+     * @return push_result The outcome of the push.
+     */
+    public function retry_push(): push_result {
+        return $this->push_current();
+    }
+
+    /**
+     * Revoke the connector token and forget the connection.
+     *
+     * Engage keeps its registration: the administrator must disable it there.
+     *
+     * @return int The number of tokens revoked.
+     */
+    public function disconnect(): int {
+        $this->require_admin();
+        $count = provisioner::revoke_token();
+        set_config('wizardstate', '', 'local_engage');
+        set_config('lasterror', '', 'local_engage');
+        set_config('lasterrordetail', '', 'local_engage');
+        return $count;
+    }
+
+    /**
+     * Require the capability that every wizard action needs.
+     *
+     * @throws \required_capability_exception
+     */
+    private function require_admin(): void {
+        require_capability('moodle/site:config', \context_system::instance());
+    }
+
+    /**
+     * Provision the connector (a new token each time), then push.
+     *
+     * @param string $origin The Engage origin.
+     * @param string $iprestriction The IP restriction for the token.
+     * @return push_result
+     */
+    private function provision_and_push(string $origin, string $iprestriction): push_result {
+        try {
+            provisioner::provision(['ipRestriction' => $iprestriction]);
+            if (provisioner::oauth_available()) {
+                $providerid = engage_config::get_provider_id();
+                provisioner::provision_oauth_client(
+                    $providerid !== null
+                        ? provisioner::oauth_redirect_uri($origin, $providerid)
+                        : $origin . self::PENDING_CALLBACK_PATH
+                );
+            }
+        } catch (\moodle_exception $exception) {
+            return $this->record(new push_result(push_result::PROVISION_FAILED, 0, $exception->getMessage()));
+        }
+        return $this->push_current();
+    }
+
+    /**
+     * Push the token and OAuth client currently held by Moodle.
+     *
+     * @return push_result
+     */
+    private function push_current(): push_result {
+        $origin = engage_config::get_base_url();
+        $type = $origin !== null ? provisioner::find_lti_type($origin) : null;
+        $token = provisioner::get_token();
+        if ($origin === null || $type === null || $token === null) {
+            return $this->record(new push_result(push_result::NOT_READY, 0, 'no tool or no token'));
+        }
+        $oauth = provisioner::read_oauth_client();
+        $result = $this->pusher->push($origin, (string) $type->clientid, $token, $oauth);
+        if ($result->is_success() && $result->loginproviderid !== null) {
+            set_config('loginproviderid', $result->loginproviderid, 'local_engage');
+            provisioner::update_oauth_redirect_uri(provisioner::oauth_redirect_uri($origin, $result->loginproviderid));
+        }
+        return $this->record($result);
+    }
+
+    /**
+     * Store a push result as the wizard state.
+     *
+     * @param push_result $result The result.
+     * @return push_result The same result.
+     */
+    private function record(push_result $result): push_result {
+        if ($result->is_success()) {
+            set_config('wizardstate', self::STATE_CONNECTED, 'local_engage');
+            set_config('lasterror', '', 'local_engage');
+            set_config('lasterrordetail', '', 'local_engage');
+            set_config('lastpush', time(), 'local_engage');
+        } else if ($result->is_pending()) {
+            set_config('wizardstate', self::STATE_WAITING_APPROVAL, 'local_engage');
+            set_config('lasterror', '', 'local_engage');
+            set_config('lasterrordetail', '', 'local_engage');
+        } else {
+            set_config('wizardstate', self::STATE_ERROR, 'local_engage');
+            set_config('lasterror', $result->code, 'local_engage');
+            set_config('lasterrordetail', $result->detail, 'local_engage');
+        }
+        return $result;
+    }
+}
