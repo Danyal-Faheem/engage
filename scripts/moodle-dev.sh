@@ -337,6 +337,9 @@ wizard_wire() {
     rm -f "$invite"; die "Engage already has an approved Moodle registration; run 'reset' first"
   fi
   mkdir -p "$DIR/artifacts"
+  # The page accepts a plain-http invite only when Engage's address is configured as http (the
+  # secure default is https), so say so for this development site.
+  dcphp admin/cli/cfg.php --component=local_engage --name=baseurl --set="$ENGAGE_URL" > /dev/null
   local shots="${WIZARD_SHOT_DIR:-$DIR/artifacts}"
   wizard_step() {
     FRONTEND_DIR="$ROOT/frontend" MOODLE_URL="$MOODLE_URL" MOODLE_ADMIN_USER=admin \
