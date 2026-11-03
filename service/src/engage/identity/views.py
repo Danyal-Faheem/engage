@@ -340,7 +340,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             )
 
         if attempt.pending_launch.context:
-            note_launch(attempt.pending_launch.context)
+            note_launch(attempt.pending_launch.context, user=user)
 
         if (
             attempt.pending_launch.message_type == "LtiDeepLinkingRequest"

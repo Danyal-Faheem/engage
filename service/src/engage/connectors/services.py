@@ -1576,19 +1576,32 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
         return job
 
 
-def note_launch(context: LTIContext) -> None:
+def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     """Process an LTI launch event and ensure course tracking and synchronization.
 
     If a matching enabled Connector with auto_track_launched_courses=True is configured
     for this registration, tracks the course and enqueues a launch-reason sync job when the
-    course has not synced in 15 minutes and no sync failed in that window. A steady-state
-    launch costs one query. Creating a course costs a savepoint around the insert. No HTTP.
+    course has not synced in 15 minutes, or when the launching user has no active mirror row
+    in it. A sync that failed in the last 15 minutes blocks both. A steady-state launch costs
+    one query, the mirror check included. Creating a course costs a savepoint around the
+    insert. No HTTP.
 
     Args:
         context: LTIContext instance from the launch.
+        user: The launching user, when the launch knows one. Without a user, only the
+            staleness rule applies. The pre-login redirect has no user yet.
     """
     now = timezone.now()
     launch_window_start = now - datetime.timedelta(minutes=15)
+    annotations: dict[str, Any] = {"recent_failure": _failed_since(launch_window_start)}
+    if user is not None:
+        annotations["user_mirrored"] = Exists(
+            Enrollment.objects.filter(
+                course=OuterRef("pk"),
+                external_user__user=user,
+                is_active=True,
+            )
+        )
     course: Course | None = (
         Course.objects.filter(
             connector__registration__deployments=context.deployment_id,
@@ -1597,7 +1610,7 @@ def note_launch(context: LTIContext) -> None:
             external_id=context.context_id,
         )
         .select_related("connector")
-        .annotate(recent_failure=_failed_since(launch_window_start))
+        .annotate(**annotations)
         .first()
     )
 
@@ -1640,7 +1653,11 @@ def note_launch(context: LTIContext) -> None:
         course.save(update_fields=update_fields)
 
     recent_failure = bool(getattr(course, "recent_failure", False))
-    if (course.synced_at is None or course.synced_at <= launch_window_start) and not recent_failure:
+    # A course created or re-read by this launch has no annotation. It counts as mirrored, so only
+    # its staleness decides, and a new course is always stale.
+    user_mirrored = bool(getattr(course, "user_mirrored", True))
+    stale = course.synced_at is None or course.synced_at <= launch_window_start
+    if (stale or not user_mirrored) and not recent_failure:
         SyncJob.objects.bulk_create(
             [
                 SyncJob(

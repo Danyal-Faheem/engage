@@ -378,7 +378,7 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 pending.save(update_fields=["consumed_at"])
                 issue_launch_grant(request, pending, request.user)
                 if pending.context:
-                    note_launch(pending.context)
+                    note_launch(pending.context, user=request.user)
                 target_url = resolve_post_launch_destination(pending, request.user)
                 if not _is_safe_same_origin_path(target_url):
                     target_url = "/"
@@ -439,7 +439,7 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         pending.save(update_fields=["consumed_at"])
         issue_launch_grant(request, pending, user)
         if pending.context:
-            note_launch(pending.context)
+            note_launch(pending.context, user=user)
         target_url = resolve_post_launch_destination(pending, user)
         if not _is_safe_same_origin_path(target_url):
             target_url = "/"
