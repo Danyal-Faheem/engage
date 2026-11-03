@@ -18,6 +18,27 @@ In the release zip the top folder is `engage/`.
 | Engage login provider id | Optional UUID of the Moodle login provider in Engage. When set, the navigation link signs users in with their Moodle account. |
 | Show Engage in navigation | Adds an "Engage" link to the primary navigation. |
 
+## 3a. Connect from the browser (no shell)
+
+Open *Site administration > Server > Connect to Engage* (needs `moodle/site:config`).
+
+1. Paste the registration invite URL from Engage staff and press **Connect**. Moodle's own LTI
+   Dynamic Registration runs in a frame on the page.
+2. Engage staff approve the registration once in Engage.
+3. Press **Finish setup** (optionally with the IP address Engage calls from). Moodle activates the
+   tool, sets it to open in a new window, creates the connector account, role, service and token
+   (and the `local_oauth2` client when installed), and sends the credentials to Engage in one
+   request signed with Moodle's own LTI platform key. If Engage has not approved yet, the page says
+   "waiting for approval": press **Check again**, or enable the scheduled task "Retry sending
+   credentials to Engage" (disabled by default).
+4. **Rotate credentials** issues a new token (and OAuth secret) and pushes it. **Disconnect**
+   revokes the token; ask Engage staff to disable the registration in Engage.
+
+The web service token stays in Moodle's token table and the OAuth secret in `local_oauth2`; the
+plugin config keeps only the wizard state. Moodle's HTTP security settings apply to the push, so a
+development site that talks to a local Engage must allow that host and port. The command-line
+steps below remain the automation path and do the same work.
+
 ## 3. Register Moodle with Engage (no hand-copied keys)
 
 1. Engage staff create a registration invite in Engage (Django admin, "Registration invites").
