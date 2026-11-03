@@ -24,6 +24,7 @@ async function openRosterAsOfficer(page: Page): Promise<void> {
   await expect(
     page.getByRole("heading", { level: 1, name: "Autonomous Rover Showcase" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Officer tools" }).click();
   await page.getByRole("button", { name: "View Full Roster" }).click();
   await expect(page.getByRole("button", { name: "Download attendance (CSV)" })).toBeVisible();
 }

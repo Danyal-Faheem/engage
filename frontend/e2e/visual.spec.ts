@@ -112,7 +112,9 @@ const SCREENS: Screen[] = [
     persona: "Officer",
     open: async (page) => {
       await openRoverDetail(page);
-      await expect(page.getByText("Officer Event & Attendance Controls")).toBeVisible();
+      await page.getByRole("button", { name: "Officer tools" }).click();
+      await expect(page.getByText("482913", { exact: true })).toBeVisible();
+      await settle(page);
     },
     // The check-in PIN is a live secret that rotates; never bake it into a baseline.
     mask: (page) => [page.getByText("482913", { exact: true })],
@@ -122,7 +124,7 @@ const SCREENS: Screen[] = [
     persona: "Learner",
     open: async (page) => {
       await openRoverDetail(page);
-      await page.getByRole("button", { name: "Check In", exact: true }).click();
+      await page.getByRole("button", { name: "Check in", exact: true }).click();
       await expect(page.getByRole("dialog", { name: "Attendance Check-In" })).toBeVisible();
       await settle(page);
     },

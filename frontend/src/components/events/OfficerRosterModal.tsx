@@ -146,7 +146,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
     >
       <div className="space-y-6">
         {/* Check-In PIN Card */}
-        <div className="rounded-2xl bg-warning-bg border border-warning/30 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="rounded-card bg-warning-bg border border-warning/30 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 mb-1">
               <KeyRound className="w-4 h-4 text-warning-text" />

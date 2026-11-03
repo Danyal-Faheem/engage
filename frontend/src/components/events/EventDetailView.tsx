@@ -1,95 +1,146 @@
 /**
  * Standalone Event Detail View for /events/:id and /c/:contextId/events/:id.
+ *
+ * Mobile: title, one fact line each for when, where, how many are going and the club, then the
+ * details, with the single primary action in a sticky bottom bar. Desktop: details on the left
+ * and an action card plus the officer tools on the right.
  */
 
-import {
-  Ban,
-  Calendar,
-  Check,
-  CheckCircle2,
-  Clock,
-  Copy,
-  KeyRound,
-  MapPin,
-  MoveLeft,
-  Radio,
-  RotateCw,
-  Share2,
-  Users,
-} from "lucide-react";
+import { Calendar, CalendarClock, Link2, MapPin, Users } from "lucide-react";
 import type React from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
-import {
-  useCancelEvent,
-  useCancelRsvpEvent,
-  useEvent,
-  usePublishEvent,
-  useRotatePin,
-  useRsvpEvent,
-} from "../../hooks/useEvents";
-import { formatEventDetailSchedule } from "../../lib/eventTime";
+import { useCancelRsvpEvent, useEvent, useRsvpEvent } from "../../hooks/useEvents";
+import { useInvolvement } from "../../hooks/useInvolvement";
+import { useNow } from "../../hooks/useNow";
+import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
+import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
-import { pluralize } from "../../lib/utils";
-import { Alert } from "../common/Alert";
-import { Badge } from "../common/Badge";
+import type { CampusEvent } from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
-import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
+import { StickyActionBar } from "../common/StickyActionBar";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
-import { OfficerRosterModal } from "./OfficerRosterModal";
+import { EventOfficerTools } from "./EventOfficerTools";
+
+/**
+ * Whether the student has anything to do on this event (an action or a reason to show).
+ *
+ * @param state - Derived row state.
+ * @returns True when the action area should render.
+ */
+function hasEventActions(state: EventRowState): boolean {
+  return (
+    state.primary !== null ||
+    state.secondary !== null ||
+    state.checkInDisabledUntil !== null ||
+    state.full
+  );
+}
+
+/** Props for {@link EventActions}. */
+interface EventActionsProps {
+  event: CampusEvent;
+  state: EventRowState;
+  onCheckIn: () => void;
+  onRsvp: () => void;
+  onCancelRsvp: () => void;
+  isRsvpPending: boolean;
+  isCancelPending: boolean;
+  hasError: boolean;
+}
+
+/**
+ * The student's actions for the event: one primary (RSVP or Check in), Cancel RSVP as a quiet
+ * second action, and plain reason text when the primary is unavailable. Rendered twice (sticky
+ * bar and desktop card), so ids come from `useId`.
+ *
+ * @param props - The event, its derived state and the handlers.
+ * @returns The action stack, or null when the student has nothing to do.
+ */
+const EventActions: React.FC<EventActionsProps> = ({
+  event,
+  state,
+  onCheckIn,
+  onRsvp,
+  onCancelRsvp,
+  isRsvpPending,
+  isCancelPending,
+  hasError,
+}) => {
+  const reasonId = useId();
+  if (!hasEventActions(state)) return null;
+
+  return (
+    <div className="flex flex-col gap-2">
+      {state.primary === "check_in" && (
+        <Button size="lg" onClick={onCheckIn} className="w-full">
+          Check in
+        </Button>
+      )}
+      {state.primary === "rsvp" && (
+        <Button size="lg" isLoading={isRsvpPending} onClick={onRsvp} className="w-full">
+          RSVP
+        </Button>
+      )}
+      {state.checkInDisabledUntil && (
+        <>
+          <Button
+            size="lg"
+            variant="outline"
+            disabled
+            aria-describedby={reasonId}
+            className="w-full"
+          >
+            Check in
+          </Button>
+          <p id={reasonId} className="text-small text-muted">
+            Check-in opens {formatClockTime(state.checkInDisabledUntil, event.timezone)}
+          </p>
+        </>
+      )}
+      {state.full && <p className="text-body text-muted">This event is full.</p>}
+      {state.secondary === "check_in" && (
+        <Button size="lg" variant="outline" onClick={onCheckIn} className="w-full">
+          Check in
+        </Button>
+      )}
+      {state.secondary === "cancel_rsvp" && (
+        <Button variant="tertiary" isLoading={isCancelPending} onClick={onCancelRsvp}>
+          Cancel RSVP
+        </Button>
+      )}
+      {hasError && (
+        <p role="alert" className="text-small text-danger-text">
+          That did not go through. Try again.
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const EventDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const contextId = useCourseContext() ?? undefined;
   const { user } = useAuth();
+  const now = useNow();
 
-  const [copiedPin, setCopiedPin] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
-  const [isRosterOpen, setIsRosterOpen] = useState(false);
-  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
 
   const { data: event, isLoading, isError } = useEvent(id, contextId);
+  const { data: involvement } = useInvolvement();
 
   const rsvpMutation = useRsvpEvent();
   const cancelRsvpMutation = useCancelRsvpEvent();
-  const rotatePinMutation = useRotatePin();
-  const publishMutation = usePublishEvent();
-  const cancelMutation = useCancelEvent();
-
-  const isRegistered = Boolean(event?.is_registered);
-  const isOfficerOrAdmin = Boolean(user?.is_staff || event?.can_manage);
-  const isPending = rsvpMutation.isPending || cancelRsvpMutation.isPending;
 
   const backPath = contextId ? `/c/${contextId}/events` : "/events";
-
-  const handleToggleRsvp = () => {
-    if (!event) return;
-    if (isRegistered) {
-      cancelRsvpMutation.mutate(event.id);
-    } else {
-      rsvpMutation.mutate(event.id);
-    }
-  };
-
-  const handleCopyPin = () => {
-    if (event?.checkin_pin) {
-      navigator.clipboard
-        .writeText(event.checkin_pin)
-        .then(() => {
-          setCopiedPin(true);
-          setTimeout(() => setCopiedPin(false), 2000);
-        })
-        .catch(() => {});
-    }
-  };
 
   const handleCopyShare = () => {
     navigator.clipboard
@@ -101,37 +152,29 @@ export const EventDetailView: React.FC = () => {
       .catch(() => {});
   };
 
-  const handleRotatePin = () => {
-    if (!event) return;
-    rotatePinMutation.mutate(event.id);
-  };
-
   if (isLoading) {
     return (
-      <div className="space-y-6 max-w-3xl mx-auto">
-        <Skeleton className="w-32 h-8 rounded-lg" />
-        <Skeleton className="w-full h-48 rounded-3xl" />
-        <div className="space-y-3">
-          <Skeleton className="w-2/3 h-8 rounded-lg" />
-          <Skeleton className="w-full h-24 rounded-2xl" />
-        </div>
+      <div role="status" aria-busy="true" className="mx-auto max-w-4xl space-y-4">
+        <span className="sr-only">Loading event</span>
+        <Skeleton className="h-6 w-40" />
+        <Skeleton className="h-8 w-2/3" />
+        <Skeleton className="h-5 w-1/2" />
+        <Skeleton className="h-5 w-1/3" />
+        <Skeleton className="h-32 w-full" />
       </div>
     );
   }
 
   if (isError || !event) {
     return (
-      <div className="max-w-md mx-auto pt-12">
+      <div className="mx-auto max-w-md pt-12">
         <EmptyState
-          icon={<Calendar className="w-8 h-8 text-muted" />}
+          icon={<Calendar />}
           title="Event not found"
-          description="The event you are looking for does not exist or may have been cancelled."
+          description="This event does not exist, or it was removed."
           action={
             <Link to={backPath}>
-              <Button variant="primary" size="sm">
-                <MoveLeft className="w-4 h-4 mr-1.5" />
-                Return to Events
-              </Button>
+              <Button variant="primary">Back to events</Button>
             </Link>
           }
         />
@@ -139,288 +182,102 @@ export const EventDetailView: React.FC = () => {
     );
   }
 
-  const scheduleText = formatEventDetailSchedule(event.starts_at, event.ends_at, event.timezone);
+  const checkedIn = (involvement?.attendances ?? []).some(
+    (attendance) => !attendance.is_voided && attendance.registration.event.id === event.id,
+  );
+  const state = deriveEventRowState(event, checkedIn, now);
+  const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
+  const clubPath = contextId
+    ? `/c/${contextId}/clubs/${event.organization.slug}`
+    : `/clubs/${event.organization.slug}`;
+  const goingText =
+    event.capacity !== null
+      ? `${event.active_registrations_count} of ${event.capacity} going`
+      : `${event.active_registrations_count} going`;
+
+  const actions = (
+    <EventActions
+      event={event}
+      state={state}
+      onCheckIn={() => setIsCheckInOpen(true)}
+      onRsvp={() => rsvpMutation.mutate(event.id)}
+      onCancelRsvp={() => cancelRsvpMutation.mutate(event.id)}
+      isRsvpPending={rsvpMutation.isPending}
+      isCancelPending={cancelRsvpMutation.isPending}
+      hasError={rsvpMutation.isError || cancelRsvpMutation.isError}
+    />
+  );
+  const hasActions = hasEventActions(state);
 
   return (
-    <div className="space-y-6 max-w-3xl mx-auto">
-      {/* Back Navigation */}
-      <div className="flex items-center justify-between gap-3">
-        <Breadcrumbs items={[{ label: "Events", to: backPath }, { label: event.title }]} />
+    <div className="mx-auto max-w-4xl space-y-4">
+      <Breadcrumbs items={[{ label: "Events", to: backPath }, { label: event.title }]} />
 
-        <Button variant="outline" size="sm" onClick={handleCopyShare} className="text-xs gap-1.5">
-          <Share2 className="w-3.5 h-3.5" />
-          <span>{copiedShare ? "Link Copied!" : "Share Event"}</span>
-        </Button>
-      </div>
-
-      {/* Main Event Card */}
-      <div className="rounded-3xl bg-surface-raised border border-border shadow-md p-6 sm:p-8 space-y-6">
-        {/* Organization Emblem & Category Pill */}
-        <div className="flex items-center justify-between gap-4 flex-wrap">
-          <Link
-            to={
-              contextId
-                ? `/c/${contextId}/clubs/${event.organization.slug}`
-                : `/clubs/${event.organization.slug}`
-            }
-            className="flex items-center gap-2.5 group"
-          >
-            <div className="w-9 h-9 rounded-xl overflow-hidden bg-surface-subtle border border-border flex-shrink-0">
+      <header className="space-y-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="text-title text-text">{event.title}</h1>
+          {state.status && <StatusBadge status={state.status} />}
+        </div>
+        <ul className="space-y-1 text-body text-text">
+          <li className="flex items-start gap-2">
+            <CalendarClock className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
+            <span>
+              {formatEventDayHeading(event.starts_at, event.timezone, now)},{" "}
+              {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}
+            </span>
+          </li>
+          {event.location && (
+            <li className="flex items-start gap-2">
+              <MapPin className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
+              <span>{event.location}</span>
+            </li>
+          )}
+          <li className="flex items-start gap-2">
+            <Users className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
+            <span>{goingText}</span>
+          </li>
+          <li>
+            <Link
+              to={clubPath}
+              className="inline-flex min-h-11 items-center gap-2 text-link hover:underline"
+            >
               <OrganizationLogo
                 name={event.organization.name}
                 logoUrl={event.organization.logo_url}
-                className="w-full h-full"
+                decorative
+                className="size-5 shrink-0 rounded-badge"
+                textClassName="text-caption"
               />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-text group-hover:text-warning-text transition-colors">
-                {event.organization.name}
-              </p>
-              <p className="text-[11px] text-muted">Hosting Organization</p>
-            </div>
-          </Link>
+              {event.organization.name}
+            </Link>
+          </li>
+        </ul>
+      </header>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
-            {isOfficerOrAdmin && <Badge variant="officer">Officer Access</Badge>}
-            {event.status === "draft" && <StatusBadge status="draft" />}
-            {event.status === "cancelled" && <StatusBadge status="cancelled" />}
-          </div>
-        </div>
-
-        {/* Title */}
-        <div className="space-y-2">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
-            {event.title}
-          </h1>
-        </div>
-
-        {/* Schedule & Location Pills */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-2xl bg-surface-subtle border border-border">
-          <div className="flex items-start gap-3">
-            <Clock className="w-4 h-4 text-muted mt-0.5 flex-shrink-0" />
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-text">Schedule</p>
-              <p className="text-xs text-muted mt-0.5">{scheduleText}</p>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-3">
-            <MapPin className="w-4 h-4 text-muted mt-0.5 flex-shrink-0" />
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-text">Location</p>
-              <p className="text-xs text-muted mt-0.5">{event.location}</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Attendee Actions Bar */}
-        <div className="flex items-center justify-between gap-4 pt-2 border-t border-border flex-wrap">
-          <div className="flex items-center gap-3 text-xs text-muted">
-            <div className="flex items-center gap-1.5 font-medium">
-              <Users className="w-4 h-4" />
-              <span>
-                {event.active_registrations_count}{" "}
-                {event.capacity ? `/ ${event.capacity} registered` : "registered"}
-              </span>
-            </div>
-            {event.spots_left !== null && event.spots_left !== undefined && (
-              <span className="text-[11px] font-semibold text-warning-text">
-                ({event.spots_left} {pluralize(event.spots_left, "spot")} left)
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {isRegistered && event.status === "published" && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setIsCheckInOpen(true)}
-                className="gap-1.5 text-xs text-success-text border-success/30"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Check In</span>
-              </Button>
-            )}
-
-            {event.status === "published" && (
-              <Button
-                size="sm"
-                variant={isRegistered ? "secondary" : "primary"}
-                isLoading={isPending}
-                onClick={handleToggleRsvp}
-                className="gap-1.5 text-xs"
-              >
-                {isRegistered ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-success-text" />
-                    <span>RSVP'd</span>
-                  </>
-                ) : (
-                  <span>RSVP</span>
-                )}
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Officer Management Section */}
-        {isOfficerOrAdmin && (
-          <div className="p-5 rounded-2xl bg-warning-bg border border-warning/30 space-y-4">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-warning-text" />
-                <h3 className="text-xs font-bold text-warning-text uppercase tracking-wider">
-                  Officer Event & Attendance Controls
-                </h3>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                {event.status === "draft" && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    isLoading={publishMutation.isPending}
-                    onClick={() => publishMutation.mutate(event.id)}
-                    className="gap-1.5 text-xs bg-success hover:bg-success-text text-on-success"
-                    aria-label="Publish Event"
-                  >
-                    <Radio className="w-3.5 h-3.5" />
-                    <span>Publish Event</span>
-                  </Button>
-                )}
-
-                {event.status === "published" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setIsCancelModalOpen(true)}
-                    className="gap-1.5 text-xs text-danger-text border-danger/30 hover:bg-danger-bg bg-surface-raised"
-                    aria-label="Cancel Event"
-                  >
-                    <Ban className="w-3.5 h-3.5" />
-                    <span>Cancel Event</span>
-                  </Button>
-                )}
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setIsRosterOpen(true)}
-                  className="text-xs bg-surface-raised"
-                  aria-label="View Full Roster"
-                >
-                  <Users className="w-3.5 h-3.5 mr-1" />
-                  View Full Roster
-                </Button>
-              </div>
-            </div>
-
-            {/* Check-In PIN Card */}
-            <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-surface-raised border border-warning/30">
-              <div>
-                <p className="text-[11px] font-semibold text-muted">Self Check-In PIN Code</p>
-                <p className="text-xl font-mono font-extrabold text-text tracking-widest mt-0.5">
-                  {event.checkin_pin || "----"}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {event.checkin_pin && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCopyPin}
-                    className="text-xs gap-1"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>{copiedPin ? "Copied" : "Copy"}</span>
-                    <span className="sr-only"> PIN code</span>
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleRotatePin}
-                  isLoading={rotatePinMutation.isPending}
-                  className="text-xs gap-1"
-                  aria-label={event.checkin_pin ? "Rotate PIN code" : "Generate PIN code"}
-                  title={event.checkin_pin ? "Generate new PIN code" : "Generate PIN code"}
-                >
-                  <RotateCw className="w-3 h-3" />
-                  <span>{event.checkin_pin ? "Rotate PIN" : "Generate PIN"}</span>
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Description */}
-        <div className="pt-6 border-t border-border space-y-2">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-muted">
-            About This Event
+      <div className="grid gap-8 pt-2 md:grid-cols-[minmax(0,1fr)_20rem]">
+        <section aria-labelledby="event-details-heading" className="min-w-0 space-y-3">
+          <p className="text-small text-muted">{eventCategoryLabel(event.category)}</p>
+          <h2 id="event-details-heading" className="text-heading text-text">
+            Details
           </h2>
-          <p className="text-sm text-text leading-relaxed whitespace-pre-line">
-            {event.description}
-          </p>
-        </div>
+          <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
+          <Button variant="tertiary" onClick={handleCopyShare}>
+            <Link2 className="size-4" aria-hidden="true" />
+            <span>{copiedShare ? "Link copied" : "Copy link"}</span>
+          </Button>
+        </section>
+
+        <aside className="min-w-0 space-y-4 md:order-last">
+          {hasActions && (
+            <div className="hidden rounded-card border border-border p-4 md:block">{actions}</div>
+          )}
+          {isOfficerOrAdmin && <EventOfficerTools event={event} />}
+        </aside>
       </div>
 
-      {/* Check-In Keypad Modal */}
+      {hasActions && <StickyActionBar>{actions}</StickyActionBar>}
+
       <CheckInModal event={event} isOpen={isCheckInOpen} onClose={() => setIsCheckInOpen(false)} />
-
-      {/* Officer Roster & PIN Modal */}
-      <OfficerRosterModal
-        event={event}
-        isOpen={isRosterOpen}
-        onClose={() => setIsRosterOpen(false)}
-      />
-
-      {/* Cancel Event Confirmation Modal */}
-      <Modal
-        isOpen={isCancelModalOpen}
-        onClose={() => {
-          cancelMutation.reset();
-          setIsCancelModalOpen(false);
-        }}
-        title="Cancel Campus Event"
-        subtitle={event.title}
-        maxWidth="sm"
-      >
-        <div className="space-y-4">
-          {cancelMutation.isError && <Alert variant="danger">{cancelMutation.error.message}</Alert>}
-          <p className="text-xs text-muted leading-relaxed">
-            Are you sure you want to cancel <strong>{event.title}</strong>? All registered attendees
-            will see the event marked as cancelled.
-          </p>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                cancelMutation.reset();
-                setIsCancelModalOpen(false);
-              }}
-              className="text-xs"
-            >
-              Keep Event
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              isLoading={cancelMutation.isPending}
-              onClick={() => {
-                cancelMutation.mutate(event.id, {
-                  onSuccess: () => setIsCancelModalOpen(false),
-                });
-              }}
-              className="text-xs bg-danger hover:bg-danger-hover text-on-danger"
-            >
-              Yes, Cancel Event
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };

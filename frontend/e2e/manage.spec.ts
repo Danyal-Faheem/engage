@@ -140,7 +140,7 @@ test.describe("staff manage screens", () => {
 
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
-    await expect(page.getByText("Officer Access")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Officer tools" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Publish Event" })).toBeVisible();
   });
 

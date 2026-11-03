@@ -81,7 +81,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
     >
       <div className="flex flex-col items-center text-center">
         {/* Clean Key Icon */}
-        <div className="w-12 h-12 rounded-2xl bg-surface-subtle text-text flex items-center justify-center mb-3 border border-border">
+        <div className="w-12 h-12 rounded-control bg-surface-subtle text-text flex items-center justify-center mb-3 border border-border">
           <KeyRound className="w-5 h-5" />
         </div>
         <p className="text-xs text-muted max-w-xs mb-6 leading-relaxed">
@@ -99,7 +99,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 key={`digit-${index}`}
                 animate={digit ? { scale: [1, 1.08, 1] } : {}}
                 transition={fluidSpring}
-                className={`w-11 h-14 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
+                className={`w-11 h-14 rounded-control border flex items-center justify-center text-xl font-bold font-mono transition-colors ${
                   digit
                     ? "bg-primary text-on-primary border-primary shadow-xs"
                     : isCurrent
@@ -150,7 +150,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                   onClick={handleBackspace}
                   disabled={checkInMutation.isPending}
                   aria-label="Delete last digit"
-                  className="h-14 rounded-2xl bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-medium transition-colors cursor-pointer select-none"
+                  className="h-14 rounded-control bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-medium transition-colors cursor-pointer select-none"
                 >
                   <Delete className="w-5 h-5" />
                 </motion.button>
@@ -164,7 +164,7 @@ export const CheckInModal: React.FC<CheckInModalProps> = ({ event, isOpen, onClo
                 onClick={() => handleKeyPress(key)}
                 disabled={checkInMutation.isPending}
                 aria-label={key}
-                className="h-14 rounded-2xl bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-bold text-xl transition-colors cursor-pointer select-none"
+                className="h-14 rounded-control bg-surface-subtle hover:bg-border flex items-center justify-center text-text font-bold text-xl transition-colors cursor-pointer select-none"
               >
                 {key}
               </motion.button>

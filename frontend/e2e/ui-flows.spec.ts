@@ -144,7 +144,8 @@ test.describe("Engage E2E Automation Suite", () => {
       page.getByRole("heading", { level: 1, name: "Future of AI in Space Robotics" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "RSVP", exact: true }).click();
-    await expect(page.getByRole("button", { name: /RSVP'd/i })).toBeVisible();
+    await expect(page.getByText("You're going", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cancel RSVP" })).toBeVisible();
 
     // Switch to My RSVPs tab
     await page
@@ -165,7 +166,7 @@ test.describe("Engage E2E Automation Suite", () => {
     ).toBeVisible();
 
     // Click Check In button on the detail page
-    const checkInBtn = page.getByRole("button", { name: "Check In", exact: true });
+    const checkInBtn = page.getByRole("button", { name: "Check in", exact: true });
     await expect(checkInBtn).toBeVisible();
     await checkInBtn.click();
 
@@ -186,8 +187,10 @@ test.describe("Engage E2E Automation Suite", () => {
     // Open Autonomous Rover Showcase
     await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
 
-    // Verify officer management controls, and the seeded PIN the officer can read
-    await expect(page.getByText("Officer Event & Attendance Controls")).toBeVisible();
+    // Officer tools start collapsed; open them to reach the seeded PIN the officer can read
+    const tools = page.getByRole("button", { name: "Officer tools" });
+    await expect(tools).toHaveAttribute("aria-expanded", "false");
+    await tools.click();
     await expect(page.getByText("482913", { exact: true })).toBeVisible();
 
     // Open live roster
