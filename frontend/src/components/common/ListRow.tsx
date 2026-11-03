@@ -61,18 +61,28 @@ export const ListRow: React.FC<ListRowProps> = ({
         )}
       </div>
       {meta && meta.length > 0 && (
-        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-small text-muted">
+        // Below sm the facts stack with no separator, so a "·" can never end or start a wrapped
+        // line. From sm up they sit on one line; each fact stays whole (nowrap, truncated).
+        <p className="mt-0.5 flex flex-col text-small text-muted sm:flex-row sm:items-center sm:gap-x-2">
           {meta.slice(0, 2).map((item, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: meta items are positional and static
             <React.Fragment key={index}>
-              {index > 0 && <span aria-hidden="true">·</span>}
-              <span className="min-w-0">{item}</span>
+              {index > 0 && (
+                <span aria-hidden="true" className="hidden sm:inline">
+                  ·
+                </span>
+              )}
+              <span className="min-w-0 sm:truncate sm:whitespace-nowrap">{item}</span>
             </React.Fragment>
           ))}
         </p>
       )}
     </div>
-    {status && <div className="relative shrink-0">{status}</div>}
+    {/* Always mounted so a screen reader announces a status that replaces the action; `empty:hidden`
+        keeps it from taking a flex slot while there is nothing to show. */}
+    <div aria-live="polite" className="relative shrink-0 empty:hidden">
+      {status}
+    </div>
     {action && <div className="relative z-10 ml-auto shrink-0">{action}</div>}
     {footer && <div className="relative z-10 basis-full">{footer}</div>}
   </li>

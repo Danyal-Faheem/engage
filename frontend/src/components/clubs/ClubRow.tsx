@@ -55,11 +55,19 @@ export const ClubRow: React.FC<ClubRowProps> = ({ organization, peerBucketBadge 
       ? `${kindLabel} · ${organization.member_count} ${pluralize(organization.member_count, "member")}`
       : kindLabel;
 
+  // Keep the "kind · count" fact whole so its "·" never ends or starts a wrapped line.
+  const factsItem = (
+    <span key="facts" className="whitespace-nowrap">
+      {facts}
+    </span>
+  );
+  const meta = peerBucketBadge ? [factsItem, peerBucketBadge] : [factsItem];
+
   return (
     <ListRow
       to={targetPath}
       title={organization.name}
-      meta={peerBucketBadge ? [facts, peerBucketBadge] : [facts]}
+      meta={meta}
       leading={
         organization.logo_url ? (
           <OrganizationLogo
@@ -70,9 +78,7 @@ export const ClubRow: React.FC<ClubRowProps> = ({ organization, peerBucketBadge 
           />
         ) : undefined
       }
-      // The wrapper stays mounted so a screen reader announces the label that replaces the
-      // Join button.
-      status={<span aria-live="polite">{statusKind && <StatusBadge status={statusKind} />}</span>}
+      status={statusKind ? <StatusBadge status={statusKind} /> : undefined}
       action={
         canJoin ? (
           <div className="flex flex-col items-end gap-1">
