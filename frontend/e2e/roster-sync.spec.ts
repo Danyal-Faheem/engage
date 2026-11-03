@@ -66,6 +66,7 @@ test.describe("roster sync", () => {
 
     const spacePath = await spacePathByName(learner, COURSE_SPACE_NAME);
     await learner.goto(spacePath);
+    await learner.getByRole("tab", { name: "Events" }).click();
     const eventLink = learner.getByRole("link", { name: new RegExp(COURSE_EVENT_NAME) });
     await expect(eventLink).toBeVisible();
     const eventPath = await eventLink.getAttribute("href");
@@ -117,8 +118,9 @@ test.describe("roster sync", () => {
       await signInAs(page, persona, "/");
       await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
       await expect(page.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
-      await expect(page.getByText("Leadership & Officers", { exact: true })).toBeVisible();
-      await expect(page.getByText("Member Roster", { exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: "Officers" })).toBeVisible();
+      await page.getByRole("tab", { name: "Members" }).click();
+      await expect(page.getByRole("heading", { level: 2, name: "Member roster" })).toBeVisible();
       await context.close();
     }
   });

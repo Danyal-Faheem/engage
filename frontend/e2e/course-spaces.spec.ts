@@ -16,7 +16,7 @@ test.describe("course space profile", () => {
     await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
 
     await expect(page.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
-    await expect(page.getByText("Course space", { exact: true })).toBeVisible();
+    await expect(page.getByText(/^Course space · \d+ members?$/)).toBeVisible();
     await expect(page.getByText("You are in this space", { exact: true })).toBeVisible();
     await expect(
       page.getByText(
@@ -31,6 +31,7 @@ test.describe("course space profile", () => {
   }) => {
     await signInAs(page, "Learner", "/");
     await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
+    await page.getByRole("tab", { name: "Events" }).click();
 
     await expect(page.getByRole("heading", { level: 2, name: "Upcoming events" })).toBeVisible();
     await expect(page.getByRole("link", { name: new RegExp(COURSE_EVENT_NAME) })).toBeVisible();
@@ -40,6 +41,7 @@ test.describe("course space profile", () => {
   test("the course officer gets a members-only Create event shortcut", async ({ page }) => {
     await signInAs(page, "Instructor", "/");
     await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
+    await page.getByRole("tab", { name: "Events" }).click();
 
     const create = page.getByRole("link", { name: "Create event" });
     await expect(create).toBeVisible();
@@ -55,6 +57,7 @@ test.describe("course space profile", () => {
   test("the course officer sees per-event attendance counts", async ({ page }) => {
     await signInAs(page, "Instructor", "/");
     await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
+    await page.getByRole("tab", { name: "Events" }).click();
 
     const table = page.getByRole("table", {
       name: "Registered and attended counts for each event in this course space",
@@ -69,6 +72,7 @@ test.describe("course space profile", () => {
   test("learners do not see the attendance section", async ({ page }) => {
     await signInAs(page, "Learner", "/");
     await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
+    await page.getByRole("tab", { name: "Events" }).click();
 
     await expect(page.getByRole("heading", { level: 2, name: "Upcoming events" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Attendance", exact: true })).toHaveCount(0);
@@ -78,15 +82,17 @@ test.describe("course space profile", () => {
     await signInAs(page, "Learner", "/");
     await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
     await expect(page.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
-    await expect(page.getByText("Leadership & Officers", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("Member Roster", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 2, name: "About" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "Officers" })).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Members" })).toHaveCount(0);
 
     const officerContext = await browser.newContext();
     const officer = await officerContext.newPage();
     await signInAs(officer, "Instructor", "/");
     await officer.goto(await spacePathByName(officer, COURSE_SPACE_NAME));
-    await expect(officer.getByText("Leadership & Officers", { exact: true })).toBeVisible();
-    await expect(officer.getByText("Member Roster", { exact: true })).toBeVisible();
+    await expect(officer.getByRole("heading", { level: 2, name: "Officers" })).toBeVisible();
+    await officer.getByRole("tab", { name: "Members" }).click();
+    await expect(officer.getByRole("heading", { level: 2, name: "Member roster" })).toBeVisible();
     await officerContext.close();
   });
 

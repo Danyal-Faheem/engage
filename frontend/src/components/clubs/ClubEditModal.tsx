@@ -1,8 +1,9 @@
-import { Save } from "lucide-react";
 import React, { useState } from "react";
 import { useUpdateOrganization } from "../../hooks/useOrganizations";
 import type { Organization } from "../../types";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
+import { controlClassName, FormField } from "../common/FormField";
 import { Input } from "../common/Input";
 import { Modal } from "../common/Modal";
 
@@ -61,86 +62,71 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Edit Club Information"
-      subtitle={`Officer Management Tool: ${organization.name}`}
+      title="Edit club"
+      subtitle={organization.name}
       maxWidth="lg"
     >
       <form onSubmit={handleSave} className="space-y-4">
-        <div>
-          <label htmlFor="club-tagline" className="block text-xs font-semibold text-text mb-1.5">
-            Tagline (Short Pitch)
-          </label>
-          <Input
-            id="club-tagline"
-            value={tagline}
-            onChange={(e) => setTagline(e.target.value)}
-            placeholder="One-line overview of the club"
-            required
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="club-description"
-            className="block text-xs font-semibold text-text mb-1.5"
-          >
-            Detailed Description
-          </label>
-          <textarea
-            id="club-description"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            rows={4}
-            className="w-full bg-surface-subtle text-text placeholder:text-muted text-sm rounded-xl p-3 outline-none border border-transparent focus:border-control focus:bg-surface-raised resize-none transition-all"
-            placeholder="Explain meetings, mission, projects, and activities..."
-            required
-          />
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label
-              htmlFor="club-contact-email"
-              className="block text-xs font-semibold text-text mb-1.5"
-            >
-              Officer Contact Email
-            </label>
+        <FormField id="club-tagline" label="Tagline (Short Pitch)">
+          {(a11y) => (
             <Input
-              id="club-contact-email"
-              type="email"
-              value={contactEmail}
-              onChange={(e) => setContactEmail(e.target.value)}
-              placeholder="club@campus.edu"
+              {...a11y}
+              value={tagline}
+              onChange={(e) => setTagline(e.target.value)}
+              placeholder="One-line overview of the club"
               required
             />
-          </div>
-          <div>
-            <label htmlFor="club-website" className="block text-xs font-semibold text-text mb-1.5">
-              Official Website URL
-            </label>
-            <Input
-              id="club-website"
-              type="url"
-              value={websiteUrl}
-              onChange={(e) => setWebsiteUrl(e.target.value)}
-              placeholder="https://..."
+          )}
+        </FormField>
+
+        <FormField id="club-description" label="Detailed Description">
+          {(a11y) => (
+            <textarea
+              {...a11y}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={4}
+              className={controlClassName}
+              placeholder="Explain meetings, mission, projects, and activities..."
+              required
             />
-          </div>
+          )}
+        </FormField>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FormField id="club-contact-email" label="Officer Contact Email">
+            {(a11y) => (
+              <Input
+                {...a11y}
+                type="email"
+                value={contactEmail}
+                onChange={(e) => setContactEmail(e.target.value)}
+                placeholder="club@campus.edu"
+                required
+              />
+            )}
+          </FormField>
+          <FormField id="club-website" label="Official Website URL">
+            {(a11y) => (
+              <Input
+                {...a11y}
+                type="url"
+                value={websiteUrl}
+                onChange={(e) => setWebsiteUrl(e.target.value)}
+                placeholder="https://..."
+              />
+            )}
+          </FormField>
         </div>
 
-        <div className="mt-6 pt-4 border-t border-border flex items-center justify-end gap-2.5">
-          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+        {updateMutation.isError && <Alert variant="danger">{updateMutation.error.message}</Alert>}
+
+        <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+          <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            isLoading={updateMutation.isPending}
-            className="gap-1.5"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>Save Changes</span>
+          <Button type="submit" variant="primary" isLoading={updateMutation.isPending}>
+            Save changes
           </Button>
         </div>
       </form>

@@ -28,16 +28,13 @@ export const CourseAttendancePanel: React.FC<CourseAttendancePanelProps> = ({ co
   const { data, isLoading, isError, refetch } = useCourseAttendanceSummary(course.id);
 
   return (
-    <section
-      aria-labelledby="course-attendance-heading"
-      className="mt-8 pt-6 border-t border-border"
-    >
+    <section aria-labelledby="course-attendance-heading">
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <h2
           id="course-attendance-heading"
-          className="text-xs font-bold uppercase tracking-wider text-muted flex items-center gap-1.5"
+          className="text-heading text-text flex items-center gap-2"
         >
-          <ShieldCheck className="w-3.5 h-3.5" />
+          <ShieldCheck className="size-5 text-muted" aria-hidden="true" />
           <span>Attendance</span>
         </h2>
       </div>
@@ -54,7 +51,7 @@ export const CourseAttendancePanel: React.FC<CourseAttendancePanelProps> = ({ co
           Attendance could not be loaded.
         </Alert>
       ) : isLoading ? (
-        <Skeleton className="h-32 w-full rounded-2xl" />
+        <Skeleton className="h-32 w-full rounded-card" />
       ) : !data || data.length === 0 ? (
         <EmptyState
           icon={<ShieldCheck className="w-6 h-6 text-muted" />}
@@ -62,7 +59,7 @@ export const CourseAttendancePanel: React.FC<CourseAttendancePanelProps> = ({ co
           description="Attendance appears here once this space has scheduled events."
         />
       ) : (
-        <div className="overflow-x-auto rounded-2xl border border-border bg-surface-raised">
+        <div className="overflow-x-auto rounded-card border border-border bg-surface-raised">
           <table className="w-full min-w-[30rem] text-left text-sm">
             <caption className="sr-only">
               Registered and attended counts for each event in this course space

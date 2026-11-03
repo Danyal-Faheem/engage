@@ -109,7 +109,7 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
   const eventBase = contextId ? `/c/${contextId}/events` : "/events";
 
   return (
-    <section aria-labelledby="course-space-events" className="mt-8 border-t border-border pt-6">
+    <section aria-labelledby="course-space-events">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
         <h2 id="course-space-events" className="text-heading text-text">
           Upcoming events
@@ -134,7 +134,7 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
             </Button>
           }
         >
-          This space&apos;s events could not be loaded. Check your connection and try again.
+          Events could not be loaded. Check your connection and try again.
         </Alert>
       ) : isLoading ? (
         <div role="status" aria-busy="true" className="space-y-2">
@@ -160,7 +160,7 @@ export const CourseSpaceEvents: React.FC<CourseSpaceEventsProps> = ({
       ) : (
         <EmptyState
           title="No upcoming events"
-          description="Events this course space schedules will appear here."
+          description="Events published for this club or space appear here."
         />
       )}
     </section>

@@ -1,0 +1,116 @@
+/**
+ * Overview tab of a club profile: about text, contact links, how a course space gets its
+ * members, and the club's officers.
+ */
+
+import { ExternalLink, Globe, Mail } from "lucide-react";
+import type React from "react";
+import type { Organization, PublicMember } from "../../types";
+import { EmptyState } from "../common/EmptyState";
+import { Skeleton } from "../common/Skeleton";
+import { CourseSpaceMembership } from "./CourseSpaceSections";
+import { getMemberName } from "./memberName";
+
+/** Props for {@link ClubOverview}. */
+export interface ClubOverviewProps {
+  organization: Organization;
+  /** Officers to list, or null when the viewer may not see the roster (course spaces). */
+  officers: PublicMember[] | null;
+  isLoadingOfficers: boolean;
+}
+
+/**
+ * Read-only club summary every viewer can see.
+ *
+ * @param props - The club and its officers.
+ * @returns The Overview tab panel content.
+ */
+export const ClubOverview: React.FC<ClubOverviewProps> = ({
+  organization,
+  officers,
+  isLoadingOfficers,
+}) => {
+  const isCourseSpace = organization.kind === "course_space";
+  return (
+    <div className="space-y-8">
+      {isCourseSpace && <CourseSpaceMembership organization={organization} />}
+
+      <section aria-labelledby="club-about-heading">
+        <h2 id="club-about-heading" className="text-heading text-text">
+          About
+        </h2>
+        {organization.description ? (
+          <p className="mt-2 max-w-prose whitespace-pre-line text-body text-text">
+            {organization.description}
+          </p>
+        ) : (
+          <p className="mt-2 text-body text-muted">This club has not added a description yet.</p>
+        )}
+        {(organization.contact_email || organization.website_url) && (
+          <ul className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-body">
+            {organization.contact_email && (
+              <li>
+                <a
+                  href={`mailto:${organization.contact_email}`}
+                  className="inline-flex min-h-11 items-center gap-1.5 text-link hover:underline"
+                >
+                  <Mail className="size-4" aria-hidden="true" />
+                  {organization.contact_email}
+                </a>
+              </li>
+            )}
+            {organization.website_url && (
+              <li>
+                <a
+                  href={organization.website_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center gap-1.5 text-link hover:underline"
+                >
+                  <Globe className="size-4" aria-hidden="true" />
+                  Website
+                  <ExternalLink className="size-4" aria-hidden="true" />
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </li>
+            )}
+          </ul>
+        )}
+      </section>
+
+      {officers && (
+        <section aria-labelledby="club-officers-heading">
+          <h2 id="club-officers-heading" className="text-heading text-text">
+            Officers
+          </h2>
+          {isLoadingOfficers ? (
+            <div role="status" aria-busy="true" className="mt-3 space-y-2">
+              <span className="sr-only">Loading officers</span>
+              <Skeleton className="h-11 w-full" />
+            </div>
+          ) : officers.length > 0 ? (
+            <ul className="mt-2 border-t border-border">
+              {officers.map((officer) => (
+                <li
+                  key={officer.id}
+                  className="flex min-h-(--row-height) flex-col justify-center border-b border-border py-2"
+                >
+                  <span className="text-subheading text-text">{getMemberName(officer)}</span>
+                  <span className="text-small text-muted">
+                    {officer.officer_title || "Officer"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState
+              variant="inline"
+              title="No officers listed yet."
+              description="Officers appear here once the club names them."
+            />
+          )}
+        </section>
+      )}
+    </div>
+  );
+};

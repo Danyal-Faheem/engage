@@ -39,7 +39,7 @@ export const CourseSpaceHero: React.FC<CourseSpaceHeroProps> = ({ space }) => {
   return (
     <section
       aria-labelledby="course-space-hero-heading"
-      className="rounded-3xl bg-surface-raised border border-border shadow-sm p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
+      className="rounded-card bg-surface-raised border border-border shadow-sm p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
     >
       <div className="min-w-0 space-y-3">
         <div className="flex items-center gap-2.5 flex-wrap">

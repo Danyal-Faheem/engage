@@ -74,7 +74,8 @@ test.describe("Engage E2E Automation Suite", () => {
     ).toBeVisible();
 
     await page.getByRole("button", { name: /Join club/i }).click();
-    await expect(page.getByRole("button", { name: /Joined/i })).toBeVisible();
+    await expect(page.getByText("Member", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Leave club" })).toBeVisible();
   });
 
   test("Flow 4: Club Join (Approval Required Policy) leaves the request pending", async ({
@@ -86,7 +87,9 @@ test.describe("Engage E2E Automation Suite", () => {
     ).toBeVisible();
 
     await page.getByRole("button", { name: /Join club/i }).click();
-    await expect(page.getByRole("button", { name: "Request pending" })).toBeDisabled();
+    await expect(page.getByText("Request pending", { exact: true })).toBeVisible();
+    await expect(page.getByText("An officer will review your request.")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Join club/i })).toHaveCount(0);
   });
 
   test("Flow 5: Officer approves a member request", async ({ browser }) => {
@@ -95,7 +98,7 @@ test.describe("Engage E2E Automation Suite", () => {
     const learner = await learnerContext.newPage();
     await signInAsLearner(learner, "/clubs/culinary-guild");
     await learner.getByRole("button", { name: /Join club/i }).click();
-    await expect(learner.getByRole("button", { name: "Request pending" })).toBeDisabled();
+    await expect(learner.getByText("Request pending", { exact: true })).toBeVisible();
 
     const officerContext = await browser.newContext();
     const officer = await officerContext.newPage();
@@ -107,12 +110,13 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(
       officer.getByRole("heading", { name: "Campus Culinary & Fermentation Guild" }),
     ).toBeVisible();
+    await officer.getByRole("tab", { name: /^Requests/ }).click();
     const approve = officer.getByRole("button", { name: "Approve request from Jane Student" });
     await approve.click();
     await expect(approve).toHaveCount(0);
 
     await learner.reload();
-    await expect(learner.getByRole("button", { name: /Joined/i })).toBeVisible();
+    await expect(learner.getByText("Member", { exact: true })).toBeVisible();
     await learnerContext.close();
     await officerContext.close();
   });
