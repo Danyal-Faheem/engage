@@ -1785,6 +1785,22 @@ def link_external_users_for(account: ProviderAccount) -> int:
     return updated_count
 
 
+def _supports_site_groups(connector: Connector) -> bool:
+    """Tell whether the connector's adapter mirrors site groups.
+
+    Args:
+        connector: Connector to inspect.
+
+    Returns:
+        True if the adapter declares site groups. False when the adapter cannot be built, such as
+        a missing secret, since the sync reports that on its own.
+    """
+    try:
+        return Capability.SITE_GROUPS in get_adapter(connector).capabilities()
+    except Exception:
+        return False
+
+
 def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
     """Enqueue scheduled synchronization jobs for all tracked courses due for sync.
 
@@ -1845,6 +1861,11 @@ def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
             .filter(models.Q(synced_at__isnull=True) | models.Q(synced_at__lte=cutoff))
             .exists()
         )
+        if not site_groups_due and not SiteGroup.objects.filter(connector=connector).exists():
+            # Nothing lists the cohorts until one catalogue job has run, and staff can only track a
+            # cohort that is listed. The first listing is therefore queued without waiting for a
+            # tracked group.
+            site_groups_due = _supports_site_groups(connector)
         recent_catalogue_failure = SyncJob.objects.filter(
             connector=connector,
             course__isnull=True,

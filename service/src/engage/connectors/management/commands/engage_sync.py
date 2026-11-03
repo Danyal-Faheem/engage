@@ -170,21 +170,23 @@ class Command(BaseCommand):
             else:
                 self._write_job_failure(job, f"catalogue for {job.connector.name}", result)
         else:
+            # A job with no course and no program is the catalogue job: discover courses and, for
+            # connectors that mirror them, sync site groups. sync_course owns both steps.
             try:
-                courses = discover_courses(job.connector)
+                result = sync_course(job, allow_shrink=allow_shrink)
             except Exception as exc:
                 failed = fail_job_after_exception(job, "upstream_error", exc)
-                self._write_job_failure(job, f"discovery for {job.connector.name}", failed)
+                self._write_job_failure(job, f"catalogue for {job.connector.name}", failed)
                 return
-            job.status = SyncJob.Status.SUCCEEDED
-            job.finished_at = timezone.now()
-            job.counters = {"courses_discovered": len(courses)}
-            job.save(update_fields=["status", "finished_at", "counters"])
+            detail = f" [{result.error_code}]" if result.error_code else ""
+            message = (
+                f"Job {job.id} catalogue for {job.connector.name} {result.status}{detail}: "
+                f"{result.counters}"
+            )
             self.stdout.write(
-                self.style.SUCCESS(
-                    f"Job {job.id} discovery for {job.connector.name} succeeded: "
-                    f"{len(courses)} courses."
-                )
+                self.style.SUCCESS(message)
+                if result.status == "succeeded"
+                else self.style.ERROR(message)
             )
 
     def handle(self, *args: Any, **options: Any) -> None:

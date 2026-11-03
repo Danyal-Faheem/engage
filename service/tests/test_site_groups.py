@@ -430,3 +430,41 @@ def test_worker_catalogue_job_mirrors_site_groups(
         SiteGroup.objects.filter(connector=connector).values_list("external_id", flat=True)
     ) == {"1", "2", "3"}
     assert SyncJob.objects.filter(connector=connector, status=SyncJob.Status.FAILED).count() == 0
+
+
+def test_scheduler_queues_the_first_catalogue_job_so_cohorts_can_be_listed(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh Moodle connector has no cohort rows, so nothing is tracked and nothing is queued
+    unless the scheduler asks for the first listing itself."""
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    assert SiteGroup.objects.count() == 0
+    enqueue_due()
+    enqueue_due()  # a second pass does not stack a second job
+    queued = SyncJob.objects.filter(
+        connector=connector, course__isnull=True, program__isnull=True, status="queued"
+    )
+    assert queued.count() == 1
+
+
+def test_worker_command_syncs_site_groups_for_a_catalogue_job(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """engage_sync must run the catalogue job through sync_course, not only discover courses.
+
+    Regression: the command used to call discover_courses alone, so cohorts were never mirrored
+    by the real worker even though sync_course (used directly in tests) did it.
+    """
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=timezone.now(),
+    )
+    call_command("engage_sync", "--once", stdout=StringIO())
+    job.refresh_from_db()
+    assert job.status == SyncJob.Status.SUCCEEDED
+    assert SiteGroup.objects.filter(connector=connector).count() == 3

@@ -3160,9 +3160,7 @@ def test_engage_sync_once_fails_a_raising_discovery_job_without_its_message(
     def discover(conn: Connector) -> list[Course]:
         raise RuntimeError("GET https://lms.example/api?username=alice-secret-user failed")
 
-    monkeypatch.setattr(
-        "engage.connectors.management.commands.engage_sync.discover_courses", discover
-    )
+    monkeypatch.setattr("engage.connectors.services.discover_courses", discover)
 
     call_command("engage_sync", "--once", stdout=io.StringIO())
 
@@ -3192,9 +3190,7 @@ def test_engage_sync_once_keeps_a_connector_error_code_for_a_discovery_job(
     def discover(conn: Connector) -> list[Course]:
         raise ConnectorHttpError("too_large", message="catalogue exceeds the page cap")
 
-    monkeypatch.setattr(
-        "engage.connectors.management.commands.engage_sync.discover_courses", discover
-    )
+    monkeypatch.setattr("engage.connectors.services.discover_courses", discover)
 
     call_command("engage_sync", "--once", stdout=io.StringIO())
 
