@@ -216,18 +216,16 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page.getByRole("heading", { name: "My activity", exact: true })).toBeVisible();
 
     // The server keeps only a hash of the feed token, so the feed URL appears on subscribing.
-    await page.getByRole("button", { name: /Subscribe to Calendar/i }).click();
+    await page.getByRole("button", { name: /Subscribe to calendar/i }).click();
 
     // Verify feed URL format
-    const feedUrlElement = page.locator(
-      "section[aria-label='Calendar Subscription'] div.font-mono",
-    );
+    const feedUrlElement = page.getByRole("region", { name: "Calendar" }).locator(".font-mono");
     await expect(feedUrlElement).toBeVisible();
     const feedUrl = await feedUrlElement.textContent();
     expect(feedUrl).toContain(".ics?token=");
 
-    // Rotate Token
-    const rotateBtn = page.getByRole("button", { name: /Rotate Token/ });
+    // Reset the link
+    const rotateBtn = page.getByRole("button", { name: /Reset link/ });
     await expect(rotateBtn).toBeVisible();
     await rotateBtn.click();
     await expect(feedUrlElement).not.toHaveText(feedUrl ?? "");
