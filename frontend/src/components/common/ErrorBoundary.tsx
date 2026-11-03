@@ -1,8 +1,8 @@
 /**
- * Root Error Boundary with Apple-styled recoverable error screen.
+ * Root error boundary with a recoverable error screen.
  */
 
-import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import React, { type ErrorInfo, type ReactNode } from "react";
 import { Button } from "./Button";
 
@@ -45,33 +45,27 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-surface-subtle flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-surface-raised rounded-3xl p-8 border border-border shadow-xl text-center space-y-6">
-            <div className="w-16 h-16 rounded-2xl bg-warning-bg text-warning-text border border-warning/30 mx-auto flex items-center justify-center">
-              <AlertTriangle className="w-8 h-8" />
+          <div className="w-full max-w-xl space-y-4 rounded-card border border-warning/30 bg-warning-bg p-6 text-warning-text">
+            <div className="flex items-start gap-3">
+              <TriangleAlert className="mt-1 size-5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <h1 className="text-title">Something went wrong</h1>
+                <p className="text-body">
+                  This page could not be shown. Try again, or reload the page. If it keeps
+                  happening, tell your administrator.
+                </p>
+              </div>
             </div>
-
-            <div className="space-y-2">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-text tracking-tight">
-                Something went wrong
-              </h1>
-              <p className="text-sm text-muted">
-                An unexpected error occurred while rendering this view. You can retry the operation
-                or reload the application.
+            {this.state.error?.message && (
+              <p className="max-h-32 overflow-x-auto rounded-control bg-surface p-3 font-mono text-small text-text">
+                {this.state.error.message}
               </p>
-              {this.state.error?.message && (
-                <div className="p-3 rounded-xl bg-surface-subtle text-xs font-mono text-text text-left overflow-x-auto max-h-32">
-                  {this.state.error.message}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-              <Button variant="outline" onClick={this.handleReset} className="w-full sm:w-auto">
-                <RotateCcw className="w-4 h-4 mr-1.5" />
+            )}
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Button variant="secondary" onClick={this.handleReset} className="w-full sm:w-auto">
                 Try again
               </Button>
               <Button variant="primary" onClick={this.handleReload} className="w-full sm:w-auto">
-                <RefreshCw className="w-4 h-4 mr-1.5" />
                 Reload page
               </Button>
             </div>

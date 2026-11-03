@@ -16,7 +16,7 @@ import { expect, type Page, type Route, test } from "@playwright/test";
  */
 async function openRosterAsOfficer(page: Page): Promise<void> {
   await page.goto("/login?next=/events");
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: "Sign In as Officer" }).click();
   await expect(page.getByTestId("user-menu")).toBeVisible();
 

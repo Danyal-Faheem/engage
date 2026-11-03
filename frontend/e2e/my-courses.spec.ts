@@ -17,7 +17,7 @@ const RECOMMENDATION_SWITCH = "Include me in course recommendations";
  */
 async function openInvolvementAsLearner(page: Page): Promise<void> {
   await page.goto("/login?next=/me");
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: "Sign In as Learner" }).click();
   await expect(page.getByRole("heading", { name: "Course spaces" })).toBeVisible();
 }

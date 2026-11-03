@@ -72,7 +72,7 @@ const SCREENS: Screen[] = [
     persona: null,
     open: async (page) => {
       await page.goto("/login");
-      await expect(page.getByRole("button", { name: /Log in with Campus edX/i })).toBeVisible();
+      await expect(page.getByRole("button", { name: /Sign in with Campus edX/i })).toBeVisible();
       await settle(page);
     },
   },
@@ -163,7 +163,7 @@ const SCREENS: Screen[] = [
     persona: "Learner",
     open: async (page) => {
       await page.goto("/random-non-existent-page");
-      await expect(page.getByRole("heading", { name: "Page Not Found" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
       await settle(page);
     },
   },

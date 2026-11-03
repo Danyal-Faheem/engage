@@ -3,34 +3,14 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, LogIn, ShieldAlert } from "lucide-react";
 import type React from "react";
 import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { Skeleton } from "../common/Skeleton";
-
-/**
- * Geometric academic crest emblem SVG.
- */
-const AcademicCrest: React.FC<{ className?: string }> = ({ className = "w-6 h-6" }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
-    <path d="M12 2L4 5v6.5c0 5 3.5 9.5 8 10.5 4.5-1 8-5.5 8-10.5V5l-8-3z" />
-    <path d="M12 7v6" />
-    <path d="M9 10h6" />
-  </svg>
-);
 
 /**
  * Sanitizes redirect destination path to prevent open redirect vulnerabilities.
@@ -75,66 +55,43 @@ export const LoginPage: React.FC = () => {
     }
   }, [user, isAuthLoading, next, navigate]);
 
+  const single = providers?.length === 1 ? providers[0] : undefined;
+  const helper = single
+    ? `Use your ${single.name} account.`
+    : providers && providers.length > 1
+      ? "Choose how you want to sign in."
+      : "Use your Open edX account.";
+
   return (
-    <div className="min-h-screen bg-surface-subtle flex flex-col justify-center items-center p-4 antialiased">
-      <div className="max-w-md w-full bg-surface-raised rounded-3xl p-8 border border-border shadow-xl space-y-8">
-        {/* Crest & Title Header */}
-        <div className="text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-primary text-on-primary mx-auto flex items-center justify-center shadow-md">
-            <AcademicCrest className="w-7 h-7" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-extrabold text-text tracking-tight">Engage Campus Life</h1>
-            <p className="text-xs sm:text-sm text-muted mt-1">
-              Sign in with your campus credentials to access student organizations, events, and
-              involvement.
-            </p>
-          </div>
+    <div className="min-h-screen bg-surface-subtle flex flex-col justify-center items-center p-4">
+      <main className="w-full max-w-sm space-y-6 rounded-card border border-border bg-surface p-6 sm:p-8">
+        <div className="space-y-2">
+          <p className="text-small font-semibold text-muted">Engage</p>
+          <h1 className="text-title text-text">Sign in to Engage</h1>
+          <p className="text-body text-muted">{helper}</p>
         </div>
 
-        {/* Login Providers List */}
         <div className="space-y-3">
           {isProvidersLoading ? (
-            <div className="space-y-3">
-              <Skeleton className="w-full h-12 rounded-xl" />
-              <Skeleton className="w-full h-12 rounded-xl" />
-            </div>
+            <Skeleton className="h-11 w-full rounded-control" />
           ) : providers && providers.length > 0 ? (
             providers.map((provider) => {
               const loginUrl = `/auth/login/${provider.id}/?next=${encodeURIComponent(next)}`;
               return (
                 <a key={provider.id} href={loginUrl} className="block w-full">
-                  <Button
-                    variant="primary"
-                    className="w-full h-12 justify-center text-sm font-semibold rounded-xl shadow-xs"
-                  >
-                    <LogIn className="w-4 h-4 mr-2" />
-                    <span>Log in with {provider.name}</span>
-                    <ExternalLink className="w-3.5 h-3.5 ml-2 opacity-60" />
+                  <Button variant="primary" className="w-full">
+                    Sign in with {provider.name}
                   </Button>
                 </a>
               );
             })
           ) : (
-            <div className="p-4 rounded-2xl bg-warning-bg border border-warning/30 text-center space-y-2">
-              <ShieldAlert className="w-6 h-6 text-warning-text mx-auto" />
-              <p className="text-xs font-semibold text-warning-text">
-                No external login providers enabled
-              </p>
-              <p className="text-[11px] text-warning-text">
-                Please launch Engage through your LMS course or contact a campus administrator.
-              </p>
-            </div>
+            <Alert variant="warning" title="Sign-in is not available">
+              Open Engage from your course in the LMS, or ask an administrator to enable sign-in.
+            </Alert>
           )}
         </div>
-
-        {/* Security & Footer Notice */}
-        <div className="pt-4 border-t border-border text-center">
-          <p className="text-[11px] text-muted">
-            Protected by university single sign-on & PKCE OAuth2 authentication.
-          </p>
-        </div>
-      </div>
+      </main>
     </div>
   );
 };

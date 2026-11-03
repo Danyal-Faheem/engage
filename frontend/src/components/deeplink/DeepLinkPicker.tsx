@@ -100,9 +100,9 @@ export const DeepLinkPicker: React.FC = () => {
   if (session.isPending) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
-        <Skeleton className="h-8 w-64 rounded-lg" />
-        <Skeleton className="h-10 w-full rounded-xl" />
-        <Skeleton className="h-16 w-full rounded-2xl" />
+        <Skeleton className="h-8 w-64 rounded-control" />
+        <Skeleton className="h-10 w-full rounded-control" />
+        <Skeleton className="h-16 w-full rounded-card" />
       </div>
     );
   }
@@ -172,15 +172,15 @@ export const DeepLinkPicker: React.FC = () => {
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-4">
       <header className="space-y-1.5">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">{heading}</h1>
-        <p className="text-sm text-muted">
+        <h1 className="text-title text-text">{heading}</h1>
+        <p className="text-body text-muted">
           {acceptMultiple ? "Choose any number of clubs and events." : "Choose one club or event."}{" "}
           Students reach it from this course.
         </p>
       </header>
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-        <fieldset className="inline-flex self-start rounded-xl bg-surface-subtle p-1 m-0 min-w-0 border-0">
+        <fieldset className="inline-flex self-start rounded-control bg-surface-subtle p-1 m-0 min-w-0 border-0">
           <legend className="sr-only">Kind of item</legend>
           {KINDS.map((option) => (
             <button
@@ -193,10 +193,8 @@ export const DeepLinkPicker: React.FC = () => {
                 setDebouncedSearch("");
               }}
               className={cn(
-                "px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors",
-                kind === option.value
-                  ? "bg-surface-raised text-text shadow-xs"
-                  : "text-muted hover:text-text",
+                "min-h-9 pointer-coarse:min-h-(--control-height-touch) px-3.5 rounded-control text-small font-semibold transition-colors",
+                kind === option.value ? "bg-surface text-text " : "text-muted hover:text-text",
               )}
             >
               {option.label}
@@ -230,9 +228,9 @@ export const DeepLinkPicker: React.FC = () => {
         </Alert>
       ) : candidates.isPending ? (
         <div className="space-y-2">
-          <Skeleton className="h-16 w-full rounded-2xl" />
-          <Skeleton className="h-16 w-full rounded-2xl" />
-          <Skeleton className="h-16 w-full rounded-2xl" />
+          <Skeleton className="h-16 w-full rounded-card" />
+          <Skeleton className="h-16 w-full rounded-card" />
+          <Skeleton className="h-16 w-full rounded-card" />
         </div>
       ) : items.length === 0 ? (
         <EmptyState
@@ -269,15 +267,15 @@ export const DeepLinkPicker: React.FC = () => {
                   onClick={() => toggle(candidate)}
                   onKeyDown={(event) => handleOptionKey(event, () => toggle(candidate))}
                   className={cn(
-                    "flex items-center justify-between gap-4 rounded-2xl border p-4 cursor-pointer transition-colors",
+                    "flex items-center justify-between gap-4 rounded-card border p-4 cursor-pointer transition-colors",
                     selected
                       ? "bg-primary border-primary text-on-primary"
-                      : "bg-surface-raised border-border hover:bg-surface-subtle text-text",
+                      : "bg-surface border-border hover:bg-surface-subtle text-text",
                   )}
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold truncate">{candidate.title}</span>
+                      <span className="text-body font-semibold truncate">{candidate.title}</span>
                       {candidate.type === "org" && candidate.kind === "course_space" && (
                         <Badge variant="course_space" size="sm">
                           Course space
@@ -287,7 +285,7 @@ export const DeepLinkPicker: React.FC = () => {
                     {subtitle && (
                       <p
                         className={cn(
-                          "flex items-center gap-1.5 text-xs truncate",
+                          "flex items-center gap-1.5 text-small truncate",
                           selected ? "text-on-primary" : "text-muted",
                         )}
                       >
@@ -323,7 +321,6 @@ export const DeepLinkPicker: React.FC = () => {
                 size="sm"
                 isLoading={candidates.isFetchingNextPage}
                 onClick={() => candidates.fetchNextPage()}
-                className="text-xs"
               >
                 Load more
               </Button>
@@ -333,20 +330,20 @@ export const DeepLinkPicker: React.FC = () => {
       )}
 
       {/* Sticky footer: the count, the replace rule and the submit action. */}
-      <div className="sticky bottom-0 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-4 bg-surface-raised border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="sticky bottom-0 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-4 bg-surface border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
-          <p aria-live="polite" className="text-sm font-semibold text-text">
+          <p aria-live="polite" className="text-body font-semibold text-text">
             {picked.length === 0
               ? "Nothing selected"
               : picked.length === 1
                 ? `1 selected: ${picked[0]?.title}`
                 : `${picked.length} selected`}
           </p>
-          <p className="text-xs text-muted">
+          <p className="text-small text-muted">
             Replaces anything previously chosen for this component.
           </p>
           {respond.isError && (
-            <p role="alert" className="text-xs text-danger-text mt-1">
+            <p role="alert" className="text-small text-danger-text mt-1">
               {respond.error.message}
             </p>
           )}
@@ -356,7 +353,7 @@ export const DeepLinkPicker: React.FC = () => {
           disabled={picked.length === 0}
           isLoading={respond.isPending}
           onClick={submit}
-          className="text-sm sm:flex-shrink-0"
+          className="sm:flex-shrink-0"
         >
           Add to course
         </Button>

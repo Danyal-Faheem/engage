@@ -12,7 +12,7 @@ const WRONG_CODE = "That code isn't right. Check it with the event officer and t
  */
 async function signInAsLearner(page: Page, next = "/") {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: "Sign In as Learner" }).click();
   await expect(page.getByTestId("user-menu")).toBeVisible();
 }
@@ -51,12 +51,12 @@ test.describe("Engage E2E Automation Suite", () => {
 
     await page.goto("/me");
     await expect(page).toHaveURL(/\/login\?next=%2Fme$/);
-    await expect(page.getByRole("heading", { name: "Engage Campus Life" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in to Engage" })).toBeVisible();
   });
 
   test("Flow 2: OAuth Login with Fake Provider", async ({ page }) => {
     await page.goto("/login");
-    const loginButton = page.getByRole("button", { name: /Log in with Campus edX/i });
+    const loginButton = page.getByRole("button", { name: /Sign in with Campus edX/i });
     await expect(loginButton).toBeVisible();
     await loginButton.click();
 
@@ -105,7 +105,7 @@ test.describe("Engage E2E Automation Suite", () => {
     const officerContext = await browser.newContext();
     const officer = await officerContext.newPage();
     await officer.goto("/login?next=/clubs/culinary-guild");
-    await officer.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await officer.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await officer.getByRole("button", { name: "Sign In as Officer" }).click();
 
     await expect(officer.getByTestId("user-menu")).toContainText("Alex Officer");
@@ -185,7 +185,7 @@ test.describe("Engage E2E Automation Suite", () => {
 
   test("Flow 8: Officer Event Roster & PIN Rotation", async ({ page }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
 
     // Open Autonomous Rover Showcase
@@ -210,7 +210,7 @@ test.describe("Engage E2E Automation Suite", () => {
 
   test("Flow 9: Calendar Subscription & Token Rotation", async ({ page }) => {
     await page.goto("/login?next=/me");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     await expect(page.getByRole("heading", { name: "My activity", exact: true })).toBeVisible();
@@ -235,10 +235,9 @@ test.describe("Engage E2E Automation Suite", () => {
   test("Flow 10: 404 Route Recovery", async ({ page }) => {
     await signInAsLearner(page);
     await page.goto("/random-non-existent-page");
-    await expect(page.getByText("404 Error")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Page Not Found" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 
-    const returnBtn = page.getByRole("button", { name: /Return to Club Directory/i });
+    const returnBtn = page.getByRole("link", { name: "Go to clubs" });
     await expect(returnBtn).toBeVisible();
     await returnBtn.click();
 
@@ -307,7 +306,7 @@ test.describe("Engage E2E Automation Suite", () => {
     page,
   }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Officer" }).click();
 
     const draftCard = page.getByRole("listitem").filter({ hasText: "Robotics Hackathon Planning" });
@@ -321,7 +320,7 @@ test.describe("Engage E2E Automation Suite", () => {
 
   test("Flow 16: Students never see draft events", async ({ page }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     await expect(page.getByText("Autonomous Rover Showcase", { exact: true })).toBeVisible();
@@ -334,7 +333,7 @@ test.describe("Engage E2E Automation Suite", () => {
     page,
   }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
@@ -358,7 +357,7 @@ test.describe("Engage E2E Automation Suite", () => {
     page,
   }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
@@ -384,7 +383,7 @@ test.describe("Engage E2E Automation Suite", () => {
     });
     const page = await context.newPage();
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
@@ -403,7 +402,7 @@ test.describe("Engage E2E Automation Suite", () => {
   }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     const card = page.getByRole("listitem").filter({ hasText: "PIN Retry Drill" });
