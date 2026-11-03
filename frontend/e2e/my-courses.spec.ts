@@ -23,9 +23,7 @@ async function openInvolvementAsLearner(page: Page): Promise<void> {
 }
 
 test.describe("my activity: course spaces", () => {
-  test("the course and its cohort are listed under Course spaces", async ({
-    page,
-  }) => {
+  test("the course and its cohort are listed under Course spaces", async ({ page }) => {
     await openInvolvementAsLearner(page);
 
     const section = page.getByRole("region", { name: "Course spaces" });

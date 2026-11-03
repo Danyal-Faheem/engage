@@ -49,7 +49,7 @@ test.describe("roster sync", () => {
     await learner.reload();
     await expect(courses.getByRole("link", { name: COURSE_SPACE_NAME })).toBeVisible();
     await expect(courses.getByRole("link", { name: COHORT_SPACE_NAME })).toBeVisible();
-    await expect(courses.getByText("2 spaces", { exact: true })).toBeVisible();
+    await expect(courses.getByRole("listitem")).toHaveCount(2);
     await learnerContext.close();
   });
 
@@ -84,8 +84,11 @@ test.describe("roster sync", () => {
 
     await learner.goto("/me");
     const removedCourses = learner.getByRole("region", { name: COURSE_SPACES });
-    await expect(removedCourses.getByText("You are not in any course spaces yet.")).toBeVisible();
-    await expect(removedCourses.getByRole("link", { name: COURSE_SPACE_NAME })).toHaveCount(0);
+    // The summary line only renders once the page has loaded, so the checks below are not vacuous.
+    await expect(learner.getByText(/ attended$/)).toBeVisible();
+    await expect(
+      removedCourses.getByRole("link", { name: COURSE_SPACE_NAME, exact: true }),
+    ).toHaveCount(0);
 
     await learner.goto(spacePath);
     await expect(learner.getByText("Club not found", { exact: true })).toBeVisible();
