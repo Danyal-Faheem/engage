@@ -14,7 +14,13 @@ from django.utils import timezone
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt
-from engage.lti.models import DeepLinkSession, LaunchGrant, OIDCLoginAttempt, PendingLaunch
+from engage.lti.models import (
+    ConnectAssertion,
+    DeepLinkSession,
+    LaunchGrant,
+    OIDCLoginAttempt,
+    PendingLaunch,
+)
 
 BATCH_SIZE: int = 500
 
@@ -69,6 +75,7 @@ class Command(BaseCommand):
             | (Q(revoked_at__isnull=False) & Q(revoked_at__lte=consumed_cutoff))
         )
         deeplink_qs = DeepLinkSession.objects.filter(expires_at__lte=deeplink_cutoff)
+        connect_qs = ConnectAssertion.objects.filter(expires_at__lte=now)
         sync_job_qs = SyncJob.objects.filter(
             finished_at__isnull=False,
             finished_at__lte=retention_cutoff,
@@ -101,6 +108,7 @@ class Command(BaseCommand):
             ("CheckInAttempt", CheckInAttempt, checkin_qs),
             ("LaunchGrant", LaunchGrant, launch_grant_qs),
             ("DeepLinkSession", DeepLinkSession, deeplink_qs),
+            ("ConnectAssertion", ConnectAssertion, connect_qs),
             ("SyncJob", SyncJob, sync_job_qs),
             ("Enrollment", Enrollment, enrollment_qs),
             ("ExternalUser", ExternalUser, ext_user_delete_qs),

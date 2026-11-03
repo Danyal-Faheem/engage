@@ -48,6 +48,7 @@ from .models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
+from .platform_connect import MAX_BODY_BYTES, ConnectError, handle_push
 from .registration import RegistrationError, frame_origin_for, register_platform
 from .services import (
     CORRELATION_COOKIE,
@@ -712,4 +713,36 @@ def register_view(request: HttpRequest, invite_token: str) -> HttpResponse:
         message=REGISTERED_MESSAGE,
         status=200,
         frame_origin=frame_origin_for(openid_configuration),
+    )
+
+
+@csrf_exempt
+@require_POST
+@sensitive_post_parameters()
+@never_cache
+def platform_connect_view(request: HttpRequest) -> JsonResponse:
+    """Accept connector credentials pushed by a registered platform, authenticated by its JWT.
+
+    Args:
+        request: Incoming POST request with a JSON body and a bearer assertion.
+
+    Returns:
+        JSON: ``{"status": "connected", ...}`` or ``{"error": code, "detail": text}``. Secrets are
+        never echoed.
+    """
+    declared = request.META.get("CONTENT_LENGTH", "")
+    if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        error = ConnectError("too_large")
+        return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
+    body = request.read(MAX_BODY_BYTES + 1)
+    try:
+        result = handle_push(request.META.get("HTTP_AUTHORIZATION", ""), body)
+    except ConnectError as error:
+        return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
+    return JsonResponse(
+        {
+            "status": "connected",
+            "connector_id": result.connector_id,
+            "login_provider_id": result.login_provider_id,
+        }
     )

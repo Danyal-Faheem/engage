@@ -464,3 +464,27 @@ class DeepLinkSession(models.Model):
             True if unconsumed and unexpired, False otherwise.
         """
         return not self.is_consumed and not self.is_expired
+
+
+class ConnectAssertion(models.Model):
+    """A used ``jti`` of a platform-signed connect assertion, kept to refuse replays."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    registration = models.ForeignKey(
+        LTIRegistration, on_delete=models.CASCADE, related_name="connect_assertions"
+    )
+    jti_hash = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("registration", "jti_hash"), name="lti_connect_assertion_jti_unique"
+            )
+        ]
+        indexes = [models.Index(fields=("expires_at",), name="lti_connect_assertion_exp_idx")]
+
+    def __str__(self) -> str:
+        """Return a short description without the token id."""
+        return f"Connect assertion for {self.registration_id}"

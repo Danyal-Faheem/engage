@@ -4,20 +4,28 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('connectors', '0006_connector_login_provider_optional'),
+        ("connectors", "0006_connector_login_provider_optional"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='connector',
-            name='client_secret_encrypted',
-            field=models.TextField(blank=True, default='', editable=False, help_text='Client secret or token stored encrypted (set by the Moodle connect wizard).'),
+            model_name="connector",
+            name="client_secret_encrypted",
+            field=models.TextField(
+                blank=True,
+                default="",
+                editable=False,
+                help_text="Client secret or token stored encrypted (set by the Moodle connect wizard).",
+            ),
         ),
         migrations.AlterField(
-            model_name='connector',
-            name='client_secret_env',
-            field=models.CharField(blank=True, help_text='Environment variable holding the client secret. Wins over a stored secret.', max_length=120),
+            model_name="connector",
+            name="client_secret_env",
+            field=models.CharField(
+                blank=True,
+                help_text="Environment variable holding the client secret. Wins over a stored secret.",
+                max_length=120,
+            ),
         ),
     ]
