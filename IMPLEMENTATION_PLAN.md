@@ -1554,6 +1554,55 @@ No `if (await …isVisible())` guards (3.9 lesson).
   resource launch landing on the club), flow 6 (roster removal then sync), and the opt-out causing
   a rail to disappear (the switch only changes what peers see; covered by the backend test).
 
+**Live tutor dev acceptance (2026-11-03).** Engage `f988103` (main, clean tree), Tutor 22.0.2
+(`openedx-dev:22.0.2`, Verawood), `xblock-lti-consumer` 11.3.1 in the LMS image, demo course
+`course-v1:Engage+ENG101+Demo`, Engage at `engage.local.openedx.io:8010`, LMS at
+`local.openedx.io:8000` over plain http (`ENABLE_HTTPS=false`). Run 11:48–11:58 UTC.
+
+Summary: the live sync fails (bug B1), so no course mirror, course space, officer, event,
+recommendation or unenrol flow could run on real data. Launch, the new-tab `/c/<ctx>/` route,
+user switching and the recommendations opt-out work live.
+
+| Plan step | Result | Evidence |
+|---|---|---|
+| 1. `tutor dev do init --limit engage`; doctor clean | PARTIAL | Init applied `connectors.0002`, re-registered the LTI registration and connector. Doctor: 0 FAIL, 1 WARN (false positive, B3). |
+| 2. Sync counters match; no roster PII in connector tables | FAIL | `engage_sync --once` drained 0 (job in backoff). Worker: `failed [auth_failed]` on every attempt (3 so far). Root cause B1. LMS fixture set up (below). PII grep returns 0 matches, but vacuously: 0 `ExternalUser` and 0 `Enrollment` rows. |
+| 3a. Learner launch from demo course opens new tab at `/c/<ctx>/` | PASS | From the courseware unit's iframe, as learner3: PII consent OK inside the iframe, `window.open` to `/lti/launch/`, new tab at `/c/1349a5df-…/`, `/api/v1/auth/me/` 200 as learner3. The same launch from the xblock page as learner1 also worked. The first iframe attempt (11:49) stalled at the consent prompt, which was never answered. The Secure-cookie concern in HANDOFF did not block the http launch. |
+| 3b. Course space hero shown; learner in exactly their cohort space | BLOCKED | Blocked by step 2: no course space exists. `/c/…` shows "No clubs found" and no hero. |
+| 4. Teaching team as officers; event, RSVP, check-in, attendance CSV | BLOCKED | Blocked by step 2: learner3 is LMS course staff but no roster mirror exists, so no officer rights and no course space. |
+| 5. Unenrol learner; worker sets membership `REMOVED` | BLOCKED | Blocked by step 2: no memberships were created. |
+| 6. Worker down: `engage_doctor` warns "sync worker not running" | PASS (observed) | Before the fix the worker had been exited 18 h. Doctor WARN: oldest due SyncJob waited longer than 2 * sync_interval. Not the planned 1 h stop. |
+| 7. Deep linking on an HTTPS Tutor | BLOCKED | `ENABLE_HTTPS=false`. Not attempted. |
+| Extra: "Open space" link from course context | BLOCKED | Blocked by step 2. The 404 fix (16b9a91) is covered by e2e (80be22d) only. |
+| Extra: in-course recommendations open | BLOCKED | Blocked by step 2. `/api/v1/me/recommendations/` returns `[]` for learner1 and learner3. |
+| Extra: `/api/v1/me/course-data/` | PASS (endpoint) | 200 `[]` for learner1 and learner3. Response shape not checked, since there are no rows. |
+| Extra: opt-out of recommendations | PASS | Switch off, then `PATCH /api/v1/me/preferences/` 200, then GET `share_course_signals:false`. DB: learner3 False, learner1 unchanged True. Rail disappearance BLOCKED by step 2. |
+| Extra: context-narrowed org list (16b9a91) | PASS (list only) | `/api/v1/organizations/?context=<ctx>` 200, count 0 (no clubs linked to this context). |
+
+Bugs (details and repro in the run log, not committed):
+- **B1 (critical):** the roster call (`list_course_role_members`) rejects the opaque DOT token
+  (401). The worker's own `python-requests` calls get 401 at 11:44:42, 11:46:43 and 11:50:45, two
+  per attempt (token refresh and retry). Plan 6.3 says every listed endpoint accepts the opaque token;
+  that is wrong for this one. JWT works for the roster but teams rejects JWT, so the adapter needs both token types.
+- **B2 (major):** `SyncJob` stores only `error_code`, with no message or status. The worker's failure
+  line prints `counters`, so the underlying error is not visible in logs or the DB.
+- **B3 (minor):** `engage_doctor` probes `http://lms:8000/` and follows the LMS 301 to
+  `apps.local.openedx.io`, which resolves to loopback in the engage container. It reports
+  "unreachable". It also reports "job queue healthy" while the only course job loops on `auth_failed`.
+- **B4 (operational):** the rendered Tutor env predated the worker patch, so the worker ran the
+  prod-style block (`DJANGO_DEBUG=0`, image code without `engage_sync`) and crashed. `tutor config save` fixed it.
+- **B5 (build hygiene):** `.dockerignore` omits `.tutor-root` (about 595 MB, including DB data and
+  env secrets) and `.venv-tutor`, so they are sent as build context.
+- **B6 (environment drift):** the dev engage image `ghcr.io/danyal-faheem/engage:0.1.0` predates
+  Stage 6. Runtime code comes from bind mounts that match HEAD; all 102 modules import. Not rebuilt.
+
+Environment changes (no data deleted, no LMS reset): `tutor config save`; `tutor dev do init
+--limit=engage`; `tutor dev restart engage`; `tutor dev start -d engage-worker`; one
+`engage_sync --once`. LMS: created learner3; enrolled learner3 and admin (audit) in the demo
+course; cohort "Acceptance Cohort" (learner1, learner2); learner3 made course staff. Teams not
+configured, so team flows were not run. Engage: learner3 user row created on first launch; learner3
+opted out of course signals.
+
 ### 6.16 Stage 6 acceptance
 
 - All 6.x tests pass on SQLite and PostgreSQL. `make qa` and CI are green, including the
