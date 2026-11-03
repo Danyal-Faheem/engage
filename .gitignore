@@ -28,3 +28,6 @@ skills/impeccable/scripts/bin/
 .claude/worktrees/
 .playwright-mcp/
 service/fake_lms/
+
+# local Moodle + Engage dev stack
+.moodle-dev/
