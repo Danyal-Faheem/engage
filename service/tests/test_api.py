@@ -770,6 +770,115 @@ def test_course_association_exposes_unlisted_org_events_only_to_members(
 
 
 @pytest.mark.django_db
+def test_context_param_narrows_lists_but_not_detail_lookups(
+    client: Any,
+    staff_user: User,
+    learner_user: User,
+    lti_infra: tuple[LaunchGrant, LTIContext],
+) -> None:
+    """Under a course context, lists keep to its associations while detail opens visible rows.
+
+    The course hero's next event and the recommendation rail link to clubs and events that the
+    viewer can see but that no context association points at, so detail must not 404 on one.
+    """
+    _, context = lti_infra
+    club = create_organization(
+        staff_user,
+        slug="robotics-society",
+        name="Robotics Society",
+        visibility=Organization.Visibility.LISTED,
+    )
+    starts_at = timezone.now() + timedelta(days=3)
+    lab = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            club,
+            title="Open lab",
+            starts_at=starts_at,
+            ends_at=starts_at + timedelta(hours=2),
+        ),
+    )
+    headers = context_headers_for(learner_user, context)
+
+    # Positive control: both rows are visible without the context, so the scoped list is a filter.
+    unscoped_orgs = client.get("/api/v1/organizations/", **headers).json()["results"]
+    assert str(club.pk) in [item["id"] for item in unscoped_orgs]
+    unscoped_events = client.get("/api/v1/events/", **headers).json()["results"]
+    assert str(lab.pk) in [item["id"] for item in unscoped_events]
+
+    scoped_orgs = client.get(f"/api/v1/organizations/?context={context.pk}", **headers)
+    assert scoped_orgs.status_code == 200
+    assert str(club.pk) not in [item["id"] for item in scoped_orgs.json()["results"]]
+    scoped_events = client.get(f"/api/v1/events/?context={context.pk}", **headers)
+    assert scoped_events.status_code == 200
+    assert str(lab.pk) not in [item["id"] for item in scoped_events.json()["results"]]
+
+    club_detail = client.get(f"/api/v1/organizations/{club.slug}/?context={context.pk}", **headers)
+    assert club_detail.status_code == 200
+    assert club_detail.json()["id"] == str(club.pk)
+    event_detail = client.get(f"/api/v1/events/{lab.pk}/?context={context.pk}", **headers)
+    assert event_detail.status_code == 200
+    assert event_detail.json()["id"] == str(lab.pk)
+
+
+@pytest.mark.django_db
+def test_context_param_never_bypasses_detail_visibility_or_grants(
+    client: Any,
+    staff_user: User,
+    learner_user: User,
+    second_learner: User,
+    lti_infra: tuple[LaunchGrant, LTIContext],
+) -> None:
+    """The context param neither exposes an unlisted org or event nor skips the launch grant."""
+    _, context = lti_infra
+    secret = create_organization(
+        staff_user,
+        slug="secret-club",
+        name="Secret Club",
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    ContextOrganization.objects.create(context=context, organization=secret)
+    starts_at = timezone.now() + timedelta(days=7)
+    secret_event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            secret,
+            title="Secret open house",
+            starts_at=starts_at,
+            ends_at=starts_at + timedelta(hours=2),
+        ),
+    )
+    ContextEvent.objects.create(context=context, event=secret_event, created_by=staff_user)
+
+    # Associated with the context, yet still hidden from a non-member.
+    outsider = context_headers_for(second_learner, context)
+    org_url = f"/api/v1/organizations/{secret.pk}/?context={context.pk}"
+    event_url = f"/api/v1/events/{secret_event.pk}/?context={context.pk}"
+    assert client.get(org_url, **outsider).status_code == 404
+    assert client.get(event_url, **outsider).status_code == 404
+
+    create_membership_for_staff(staff_user, secret, learner_user, role=Membership.Role.MEMBER)
+    insider = context_headers_for(learner_user, context)
+    assert client.get(org_url, **insider).status_code == 200
+    assert client.get(event_url, **insider).status_code == 200
+
+    # A context the viewer holds no launch grant for is still refused, as it was before.
+    other_context = LTIContext.objects.create(
+        deployment=context.deployment,
+        context_id="course-202",
+        title="Another course",
+    )
+    assert (
+        client.get(
+            f"/api/v1/organizations/{secret.pk}/?context={other_context.pk}", **insider
+        ).status_code
+        == 403
+    )
+
+
+@pytest.mark.django_db
 def test_member_count_agrees_between_list_and_detail(
     client: Any, staff_user: User, learner_user: User, second_learner: User
 ) -> None:

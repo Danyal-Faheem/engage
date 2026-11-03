@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import {
+  CLUB_NAME,
   COURSE_EVENT_NAME,
   COURSE_SPACE_NAME,
   launchCourseAsLearner,
@@ -28,6 +29,42 @@ test.describe("course context home", () => {
       "href",
       /\/c\/[0-9a-f-]{36}\/clubs\/[^/]+$/,
     );
+    await context.close();
+  });
+
+  test("Open space opens the course space under the context", async ({ browser }) => {
+    const context = await browser.newContext();
+    const tab = await launchCourseAsLearner(context);
+
+    const hero = tab.getByRole("region", { name: COURSE_SPACE_NAME });
+    await hero.getByRole("link", { name: "Open space" }).click();
+    await expect(tab).toHaveURL(/\/c\/[0-9a-f-]{36}\/clubs\/[^/]+$/);
+    await expect(tab.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(tab.getByText("Club not found", { exact: true })).toHaveCount(0);
+    await context.close();
+  });
+
+  test("the next event in the course space opens under the context", async ({ browser }) => {
+    const context = await browser.newContext();
+    const tab = await launchCourseAsLearner(context);
+
+    const hero = tab.getByRole("region", { name: COURSE_SPACE_NAME });
+    await hero.getByRole("link", { name: new RegExp(`^Next: ${COURSE_EVENT_NAME}`) }).click();
+    await expect(tab).toHaveURL(/\/c\/[0-9a-f-]{36}\/events\/[0-9a-f-]{36}$/);
+    await expect(tab.getByRole("heading", { level: 1, name: COURSE_EVENT_NAME })).toBeVisible();
+    await expect(tab.getByText("Event not found", { exact: true })).toHaveCount(0);
+    await context.close();
+  });
+
+  test("a recommended club opens under the context", async ({ browser }) => {
+    const context = await browser.newContext();
+    const tab = await launchCourseAsLearner(context);
+
+    const rail = tab.getByRole("region", { name: "Popular with people in your courses" });
+    await rail.getByRole("link", { name: new RegExp(CLUB_NAME) }).click();
+    await expect(tab).toHaveURL(/\/c\/[0-9a-f-]{36}\/clubs\/[^/]+$/);
+    await expect(tab.getByRole("heading", { level: 1, name: CLUB_NAME })).toBeVisible();
+    await expect(tab.getByText("Club not found", { exact: true })).toHaveCount(0);
     await context.close();
   });
 

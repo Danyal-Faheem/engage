@@ -755,7 +755,10 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             grant = grant_for_context(self.request, context_param)
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
-            qs = qs.filter(context_associations__context_id=grant.context_id)
+            # The context narrows lists only. A detail lookup stays governed by visibility, so a
+            # course space or recommended club the viewer can see still opens under its context.
+            if self.action == "list":
+                qs = qs.filter(context_associations__context_id=grant.context_id)
         return self._annotate_for_caller(qs.select_related("course"))
 
     def get_object(self) -> Organization:
@@ -1299,7 +1302,10 @@ class EventViewSet(viewsets.ModelViewSet):
             grant = grant_for_context(self.request, context_param)
             if not grant or not grant.context_id:
                 raise PermissionDenied("Active launch grant for this context is required.")
-            qs = qs.filter(context_associations__context_id=grant.context_id)
+            # The context narrows lists only. A detail lookup stays governed by visibility, so a
+            # course event the viewer can see still opens under its context.
+            if self.action == "list":
+                qs = qs.filter(context_associations__context_id=grant.context_id)
         org_param = self.request.query_params.get("organization")
         if org_param:
             # A subquery keeps the visibility filter intact; an unknown value matches nothing.

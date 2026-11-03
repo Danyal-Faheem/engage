@@ -1049,6 +1049,67 @@ def test_auth_me_names_the_course_space_only_for_viewers_who_can_see_it(
 
 
 @pytest.mark.django_db
+def test_course_space_and_its_event_open_under_the_course_context(
+    connector: Connector, course: Course
+) -> None:
+    """The hero's Open space and Next event links resolve under the context for members only.
+
+    The space is linked to the context through its course, not through a ContextOrganization
+    row, so a context-scoped detail request must still find it.
+    """
+    from rest_framework.test import APIClient
+
+    from test_api import auth_header_for_user
+
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage-lti",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = registration
+    connector.save(update_fields=["registration"])
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="dep-1")
+    lti_ctx = LTIContext.objects.create(deployment=deployment, context_id=course.external_id)
+    space = ensure_space(course)
+    reconcile_spaces(course)
+
+    officer = User.objects.create_user(email="space-officer@example.edu", is_staff=True)
+    starts_at = timezone.now() + datetime.timedelta(days=3)
+    lab = publish_event(
+        officer,
+        create_event(
+            officer,
+            space,
+            title="Robotics Lab 1",
+            starts_at=starts_at,
+            ends_at=starts_at + datetime.timedelta(hours=2),
+        ),
+    )
+
+    member = User.objects.create_user(email="space-member@example.edu")
+    Membership.objects.create(
+        organization=space,
+        user=member,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    outsider = User.objects.create_user(email="space-outsider@example.edu")
+    client = APIClient()
+
+    member_headers = auth_header_for_user(member, context=lti_ctx)
+    space_url = f"/api/v1/organizations/{space.slug}/?context={lti_ctx.pk}"
+    event_url = f"/api/v1/events/{lab.pk}/?context={lti_ctx.pk}"
+    assert client.get(space_url, **member_headers).status_code == 200
+    assert client.get(event_url, **member_headers).status_code == 200
+
+    outsider_headers = auth_header_for_user(outsider, context=lti_ctx)
+    assert client.get(space_url, **outsider_headers).status_code == 404
+    assert client.get(event_url, **outsider_headers).status_code == 404
+
+
+@pytest.mark.django_db
 def test_auth_me_lists_only_active_officer_roles_in_active_organizations(
     staff_user: User,
 ) -> None:
