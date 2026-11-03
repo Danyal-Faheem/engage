@@ -27,7 +27,7 @@ from engage.accounts.management.commands.engage_seed_demo import (
     DEMO_PEERS,
 )
 from engage.accounts.models import User
-from engage.connectors.models import Connector, Course, CourseGroup, ExternalUser
+from engage.connectors.models import Connector, Course, CourseGroup, ExternalUser, Program
 from engage.connectors.services import course_data_for
 from engage.events.models import (
     Attendance,
@@ -36,11 +36,13 @@ from engage.events.models import (
     Event,
     Registration,
 )
+from engage.events.services import rotate_calendar_feed_token
 from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
 from engage.lti.models import DeepLinkSession, LTIContext
 from engage.organizations.models import ContextOrganization, Membership, Organization
+from engage.organizations.services import create_organization
 from test_api import auth_header_for_user
 
 # The fake provider is opt-in and its routes are fixed at URLconf import time, so these
@@ -469,3 +471,133 @@ def test_engage_seed_demo_flush_survives_a_picker_selection() -> None:
     assert not ContextEvent.objects.exists()
     assert not ContextOrganization.objects.exists()
     assert DeepLinkSession.objects.count() == 1
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_flush_removes_demo_created_clubs_and_keeps_real_data() -> None:
+    """A club that a demo user created through the service layer no longer blocks the flush.
+
+    The demo-made club with its event, registration, membership and program goes with the demo
+    users. A real club and everything real users own in it, plus a real calendar token, survive.
+    """
+    call_command("engage_seed_demo", flush=True)
+    admin = User.objects.get(email="admin@campus.edu")
+    learner = User.objects.get(email="learner@campus.edu")
+    starts = timezone.now() + timedelta(days=4)
+
+    demo_club = create_organization(admin, slug="chess-club", name="Chess Club")
+    Membership.objects.create(
+        organization=demo_club,
+        user=learner,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    demo_event = Event.objects.create(
+        organization=demo_club,
+        creator=admin,
+        title="Blitz Night",
+        starts_at=starts,
+        ends_at=starts + timedelta(hours=2),
+        status=Event.Status.PUBLISHED,
+    )
+    demo_registration = Registration.objects.create(event=demo_event, user=learner)
+    demo_program = Program.objects.create(name="Demo Track", created_by=admin)
+
+    real_staff = User.objects.create_user(
+        email="dean@uni.example", display_name="Dana Dean", is_staff=True
+    )
+    student = User.objects.create_user(email="sam@uni.example", display_name="Sam Real")
+    real_club = create_organization(real_staff, slug="real-club", name="Real Club")
+    Membership.objects.create(
+        organization=real_club,
+        user=student,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    real_event = Event.objects.create(
+        organization=real_club,
+        creator=real_staff,
+        title="Real Meetup",
+        starts_at=starts,
+        ends_at=starts + timedelta(hours=2),
+        status=Event.Status.PUBLISHED,
+    )
+    real_registration = Registration.objects.create(event=real_event, user=student)
+    real_attendance = Attendance.objects.create(
+        registration=real_registration, checked_in_at=starts, checked_in_by=real_staff
+    )
+    _, real_token = rotate_calendar_feed_token(student)
+
+    call_command("engage_seed_demo", flush=True)
+
+    assert not Organization.objects.filter(pk=demo_club.pk).exists()
+    assert not Event.objects.filter(pk=demo_event.pk).exists()
+    assert not Registration.objects.filter(pk=demo_registration.pk).exists()
+    assert not Program.objects.filter(pk=demo_program.pk).exists()
+    assert not User.objects.filter(pk=admin.pk).exists()
+    assert not User.objects.filter(pk=learner.pk).exists()
+
+    assert Organization.objects.filter(pk=real_club.pk).exists()
+    assert Membership.objects.filter(
+        organization=real_club, user=student, state=Membership.State.ACTIVE
+    ).exists()
+    assert Event.objects.filter(pk=real_event.pk).exists()
+    assert Registration.objects.filter(pk=real_registration.pk).exists()
+    assert Attendance.objects.filter(pk=real_attendance.pk).exists()
+    assert User.objects.filter(pk=real_staff.pk).exists()
+    assert User.objects.filter(pk=student.pk).exists()
+    assert CalendarFeedToken.objects.filter(pk=real_token.pk, revoked_at__isnull=True).exists()
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_flush_refuses_when_a_real_user_joined_a_demo_club() -> None:
+    """A real member of a demo-created club stops the flush before anything is deleted."""
+    call_command("engage_seed_demo", flush=True)
+    admin = User.objects.get(email="admin@campus.edu")
+    demo_club = create_organization(admin, slug="chess-club", name="Chess Club")
+    student = User.objects.create_user(email="sam@uni.example", display_name="Sam Real")
+    membership = Membership.objects.create(
+        organization=demo_club,
+        user=student,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    learner = User.objects.get(email="learner@campus.edu")
+    rover_registration = Registration.objects.get(
+        event__title="Autonomous Rover Showcase", user=learner
+    )
+    robotics_events = Event.objects.filter(organization__slug="robotics-society").count()
+
+    with pytest.raises(CommandError, match="Flush refused"):
+        call_command("engage_seed_demo", flush=True)
+
+    assert Organization.objects.filter(pk=demo_club.pk).exists()
+    assert Membership.objects.filter(pk=membership.pk).exists()
+    assert User.objects.filter(pk=admin.pk).exists()
+    assert User.objects.filter(pk=student.pk).exists()
+    # The flush deletes these before it reaches the club, so they show the rollback.
+    assert Registration.objects.filter(pk=rover_registration.pk).exists()
+    assert Event.objects.filter(organization__slug="robotics-society").count() == robotics_events
+    assert Course.objects.filter(external_id=DEMO_COURSE_KEY).exists()
+    assert DeepLinkSession.objects.filter(id=DEMO_DEEP_LINK_SESSION_ID).exists()
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_flush_removes_course_space_registrations_with_the_course() -> None:
+    """A registration on a course space's event goes with the course, as its memberships do.
+
+    The demo connector mirrors the course roster, so the course space is demo data as a whole.
+    The registrant's own account is real and survives.
+    """
+    call_command("engage_seed_demo", flush=True)
+    student = User.objects.create_user(email="sam@uni.example", display_name="Sam Real")
+    lab = Event.objects.get(organization__kind=Organization.Kind.COURSE_SPACE)
+    registration = Registration.objects.create(event=lab, user=student)
+
+    call_command("engage_seed_demo", flush=True)
+
+    assert not Registration.objects.filter(pk=registration.pk).exists()
+    assert User.objects.filter(pk=student.pk).exists()

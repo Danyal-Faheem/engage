@@ -11,7 +11,7 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import ProtectedError, Q
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -22,6 +22,7 @@ from engage.connectors.models import (
     CourseGroupMembership,
     Enrollment,
     ExternalUser,
+    Program,
 )
 from engage.connectors.services import link_external_users_for, reconcile_spaces
 from engage.events.models import Attendance, CalendarFeedToken, ContextEvent, Event, Registration
@@ -56,8 +57,11 @@ DEMO_PEERS = (
     ("Leila Haddad", "peer3@campus.edu", "13", "peer-3"),
     ("Kenji Mori", "peer4@campus.edu", "14", "peer-4"),
 )
-DEMO_USERNAMES = ["instructor", *(username for _, _, _, username in DEMO_PEERS)]
 DEMO_EMAILS = ["instructor@campus.edu", *(email for _, email, _, _ in DEMO_PEERS)]
+# Every seeded account. A flush deletes only these users, never other accounts.
+DEMO_USER_EMAILS = ["learner@campus.edu", "officer@campus.edu", "admin@campus.edu", *DEMO_EMAILS]
+# The seed owns these club slugs and rewrites them on every run, so a flush removes them too.
+DEMO_CLUB_SLUGS = ("robotics-society", "culinary-guild")
 
 
 class Command(BaseCommand):
@@ -102,35 +106,16 @@ class Command(BaseCommand):
         with transaction.atomic():
             if flush:
                 self.stdout.write("Flushing existing demo records...")
-                Attendance.objects.all().delete()
-                Registration.objects.all().delete()
-                # Before the clubs: a picker selection links the demo context to them (PROTECT).
-                # Both issuers are flushed, so a run in the other mode cannot leave a registration.
-                self._flush_course_data({DEMO_LMS_URL, f"{base_url}{FAKE_LMS_PATH}"})
-                Event.objects.filter(
-                    organization__slug__in=["robotics-society", "culinary-guild"]
-                ).delete()
-                Membership.objects.filter(
-                    organization__slug__in=["robotics-society", "culinary-guild"]
-                ).delete()
-                Organization.objects.filter(
-                    slug__in=["robotics-society", "culinary-guild"]
-                ).delete()
-                CalendarFeedToken.objects.all().delete()
-                ProviderAccount.objects.filter(
-                    username__in=["learner", "officer", "admin", *DEMO_USERNAMES]
-                ).delete()
-                LoginProvider.objects.filter(
-                    id=uuid.UUID("00000000-0000-4000-a000-000000000001")
-                ).delete()
-                User.objects.filter(
-                    email__in=[
-                        "learner@campus.edu",
-                        "officer@campus.edu",
-                        "admin@campus.edu",
-                        *DEMO_EMAILS,
-                    ]
-                ).delete()
+                try:
+                    self._flush_demo_records({DEMO_LMS_URL, f"{base_url}{FAKE_LMS_PATH}"})
+                except ProtectedError as exc:
+                    # Raised inside the atomic block, so nothing above is committed.
+                    names = ", ".join(sorted({type(row).__name__ for row in exc.protected_objects}))
+                    raise CommandError(
+                        "Flush refused: records outside the demo data still reference demo "
+                        f"records ({names}). Nothing was deleted; remove or re-own those "
+                        "records, then run --flush again."
+                    ) from exc
 
             self.stdout.write("1. Seeding Users...")
             learner, _ = User.objects.update_or_create(
@@ -398,41 +383,97 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS("Engage demo seed completed successfully."))
 
-    def _flush_course_data(self, issuers: set[str]) -> None:
-        """Delete the demo connector, its course mirror, its spaces and its LTI records.
+    def _flush_demo_records(self, issuers: set[str]) -> None:
+        """Delete demo-owned records in dependency order and leave every real record alone.
 
-        Runs in dependency order: a space goes only after the course that owns it, and the LTI
-        registration only after the connector that points at it.
+        Demo-owned records are those a demo user created or holds, the demo clubs and programs
+        with their spaces, and the demo LMS connector with its course mirror, spaces and LTI
+        records. Course spaces go whole, with their memberships, events, registrations and
+        attendance, because the demo connector mirrors their roster. Real records are never
+        selected. A real record that still points at a demo-owned one raises ProtectedError,
+        which the caller turns into a refusal, and the transaction rolls back.
 
         Args:
             issuers: Demo platform issuers to flush; the fake platform and the real demo URL.
         """
-        registrations = LTIRegistration.objects.filter(issuer__in=issuers)
-        contexts = LTIContext.objects.filter(deployment__registration__in=registrations)
-        connectors = Connector.objects.filter(base_url=DEMO_LMS_URL)
-        space_pks = list(
+        user_pks = list(
+            User.objects.filter(email__in=DEMO_USER_EMAILS).values_list("pk", flat=True)
+        )
+        registrations = list(
+            LTIRegistration.objects.filter(issuer__in=issuers).values_list("pk", flat=True)
+        )
+        contexts = list(
+            LTIContext.objects.filter(deployment__registration__in=registrations).values_list(
+                "pk", flat=True
+            )
+        )
+        connectors = list(
+            Connector.objects.filter(base_url=DEMO_LMS_URL).values_list("pk", flat=True)
+        )
+        course_space_pks = list(
             Organization.objects.filter(
                 Q(course__connector__in=connectors)
                 | Q(course_group__course__connector__in=connectors)
             ).values_list("pk", flat=True)
         )
+        program_pks = list(
+            Program.objects.filter(created_by__in=user_pks).values_list("pk", flat=True)
+        )
+        program_space_pks = list(
+            Program.objects.filter(pk__in=program_pks, space__isnull=False).values_list(
+                "space", flat=True
+            )
+        )
+        club_pks = list(
+            Organization.objects.filter(
+                Q(slug__in=DEMO_CLUB_SLUGS) | Q(created_by__in=user_pks)
+            ).values_list("pk", flat=True)
+        )
+
+        # LTI rows that protect the registration, a user, or a context go before those.
         DeepLinkSession.objects.filter(registration__in=registrations).delete()
-        # Launch records reference the registration, a user and a context with PROTECT, so they
-        # go before the registration and before the demo users. Real launches create them.
-        LaunchGrant.objects.filter(registration__in=registrations).delete()
-        LTIIdentity.objects.filter(registration__in=registrations).delete()
+        LaunchGrant.objects.filter(
+            Q(user__in=user_pks) | Q(registration__in=registrations) | Q(context__in=contexts)
+        ).delete()
+        LTIIdentity.objects.filter(
+            Q(user__in=user_pks) | Q(registration__in=registrations)
+        ).delete()
         OIDCLoginAttempt.objects.filter(registration__in=registrations).delete()
-        ContextOrganization.objects.filter(context__in=contexts).delete()
-        ContextEvent.objects.filter(context__in=contexts).delete()
-        Event.objects.filter(organization__pk__in=space_pks).delete()
-        Membership.objects.filter(organization__pk__in=space_pks).delete()
+        ContextOrganization.objects.filter(
+            Q(context__in=contexts) | Q(created_by__in=user_pks)
+        ).delete()
+        ContextEvent.objects.filter(Q(context__in=contexts) | Q(created_by__in=user_pks)).delete()
+        # Attendance protects its registration, and a registration protects its event and user.
+        Attendance.objects.filter(
+            Q(registration__user__in=user_pks)
+            | Q(registration__event__organization__in=course_space_pks)
+        ).delete()
+        Registration.objects.filter(
+            Q(user__in=user_pks) | Q(event__organization__in=course_space_pks)
+        ).delete()
+        Event.objects.filter(
+            Q(creator__in=user_pks) | Q(organization__in=course_space_pks)
+        ).delete()
+        Membership.objects.filter(
+            Q(user__in=user_pks) | Q(organization__in=course_space_pks)
+        ).delete()
+        Program.objects.filter(pk__in=program_pks).delete()
+        # A course and its groups protect their space, so the course goes before the spaces.
         Course.objects.filter(connector__in=connectors).delete()
-        Organization.objects.filter(pk__in=space_pks).delete()
+        # Clubs and program spaces go after everything they protect. A real member, event,
+        # registration or association still attached to one raises ProtectedError here.
+        Organization.objects.filter(
+            pk__in=[*course_space_pks, *club_pks, *program_space_pks]
+        ).delete()
+        CalendarFeedToken.objects.filter(user__in=user_pks).delete()
+        ProviderAccount.objects.filter(user__in=user_pks).delete()
         ExternalUser.objects.filter(connector__in=connectors).delete()
-        connectors.delete()
-        contexts.delete()
+        Connector.objects.filter(pk__in=connectors).delete()
+        LTIContext.objects.filter(pk__in=contexts).delete()
         LTIDeployment.objects.filter(registration__in=registrations).delete()
-        registrations.delete()
+        LTIRegistration.objects.filter(pk__in=registrations).delete()
+        LoginProvider.objects.filter(id=uuid.UUID("00000000-0000-4000-a000-000000000001")).delete()
+        User.objects.filter(pk__in=user_pks).delete()
 
     def _seed_course_data(
         self,
