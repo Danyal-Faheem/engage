@@ -278,7 +278,9 @@ class Command(BaseCommand):
         except Exception as exc:
             self._warn(f"{label} unreachable at {url} ({exc}).")
 
-    def _check_stored_secret(self, label: str, env_name: str, source: str, secret: str) -> None:
+    def _check_stored_secret(
+        self, label: str, env_name: str, source: str, secret: str, stored: str = ""
+    ) -> None:
         """Report whether a row's client secret is available, without printing it.
 
         Args:
@@ -286,6 +288,7 @@ class Command(BaseCommand):
             env_name: Environment variable the row names, possibly blank.
             source: ``secret_source`` of the row.
             secret: The resolved secret; only its presence is used.
+            stored: The stored encrypted value, only to know whether one exists.
         """
         if source == "none":
             hint = f" '{env_name}'" if env_name else ""
@@ -297,6 +300,11 @@ class Command(BaseCommand):
             )
         elif source == "environment":
             self._ok(f"{label}: secret found in environment '{env_name}'.")
+            if stored:
+                self._warn(
+                    f"{label}: a stored secret also exists but the environment variable wins, "
+                    "so a Moodle rotation push would be ignored until the variable is removed."
+                )
         else:
             self._ok(f"{label}: secret found in the database (encrypted).")
 
@@ -333,6 +341,7 @@ class Command(BaseCommand):
                 provider.client_secret_env,
                 provider.secret_source,
                 provider.client_secret,
+                provider.client_secret_encrypted,
             )
 
             probe_url = provider.internal_base_url or provider.base_url
@@ -359,6 +368,7 @@ class Command(BaseCommand):
                 connector.client_secret_env,
                 connector.secret_source,
                 connector.client_secret,
+                connector.client_secret_encrypted,
             )
 
             connector_provider = connector.login_provider

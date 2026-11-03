@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -39,6 +40,7 @@ MAX_BODY_BYTES = 16 * 1024
 MAX_ASSERTION_LIFETIME = timedelta(minutes=5)
 CLOCK_LEEWAY_SECONDS = 30
 RATE_LIMIT_ATTEMPTS = 10
+RATE_LIMIT_ADDRESS_ATTEMPTS = 30
 RATE_LIMIT_WINDOW_SECONDS = 60
 JWKS_MAX_BYTES = 256 * 1024
 JWKS_TIMEOUT = (3.0, 5.0)
@@ -50,8 +52,10 @@ _ERRORS: dict[str, tuple[int, str]] = {
     "invalid_payload": (400, "The credentials in the body are missing or malformed."),
     "base_url_mismatch": (400, "base_url must be on the same origin as the registered platform."),
     "missing_assertion": (401, "Send the signed assertion as 'Authorization: Bearer <jwt>'."),
-    "invalid_assertion": (401, "The assertion is malformed or its claims are wrong."),
-    "unknown_registration": (401, "No registration matches the assertion's iss and aud."),
+    "invalid_assertion": (
+        401,
+        "The assertion is malformed, or its claims or registration are wrong.",
+    ),
     "bad_signature": (401, "The assertion signature does not match the platform's keys."),
     "expired": (401, "The assertion is expired or its lifetime is longer than five minutes."),
     "replayed": (401, "This assertion was already used."),
@@ -125,23 +129,24 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _rate_limit(registration: LTIRegistration) -> None:
-    """Count one attempt for a registration and refuse past the limit.
+def _rate_limit(bucket: str, limit: int) -> None:
+    """Count one attempt in a bucket and refuse past the limit.
 
     Args:
-        registration: The registration the assertion names.
+        bucket: Cache key suffix, for example a client address or a registration id.
+        limit: Attempts allowed per window.
 
     Raises:
-        ConnectError: ``rate_limited`` past RATE_LIMIT_ATTEMPTS per window.
+        ConnectError: ``rate_limited`` past ``limit`` per window.
     """
-    key = f"lti-connect-attempts:{registration.pk}"
+    key = f"lti-connect-attempts:{bucket}"
     cache.add(key, 0, RATE_LIMIT_WINDOW_SECONDS)
     try:
         attempts = cache.incr(key)
     except ValueError:
         cache.set(key, 1, RATE_LIMIT_WINDOW_SECONDS)
         attempts = 1
-    if attempts > RATE_LIMIT_ATTEMPTS:
+    if attempts > limit:
         raise ConnectError("rate_limited")
 
 
@@ -172,7 +177,7 @@ def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noq
     """Fetch the registration's JWKS through the SSRF guard and pick the signing key.
 
     Args:
-        registration: The registration whose ``platform_jwks_url`` is read.
+        registration: The registration whose ``jwks_url`` is read.
         kid: Key id from the assertion header, if any.
 
     Returns:
@@ -188,7 +193,7 @@ def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noq
     try:
         response = guarded_request(
             "GET",
-            registration.platform_jwks_url,
+            registration.jwks_url,
             max_bytes=JWKS_MAX_BYTES,
             allow_http=bool(settings.DEBUG),
             allow_private=allow_private,
@@ -197,7 +202,9 @@ def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noq
         if response.status_code >= 400:
             raise ConnectError("jwks_unavailable")
         keys = json.loads(response.body).get("keys", [])
-    except (GuardError, ResponseTooLarge, ValueError, AttributeError):
+        if not isinstance(keys, list):
+            raise ValueError
+    except (GuardError, ResponseTooLarge, ValueError, AttributeError, RecursionError, TypeError):
         raise ConnectError("jwks_unavailable") from None
     candidates = [
         key
@@ -217,7 +224,9 @@ def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noq
         raise ConnectError("bad_signature") from None
 
 
-def _verify_assertion(token: str, registration: LTIRegistration, body: bytes) -> str:
+def _verify_assertion(
+    token: str, registration: LTIRegistration, body: bytes
+) -> tuple[str, datetime]:
     """Verify signature, claims and body binding of an assertion.
 
     Args:
@@ -226,7 +235,7 @@ def _verify_assertion(token: str, registration: LTIRegistration, body: bytes) ->
         body: The raw request body.
 
     Returns:
-        The ``jti``.
+        The ``jti`` and the moment the assertion stops being acceptable.
 
     Raises:
         ConnectError: For a bad signature, wrong claims, an expired or over-long assertion, or a
@@ -270,7 +279,9 @@ def _verify_assertion(token: str, registration: LTIRegistration, body: bytes) ->
         bsh.lower(), hashlib.sha256(body).hexdigest()
     ):
         raise ConnectError("invalid_assertion")
-    return jti
+    return jti, datetime.fromtimestamp(expires, tz=UTC) + timedelta(
+        seconds=CLOCK_LEEWAY_SECONDS + 60
+    )
 
 
 def _text(value: object, *, max_length: int) -> str | None:
@@ -304,7 +315,7 @@ def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentia
     """
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ConnectError("invalid_json") from None
     if not isinstance(data, dict):
         raise ConnectError("invalid_json")
@@ -363,9 +374,13 @@ def _apply_provider(
     provider.name = provider.name or name
     provider.base_url = credentials.base_url
     provider.client_id = credentials.oauth_client_id
-    provider.client_secret_env = ""
+    if provider._state.adding:
+        provider.enabled = True
+    elif provider.client_secret_env and os.environ.get(provider.client_secret_env):
+        logger.warning(
+            "Login provider %s: its environment secret shadows the pushed one", provider.pk
+        )
     provider.client_secret_encrypted = encrypt(credentials.oauth_client_secret)
-    provider.enabled = True
     try:
         provider.full_clean()
         provider.save()
@@ -416,9 +431,11 @@ def _apply_connector(
     connector.registration = registration
     if provider is not None:
         connector.login_provider = provider
-    connector.client_secret_env = ""
+    if created:
+        connector.enabled = True
+    elif connector.client_secret_env and os.environ.get(connector.client_secret_env):
+        logger.warning("Connector %s: its environment secret shadows the pushed one", connector.pk)
     connector.client_secret_encrypted = encrypt(credentials.ws_token)
-    connector.enabled = True
     try:
         save_connector(connector)
     except (ValidationError, IntegrityError):
@@ -426,12 +443,25 @@ def _apply_connector(
     return connector, created
 
 
-def handle_push(authorization: str, body: bytes) -> ConnectResult:
+def _queue_sync(connector: Connector) -> None:
+    """Queue the first sync after commit; a failure here must not undo an accepted push.
+
+    Args:
+        connector: The connector just saved.
+    """
+    try:
+        request_sync(connector)
+    except Exception:
+        logger.exception("Could not queue the first sync for connector %s", connector.pk)
+
+
+def handle_push(authorization: str, body: bytes, client_address: str = "") -> ConnectResult:
     """Authenticate a pushed credential set and store it.
 
     Args:
         authorization: The ``Authorization`` header value.
         body: The raw request body, at most MAX_BODY_BYTES.
+        client_address: The caller's address, for the pre-authentication rate limit.
 
     Returns:
         What was created or updated.
@@ -441,6 +471,9 @@ def handle_push(authorization: str, body: bytes) -> ConnectResult:
     """
     if len(body) > MAX_BODY_BYTES:
         raise ConnectError("too_large")
+    # Pre-authentication limit per caller address: it bounds junk assertions and the JWKS fetches
+    # they would trigger, without letting a stranger lock the real platform out.
+    _rate_limit(f"addr:{client_address or 'unknown'}", RATE_LIMIT_ADDRESS_ATTEMPTS)
     scheme, _, token = authorization.partition(" ")
     token = token.strip()
     if scheme.lower() != "bearer" or not token:
@@ -448,16 +481,15 @@ def handle_push(authorization: str, body: bytes) -> ConnectResult:
     issuer, audience = _peek_claims(token)
     registration = LTIRegistration.objects.filter(issuer=issuer, client_id=audience).first()
     if registration is None:
-        raise ConnectError("unknown_registration")
-    _rate_limit(registration)
-    jti = _verify_assertion(token, registration, body)
-    now = timezone.now()
+        raise ConnectError("invalid_assertion")
+    jti, expires_at = _verify_assertion(token, registration, body)
+    _rate_limit(f"reg:{registration.pk}", RATE_LIMIT_ATTEMPTS)
     try:
         with transaction.atomic():
             ConnectAssertion.objects.create(
                 registration=registration,
                 jti_hash=_digest(jti),
-                expires_at=now + MAX_ASSERTION_LIFETIME + timedelta(seconds=CLOCK_LEEWAY_SECONDS),
+                expires_at=expires_at,
             )
     except IntegrityError:
         raise ConnectError("replayed") from None
@@ -484,7 +516,7 @@ def handle_push(authorization: str, body: bytes) -> ConnectResult:
             connector, created = _apply_connector(locked, credentials, provider, name)
         except SecretStoreError as err:
             raise ConnectError(err.code if err.code in _ERRORS else "secrets_key_invalid") from None
-        transaction.on_commit(lambda: request_sync(connector))
+        transaction.on_commit(lambda: _queue_sync(connector))
     logger.info("Accepted a connect push for registration %s", registration.pk)
     return ConnectResult(
         connector_id=str(connector.pk),

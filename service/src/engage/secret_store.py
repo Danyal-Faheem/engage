@@ -157,7 +157,7 @@ def describe_secret_source(env_name: str, encrypted: str) -> str:
         ``"environment"`` when the variable is set and non-empty, ``"database"`` when a stored
         value exists, else ``"none"``.
     """
-    if env_name and os.environ.get(env_name, ""):
+    if env_name and os.environ.get(env_name, "").strip():
         return "environment"
     return "database" if encrypted else "none"
 
@@ -175,7 +175,7 @@ def resolve_client_secret(env_name: str, encrypted: str, *, owner: str = "") -> 
     """
     if env_name:
         value = os.environ.get(env_name, "")
-        if value:
+        if value.strip():
             return value
     if not encrypted:
         return ""

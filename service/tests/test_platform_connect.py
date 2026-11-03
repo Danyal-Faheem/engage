@@ -161,15 +161,28 @@ def test_push_queues_sync_for_tracked_courses(
     assert SyncJob.objects.count() == 0  # no tracked course yet; nothing to queue, no error
 
 
-def test_env_secret_is_replaced_by_pushed_one(
+def test_push_keeps_admin_decisions_on_existing_rows(
     registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     body = _body()
     _post(body, _token(body))
-    Connector.objects.update(client_secret_env="OLD_ENV_TOKEN")
+    Connector.objects.update(client_secret_env="OLD_ENV_TOKEN", enabled=False)
     monkeypatch.setenv("OLD_ENV_TOKEN", "stale")
-    _post(_body(), _token(_body()))  # fresh jti, same body
-    assert Connector.objects.get().client_secret == WS_TOKEN
+    second = _body()
+    assert _post(second, _token(second)).status_code == 200
+    connector = Connector.objects.get()
+    assert connector.enabled is False
+    assert connector.client_secret == "stale"  # the environment still wins
+    monkeypatch.delenv("OLD_ENV_TOKEN")
+    assert connector.client_secret == WS_TOKEN  # the pushed value was stored all along
+
+
+def test_replay_window_covers_the_whole_validity(registration: LTIRegistration) -> None:
+    body = _body()
+    now = int(time.time())
+    assert _post(body, _token(body, iat=now + 25, exp=now + 325)).status_code == 200
+    row = ConnectAssertion.objects.get()
+    assert row.expires_at.timestamp() >= now + 325 + platform_connect.CLOCK_LEEWAY_SECONDS
 
 
 def test_replayed_jti_is_refused(registration: LTIRegistration) -> None:
@@ -199,16 +212,16 @@ def test_bad_signature(registration: LTIRegistration) -> None:
     assert Connector.objects.count() == 0
 
 
-def test_wrong_audience_is_unknown_registration(registration: LTIRegistration) -> None:
+def test_wrong_audience_is_refused(registration: LTIRegistration) -> None:
     body = _body()
     response = _post(body, _token(body, aud="someone-else"))
-    assert (response.status_code, _error(response)) == (401, "unknown_registration")
+    assert (response.status_code, _error(response)) == (401, "invalid_assertion")
 
 
-def test_wrong_issuer_is_unknown_registration(registration: LTIRegistration) -> None:
+def test_wrong_issuer_is_refused(registration: LTIRegistration) -> None:
     body = _body()
     response = _post(body, _token(body, iss="https://evil.example"))
-    assert (response.status_code, _error(response)) == (401, "unknown_registration")
+    assert (response.status_code, _error(response)) == (401, "invalid_assertion")
 
 
 def test_expired(registration: LTIRegistration) -> None:
@@ -300,13 +313,26 @@ def test_invalid_secrets_key(registration: LTIRegistration) -> None:
     assert (response.status_code, _error(response)) == (503, "secrets_key_invalid")
 
 
-def test_rate_limit(registration: LTIRegistration) -> None:
-    for _ in range(platform_connect.RATE_LIMIT_ATTEMPTS):
-        _post(_body(), "bad.token.here")  # not counted: no registration is named
+def test_junk_cannot_lock_the_real_platform_out(registration: LTIRegistration) -> None:
     body = _body()
-    for _ in range(platform_connect.RATE_LIMIT_ATTEMPTS):
+    for _ in range(platform_connect.RATE_LIMIT_ATTEMPTS + 5):
         _post(body, _token(body, _key=_OTHER))
+    assert _post(body, _token(body)).status_code == 200
+
+
+def test_authenticated_pushes_are_rate_limited(registration: LTIRegistration) -> None:
+    for _ in range(platform_connect.RATE_LIMIT_ATTEMPTS):
+        body = _body()
+        assert _post(body, _token(body)).status_code == 200
+    body = _body()
     response = _post(body, _token(body))
+    assert (response.status_code, _error(response)) == (429, "rate_limited")
+
+
+def test_address_limit_applies_before_authentication(registration: LTIRegistration) -> None:
+    for _ in range(platform_connect.RATE_LIMIT_ADDRESS_ATTEMPTS):
+        _post(_body(), "bad.token.here")
+    response = _post(_body(), "bad.token.here")
     assert (response.status_code, _error(response)) == (429, "rate_limited")
 
 

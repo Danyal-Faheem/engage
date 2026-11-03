@@ -736,7 +736,9 @@ def platform_connect_view(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
     body = request.read(MAX_BODY_BYTES + 1)
     try:
-        result = handle_push(request.META.get("HTTP_AUTHORIZATION", ""), body)
+        result = handle_push(
+            request.META.get("HTTP_AUTHORIZATION", ""), body, request.META.get("REMOTE_ADDR", "")
+        )
     except ConnectError as error:
         return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
     return JsonResponse(
