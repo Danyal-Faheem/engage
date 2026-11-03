@@ -289,7 +289,8 @@ Login providers configured via the Django admin or initialization scripts read t
 | `ENGAGE_SYNC_MAX_ENROLLMENTS` | Integer | `50000` | Largest roster one course sync reads. A larger course fails with `too_large` and is not fetched in full. |
 | `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
 | `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
-| `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses. Set it to the public HTTPS address of Engage. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking, and `engage_doctor` fails. |
+| `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses and every URL sent during Dynamic Registration. Set it to the public HTTPS address of Engage. It must be an origin: no path, query, fragment or credentials, or the process refuses to start. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking and a `not_configured` error for registration, and `engage_doctor` fails. |
+| `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
 
 ---
 
@@ -419,6 +420,29 @@ For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_B
 
 The endpoints are `GET /api/v1/deep-links/<id>/`, `GET /api/v1/deep-links/<id>/candidates/` and `POST /api/v1/deep-links/<id>/respond/`. They require a signed-in user who owns the session, and for a course-context session, an active elevated launch.
 
+### LTI Advantage Dynamic Registration
+
+An LMS that supports LTI Advantage Dynamic Registration (Moodle 3.10+, Canvas, Brightspace) can register with Engage from one URL, with no hand-copied keys. Open edX does not support it, so it keeps the Tutor-provisioned registration.
+
+1. In Django admin, open **LTI › Registration invites › Add**, add an optional note and an optional login provider, and create the invite. The registration URL (`<ENGAGE_PUBLIC_BASE_URL>/lti/register/<token>/`) is shown once. Only a digest is stored, so a lost URL means a new invite. An invite works once and expires after 24 hours. **Registration URLs contain a live secret:** paste it straight into the LMS.
+2. Paste the URL into the LMS as the LTI Advantage tool URL (in Moodle: Site administration › Plugins › External tool › Manage tools). The LMS adds `openid_configuration` and, usually, `registration_token`; Engage reads the platform's configuration, posts its own registration, and shows "Registered — waiting for approval by Engage staff".
+3. In admin, select the new registration under **LTI registrations** and run **Approve and enable**. The confirmation page shows the platform, issuer and endpoints. Registrations created this way are disabled until then, so no launch is accepted before staff approve it.
+4. If the LMS returned no deployment ID (Canvas does not), add the deployment under **LTI deployments**. Engage never trusts a new deployment ID automatically.
+
+Engage only talks to the platform's `openid_configuration` and registration endpoint when the invite is valid, and it treats everything the platform sends as untrusted:
+
+- The configuration URL must be `https` with no credentials or fragment, and must resolve only to public addresses. Loopback, private, link-local, carrier-grade NAT, multicast and reserved ranges (including IPv6 and IPv4-mapped forms) are refused. The host is resolved once and Engage connects to that address with the original host name in `Host` and TLS SNI, so a second DNS answer cannot redirect the request. The registration POST gets the same treatment.
+- Redirects are never followed. Timeouts are 3 s to connect and 10 s to read. The configuration is capped at 256 KB and the registration response at 64 KB. Compressed responses are refused. Proxy variables are ignored. TLS uses the `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` bundle if set, otherwise the bundled CA list, so an institution with a private CA configures it once for connectors and registration.
+- The configuration's `issuer` must have the same scheme, host and port as the configuration URL, and `registration_endpoint` must be on the issuer's origin. The platform must offer `private_key_jwt` and `RS256`.
+- Every URL Engage sends comes from `ENGAGE_PUBLIC_BASE_URL`, never from the request `Host` header.
+- The platform's `registration_token` is sent only as a Bearer header to its own registration endpoint. It, the `registration_access_token` and the invite token are never stored or written to Engage's logs.
+
+A failed attempt, including a platform outage or a refusal, does not use up the invite, so you can retry. Failures show a stable code: `invite_invalid`, `config_unreachable`, `config_invalid`, `issuer_mismatch`, `registration_rejected`, `duplicate_registration`, `not_configured` (no usable `ENGAGE_PUBLIC_BASE_URL`) or `internal_error`. Pages and logs never include upstream response text.
+
+The registration URL and its `registration_token` travel in the request line, so a reverse proxy or gunicorn access log records them. Exclude `/lti/register/` from access logs, or redact its path and query, and keep access logs private.
+
+For a local moodle-docker stack on the same machine, set `DJANGO_DEBUG=1` and `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1`. Together they allow `http://` and loopback or private addresses for Dynamic Registration only. The override is refused at startup without `DJANGO_DEBUG=1`, and `engage_doctor` warns whenever it is on.
+
 ### Attendance Export
 
 `GET /api/v1/events/<event-id>/attendance.csv` (trailing slash optional) streams one row per registration, including cancelled ones. Only global staff, or an active officer of the event's organization, can download it. Anyone else is refused.
@@ -464,6 +488,7 @@ python service/manage.py engage_doctor
 - **Database Least-Privilege**: Verifies database connectivity and queries `pg_roles` to ensure the runtime application role is **not** a PostgreSQL superuser (`rolsuper = False`).
 - **Applied Migrations**: Checks Django's migration graph to confirm all database migrations are applied without unmigrated schema drift.
 - **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
+- **Dynamic Registration**: Warns when `ENGAGE_PUBLIC_BASE_URL` is plain `http://` outside `DJANGO_DEBUG` (registration needs `https`), and whenever `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` is on.
 - **LTI Tool Key**: Checks that an active LTI tool signing key exists. Without one, `/lti/jwks/` publishes no keys and Deep Linking returns 503. Fix it with `engage_rotate_tool_key --if-missing`.
 - **Static Assets Manifest**: In production, checks that `STATIC_ROOT` exists and contains a valid `staticfiles.json` manifest generated by `collectstatic`.
 - **Identity Provider Secrets**: Iterates over all enabled `LoginProvider` instances and validates that their corresponding client secret environment variables are non-empty.
