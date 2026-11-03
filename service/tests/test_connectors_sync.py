@@ -2359,3 +2359,112 @@ def test_engage_sync_course_error_names_the_failure_detail(
     with pytest.raises(CommandError, match=r"auth_failed \(HTTP 401 POST /courses/"):
         call_command("engage_sync", "--course", str(course.id), stdout=out)
     assert f"[auth_failed] (HTTP 401 {ROSTER_ENDPOINT})" in out.getvalue()
+
+
+DOCTOR_FAILING_DETAIL = (
+    "HTTP 401 POST /courses/{course_key}/instructor/api/list_course_role_members"
+)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("status", "attempts", "error_code", "warns"),
+    [
+        pytest.param("queued", 3, "auth_failed", True, id="retry-backoff-after-three-attempts"),
+        pytest.param("failed", 5, "too_large", True, id="latest-job-failed"),
+        pytest.param("queued", 1, "auth_failed", False, id="first-retry-is-transient"),
+        pytest.param("queued", 3, "", False, id="no-error-recorded"),
+        pytest.param("skipped", 3, "superseded_by_newer_job", False, id="superseded"),
+    ],
+)
+def test_doctor_names_courses_whose_latest_job_keeps_failing(
+    connector: Connector,
+    course: Course,
+    status: str,
+    attempts: int,
+    error_code: str,
+    warns: bool,
+) -> None:
+    """A course whose latest sync job keeps failing is named, and the queue is not called healthy.
+
+    A job that succeeded, is superseded, or has only one transient failure is not named.
+    """
+    from io import StringIO
+
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=status,
+        attempts=attempts,
+        error_code=error_code,
+        error_detail=DOCTOR_FAILING_DETAIL if error_code else "",
+        not_before=timezone.now() + datetime.timedelta(minutes=8),
+        finished_at=timezone.now() if status in {"failed", "skipped"} else None,
+    )
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    output = out.getvalue()
+
+    if warns:
+        assert "failing repeatedly" in output
+        assert f"{course.external_id} ({status}, {attempts} attempts" in output
+        assert "job queue healthy" not in output
+    else:
+        assert "failing repeatedly" not in output
+        assert f"Connector '{connector.name}': job queue healthy." in output
+
+
+@pytest.mark.django_db
+def test_doctor_shows_the_stored_detail_for_a_failing_course(
+    connector: Connector, course: Course
+) -> None:
+    """The warning carries the stored failure detail, so the operator sees endpoint and status."""
+    from io import StringIO
+
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status="queued",
+        attempts=3,
+        error_code="auth_failed",
+        error_detail=DOCTOR_FAILING_DETAIL,
+        not_before=timezone.now() + datetime.timedelta(minutes=8),
+    )
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    assert f"error auth_failed: {DOCTOR_FAILING_DETAIL})" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_doctor_does_not_name_a_course_that_succeeded_after_failing(
+    connector: Connector, course: Course
+) -> None:
+    """An older failure does not count once a newer job for the same course has succeeded."""
+    from io import StringIO
+
+    now = timezone.now()
+    older = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status="failed",
+        attempts=5,
+        error_code="auth_failed",
+        finished_at=now,
+    )
+    SyncJob.objects.filter(pk=older.pk).update(created_at=now - datetime.timedelta(hours=7))
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status="succeeded",
+        attempts=0,
+        finished_at=now,
+    )
+    out = StringIO()
+    call_command("engage_doctor", "--skip-network", stdout=out)
+    output = out.getvalue()
+    assert "failing repeatedly" not in output
+    assert f"Connector '{connector.name}': job queue healthy." in output

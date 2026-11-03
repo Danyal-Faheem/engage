@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import http.server
 import io
+import threading
 import urllib.error
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -1249,3 +1252,65 @@ def test_doctor_staticfiles_skipped_for_s3(
     out = io.StringIO()
     call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
     assert "[OK]   Static files check skipped (STATIC_STORAGE_BACKEND=s3)." in out.getvalue()
+
+
+class _RedirectingLmsHandler(http.server.BaseHTTPRequestHandler):
+    """Answer the LMS root with a 301 to another path, and record each path requested."""
+
+    def do_GET(self) -> None:
+        """Record the request, then redirect the root and answer anything else with 200."""
+        seen: list[str] = self.server.seen  # type: ignore[attr-defined]
+        seen.append(self.path)
+        if self.path == "/":
+            self.send_response(301)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/followed")
+        else:
+            self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keep test output quiet."""
+
+
+@pytest.fixture
+def redirecting_lms() -> Iterator[tuple[str, list[str]]]:
+    """Serve a loopback LMS whose root answers 301, and yield its URL and the paths requested."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectingLmsHandler)
+    server.seen = []  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/", server.seen  # type: ignore[attr-defined]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.django_db
+def test_doctor_counts_a_redirect_as_reachable_and_never_follows_it(
+    redirecting_lms: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LMS root that 301s to a host the container cannot reach is still reachable.
+
+    The redirect target is never requested. Following it is what made the probe report the LMS
+    as unreachable, because the public name resolves to loopback inside the container.
+    """
+    url, seen = redirecting_lms
+    monkeypatch.setenv("REDIRECT_LMS_SECRET", "dummy-secret-value")
+    LoginProvider.objects.create(
+        kind="openedx",
+        name="Redirecting LMS",
+        base_url=url,
+        client_id="redirect-client",
+        client_secret_env="REDIRECT_LMS_SECRET",
+    )
+
+    out = io.StringIO()
+    call_command("engage_doctor", no_color=True, stdout=out)
+    output = out.getvalue()
+
+    assert "LoginProvider 'Redirecting LMS' endpoint reachable" in output
+    assert "[status 301]" in output
+    assert "unreachable" not in output
+    assert seen == ["/"]

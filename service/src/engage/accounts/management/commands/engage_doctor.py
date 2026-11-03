@@ -6,12 +6,14 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from typing import Any
+from http.client import HTTPMessage
+from typing import IO, Any
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 
 from engage.connectors.adapters import get_adapter
@@ -28,6 +30,45 @@ _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
         "dev-only-insecure-secret-key-change-me",
     }
 )
+
+
+# A sync job is treated as repeatedly failing once it has been attempted this many times.
+REPEATED_FAILURE_ATTEMPTS = 3
+# How many failing courses the job-queue warning names in full.
+FAILING_JOBS_SHOWN = 5
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Return a 3xx response to the caller instead of following it.
+
+    The probe checks the URL it was given. An LMS root often redirects to its public name, which
+    may not resolve from the Engage container, so following the redirect would report a
+    reachable LMS as unreachable.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        """Decline every redirect, so urllib raises HTTPError with the 3xx status.
+
+        Args:
+            req: The request that was redirected.
+            fp: The response body stream.
+            code: The 3xx status code.
+            msg: The reason phrase.
+            headers: The response headers.
+            newurl: The redirect target, which is never requested.
+
+        Returns:
+            None, always.
+        """
+        return None
 
 
 class Command(BaseCommand):
@@ -200,6 +241,9 @@ class Command(BaseCommand):
     def _probe_reachability(self, url: str, label: str, *, is_jwks: bool = False) -> None:
         """Probe an external HTTP(S) endpoint with a short timeout.
 
+        Any HTTP response, including a 3xx, shows the endpoint is reachable. Redirects are not
+        followed, so the probe only ever requests the URL it was given.
+
         Args:
             url: Target URL to probe.
             label: Descriptive label for the endpoint.
@@ -211,7 +255,10 @@ class Command(BaseCommand):
                 headers={"User-Agent": "Engage-Doctor/1.0"},
                 method="GET",
             )
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                _NoRedirectHandler(),
+            )
             with opener.open(req, timeout=3.0) as resp:
                 status_code: int = getattr(resp, "status", None) or resp.getcode()
             self._ok(f"{label} reachable ({url}) [status {status_code}].")
@@ -316,17 +363,21 @@ class Command(BaseCommand):
                 .order_by("not_before")
                 .first()
             )
+            queue_healthy = True
             if oldest_due:
                 age = now - oldest_due.not_before
                 if age > threshold:
+                    queue_healthy = False
                     self._warn(
                         f"Connector '{connector.name}': oldest due SyncJob ({oldest_due.id}) "
                         f"has waited longer than 2 * sync_interval ({age} > {threshold}); "
                         "sync worker not running."
                     )
-                else:
-                    self._ok(f"Connector '{connector.name}': job queue healthy.")
-            else:
+            failing = self._repeatedly_failing_jobs(connector)
+            if failing:
+                queue_healthy = False
+                self._warn(self._failing_jobs_message(connector, failing))
+            if queue_healthy:
                 self._ok(f"Connector '{connector.name}': job queue healthy.")
 
             stale_running = (
@@ -346,6 +397,64 @@ class Command(BaseCommand):
                     f"claimed longer than 2 * sync_interval ({age} > {threshold}); "
                     "sync worker may have crashed."
                 )
+
+    def _repeatedly_failing_jobs(self, connector: Connector) -> list[SyncJob]:
+        """Find courses whose most recent sync job is failing.
+
+        A course counts when its latest job (by creation time) is FAILED, or is QUEUED with an
+        error code after REPEATED_FAILURE_ATTEMPTS attempts. That is a job waiting out a backoff
+        it keeps losing. A superseded or skipped job, or a course that succeeded since, does not
+        count.
+
+        Args:
+            connector: Connector whose courses to check.
+
+        Returns:
+            Latest failing jobs, one per course, ordered by course key.
+        """
+        latest_for_course = (
+            SyncJob.objects.filter(connector=OuterRef("connector"), course=OuterRef("course"))
+            .order_by("-created_at", "-id")
+            .values("id")[:1]
+        )
+        retry_loop = Q(
+            status=SyncJob.Status.QUEUED,
+            attempts__gte=REPEATED_FAILURE_ATTEMPTS,
+        ) & ~Q(error_code="")
+        return list(
+            SyncJob.objects.filter(connector=connector, course__isnull=False)
+            .filter(id=Subquery(latest_for_course))
+            .filter(Q(status=SyncJob.Status.FAILED) | retry_loop)
+            .select_related("course")
+            .order_by("course__external_id")
+        )
+
+    def _failing_jobs_message(self, connector: Connector, jobs: list[SyncJob]) -> str:
+        """Describe the courses whose sync keeps failing.
+
+        Args:
+            connector: Connector the jobs belong to.
+            jobs: Repeatedly failing jobs from _repeatedly_failing_jobs.
+
+        Returns:
+            One warning line naming up to FAILING_JOBS_SHOWN courses with status, attempts and the
+            stored error code and detail.
+        """
+        described = []
+        for job in jobs[:FAILING_JOBS_SHOWN]:
+            course_key = job.course.external_id if job.course else "unknown course"
+            detail = f": {job.error_detail}" if job.error_detail else ""
+            described.append(
+                f"{course_key} ({job.status}, {job.attempts} attempts, "
+                f"error {job.error_code or 'none'}{detail})"
+            )
+        more = len(jobs) - FAILING_JOBS_SHOWN
+        suffix = f"; and {more} more" if more > 0 else ""
+        return (
+            f"Connector '{connector.name}': {len(jobs)} course(s) failing repeatedly "
+            "(latest sync job failed, or is backing off after "
+            f"{REPEATED_FAILURE_ATTEMPTS}+ attempts): " + "; ".join(described) + suffix + "."
+        )
 
     def check_proxy_ssl(self) -> None:
         """Verify reverse proxy SSL header configuration."""
