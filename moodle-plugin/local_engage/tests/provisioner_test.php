@@ -308,7 +308,7 @@ final class provisioner_test extends \advanced_testcase {
         if (!provisioner::oauth_available()) {
             $this->assertNull($first['login_provider']);
             $this->assertNotEmpty($first['notes']);
-            $this->assertStringContainsString($uri, $first['notes'][0]);
+            $this->assertContains(get_string('oauthmanualsteps', 'local_engage', $uri), $first['notes']);
             return;
         }
         $second = provisioner::provision($options);
