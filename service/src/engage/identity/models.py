@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import uuid
 from typing import ClassVar
@@ -11,6 +10,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
+
+from engage.secret_store import describe_secret_source, resolve_client_secret
 
 BLOCKED_SECRET_ENV_PREFIXES: frozenset[str] = frozenset(
     {
@@ -78,7 +79,17 @@ class LoginProvider(models.Model):
     base_url = models.URLField(max_length=500)
     internal_base_url = models.URLField(max_length=500, blank=True)
     client_id = models.CharField(max_length=255)
-    client_secret_env = models.CharField(max_length=120)
+    client_secret_env = models.CharField(
+        max_length=120,
+        blank=True,
+        help_text="Environment variable holding the client secret. Wins over a stored secret.",
+    )
+    client_secret_encrypted = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+        help_text="Client secret stored encrypted (set by the Moodle connect wizard).",
+    )
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -109,17 +120,30 @@ class LoginProvider(models.Model):
             self.internal_base_url = self.internal_base_url.rstrip("/")
         if self.client_secret_env:
             self.client_secret_env = validate_secret_env_name(self.client_secret_env)
+        elif not self.client_secret_encrypted:
+            raise ValidationError(
+                {"client_secret_env": "Name the environment variable that holds the secret."}
+            )
 
     @property
     def client_secret(self) -> str:
-        """Read client secret from environment variable named by client_secret_env.
+        """Resolve the client secret: the named environment variable, else the stored value.
 
         Returns:
-            Secret string from environment or empty string if unset.
+            The secret, or an empty string if none is available.
         """
-        if not self.client_secret_env:
-            return ""
-        return os.environ.get(self.client_secret_env, "")
+        return resolve_client_secret(
+            self.client_secret_env, self.client_secret_encrypted, owner=f"login provider {self.pk}"
+        )
+
+    @property
+    def secret_source(self) -> str:
+        """Describe where the secret comes from, without revealing it.
+
+        Returns:
+            ``"environment"``, ``"database"`` or ``"none"``.
+        """
+        return describe_secret_source(self.client_secret_env, self.client_secret_encrypted)
 
 
 class ProviderAccount(models.Model):

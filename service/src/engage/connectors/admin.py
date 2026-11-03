@@ -49,7 +49,7 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
     )
     list_filter = ("kind", "enabled")
     search_fields = ("name", "base_url", "client_id")
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = ("created_at", "updated_at", "secret_status")
     fieldsets = (
         (
             None,
@@ -69,12 +69,14 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
             "OAuth Client Credentials",
             {
                 "description": (
-                    "Store secret in environment variable named below. "
-                    "Never display or store secret values directly."
+                    "Name the environment variable that holds the secret, or leave it empty "
+                    "when the Moodle connect wizard stored the secret encrypted. Secret values "
+                    "are never shown."
                 ),
                 "fields": (
                     "client_id",
                     "client_secret_env",
+                    "secret_status",
                 ),
             },
         ),
@@ -100,6 +102,18 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
             },
         ),
     )
+
+    @admin.display(description="Secret source")
+    def secret_status(self, obj: Connector) -> str:
+        """Say where the secret comes from without showing it.
+
+        Args:
+            obj: The connector.
+
+        Returns:
+            A short label.
+        """
+        return obj.secret_source
 
     def save_model(self, request: HttpRequest, obj: Connector, form: Any, change: bool) -> None:
         """Save the connector through the service layer.

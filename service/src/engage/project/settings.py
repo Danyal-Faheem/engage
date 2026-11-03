@@ -364,4 +364,10 @@ ENGAGE_DR_ALLOW_PRIVATE_HOSTS = _env_bool("ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False
 if ENGAGE_DR_ALLOW_PRIVATE_HOSTS and not DEBUG:
     raise ImproperlyConfigured("ENGAGE_DR_ALLOW_PRIVATE_HOSTS requires DJANGO_DEBUG=1")
 
+# Fernet key(s) for secrets stored in the database. Comma-separated for rotation: the first
+# encrypts, all decrypt. Validated when used, so a missing key only disables the wizard path.
+ENGAGE_SECRETS_KEYS: tuple[str, ...] = tuple(
+    key.strip() for key in _env("ENGAGE_SECRETS_KEY").split(",") if key.strip()
+)
+
 X_FRAME_OPTIONS = "DENY"

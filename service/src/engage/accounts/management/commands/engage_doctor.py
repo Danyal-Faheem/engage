@@ -21,6 +21,7 @@ from engage.connectors.models import Connector, SyncJob
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
+from engage.secret_store import CODE_KEY_MISSING, key_problem
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
     {
@@ -277,6 +278,42 @@ class Command(BaseCommand):
         except Exception as exc:
             self._warn(f"{label} unreachable at {url} ({exc}).")
 
+    def _check_stored_secret(self, label: str, env_name: str, source: str, secret: str) -> None:
+        """Report whether a row's client secret is available, without printing it.
+
+        Args:
+            label: Row description for the message.
+            env_name: Environment variable the row names, possibly blank.
+            source: ``secret_source`` of the row.
+            secret: The resolved secret; only its presence is used.
+        """
+        if source == "none":
+            hint = f" '{env_name}'" if env_name else ""
+            self._fail(f"{label}: missing or empty environment secret{hint} and no stored secret.")
+        elif not secret.strip():
+            self._fail(
+                f"{label}: the stored secret cannot be decrypted with ENGAGE_SECRETS_KEY "
+                "(wrong or missing key)."
+            )
+        elif source == "environment":
+            self._ok(f"{label}: secret found in environment '{env_name}'.")
+        else:
+            self._ok(f"{label}: secret found in the database (encrypted).")
+
+    def check_secrets_key(self) -> None:
+        """Validate ENGAGE_SECRETS_KEY, which the Moodle connect wizard needs."""
+        problem = key_problem()
+        stored = (
+            Connector.objects.exclude(client_secret_encrypted="").exists()
+            or LoginProvider.objects.exclude(client_secret_encrypted="").exists()
+        )
+        if problem is None:
+            self._ok("ENGAGE_SECRETS_KEY is valid.")
+        elif problem.code == CODE_KEY_MISSING and not stored:
+            self._ok("ENGAGE_SECRETS_KEY is not set; the Moodle connect wizard is disabled.")
+        else:
+            self._fail(f"{problem.detail} The Moodle connect wizard refuses pushes until fixed.")
+
     def check_login_providers_and_lti(self, skip_network: bool) -> None:
         """Validate LoginProvider, LTI, and Connector configuration and health.
 
@@ -291,17 +328,12 @@ class Command(BaseCommand):
             self._warn("No enabled login providers or LTI tools are configured.")
 
         for provider in providers:
-            env_name = provider.client_secret_env
-            secret_value = os.environ.get(env_name, "").strip() if env_name else ""
-            if not env_name or not secret_value:
-                self._fail(
-                    f"LoginProvider '{provider.name}' ({provider.pk}): "
-                    f"missing or empty environment secret '{env_name}'."
-                )
-            else:
-                self._ok(
-                    f"LoginProvider '{provider.name}': secret found in environment '{env_name}'."
-                )
+            self._check_stored_secret(
+                f"LoginProvider '{provider.name}' ({provider.pk})",
+                provider.client_secret_env,
+                provider.secret_source,
+                provider.client_secret,
+            )
 
             probe_url = provider.internal_base_url or provider.base_url
             if not skip_network and probe_url:
@@ -322,15 +354,12 @@ class Command(BaseCommand):
                     )
 
         for connector in connectors:
-            env_name = connector.client_secret_env
-            secret_value = os.environ.get(env_name, "").strip() if env_name else ""
-            if not env_name or not secret_value:
-                self._fail(
-                    f"Connector '{connector.name}' ({connector.pk}): "
-                    f"missing or empty environment secret '{env_name}'."
-                )
-            else:
-                self._ok(f"Connector '{connector.name}': secret found in environment '{env_name}'.")
+            self._check_stored_secret(
+                f"Connector '{connector.name}' ({connector.pk})",
+                connector.client_secret_env,
+                connector.secret_source,
+                connector.client_secret,
+            )
 
             connector_provider = connector.login_provider
             if (
@@ -559,6 +588,7 @@ class Command(BaseCommand):
 
         self.stdout.write("Running Engage operational doctor diagnostics...")
         self.check_secret_key()
+        self.check_secrets_key()
         self.check_database()
         self.check_migrations()
         self.check_staticfiles()

@@ -1,0 +1,65 @@
+"""Management command to re-encrypt stored client secrets under the first secrets key."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.db import transaction
+
+from engage.connectors.models import Connector
+from engage.identity.models import LoginProvider
+from engage.secret_store import SecretStoreError, key_problem, reencrypt
+
+
+class Command(BaseCommand):
+    """Re-encrypt every stored secret under the first key in ENGAGE_SECRETS_KEY."""
+
+    help = (
+        "Re-encrypt stored connector and login-provider secrets under the first key of "
+        "ENGAGE_SECRETS_KEY. Put the new key first and keep the old one in the list while this "
+        "runs, then drop the old key."
+    )
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        """Register CLI options.
+
+        Args:
+            parser: Command line argument parser.
+        """
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            default=False,
+            help="Check that every stored secret can be decrypted, without changing anything.",
+        )
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        """Re-encrypt all stored secrets in one transaction.
+
+        Args:
+            *args: Positional command arguments.
+            **options: Named options passed via CLI flags.
+
+        Raises:
+            CommandError: If the keys are unusable or any stored secret cannot be decrypted;
+                nothing is changed in that case.
+        """
+        problem = key_problem()
+        if problem is not None:
+            raise CommandError(problem.detail)
+        dry_run = bool(options.get("dry_run", False))
+        count = 0
+        try:
+            with transaction.atomic():
+                for model in (Connector, LoginProvider):
+                    rows = model.objects.exclude(client_secret_encrypted="").select_for_update()
+                    for row in rows:
+                        row.client_secret_encrypted = reencrypt(row.client_secret_encrypted)
+                        if not dry_run:
+                            row.save(update_fields=["client_secret_encrypted", "updated_at"])
+                        count += 1
+        except SecretStoreError as err:
+            raise CommandError(f"{err.detail} Nothing was changed.") from None
+        verb = "would re-encrypt" if dry_run else "re-encrypted"
+        self.stdout.write(f"{verb} {count} stored secret(s).")

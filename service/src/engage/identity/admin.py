@@ -13,7 +13,19 @@ class LoginProviderAdmin(admin.ModelAdmin):
     list_display = ("name", "kind", "base_url", "client_id", "enabled", "updated_at")
     list_filter = ("kind", "enabled")
     search_fields = ("name", "base_url", "client_id")
-    readonly_fields = ("created_at", "updated_at")
+    readonly_fields = ("created_at", "updated_at", "secret_status")
+
+    @admin.display(description="Secret source")
+    def secret_status(self, obj: LoginProvider) -> str:
+        """Say where the secret comes from without showing it.
+
+        Args:
+            obj: The login provider.
+
+        Returns:
+            A short label.
+        """
+        return obj.secret_source
 
 
 @admin.register(ProviderAccount)

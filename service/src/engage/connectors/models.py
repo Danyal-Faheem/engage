@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import os
 import uuid
 
 from django.conf import settings
@@ -12,6 +11,7 @@ from django.db import models
 from django.utils import timezone
 
 from engage.identity.models import validate_secret_env_name
+from engage.secret_store import describe_secret_source, resolve_client_secret
 
 
 class Connector(models.Model):
@@ -58,7 +58,14 @@ class Connector(models.Model):
     )
     client_secret_env = models.CharField(
         max_length=120,
-        help_text="Name of environment variable storing client secret.",
+        blank=True,
+        help_text="Environment variable holding the client secret. Wins over a stored secret.",
+    )
+    client_secret_encrypted = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+        help_text="Client secret or token stored encrypted (set by the Moodle connect wizard).",
     )
     enabled = models.BooleanField(default=True)
     sync_interval = models.DurationField(
@@ -118,6 +125,10 @@ class Connector(models.Model):
             self.internal_base_url = self.internal_base_url.rstrip("/")
         if self.client_secret_env:
             self.client_secret_env = validate_secret_env_name(self.client_secret_env)
+        elif not self.client_secret_encrypted:
+            raise ValidationError(
+                {"client_secret_env": "Name the environment variable that holds the secret."}
+            )
 
     def _require_lti_linking(self) -> None:
         """Check that a connector without a login provider can link users through LTI.
@@ -196,14 +207,23 @@ class Connector(models.Model):
 
     @property
     def client_secret(self) -> str:
-        """Read client secret from environment variable named by client_secret_env.
+        """Resolve the client secret: the named environment variable, else the stored value.
 
         Returns:
-            Secret string from environment or empty string if unset.
+            The secret, or an empty string if none is available.
         """
-        if not self.client_secret_env:
-            return ""
-        return os.environ.get(self.client_secret_env, "")
+        return resolve_client_secret(
+            self.client_secret_env, self.client_secret_encrypted, owner=f"connector {self.pk}"
+        )
+
+    @property
+    def secret_source(self) -> str:
+        """Describe where the secret comes from, without revealing it.
+
+        Returns:
+            ``"environment"``, ``"database"`` or ``"none"``.
+        """
+        return describe_secret_source(self.client_secret_env, self.client_secret_encrypted)
 
 
 class Course(models.Model):
