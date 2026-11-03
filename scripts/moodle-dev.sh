@@ -328,7 +328,12 @@ add_activity() {
 
 initial_sync() {
   log "syncing the demo course and cohort into Engage"
-  engage_manage shell < "$HELPERS/engage_sync.py" | tail -n 1 >&2
+  # The worker shares the SQLite file, so pause it to avoid "database is locked" during the sync.
+  stop_pidfile "$ENGAGE_DIR/worker.pid"
+  local rc=0
+  engage_manage shell < "$HELPERS/engage_sync.py" | tail -n 1 >&2 || rc=$?
+  start_worker
+  return "$rc"
 }
 
 # ---- commands ----------------------------------------------------------------------------------
