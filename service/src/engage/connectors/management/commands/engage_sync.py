@@ -71,7 +71,7 @@ class Command(BaseCommand):
             "--allow-shrink",
             action="store_true",
             default=False,
-            help="Bypass shrink guard when synchronizing with --course.",
+            help="Bypass the shrink and empty-roster guards when synchronizing with --course.",
         )
         parser.add_argument(
             "--connector",
