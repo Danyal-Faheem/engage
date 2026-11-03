@@ -542,6 +542,15 @@ Open questions
 - O6. Confirm the AGPL/Apache/GPL licensing stance for vendoring brand-openedx token values (AGPL on GitHub vs GPL-3.0-or-later on npm).
 - O7. Moodle and Canvas themes: who verifies their brand hexes and fonts (items marked [U])?
 
+Owner decisions (2026-11-03)
+- O1. New window. Launches always open a new top-level tab (settled product decision); the course context bar stays compact.
+- O2. Indigo navy `#15376d` is the default primary; `ENGAGE_BRAND_PRIMARY_COLOR` overrides it.
+- O3. Navigation names: "Clubs / Events / My activity".
+- O4. `Organization.logo_url` and `cover_image_url` exist but are optional; use a compact media row when a logo is set, text-only rows otherwise.
+- O5. Dark mode follows the OS only; no toggle.
+- O6. Re-state brand-openedx values by hand in Engage's own tokens with an attribution comment; do not vendor or install brand-openedx.
+- O7. Deferred: Moodle and Canvas themes stay provisional and marked [U] until verified against a real install.
+
 ---
 
 ## Appendix A: screenshot evidence
