@@ -4,8 +4,10 @@ Platform responses come from ``fixture(name)``. It reads
 ``service/tests/fixtures/<name>/openid-configuration.json`` and
 ``registration-response.json`` when those files exist (the 7.0 spike samples go there) and falls
 back to the shapes below, which follow Moodle's ``mod/lti/openid-configuration.php`` and
-``registration_helper`` and Canvas's public Dynamic Registration documentation. Tests read every
-URL out of the loaded document, so either source works.
+``registration_helper`` and Canvas's public Dynamic Registration documentation. A Moodle sample's
+own site root is rewritten to ``https://lms.example.edu`` on load (see ``MOODLE_TEST_ROOT``), so
+the tests keep their production-shaped assumptions and everything else in the sample is used as
+the platform sent it.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from engage.http_guard import GuardedResponse, GuardError
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 PLATFORM_CLAIM = "https://purl.imsglobal.org/spec/lti-platform-configuration"
 TOOL_CLAIM = "https://purl.imsglobal.org/spec/lti-tool-configuration"
+MOODLE_TEST_ROOT = "https://lms.example.edu"
 
 
 def _moodle_config(wwwroot: str) -> dict[str, Any]:
@@ -176,6 +179,29 @@ class PlatformFixture:
         return str(self.config["registration_endpoint"])
 
 
+def _replace_in_strings(value: Any, old: str, new: str) -> Any:
+    """Replace a substring in every string of a parsed JSON document, keys included.
+
+    Args:
+        value: A parsed JSON value.
+        old: Text to replace.
+        new: Replacement text.
+
+    Returns:
+        A copy of the document with the replacement applied.
+    """
+    if isinstance(value, str):
+        return value.replace(old, new)
+    if isinstance(value, list):
+        return [_replace_in_strings(item, old, new) for item in value]
+    if isinstance(value, dict):
+        return {
+            _replace_in_strings(key, old, new): _replace_in_strings(item, old, new)
+            for key, item in value.items()
+        }
+    return value
+
+
 def fixture(name: str) -> PlatformFixture:
     """Load the named platform's documents, from fixture files if present, else inline.
 
@@ -191,15 +217,20 @@ def fixture(name: str) -> PlatformFixture:
     if config_file.is_file() and reply_file.is_file():
         config = json.loads(config_file.read_text(encoding="utf-8"))
         reply = json.loads(reply_file.read_text(encoding="utf-8"))
+        if name == "moodle":
+            # A sample comes from a dev site (http://localhost:8000, say). The tests assume a
+            # production-shaped https root, so the sample's own root is swapped for it wherever it
+            # appears. Every other field stays exactly as the platform sent it.
+            sample_root = str(config["issuer"]).rstrip("/")
+            config = _replace_in_strings(config, sample_root, MOODLE_TEST_ROOT)
+            reply = _replace_in_strings(reply, sample_root, MOODLE_TEST_ROOT)
+            return PlatformFixture(
+                config, reply, f"{config['issuer']}/mod/lti/openid-configuration.php"
+            )
         issuer = config["issuer"]
-        suffix = (
-            "/mod/lti/openid-configuration.php"
-            if name == "moodle"
-            else "/api/lti/security/openid-configuration"
-        )
-        return PlatformFixture(config, reply, f"{issuer}{suffix}")
+        return PlatformFixture(config, reply, f"{issuer}/api/lti/security/openid-configuration")
     if name == "moodle":
-        root = "https://lms.example.edu"
+        root = MOODLE_TEST_ROOT
         return PlatformFixture(
             _moodle_config(root), _moodle_reply(root), f"{root}/mod/lti/openid-configuration.php"
         )

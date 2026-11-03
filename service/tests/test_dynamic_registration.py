@@ -1188,6 +1188,62 @@ def test_a_platform_error_page_can_be_framed_by_that_platform_only(
     assert "config_unreachable" in response.content.decode()
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "lms.example.edu"])
+def test_a_refused_configuration_url_gets_a_page_nobody_can_frame(
+    token: str, client: Client, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """A URL the guard refuses (loopback literal, or a name that resolves there) is not trusted.
+
+    Its origin does not become a frame-ancestors source, so the error page stays unframeable.
+    """
+    monkeypatch.setattr(
+        http_guard.socket,
+        "getaddrinfo",
+        lambda name, port, *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))
+        ],
+    )
+    monkeypatch.setattr(
+        "urllib3.util.connection.create_connection", mock.Mock(side_effect=AssertionError)
+    )
+
+    response = client.get(
+        _register_url(token),
+        {"openid_configuration": f"https://{host}/mod/lti/openid-configuration.php"},
+    )
+
+    assert response.status_code == 400
+    assert "config_invalid" in response.content.decode()
+    assert _csp(response)["frame-ancestors"] == "'none'"
+    assert response["X-Frame-Options"] == "DENY"
+    assert find_valid_invite(token) is not None
+
+
+def test_platform_labels_are_cleaned_before_they_are_stored_or_logged(
+    moodle: FakePlatform, token: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A newline in product_family_code cannot forge a log line, and is not stored."""
+    moodle.fixture.config[PLATFORM_CLAIM]["product_family_code"] = "moodle\nERROR forged line\r"
+    moodle.fixture.config[PLATFORM_CLAIM]["version"] = "4.5\x00\n"
+    caplog.set_level(logging.DEBUG)
+
+    registration = go(moodle, token)
+
+    assert registration.platform_family == "moodleERROR forged line"
+    assert registration.platform_version == "4.5"
+    assert all("\n" not in record.getMessage() for record in caplog.records)
+
+
+def test_a_platform_label_with_no_printable_text_is_refused(
+    moodle: FakePlatform, token: str
+) -> None:
+    """A family made only of control characters counts as missing."""
+    moodle.fixture.config[PLATFORM_CLAIM]["product_family_code"] = "\n\t "
+
+    assert code_of(moodle, token) == "config_invalid"
+    assert_nothing_registered_and_invite_reusable(token)
+
+
 @pytest.mark.parametrize(
     ("script", "status", "code"),
     [
@@ -1243,6 +1299,7 @@ def test_only_get_is_allowed(moodle: FakePlatform, token: str, client: Client) -
 
     assert response.status_code == 405
     assert response["Allow"] == "GET"
+    assert 'data-error-code="method_not_allowed"' in response.content.decode()
     assert moodle.calls == []
     assert find_valid_invite(token) is not None
 

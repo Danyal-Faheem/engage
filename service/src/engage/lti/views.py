@@ -587,12 +587,13 @@ def register_view(request: HttpRequest, invite_token: str) -> HttpResponse:
     """
     nonce = secrets.token_urlsafe(16)
     if request.method != "GET":
+        refused = RegistrationError("method_not_allowed")
         response = _registration_page(
             nonce,
             ok=False,
-            message="Open the registration link from your platform.",
-            code="method_not_allowed",
-            status=405,
+            message=refused.message,
+            code=refused.code,
+            status=refused.status_code,
             frame_origin=None,
         )
         response["Allow"] = "GET"

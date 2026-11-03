@@ -437,7 +437,7 @@ Engage only talks to the platform's `openid_configuration` and registration endp
 - Every URL Engage sends comes from `ENGAGE_PUBLIC_BASE_URL`, never from the request `Host` header.
 - The platform's `registration_token` is sent only as a Bearer header to its own registration endpoint. It, the `registration_access_token` and the invite token are never stored or written to Engage's logs.
 
-A failed attempt, including a platform outage or a refusal, does not use up the invite, so you can retry. Failures show a stable code: `invite_invalid`, `config_unreachable`, `config_invalid`, `issuer_mismatch`, `registration_rejected`, `duplicate_registration`, `not_configured` (no usable `ENGAGE_PUBLIC_BASE_URL`) or `internal_error`. Pages and logs never include upstream response text.
+A failed attempt, including a platform outage or a refusal, does not use up the invite, so you can retry. Failures show a stable code: `invite_invalid`, `config_unreachable`, `config_invalid`, `issuer_mismatch`, `registration_rejected`, `duplicate_registration`, `not_configured` (no usable `ENGAGE_PUBLIC_BASE_URL`), `method_not_allowed` or `internal_error`. Pages and logs never include upstream response text.
 
 The registration URL and its `registration_token` travel in the request line, so a reverse proxy or gunicorn access log records them. Exclude `/lti/register/` from access logs, or redact its path and query, and keep access logs private.
 

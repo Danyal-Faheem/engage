@@ -94,6 +94,7 @@ ERROR_CATALOG: dict[str, tuple[int, str]] = {
         500,
         "Registration could not be completed. Try again, or ask Engage staff.",
     ),
+    "method_not_allowed": (405, "Open the registration link from your platform."),
 }
 
 
@@ -116,6 +117,9 @@ class RegistrationError(Exception):
         self.code = code
         self.detail = detail
         self.url_validated = False
+        # Set when the guard refused the configuration URL itself (scheme, userinfo, or a host
+        # that is not public), so its origin must not be allowed to frame the error page.
+        self.url_refused = False
 
     @property
     def status_code(self) -> int:
@@ -337,15 +341,9 @@ def validate_platform_configuration(
     platform = document.get(PLATFORM_CONFIGURATION_CLAIM)
     if not isinstance(platform, dict):
         raise RegistrationError("config_invalid", "The LTI platform configuration is missing.")
-    family = platform.get("product_family_code")
-    version = platform.get("version")
-    if (
-        not isinstance(family, str)
-        or not family
-        or not isinstance(version, str)
-        or not version
-        or not isinstance(platform.get("messages_supported"), list)
-    ):
+    family = _display_text(platform.get("product_family_code"))
+    version = _display_text(platform.get("version"))
+    if not family or not version or not isinstance(platform.get("messages_supported"), list):
         raise RegistrationError("config_invalid", "The LTI platform configuration is incomplete.")
     return PlatformConfiguration(
         issuer=issuer,
@@ -353,9 +351,27 @@ def validate_platform_configuration(
         token_endpoint=token_endpoint,
         jwks_uri=jwks_uri,
         registration_endpoint=registration_endpoint,
-        product_family_code=family[:64],
-        version=version[:64],
+        product_family_code=family,
+        version=version,
     )
+
+
+def _display_text(value: object, *, max_length: int = 64) -> str:
+    """Clean a platform-supplied label before it is stored, shown in admin or logged.
+
+    Newlines and other control characters are dropped, so a label cannot forge a log line.
+
+    Args:
+        value: The JSON value.
+        max_length: Longest value the model column can hold.
+
+    Returns:
+        The printable characters of the value, trimmed and truncated, or an empty string if the
+        value is not a string.
+    """
+    if not isinstance(value, str):
+        return ""
+    return "".join(char for char in value if char.isprintable()).strip()[:max_length]
 
 
 def _scalar_id(value: object, *, max_length: int = 255) -> str:
@@ -406,9 +422,11 @@ def _fetch_configuration(openid_configuration_url: str) -> PlatformConfiguration
         )
     except GuardError as err:
         if err.reason in {REASON_URL, REASON_HOST_REFUSED}:
-            raise RegistrationError(
+            refused = RegistrationError(
                 "config_invalid", "The OpenID configuration URL is not allowed."
-            ) from None
+            )
+            refused.url_refused = True
+            raise refused from None
         if err.reason == REASON_TOO_LARGE:
             raise RegistrationError(
                 "config_invalid", "The OpenID configuration is too large."
@@ -599,7 +617,7 @@ def register_platform(
         reply = _post_registration(configuration, base_url, registration_token)
         registration = _store_registration(invite, configuration, reply)
     except RegistrationError as err:
-        err.url_validated = validated
+        err.url_validated = validated and not err.url_refused
         logger.warning("LTI dynamic registration failed: code=%s", err.code)
         raise
     logger.info(
