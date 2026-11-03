@@ -523,12 +523,20 @@ def remove_correlation_binding(raw_cookie: str | None, binding: str) -> str:
 def set_correlation_cookie(response: HttpResponse, request: HttpRequest, value: str) -> None:
     """Set the correlation cookie on the HTTP response with secure defaults.
 
+    The cookie is ``Secure; SameSite=None`` whenever DEBUG is off or the request is https, because
+    a production LMS may post the launch cross-site. Only DEBUG on plain http (local dev and the
+    e2e server) drops ``Secure`` and uses ``SameSite=Lax``. In CI, Linux WebKit was observed not
+    to keep a Secure cookie set over http://localhost, while it kept the non-Secure Lax login
+    cookie. Lax is still sent on the same-site launch POST and on the top-level continue
+    navigation. SameSite=None without Secure is rejected by browsers, so Lax is the only option
+    that works there.
+
     Args:
         response: Outgoing HTTP response.
         request: Incoming HTTP request.
         value: Cookie string value.
     """
-    secure = request.is_secure()
+    secure = request.is_secure() or not settings.DEBUG
     response.set_cookie(
         CORRELATION_COOKIE,
         value,
