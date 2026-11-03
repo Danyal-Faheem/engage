@@ -14,6 +14,7 @@ import pytest
 import requests
 from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
@@ -2584,3 +2585,86 @@ def test_doctor_does_not_name_a_course_that_succeeded_after_failing(
     output = out.getvalue()
     assert "failing repeatedly" not in output
     assert f"Connector '{connector.name}': job queue healthy." in output
+
+
+def _fail_apply_with_validation_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the apply phase raise after its first writes, as an unexpected data error would."""
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise ValidationError("sentinel text that must never reach the job row")
+
+    monkeypatch.setattr("engage.connectors.services.reconcile_spaces", fail)
+
+
+@pytest.mark.django_db
+def test_apply_phase_exception_rolls_back_and_requeues_as_apply_error(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An apply-phase exception rolls back every write and records a retryable apply_error."""
+    now = timezone.now()
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("ap", 2))
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    _fail_apply_with_validation_error(monkeypatch)
+    job = _running_job(connector, course)
+
+    result = sync_course(job)
+
+    assert result.status == "failed"
+    assert result.error_code == "apply_error"
+    assert result.error_detail == "ValidationError"
+    job.refresh_from_db()
+    assert job.status == SyncJob.Status.QUEUED
+    assert job.attempts == 1
+    assert job.error_code == "apply_error"
+    assert job.error_detail == "ValidationError"
+    assert job.not_before > now
+    assert "sentinel" not in job.error_detail
+    # The apply transaction was rolled back: no mirror rows, and the course was not marked synced.
+    assert not Enrollment.objects.filter(course=course).exists()
+    assert not ExternalUser.objects.filter(connector=connector).exists()
+    course.refresh_from_db()
+    assert course.synced_at is None
+
+
+@pytest.mark.django_db
+def test_engage_sync_once_survives_an_apply_phase_exception(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one-shot worker records the apply failure and exits cleanly instead of crashing."""
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("ao", 2))
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    _fail_apply_with_validation_error(monkeypatch)
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=timezone.now(),
+    )
+
+    call_command("engage_sync", "--once", stdout=io.StringIO())
+
+    job = SyncJob.objects.get(course=course)
+    assert job.status == SyncJob.Status.QUEUED
+    assert job.error_code == "apply_error"
+
+
+@pytest.mark.django_db
+def test_long_course_title_syncs_and_its_space_name_fits_the_field(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 400-character title is valid on Course (max 500) but not on Organization (max 255)."""
+    long_title = "T" * 400
+    adapter = FakeConnectorAdapter(
+        course=_remote_course(course, title=long_title),
+        enrollments=_learners("lt", 2),
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    course.refresh_from_db()
+    assert course.title == long_title
+    assert course.space is not None
+    assert len(course.space.name) == 255

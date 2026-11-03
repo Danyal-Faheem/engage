@@ -179,6 +179,34 @@ def test_ensure_space_naming_and_fallbacks(connector: Connector) -> None:
 
 
 @pytest.mark.django_db
+def test_ensure_space_fits_group_names_to_the_organization_limit(connector: Connector) -> None:
+    """A group space name is "{prefix} · {group}", which can exceed the 255-character field."""
+    long_code = "C" * 255
+    course = Course.objects.create(
+        connector=connector, external_id="long-code", title="", short_code=long_code
+    )
+    team_a = CourseGroup.objects.create(
+        course=course, kind=CourseGroup.Kind.TEAM, external_id="team-a", name="Team Alpha"
+    )
+    team_b = CourseGroup.objects.create(
+        course=course, kind=CourseGroup.Kind.TEAM, external_id="team-b", name="Team Beta"
+    )
+
+    # The course prefix gives way, so sibling groups keep distinct names.
+    alpha = ensure_space(team_a)
+    beta = ensure_space(team_b)
+    assert len(alpha.name) == 255
+    assert alpha.name.endswith(" · Team Alpha")
+    assert beta.name.endswith(" · Team Beta")
+
+    # A group name that alone exceeds the field is cut to it.
+    long_group = CourseGroup.objects.create(
+        course=course, kind=CourseGroup.Kind.TEAM, external_id="team-long", name="G" * 255
+    )
+    assert len(ensure_space(long_group).name) == 255
+
+
+@pytest.mark.django_db
 def test_ensure_space_does_not_reactivate_archived_space(course: Course) -> None:
     """Verify ensure_space does not reactivate an archived space even if the course is active."""
     space = ensure_space(course)

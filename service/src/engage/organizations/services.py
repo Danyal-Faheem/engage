@@ -305,6 +305,10 @@ class SpaceChanges:
     untouched: int = 0
 
 
+# Organization.name max_length. Generated space names are cut to it.
+SPACE_NAME_MAX_LENGTH = 255
+
+
 @transaction.atomic
 def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
     """Create or retrieve the organization space associated with an owner.
@@ -327,11 +331,15 @@ def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
         name = owner.title or owner.short_code or f"Course Space {owner.external_id}"
     elif isinstance(owner, CourseGroup):
         prefix = owner.course.short_code or owner.course.title or owner.course.external_id
-        name = f"{prefix} · {owner.name}"
+        suffix = f" · {owner.name}"
+        # The group name tells sibling groups apart, so the course prefix gives way first.
+        name = f"{prefix[: max(SPACE_NAME_MAX_LENGTH - len(suffix), 0)]}{suffix}"
     elif isinstance(owner, Program):
         name = owner.name
     else:
         name = getattr(owner, "name", f"Space {secrets.token_hex(4)}")
+    # Course titles and group prefixes can be longer than an organization name allows.
+    name = name[:SPACE_NAME_MAX_LENGTH]
 
     created_space: Organization | None = None
     for attempt in range(3):

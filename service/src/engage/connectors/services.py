@@ -748,334 +748,349 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             },
         )
 
-    # 3. Apply phase (transaction.atomic). Writes only what changed.
-    with transaction.atomic():
-        now = timezone.now()
-        stale_before = now - datetime.timedelta(days=1)
+    # 3. Apply phase. One transaction: any exception rolls back every write in it.
+    try:
+        with transaction.atomic():
+            now = timezone.now()
+            stale_before = now - datetime.timedelta(days=1)
 
-        # Course: status is computed once, so an archived course is not flipped to active and back
-        was_archived = course.status == Course.Status.ARCHIVED
-        new_status = (
-            Course.Status.ARCHIVED
-            if _past_archive_window(remote_course.ends_at, now)
-            else Course.Status.ACTIVE
-        )
-        course_values: dict[str, Any] = {
-            "status": new_status,
-            "missing_since": None,
-            "title": remote_course.title or course.title,
-            "short_code": remote_course.short_code or course.short_code,
-            "starts_at": remote_course.starts_at,
-            "ends_at": remote_course.ends_at,
-        }
-        changed_course_fields = [f for f, v in course_values.items() if getattr(course, f) != v]
-        for field_name in changed_course_fields:
-            setattr(course, field_name, course_values[field_name])
-        course.synced_at = now
-        if changed_course_fields:
-            course.save(update_fields=[*changed_course_fields, "synced_at", "updated_at"])
-        else:
-            # An unchanged course keeps updated_at, so archived-course retention can fire.
-            Course.objects.filter(pk=course.pk).update(synced_at=now)
+            # Course: status is computed once, so an archived course is not flipped to active
+            # and back
+            was_archived = course.status == Course.Status.ARCHIVED
+            new_status = (
+                Course.Status.ARCHIVED
+                if _past_archive_window(remote_course.ends_at, now)
+                else Course.Status.ACTIVE
+            )
+            course_values: dict[str, Any] = {
+                "status": new_status,
+                "missing_since": None,
+                "title": remote_course.title or course.title,
+                "short_code": remote_course.short_code or course.short_code,
+                "starts_at": remote_course.starts_at,
+                "ends_at": remote_course.ends_at,
+            }
+            changed_course_fields = [f for f, v in course_values.items() if getattr(course, f) != v]
+            for field_name in changed_course_fields:
+                setattr(course, field_name, course_values[field_name])
+            course.synced_at = now
+            if changed_course_fields:
+                course.save(update_fields=[*changed_course_fields, "synced_at", "updated_at"])
+            else:
+                # An unchanged course keeps updated_at, so archived-course retention can fire.
+                Course.objects.filter(pk=course.pk).update(synced_at=now)
 
-        # ExternalUser: upsert only new or renamed rows, and refresh last_seen_at at most daily
-        all_external_users: dict[str, str] = {}
-        for ext_id, (uname, _, _) in snapshot_enrollments.items():
-            all_external_users[ext_id] = uname
-        for g in raw_groups:
-            for m in g.members:
-                ext_id = m.external_user_id or user_id_map.get(m.username)
-                if ext_id:
-                    all_external_users[str(ext_id)] = m.username
+            # ExternalUser: upsert only new or renamed rows, and refresh last_seen_at at most daily
+            all_external_users: dict[str, str] = {}
+            for ext_id, (uname, _, _) in snapshot_enrollments.items():
+                all_external_users[ext_id] = uname
+            for g in raw_groups:
+                for m in g.members:
+                    ext_id = m.external_user_id or user_id_map.get(m.username)
+                    if ext_id:
+                        all_external_users[str(ext_id)] = m.username
 
-        existing_ext_users = {
-            row["external_user_id"]: row
-            for row in ExternalUser.objects.filter(
-                connector=job.connector,
-                external_user_id__in=list(all_external_users),
-            ).values("id", "external_user_id", "username", "last_seen_at")
-        }
-        # shortcut: last_seen_at moves at most once a day, so an unchanged rerun writes nothing;
-        # retention deletes after 30 days, so a day of lag is harmless.
-        ext_users_to_upsert: list[ExternalUser] = []
-        for ext_id in sorted(all_external_users):
-            uname = all_external_users[ext_id]
-            prior = existing_ext_users.get(ext_id)
-            if (
-                prior is not None
-                and prior["username"] == uname
-                and prior["last_seen_at"] is not None
-                and prior["last_seen_at"] > stale_before
-            ):
-                continue
-            ext_users_to_upsert.append(
-                ExternalUser(
-                    id=prior["id"] if prior is not None else uuid.uuid4(),
+            existing_ext_users = {
+                row["external_user_id"]: row
+                for row in ExternalUser.objects.filter(
                     connector=job.connector,
-                    external_user_id=ext_id,
-                    username=uname,
-                    last_seen_at=now,
+                    external_user_id__in=list(all_external_users),
+                ).values("id", "external_user_id", "username", "last_seen_at")
+            }
+            # shortcut: last_seen_at moves at most once a day, so an unchanged rerun writes nothing;
+            # retention deletes after 30 days, so a day of lag is harmless.
+            ext_users_to_upsert: list[ExternalUser] = []
+            for ext_id in sorted(all_external_users):
+                uname = all_external_users[ext_id]
+                prior = existing_ext_users.get(ext_id)
+                if (
+                    prior is not None
+                    and prior["username"] == uname
+                    and prior["last_seen_at"] is not None
+                    and prior["last_seen_at"] > stale_before
+                ):
+                    continue
+                ext_users_to_upsert.append(
+                    ExternalUser(
+                        id=prior["id"] if prior is not None else uuid.uuid4(),
+                        connector=job.connector,
+                        external_user_id=ext_id,
+                        username=uname,
+                        last_seen_at=now,
+                    )
+                )
+            if ext_users_to_upsert:
+                ExternalUser.objects.bulk_create(
+                    ext_users_to_upsert,
+                    update_conflicts=True,
+                    unique_fields=["connector", "external_user_id"],
+                    update_fields=["username", "last_seen_at"],
+                )
+
+            ext_user_id_to_pk: dict[str, Any] = dict(
+                ExternalUser.objects.filter(
+                    connector=job.connector,
+                    external_user_id__in=list(all_external_users.keys()),
+                ).values_list("external_user_id", "id")
+            )
+
+            # Enrollments: write only added, changed, or stale rows
+            existing_enrollment_rows = list(
+                Enrollment.objects.filter(course=course).values(
+                    "id",
+                    "external_user__external_user_id",
+                    "role",
+                    "is_active",
+                    "first_seen_at",
+                    "last_seen_at",
+                    "ended_at",
                 )
             )
-        if ext_users_to_upsert:
-            ExternalUser.objects.bulk_create(
-                ext_users_to_upsert,
-                update_conflicts=True,
-                unique_fields=["connector", "external_user_id"],
-                update_fields=["username", "last_seen_at"],
-            )
+            existing_by_ext_id = {
+                row["external_user__external_user_id"]: row for row in existing_enrollment_rows
+            }
 
-        ext_user_id_to_pk: dict[str, Any] = dict(
-            ExternalUser.objects.filter(
-                connector=job.connector,
-                external_user_id__in=list(all_external_users.keys()),
-            ).values_list("external_user_id", "id")
-        )
+            enrollments_to_upsert: list[Enrollment] = []
+            enrollments_added = 0
+            enrollments_updated = 0
+            enrollments_reactivated = 0
+            enrollments_deactivated = 0
 
-        # Enrollments: write only added, changed, or stale rows
-        existing_enrollment_rows = list(
-            Enrollment.objects.filter(course=course).values(
-                "id",
-                "external_user__external_user_id",
-                "role",
-                "is_active",
-                "first_seen_at",
-                "last_seen_at",
-                "ended_at",
-            )
-        )
-        existing_by_ext_id = {
-            row["external_user__external_user_id"]: row for row in existing_enrollment_rows
-        }
+            for ext_id, (_, role, is_active) in snapshot_enrollments.items():
+                ext_user_pk = ext_user_id_to_pk.get(ext_id)
+                if not ext_user_pk:
+                    continue
+                prior_enrollment = existing_by_ext_id.get(ext_id)
+                if prior_enrollment is None:
+                    enrollments_added += 1
+                    enrollments_to_upsert.append(
+                        Enrollment(
+                            course=course,
+                            external_user_id=ext_user_pk,
+                            role=role,
+                            is_active=is_active,
+                            first_seen_at=now,
+                            last_seen_at=now,
+                            ended_at=None if is_active else now,
+                        )
+                    )
+                    continue
 
-        enrollments_to_upsert: list[Enrollment] = []
-        enrollments_added = 0
-        enrollments_updated = 0
-        enrollments_reactivated = 0
-        enrollments_deactivated = 0
+                was_active = prior_enrollment["is_active"]
+                if was_active and not is_active:
+                    enrollments_deactivated += 1
+                elif not was_active and is_active:
+                    enrollments_reactivated += 1
+                elif prior_enrollment["role"] != role:
+                    enrollments_updated += 1
 
-        for ext_id, (_, role, is_active) in snapshot_enrollments.items():
-            ext_user_pk = ext_user_id_to_pk.get(ext_id)
-            if not ext_user_pk:
-                continue
-            prior_enrollment = existing_by_ext_id.get(ext_id)
-            if prior_enrollment is None:
-                enrollments_added += 1
+                changed = prior_enrollment["role"] != role or was_active != is_active
+                last_seen = prior_enrollment["last_seen_at"]
+                stale = last_seen is None or last_seen <= stale_before
+                if not changed and not stale:
+                    continue
+
+                prior_ended_at = prior_enrollment["ended_at"]
+                if is_active:
+                    ended_at = None
+                elif was_active or prior_ended_at is None:
+                    ended_at = now
+                else:
+                    ended_at = prior_ended_at  # already inactive: keep the original end time
                 enrollments_to_upsert.append(
                     Enrollment(
+                        id=prior_enrollment["id"],
                         course=course,
                         external_user_id=ext_user_pk,
                         role=role,
                         is_active=is_active,
-                        first_seen_at=now,
+                        first_seen_at=prior_enrollment["first_seen_at"],
                         last_seen_at=now,
-                        ended_at=None if is_active else now,
+                        ended_at=ended_at,
                     )
                 )
-                continue
 
-            was_active = prior_enrollment["is_active"]
-            if was_active and not is_active:
-                enrollments_deactivated += 1
-            elif not was_active and is_active:
-                enrollments_reactivated += 1
-            elif prior_enrollment["role"] != role:
-                enrollments_updated += 1
-
-            changed = prior_enrollment["role"] != role or was_active != is_active
-            last_seen = prior_enrollment["last_seen_at"]
-            stale = last_seen is None or last_seen <= stale_before
-            if not changed and not stale:
-                continue
-
-            prior_ended_at = prior_enrollment["ended_at"]
-            if is_active:
-                ended_at = None
-            elif was_active or prior_ended_at is None:
-                ended_at = now
-            else:
-                ended_at = prior_ended_at  # already inactive: keep the original end time
-            enrollments_to_upsert.append(
-                Enrollment(
-                    id=prior_enrollment["id"],
-                    course=course,
-                    external_user_id=ext_user_pk,
-                    role=role,
-                    is_active=is_active,
-                    first_seen_at=prior_enrollment["first_seen_at"],
-                    last_seen_at=now,
-                    ended_at=ended_at,
+            if enrollments_to_upsert:
+                Enrollment.objects.bulk_create(
+                    enrollments_to_upsert,
+                    update_conflicts=True,
+                    unique_fields=["course", "external_user"],
+                    update_fields=["role", "is_active", "last_seen_at", "ended_at"],
                 )
-            )
 
-        if enrollments_to_upsert:
-            Enrollment.objects.bulk_create(
-                enrollments_to_upsert,
-                update_conflicts=True,
-                unique_fields=["course", "external_user"],
-                update_fields=["role", "is_active", "last_seen_at", "ended_at"],
-            )
-
-        # Deactivate enrollments that left the snapshot (only rows that are still active)
-        missing_enrollment_ids = [
-            row["id"]
-            for ext_id, row in existing_by_ext_id.items()
-            if ext_id not in snapshot_enrollments and row["is_active"]
-        ]
-        if missing_enrollment_ids:
-            enrollments_deactivated += Enrollment.objects.filter(
-                id__in=missing_enrollment_ids
-            ).update(is_active=False, ended_at=now)
-
-        # CourseGroup: write new and renamed groups only
-        seen_group_keys: set[tuple[str, str]] = set()
-        deduped_raw_groups = []
-        for rg in raw_groups:
-            group_key = (rg.kind, rg.external_id)
-            if group_key not in seen_group_keys:
-                seen_group_keys.add(group_key)
-                deduped_raw_groups.append(rg)
-
-        existing_groups = {
-            (g.kind, g.external_id): g for g in CourseGroup.objects.filter(course=course)
-        }
-        groups_to_upsert = []
-        for rg in deduped_raw_groups:
-            prior_group = existing_groups.get((rg.kind, rg.external_id))
-            if prior_group is not None and prior_group.name == rg.name:
-                continue
-            groups_to_upsert.append(
-                CourseGroup(
-                    id=prior_group.id if prior_group is not None else uuid.uuid4(),
-                    course=course,
-                    kind=rg.kind,
-                    external_id=rg.external_id,
-                    name=rg.name,
-                    synced_at=now,
-                )
-            )
-        if groups_to_upsert:
-            CourseGroup.objects.bulk_create(
-                groups_to_upsert,
-                update_conflicts=True,
-                unique_fields=["course", "kind", "external_id"],
-                update_fields=["name", "synced_at"],
-            )
-
-        seen_keys = {(rg.kind, rg.external_id) for rg in deduped_raw_groups}
-        all_groups = list(CourseGroup.objects.filter(course=course).select_related("space"))
-        stale_groups = [g for g in all_groups if (g.kind, g.external_id) not in seen_keys]
-        for group in stale_groups:
-            if group.space:
-                group.space.status = Organization.Status.ARCHIVED
-                group.space.save(update_fields=["status", "updated_at"])
-                group.space = None
-                group.save(update_fields=["space"])
-            group.delete()
-
-        groups_map: dict[tuple[str, str], Any] = {
-            (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
-        }
-        course_enrollments_map: dict[str, Any] = dict(
-            Enrollment.objects.filter(course=course).values_list(
-                "external_user__external_user_id", "id"
-            )
-        )
-
-        # CourseGroupMembership: create the missing pairs, delete the stale ones
-        snapshot_pairs: set[tuple[Any, Any]] = set()
-        for rg in raw_groups:
-            group_pk = groups_map.get((rg.kind, rg.external_id))
-            if not group_pk:
-                continue
-            for m in rg.members:
-                m_ext_id = m.external_user_id or user_id_map.get(m.username)
-                if not m_ext_id:
-                    continue
-                enrollment_pk = course_enrollments_map.get(str(m_ext_id))
-                if not enrollment_pk:
-                    continue
-                snapshot_pairs.add((group_pk, enrollment_pk))
-
-        current_memberships = list(
-            CourseGroupMembership.objects.filter(group__course=course).values_list(
-                "id", "group_id", "enrollment_id"
-            )
-        )
-        current_pairs = {(g_id, e_id) for _, g_id, e_id in current_memberships}
-        memberships_to_create = [
-            CourseGroupMembership(group_id=g_id, enrollment_id=e_id)
-            for g_id, e_id in snapshot_pairs - current_pairs
-        ]
-        if memberships_to_create:
-            CourseGroupMembership.objects.bulk_create(memberships_to_create, ignore_conflicts=True)
-        stale_membership_ids = [
-            m_id for m_id, g_id, e_id in current_memberships if (g_id, e_id) not in snapshot_pairs
-        ]
-        if stale_membership_ids:
-            CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
-
-        # Link ExternalUser.user from ProviderAccount, scoped to this course's snapshot only
-        provider_id = job.connector.login_provider_id
-        pa_subquery = ProviderAccount.objects.filter(
-            provider_id=provider_id,
-            external_user_id=OuterRef("external_user_id"),
-        ).values("user_id")[:1]
-
-        matching_pa = ProviderAccount.objects.filter(
-            provider_id=provider_id,
-        ).values("external_user_id")
-
-        ExternalUser.objects.filter(
-            connector=job.connector,
-            user__isnull=True,
-            external_user_id__in=list(all_external_users),
-        ).filter(external_user_id__in=Subquery(matching_pa)).update(user=Subquery(pa_subquery))
-
-        # Reconcile spaces. Spaces come back only when the course returns from archive.
-        reconcile_spaces(course, reactivate=was_archived and new_status == Course.Status.ACTIVE)
-
-        # Enqueue program sync jobs if enrollments changed
-        enrollments_changed = bool(
-            enrollments_added
-            or enrollments_updated
-            or enrollments_deactivated
-            or enrollments_reactivated
-        )
-        if enrollments_changed:
-            programs = list(course.programs.all())
-            program_jobs = [
-                SyncJob(
-                    connector=job.connector,
-                    course=None,
-                    program=prog,
-                    reason=SyncJob.Reason.SCHEDULE,
-                    status=SyncJob.Status.QUEUED,
-                    not_before=now,
-                )
-                for prog in programs
+            # Deactivate enrollments that left the snapshot (only rows that are still active)
+            missing_enrollment_ids = [
+                row["id"]
+                for ext_id, row in existing_by_ext_id.items()
+                if ext_id not in snapshot_enrollments and row["is_active"]
             ]
-            if program_jobs:
-                SyncJob.objects.bulk_create(program_jobs, ignore_conflicts=True)
+            if missing_enrollment_ids:
+                enrollments_deactivated += Enrollment.objects.filter(
+                    id__in=missing_enrollment_ids
+                ).update(is_active=False, ended_at=now)
 
-        counters: dict[str, Any] = {
-            "enrollments_total": len(snapshot_enrollments),
-            "enrollments_added": enrollments_added,
-            "enrollments_updated": enrollments_updated,
-            "enrollments_deactivated": enrollments_deactivated,
-            "enrollments_reactivated": enrollments_reactivated,
-            "groups_synced": len(deduped_raw_groups),
-            "unresolved_users": unresolved_count,
-        }
+            # CourseGroup: write new and renamed groups only
+            seen_group_keys: set[tuple[str, str]] = set()
+            deduped_raw_groups = []
+            for rg in raw_groups:
+                group_key = (rg.kind, rg.external_id)
+                if group_key not in seen_group_keys:
+                    seen_group_keys.add(group_key)
+                    deduped_raw_groups.append(rg)
 
-        job.status = SyncJob.Status.SUCCEEDED
-        job.error_code = ""
-        job.error_detail = ""
-        job.finished_at = now
-        job.counters = counters
-        job.save(update_fields=["status", "error_code", "error_detail", "finished_at", "counters"])
+            existing_groups = {
+                (g.kind, g.external_id): g for g in CourseGroup.objects.filter(course=course)
+            }
+            groups_to_upsert = []
+            for rg in deduped_raw_groups:
+                prior_group = existing_groups.get((rg.kind, rg.external_id))
+                if prior_group is not None and prior_group.name == rg.name:
+                    continue
+                groups_to_upsert.append(
+                    CourseGroup(
+                        id=prior_group.id if prior_group is not None else uuid.uuid4(),
+                        course=course,
+                        kind=rg.kind,
+                        external_id=rg.external_id,
+                        name=rg.name,
+                        synced_at=now,
+                    )
+                )
+            if groups_to_upsert:
+                CourseGroup.objects.bulk_create(
+                    groups_to_upsert,
+                    update_conflicts=True,
+                    unique_fields=["course", "kind", "external_id"],
+                    update_fields=["name", "synced_at"],
+                )
 
-        return SyncResult(status="succeeded", counters=counters, error_code="")
+            seen_keys = {(rg.kind, rg.external_id) for rg in deduped_raw_groups}
+            all_groups = list(CourseGroup.objects.filter(course=course).select_related("space"))
+            stale_groups = [g for g in all_groups if (g.kind, g.external_id) not in seen_keys]
+            for group in stale_groups:
+                if group.space:
+                    group.space.status = Organization.Status.ARCHIVED
+                    group.space.save(update_fields=["status", "updated_at"])
+                    group.space = None
+                    group.save(update_fields=["space"])
+                group.delete()
+
+            groups_map: dict[tuple[str, str], Any] = {
+                (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
+            }
+            course_enrollments_map: dict[str, Any] = dict(
+                Enrollment.objects.filter(course=course).values_list(
+                    "external_user__external_user_id", "id"
+                )
+            )
+
+            # CourseGroupMembership: create the missing pairs, delete the stale ones
+            snapshot_pairs: set[tuple[Any, Any]] = set()
+            for rg in raw_groups:
+                group_pk = groups_map.get((rg.kind, rg.external_id))
+                if not group_pk:
+                    continue
+                for m in rg.members:
+                    m_ext_id = m.external_user_id or user_id_map.get(m.username)
+                    if not m_ext_id:
+                        continue
+                    enrollment_pk = course_enrollments_map.get(str(m_ext_id))
+                    if not enrollment_pk:
+                        continue
+                    snapshot_pairs.add((group_pk, enrollment_pk))
+
+            current_memberships = list(
+                CourseGroupMembership.objects.filter(group__course=course).values_list(
+                    "id", "group_id", "enrollment_id"
+                )
+            )
+            current_pairs = {(g_id, e_id) for _, g_id, e_id in current_memberships}
+            memberships_to_create = [
+                CourseGroupMembership(group_id=g_id, enrollment_id=e_id)
+                for g_id, e_id in snapshot_pairs - current_pairs
+            ]
+            if memberships_to_create:
+                CourseGroupMembership.objects.bulk_create(
+                    memberships_to_create, ignore_conflicts=True
+                )
+            stale_membership_ids = [
+                m_id
+                for m_id, g_id, e_id in current_memberships
+                if (g_id, e_id) not in snapshot_pairs
+            ]
+            if stale_membership_ids:
+                CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
+
+            # Link ExternalUser.user from ProviderAccount, scoped to this course's snapshot only
+            provider_id = job.connector.login_provider_id
+            pa_subquery = ProviderAccount.objects.filter(
+                provider_id=provider_id,
+                external_user_id=OuterRef("external_user_id"),
+            ).values("user_id")[:1]
+
+            matching_pa = ProviderAccount.objects.filter(
+                provider_id=provider_id,
+            ).values("external_user_id")
+
+            ExternalUser.objects.filter(
+                connector=job.connector,
+                user__isnull=True,
+                external_user_id__in=list(all_external_users),
+            ).filter(external_user_id__in=Subquery(matching_pa)).update(user=Subquery(pa_subquery))
+
+            # Reconcile spaces. Spaces come back only when the course returns from archive.
+            reconcile_spaces(course, reactivate=was_archived and new_status == Course.Status.ACTIVE)
+
+            # Enqueue program sync jobs if enrollments changed
+            enrollments_changed = bool(
+                enrollments_added
+                or enrollments_updated
+                or enrollments_deactivated
+                or enrollments_reactivated
+            )
+            if enrollments_changed:
+                programs = list(course.programs.all())
+                program_jobs = [
+                    SyncJob(
+                        connector=job.connector,
+                        course=None,
+                        program=prog,
+                        reason=SyncJob.Reason.SCHEDULE,
+                        status=SyncJob.Status.QUEUED,
+                        not_before=now,
+                    )
+                    for prog in programs
+                ]
+                if program_jobs:
+                    SyncJob.objects.bulk_create(program_jobs, ignore_conflicts=True)
+
+            counters: dict[str, Any] = {
+                "enrollments_total": len(snapshot_enrollments),
+                "enrollments_added": enrollments_added,
+                "enrollments_updated": enrollments_updated,
+                "enrollments_deactivated": enrollments_deactivated,
+                "enrollments_reactivated": enrollments_reactivated,
+                "groups_synced": len(deduped_raw_groups),
+                "unresolved_users": unresolved_count,
+            }
+
+            job.status = SyncJob.Status.SUCCEEDED
+            job.error_code = ""
+            job.error_detail = ""
+            job.finished_at = now
+            job.counters = counters
+            job.save(
+                update_fields=["status", "error_code", "error_detail", "finished_at", "counters"]
+            )
+
+            return SyncResult(status="succeeded", counters=counters, error_code="")
+    except Exception as exc:
+        logger.exception(
+            "Apply phase failed for course %s; its writes were rolled back", course.external_id
+        )
+        return _handle_job_failure(
+            job, "apply_error", counters={}, error_detail=_failure_detail(exc)
+        )
 
 
 def link_external_users_for(account: ProviderAccount) -> int:
