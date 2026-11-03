@@ -1580,16 +1580,25 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
         return job
 
 
+# A learner that the last successful sync did not map can trigger another launch sync after this
+# long. It matches the 5-minute debounce that link_external_users_for uses on login.
+USER_LAUNCH_RETRY_WINDOW = datetime.timedelta(minutes=5)
+
+
 def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     """Process an LTI launch event and ensure course tracking and synchronization.
 
     If a matching enabled Connector with auto_track_launched_courses=True is configured
     for this registration, tracks the course and enqueues a launch-reason sync job when the
-    course has not synced in 15 minutes, when the launching user has no active mirror row in
-    it, or when the user has no membership in the course space (a login can link a learner
-    after the last sync, and only a sync creates the membership). A sync that failed in the
-    last 15 minutes blocks all three. A steady-state launch costs one query, the checks
-    included. Creating a course costs a savepoint around the insert. No HTTP.
+    course has not synced in 15 minutes. It also does so for a launching user who has a
+    ProviderAccount on the connector's login provider and either no active mirror row or no
+    membership in the course space (a login can link a learner after the last sync, and only
+    a sync creates the membership). Such a user is skipped when a successful sync that ran
+    after the account was created finished within USER_LAUNCH_RETRY_WINDOW, because that sync
+    already tried to map them. A learner with no account on that provider never triggers
+    one, since a sync can map a learner only through it. A sync that failed in the last 15
+    minutes blocks every rule. A steady-state launch costs one query, the checks included.
+    Creating a course costs a savepoint around the insert. No HTTP.
 
     Args:
         context: LTIContext instance from the launch.
@@ -1598,6 +1607,7 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     """
     now = timezone.now()
     launch_window_start = now - datetime.timedelta(minutes=15)
+    retry_window_start = now - USER_LAUNCH_RETRY_WINDOW
     annotations: dict[str, Any] = {"recent_failure": _failed_since(launch_window_start)}
     if user is not None:
         annotations["user_mirrored"] = Exists(
@@ -1611,6 +1621,26 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
         # re-queue a sync for them on every visit.
         annotations["user_in_space"] = Exists(
             Membership.objects.filter(organization_id=OuterRef("space_id"), user=user)
+        )
+        # The learner's link time on the connector's login provider, or None when there is no
+        # such account. A value doubles as the linked gate. Sync maps through this provider only.
+        annotations["linked_since"] = Subquery(
+            ProviderAccount.objects.filter(
+                provider_id=OuterRef("connector__login_provider_id"), user=user
+            )
+            .order_by()
+            .values("created_at")[:1]
+        )
+        # Only a successful run applies the roster link step, so failed and skipped jobs are
+        # left out. Only a success inside the retry window can matter, so older ones are not read.
+        annotations["last_succeeded_at"] = Subquery(
+            SyncJob.objects.filter(
+                course=OuterRef("pk"),
+                status=SyncJob.Status.SUCCEEDED,
+                finished_at__gte=retry_window_start,
+            )
+            .order_by("-finished_at")
+            .values("finished_at")[:1]
         )
     course: Course | None = (
         Course.objects.filter(
@@ -1664,13 +1694,28 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
 
     recent_failure = bool(getattr(course, "recent_failure", False))
     # A course created or re-read by this launch has no annotation. It counts as mirrored and as
-    # a member, so only its staleness decides, and a new course is always stale. A course with no
-    # space has no membership to check.
+    # a member, and as not linked, so only its staleness decides. A new course is always stale.
+    # A course with no space has no membership to check.
     user_mirrored = bool(getattr(course, "user_mirrored", True))
     user_in_space = bool(getattr(course, "user_in_space", True))
     needs_membership = course.space_id is not None and not user_in_space
+    linked_since: datetime.datetime | None = getattr(course, "linked_since", None)
+    last_succeeded_at: datetime.datetime | None = getattr(course, "last_succeeded_at", None)
+    # A successful sync that finished after the link ran the roster link step with this account.
+    # A learner it still did not map is not retried until the window has passed.
+    synced_since_link = (
+        linked_since is not None
+        and last_succeeded_at is not None
+        and last_succeeded_at > linked_since
+        and last_succeeded_at >= retry_window_start
+    )
+    user_sync_due = (
+        linked_since is not None
+        and (not user_mirrored or needs_membership)
+        and not synced_since_link
+    )
     stale = course.synced_at is None or course.synced_at <= launch_window_start
-    if (stale or not user_mirrored or needs_membership) and not recent_failure:
+    if (stale or user_sync_due) and not recent_failure:
         SyncJob.objects.bulk_create(
             [
                 SyncJob(

@@ -1233,11 +1233,47 @@ def _launch_course(connector: Connector) -> tuple[LTIContext, Course]:
     return ctx, course
 
 
+def _link_learner(
+    connector: Connector,
+    user: User,
+    external_user_id: str,
+    *,
+    created_at: datetime.datetime | None = None,
+) -> None:
+    """Give a learner a login on the connector's login provider, as a successful sign-in does.
+
+    Args:
+        connector: Connector whose login provider the account is created on.
+        user: Engage user the account belongs to.
+        external_user_id: LMS user id the account carries.
+        created_at: Link time to backdate to. The field is set on insert, so it is updated after.
+    """
+    account = ProviderAccount.objects.create(
+        provider=connector.login_provider, external_user_id=external_user_id, user=user
+    )
+    if created_at is not None:
+        ProviderAccount.objects.filter(pk=account.pk).update(created_at=created_at)
+
+
+def _drain_launch_jobs(course: Course, at: datetime.datetime) -> None:
+    """Finish the course's queued jobs as successful syncs at the given time, as a worker does.
+
+    Args:
+        course: Course whose queued jobs succeed.
+        at: Finish time recorded on the jobs, which the course also takes as its sync time.
+    """
+    SyncJob.objects.filter(course=course, status=SyncJob.Status.QUEUED).update(
+        status=SyncJob.Status.SUCCEEDED, finished_at=at
+    )
+    Course.objects.filter(pk=course.pk).update(synced_at=at)
+
+
 def _mirror_learner(
     connector: Connector, course: Course, email: str, *, is_active: bool = True
 ) -> User:
     """Mirror one linked learner into the course and reconcile its space, as a sync does."""
     user = User.objects.create_user(email=email, display_name="Mirrored Learner")
+    _link_learner(connector, user, f"id-{email}")
     ext = ExternalUser.objects.create(
         connector=connector, external_user_id=f"id-{email}", username=email, user=user
     )
@@ -1258,6 +1294,7 @@ def test_launch_queues_a_sync_for_a_user_missing_from_a_fresh_mirror(
     """
     ctx, course = _launch_course(connector)
     learner = User.objects.create_user(email="first@example.edu", display_name="First")
+    _link_learner(connector, learner, "first-id")
 
     note_launch(ctx, user=learner)
 
@@ -1379,10 +1416,130 @@ def test_repeated_launches_queue_one_sync(connector: Connector) -> None:
         pytest.skip("requires PostgreSQL >= 15: SQLite does not enforce queued dedupe here")
     ctx, course = _launch_course(connector)
     learner = User.objects.create_user(email="twice@example.edu", display_name="Twice")
+    _link_learner(connector, learner, "twice-id")
 
     note_launch(ctx, user=learner)
     note_launch(ctx, user=learner)
 
+    assert SyncJob.objects.filter(course=course, status=SyncJob.Status.QUEUED).count() == 1
+
+
+@pytest.mark.django_db
+def test_launch_by_a_learner_without_a_login_never_queues_a_user_sync(
+    connector: Connector,
+) -> None:
+    """A learner with no ProviderAccount is never mapped by a sync, so launches queue nothing."""
+    ctx, course = _launch_course(connector)
+    learner = User.objects.create_user(email="no-login@example.edu", display_name="No Login")
+
+    for _ in range(3):
+        note_launch(ctx, user=learner)
+
+    assert not SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).exists()
+
+
+@pytest.mark.django_db
+def test_launch_by_a_learner_linked_to_another_provider_never_queues_a_user_sync(
+    connector: Connector,
+) -> None:
+    """Only a login on the connector's own login provider counts, because sync maps through it."""
+    ctx, course = _launch_course(connector)
+    other_provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Other LMS",
+        base_url="https://other.example.edu",
+        client_id="other-client",
+        client_secret_env="OTHER_LMS_SECRET",
+    )
+    learner = User.objects.create_user(email="other-login@example.edu", display_name="Other")
+    ProviderAccount.objects.create(
+        provider=other_provider, external_user_id="other-id", user=learner
+    )
+
+    note_launch(ctx, user=learner)
+
+    assert not SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).exists()
+
+
+@pytest.mark.django_db
+def test_never_mappable_linked_learner_queues_at_most_one_sync_per_window(
+    connector: Connector,
+) -> None:
+    """A learner with a login but no roster row gets one launch sync per window, not per launch.
+
+    Each launch runs after the previous sync drained. The first finished sync did not map the
+    learner, so the next launches inside the retry window queue nothing. After the window, one
+    more sync is allowed.
+    """
+    ctx, course = _launch_course(connector)
+    learner = User.objects.create_user(email="unmapped@example.edu", display_name="Unmapped")
+    now = timezone.now()
+    _link_learner(connector, learner, "unmapped-id", created_at=now - datetime.timedelta(days=1))
+
+    for _ in range(5):
+        note_launch(ctx, user=learner)
+        _drain_launch_jobs(course, timezone.now())
+
+    assert SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).count() == 1
+
+    with CaptureQueriesContext(connection) as captured:
+        note_launch(ctx, user=learner)
+    assert len(captured.captured_queries) <= 2
+
+    SyncJob.objects.filter(course=course).update(finished_at=now - datetime.timedelta(minutes=6))
+    Course.objects.filter(pk=course.pk).update(synced_at=now - datetime.timedelta(minutes=6))
+
+    note_launch(ctx, user=learner)
+
+    assert SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).count() == 2
+
+
+@pytest.mark.django_db
+def test_learner_linked_after_an_unrelated_sync_still_queues_a_sync(connector: Connector) -> None:
+    """A sync that finished before the learner linked never tried them, so the launch queues one."""
+    ctx, course = _launch_course(connector)
+    finished = timezone.now() - datetime.timedelta(minutes=2)
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        not_before=finished,
+        finished_at=finished,
+    )
+    Course.objects.filter(pk=course.pk).update(synced_at=finished)
+    learner = User.objects.create_user(email="late-link@example.edu", display_name="Late Link")
+    _link_learner(connector, learner, "late-link-id")
+
+    note_launch(ctx, user=learner)
+
+    queued = SyncJob.objects.filter(course=course, status=SyncJob.Status.QUEUED)
+    assert queued.count() == 1
+    assert queued.get().reason == SyncJob.Reason.LAUNCH
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_launches_by_one_unmapped_learner_queue_one_sync(
+    connector: Connector, race: Any
+) -> None:
+    """Two launches that both pass the debounce check still leave one queued launch sync."""
+    if not connection.features.supports_nulls_distinct_unique_constraints:
+        pytest.skip("requires PostgreSQL >= 15: the queued dedupe uses nulls_distinct=False")
+    ctx, course = _launch_course(connector)
+    learner = User.objects.create_user(email="race@example.edu", display_name="Race")
+    _link_learner(
+        connector,
+        learner,
+        "race-id",
+        created_at=timezone.now() - datetime.timedelta(days=1),
+    )
+
+    outcomes = race(
+        lambda: note_launch(ctx, user=learner),
+        lambda: note_launch(ctx, user=learner),
+    )
+
+    assert outcomes == [None, None]
     assert SyncJob.objects.filter(course=course, status=SyncJob.Status.QUEUED).count() == 1
 
 
