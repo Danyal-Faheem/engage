@@ -166,7 +166,7 @@ export const ClubProfileView: React.FC = () => {
       <Breadcrumbs items={[{ label: "Clubs", to: backPath }, { label: organization.name }]} />
 
       <header className="space-y-3">
-        <div className="flex items-start gap-4">
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
           <OrganizationLogo
             name={organization.name}
             logoUrl={organization.logo_url}
@@ -174,7 +174,7 @@ export const ClubProfileView: React.FC = () => {
             className="size-12 shrink-0 rounded-control border border-border"
             textClassName="text-body"
           />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-48">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h1 className="text-title text-text">{organization.name}</h1>
               {organization.status === "archived" && <StatusBadge status="archived" />}
@@ -184,12 +184,14 @@ export const ClubProfileView: React.FC = () => {
               {pluralize(organization.member_count, "member")}
             </p>
           </div>
-          <ClubManageMenu
-            canEdit={isOfficer}
-            canArchive={isStaff}
-            onEdit={() => setEditingOrg(organization)}
-            onArchive={() => setIsArchiveModalOpen(true)}
-          />
+          <div className="ml-auto">
+            <ClubManageMenu
+              canEdit={isOfficer}
+              canArchive={isStaff}
+              onEdit={() => setEditingOrg(organization)}
+              onArchive={() => setIsArchiveModalOpen(true)}
+            />
+          </div>
         </div>
 
         {organization.tagline && <p className="text-body text-text">{organization.tagline}</p>}
