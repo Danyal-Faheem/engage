@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import io
 import threading
@@ -126,13 +127,39 @@ def test_doctor_clean_skip_network_passes(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.django_db
-def test_doctor_fails_without_active_tool_key() -> None:
+def test_doctor_fails_without_active_tool_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without an active LTI tool key the JWKS is empty and Deep Linking cannot sign."""
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")
     out = io.StringIO()
     with pytest.raises(CommandError) as exc_info:
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
     assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
     assert "[FAIL] No active LTI tool key" in out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("base_url", "debug", "expected_line"),
+    [
+        ("", False, "[FAIL] ENGAGE_PUBLIC_BASE_URL is not set"),
+        ("http://testserver", False, "[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder"),
+        ("http://testserver", True, "[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder"),
+        ("http://engage.example.edu", False, "[WARN] ENGAGE_PUBLIC_BASE_URL uses http://"),
+        ("https://engage.example.edu", False, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
+        ("http://engage.example.edu", True, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
+    ],
+)
+def test_doctor_checks_the_public_base_url(
+    monkeypatch: pytest.MonkeyPatch, base_url: str, debug: bool, expected_line: str
+) -> None:
+    """The public base URL must be real: unset or the placeholder fails; http warns off DEBUG."""
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
+    monkeypatch.setattr(settings, "DEBUG", debug)
+    out = io.StringIO()
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert expected_line in out.getvalue()
 
 
 @pytest.mark.django_db

@@ -1224,3 +1224,38 @@ def test_deep_link_respond_without_tool_key_is_503_and_rolls_back(
     assert not session.is_consumed
     assert session.signed_jwt == ""
     assert not ContextOrganization.objects.filter(context=context, organization=club).exists()
+
+
+@pytest.mark.django_db
+def test_deep_link_respond_without_public_base_url_is_503_and_rolls_back(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+    settings: Any,
+) -> None:
+    """An unset ENGAGE_PUBLIC_BASE_URL is a clean 503, not a relative launch URL or a 500."""
+    rotate_tool_key()
+    settings.ENGAGE_PUBLIC_BASE_URL = ""
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    _elevated_grant(client, instructor, context)
+
+    res = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        {"items": [{"type": "org", "id": str(club.id)}]},
+        content_type="application/json",
+    )
+
+    assert res.status_code == 503
+    session.refresh_from_db()
+    assert not session.is_consumed
+    assert not ContextOrganization.objects.filter(context=context, organization=club).exists()

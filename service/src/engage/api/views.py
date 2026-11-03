@@ -53,7 +53,7 @@ from engage.events.services import (
     with_active_registration_count,
     with_viewer_state,
 )
-from engage.lti.deep_linking import sign_deep_linking_response
+from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role
 from engage.lti.tool_keys import MissingToolKeyError
@@ -2061,7 +2061,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
 
             try:
                 signed_jwt = sign_deep_linking_response(session, content_items)
-            except MissingToolKeyError as exc:
+            except (DeepLinkNotConfiguredError, MissingToolKeyError) as exc:
                 # Raised inside the atomic block, so the associations above roll back too.
                 logger.error("Deep Linking response not signed: %s", exc)
                 raise DeepLinkUnavailable() from exc

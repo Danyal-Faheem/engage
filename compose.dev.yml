@@ -4,6 +4,7 @@ services:
       DJANGO_DEBUG: "1"
       ENGAGE_ALLOW_INSECURE_DEV: "1"
       PYTHONPATH: /app/service/src
+      ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}
     volumes:
       - ./service:/app/service
 
@@ -12,6 +13,7 @@ services:
       DJANGO_DEBUG: "1"
       ENGAGE_ALLOW_INSECURE_DEV: "1"
       PYTHONPATH: /app/service/src
+      ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}
     command: ["python", "service/manage.py", "runserver", "0.0.0.0:8000"]
     ports:
       - "127.0.0.1:${ENGAGE_PORT:-8000}:8000"

@@ -274,6 +274,35 @@ def test_engage_image_is_not_buildable_without_source_dir(tutor_config):
         list(find_images_to_build(config, "engage"))
 
 
+@pytest.mark.parametrize("enable_https", [True, False])
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_engage_public_base_url_is_the_address_users_reach(
+    tutor_config, template, service, enable_https
+):
+    """ENGAGE_PUBLIC_BASE_URL is the address Deep Linking launches use, so it must be reachable.
+
+    It follows commands.py: the scheme comes from ENABLE_HTTPS, and dev adds ENGAGE_DEV_PORT.
+    The init job runs engage_doctor, so the jobs services need it as well as the web service.
+    """
+    _, env, config = tutor_config
+    config = {**config, "ENABLE_HTTPS": enable_https}
+    document = yaml.safe_load(env.render_file(config, *template))
+
+    scheme = "https" if enable_https else "http"
+    expected = f"{scheme}://{config['ENGAGE_HOST']}"
+    if template[0] == "dev":
+        expected += f":{config['ENGAGE_DEV_PORT']}"
+    assert document["services"][service]["environment"]["ENGAGE_PUBLIC_BASE_URL"] == expected
+
+
 def test_connector_identifiers_are_generated_per_render(tutor_config):
     from tutor import config as tutor_config_module
 

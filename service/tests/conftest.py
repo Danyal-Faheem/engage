@@ -65,16 +65,18 @@ def _doctor_tool_key() -> tuple[str, dict[str, str]]:
 
 
 @pytest.fixture
-def doctor_ready(db: Any) -> None:
-    """Give engage_doctor the state a healthy install has: an active LTI tool key.
+def doctor_ready(db: Any, settings: Any) -> None:
+    """Give engage_doctor the state a healthy install has: an active LTI tool key and a public URL.
 
     Args:
         db: Database access for the tool key row.
+        settings: pytest-django settings, restored after the test.
     """
     from django.utils import timezone
 
     from engage.lti.models import ToolKey
 
+    settings.ENGAGE_PUBLIC_BASE_URL = "https://engage.example.edu"
     pem, jwk = _doctor_tool_key()
     ToolKey.objects.create(
         kid=jwk["kid"],

@@ -36,6 +36,8 @@ _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
 REPEATED_FAILURE_ATTEMPTS = 3
 # How many failing courses the job-queue warning names in full.
 FAILING_JOBS_SHOWN = 5
+# The development default for ENGAGE_PUBLIC_BASE_URL. A launch URL built from it is dead.
+PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -456,6 +458,32 @@ class Command(BaseCommand):
             f"{REPEATED_FAILURE_ATTEMPTS}+ attempts): " + "; ".join(described) + suffix + "."
         )
 
+    def check_public_base_url(self) -> None:
+        """Verify ENGAGE_PUBLIC_BASE_URL is the public address, not unset or the placeholder.
+
+        Deep Linking builds every launch URL from it, so an unset or placeholder value sends
+        learners to a dead address. Plain http is only a warning outside DEBUG.
+        """
+        base_url = str(getattr(settings, "ENGAGE_PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+        debug: bool = getattr(settings, "DEBUG", False)
+        if not base_url:
+            self._fail(
+                "ENGAGE_PUBLIC_BASE_URL is not set. Set it to the public HTTPS address of Engage, "
+                "for example https://engage.institution.edu."
+            )
+        elif base_url == PLACEHOLDER_PUBLIC_BASE_URL:
+            self._fail(
+                f"ENGAGE_PUBLIC_BASE_URL is the placeholder {PLACEHOLDER_PUBLIC_BASE_URL}, which "
+                "Deep Linking would send learners to. Set it to the public HTTPS address of Engage."
+            )
+        elif base_url.startswith("http://") and not debug:
+            self._warn(
+                f"ENGAGE_PUBLIC_BASE_URL uses http://, which the LMS may refuse for Deep Linking "
+                f"({base_url}). Use https:// in production."
+            )
+        else:
+            self._ok(f"ENGAGE_PUBLIC_BASE_URL is set ({base_url}).")
+
     def check_tool_key(self) -> None:
         """Verify that an active LTI tool key exists.
 
@@ -496,6 +524,7 @@ class Command(BaseCommand):
         self.check_migrations()
         self.check_staticfiles()
         self.check_login_providers_and_lti(skip_network=skip_network)
+        self.check_public_base_url()
         self.check_tool_key()
         self.check_proxy_ssl()
 
