@@ -1,8 +1,9 @@
 name: Moodle plugin
 
 # Checks the GPL-licensed local_engage companion plugin with moodle-plugin-ci. The plugin is
-# independent of the Engage service, so this only runs when the plugin or this workflow changes.
+# independent of the Engage service (Moodle 5.3 needs PostgreSQL 17), so this only runs when the plugin or this workflow changes.
 on:
+  workflow_dispatch:
   push:
     paths:
       - "moodle-plugin/**"
@@ -22,7 +23,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
