@@ -19,7 +19,7 @@ mkdirSync(artifacts, { recursive: true });
 
 const browser = await chromium.launch();
 const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
-page.setDefaultTimeout(30_000);
+page.setDefaultTimeout(90_000); // a cold Moodle 5.x builds its caches on the first page loads
 const shot = (name) => page.screenshot({ path: path.join(artifacts, `wizard-${name}.png`), fullPage: true });
 const pageUrl = `${moodle}/local/engage/connect.php`;
 const bodyText = () => page.locator("#region-main").innerText();
