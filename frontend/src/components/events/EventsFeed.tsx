@@ -10,7 +10,7 @@ import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useEvents } from "../../hooks/useEvents";
-import { fluidSpring, microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
+import { fluidSpring, microTapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
@@ -156,23 +156,18 @@ export const EventsFeed: React.FC = () => {
         </div>
       ) : events.length > 0 ? (
         <>
-          <motion.div
-            variants={staggerContainer}
-            initial="hidden"
-            animate="visible"
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
-          >
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {events.map((evt) => (
-              <motion.div key={evt.id} variants={staggerItem}>
+              <div key={evt.id}>
                 <EventCard
                   event={evt}
                   onOpenCheckIn={setCheckInEvent}
                   onOpenOfficerRoster={setOfficerRosterEvent}
                   onClickDetails={handleOpenDetails}
                 />
-              </motion.div>
+              </div>
             ))}
-          </motion.div>
+          </div>
 
           {hasNextPage && (
             <div className="flex justify-center pt-4">

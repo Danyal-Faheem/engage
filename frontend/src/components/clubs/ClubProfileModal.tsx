@@ -65,7 +65,6 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
         ) : (
           <div className="w-full h-full bg-primary" />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-scrim via-transparent to-transparent" />
       </div>
 
       <div className="px-6 pb-6 pt-0 relative">

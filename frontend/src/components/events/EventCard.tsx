@@ -6,7 +6,7 @@ import { useAuth } from "../../hooks/useAuth";
 import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
 import { formatEventSchedule, resolveTimeZone } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
-import { cardHover, microTapScale } from "../../lib/motion";
+import { microTapScale } from "../../lib/motion";
 import type { CampusEvent } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -73,14 +73,13 @@ export const EventCard: React.FC<EventCardProps> = ({
 
   return (
     <motion.article
-      whileHover={cardHover}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) {
           return;
         }
         onClickDetails?.(event);
       }}
-      className="group rounded-2xl bg-surface-raised border border-border p-5 flex flex-col justify-between transition-colors cursor-pointer"
+      className="group rounded-card bg-surface-raised border border-border p-5 flex flex-col justify-between transition-colors cursor-pointer hover:bg-surface-subtle hover:border-control"
     >
       <div>
         {/* Header: Apple Calendar Date Tile & Host Org */}

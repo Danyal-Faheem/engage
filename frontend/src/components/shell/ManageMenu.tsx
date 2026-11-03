@@ -10,7 +10,7 @@ import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
-import { fluidSpring, tapScale } from "../../lib/motion";
+import { quickSpring, tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 
 interface ManageMenuItemProps {
@@ -165,8 +165,8 @@ export const ManageMenu: React.FC = () => {
             initial={{ opacity: 0, scale: 0.96, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -4 }}
-            transition={fluidSpring}
-            className="absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-2xl bg-surface-raised backdrop-blur-xl border border-border shadow-xl p-1.5 z-50"
+            transition={quickSpring}
+            className="absolute right-0 top-full mt-2 w-64 sm:w-72 rounded-card bg-surface-raised border border-border shadow-2 p-1.5 z-50"
           >
             {isStaff && (
               <ManageMenuItem

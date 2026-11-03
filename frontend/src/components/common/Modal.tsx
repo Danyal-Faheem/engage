@@ -1,10 +1,12 @@
 import { X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, type PanInfo, useDragControls } from "motion/react";
 import type React from "react";
-import { useEffect, useRef } from "react";
-import { modalDialogVariants, modalOverlayVariants } from "../../lib/motion";
+import { useEffect, useId, useRef } from "react";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { modalDialogVariants, scrimVariants, sheetVariants } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 
+/** Props for {@link Modal}. */
 export interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -13,15 +15,30 @@ export interface ModalProps {
   children: React.ReactNode;
   maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl";
   className?: string;
+  /** Element to focus on open; defaults to the Close button. */
   initialFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Viewport width under which a modal becomes a bottom sheet. */
+const SHEET_QUERY = "(max-width: 639px)";
+
+/** Distance (px) or fling speed (px/s) past which a dragged sheet dismisses. */
+const DISMISS_OFFSET = 96;
+const DISMISS_VELOCITY = 500;
+
 /**
- * Apple fluid modal dialog with frosted backdrop, keyboard trap dismissal,
- * focus restoration, and critically damped spring entry/exit animations.
+ * Dialog with a solid scrim, a y-translate and fade on the fluid spring, a focus trap, Escape to
+ * close and focus restoration. Under 640px it is a bottom sheet with a drag handle: drag it down
+ * to dismiss, or use the always-visible Close button (the non-drag alternative, WCAG 2.5.7).
+ *
+ * Interruptible: enter and exit are springs, so closing or reopening mid-transition reverses
+ * smoothly. The title id comes from `useId`, so several modals never collide.
+ *
+ * @param props - Open state, close handler, optional title and the body content.
+ * @returns The dialog (or nothing while closed).
  */
 export const Modal: React.FC<ModalProps> = ({
   isOpen,
@@ -33,6 +50,9 @@ export const Modal: React.FC<ModalProps> = ({
   className,
   initialFocusRef,
 }) => {
+  const titleId = useId();
+  const isSheet = useMediaQuery(SHEET_QUERY);
+  const dragControls = useDragControls();
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previousActiveElementRef = useRef<HTMLElement | null>(null);
@@ -125,72 +145,109 @@ export const Modal: React.FC<ModalProps> = ({
     "2xl": "max-w-2xl",
   };
 
+  const handleDragEnd = (_event: PointerEvent, info: PanInfo): void => {
+    if (info.offset.y > DISMISS_OFFSET || info.velocity.y > DISMISS_VELOCITY) {
+      onClose();
+    }
+  };
+
+  const closeButton = (
+    <button
+      ref={closeButtonRef}
+      type="button"
+      onClick={onClose}
+      aria-label="Close modal"
+      className="flex size-9 pointer-coarse:size-(--control-height-touch) shrink-0 items-center justify-center rounded-control text-muted hover:bg-surface-subtle hover:text-text transition-colors"
+    >
+      <X className="size-5" aria-hidden="true" />
+    </button>
+  );
+
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-          {/* Frosted Glass Overlay */}
+        <div
+          className={cn(
+            "fixed inset-0 z-50 flex justify-center overflow-y-auto",
+            isSheet ? "items-end p-0" : "items-center p-4 sm:p-6",
+          )}
+        >
+          {/* Solid scrim */}
           <motion.div
-            variants={modalOverlayVariants}
+            variants={scrimVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
             onClick={onClose}
-            className="fixed inset-0 bg-scrim backdrop-blur-md"
+            className="fixed inset-0 bg-scrim"
           />
 
-          {/* Modal Content Window */}
+          {/* Dialog, or bottom sheet under 640px */}
           <motion.div
             ref={modalRef}
             role="dialog"
             aria-modal="true"
-            aria-labelledby={title ? "modal-title" : undefined}
-            variants={modalDialogVariants}
+            aria-labelledby={title ? titleId : undefined}
+            variants={isSheet ? sheetVariants : modalDialogVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
+            {...(isSheet
+              ? {
+                  drag: "y" as const,
+                  dragControls,
+                  dragListener: false,
+                  dragConstraints: { top: 0, bottom: 0 },
+                  dragElastic: { top: 0, bottom: 0.6 },
+                  onDragEnd: handleDragEnd,
+                }
+              : {})}
             className={cn(
-              "relative w-full rounded-2xl bg-surface-raised border border-border shadow-2xl overflow-hidden z-10 flex flex-col",
-              maxWidthStyles[maxWidth],
+              "relative z-10 flex w-full flex-col overflow-hidden border border-border bg-surface-raised shadow-3",
+              isSheet
+                ? "max-h-[92dvh] rounded-t-card rounded-b-none border-b-0 pb-[env(safe-area-inset-bottom)]"
+                : "rounded-card",
+              !isSheet && maxWidthStyles[maxWidth],
               className,
             )}
           >
+            {isSheet && (
+              <div
+                aria-hidden="true"
+                onPointerDown={(event) => dragControls.start(event)}
+                className="flex h-6 shrink-0 cursor-grab touch-none justify-center pt-2"
+              >
+                <span className="h-1 w-10 rounded-full bg-border" />
+              </div>
+            )}
+
             {/* Header */}
             {(title || subtitle) && (
-              <div className="flex items-center justify-between px-6 pt-5 pb-3 border-b border-border">
-                <div>
+              <div
+                className={cn(
+                  "flex items-start justify-between gap-3 border-b border-border px-6 pb-3",
+                  isSheet ? "pt-1" : "pt-5",
+                )}
+              >
+                <div className="min-w-0">
                   {title && (
-                    <h3 id="modal-title" className="text-lg font-semibold text-text tracking-tight">
+                    <h3 id={titleId} className="text-heading text-text">
                       {title}
                     </h3>
                   )}
-                  {subtitle && <p className="text-xs text-muted mt-0.5">{subtitle}</p>}
+                  {subtitle && <p className="mt-0.5 text-small text-muted">{subtitle}</p>}
                 </div>
-                <button
-                  ref={closeButtonRef}
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close modal"
-                  className="p-1.5 rounded-full text-muted hover:text-text hover:bg-surface-subtle transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                {closeButton}
               </div>
             )}
             {!title && !subtitle && (
-              <button
-                ref={closeButtonRef}
-                type="button"
-                onClick={onClose}
-                aria-label="Close modal"
-                className="absolute top-3.5 right-3.5 z-20 p-1.5 rounded-full bg-surface-subtle hover:bg-border text-muted hover:text-text backdrop-blur-md transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="absolute top-2 right-2 z-20 rounded-control bg-surface-raised">
+                {closeButton}
+              </div>
             )}
 
             {/* Body */}
-            <div className="p-6 overflow-y-auto max-h-[80vh]">{children}</div>
+            <div className="min-h-0 overflow-y-auto p-6 max-h-[80vh]">{children}</div>
           </motion.div>
         </div>
       )}

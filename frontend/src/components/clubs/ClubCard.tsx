@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useJoinOrganization, useLeaveOrganization } from "../../hooks/useOrganizations";
 import { organizationCategoryLabel } from "../../lib/labels";
-import { cardHover, microTapScale } from "../../lib/motion";
+import { microTapScale } from "../../lib/motion";
 import { pluralize } from "../../lib/utils";
 import type { Organization, OrganizationShort } from "../../types";
 import { Badge } from "../common/Badge";
@@ -64,10 +64,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({
   const categoryLabel = organizationCategoryLabel(organization.category);
 
   return (
-    <motion.div
-      whileHover={cardHover}
-      className="group relative flex h-full flex-col justify-between rounded-2xl bg-surface-raised border border-border p-5 overflow-hidden transition-colors"
-    >
+    <motion.div className="group relative flex h-full flex-col justify-between rounded-card bg-surface-raised border border-border p-5 overflow-hidden transition-colors hover:bg-surface-subtle hover:border-control">
       <div>
         {/* Top row: emblem plus badges */}
         <div className="flex items-start justify-between gap-3 mb-3.5">
@@ -75,7 +72,7 @@ export const ClubCard: React.FC<ClubCardProps> = ({
             <OrganizationLogo
               name={organization.name}
               logoUrl={organization.logo_url}
-              className="w-full h-full group-hover:scale-105 transition-transform duration-300"
+              className="w-full h-full"
             />
           </div>
 

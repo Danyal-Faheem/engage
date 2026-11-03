@@ -367,4 +367,43 @@ test.describe("Engage E2E Automation Suite", () => {
     await dialog.getByRole("button", { name: "Close modal" }).click();
     await expect(dialog).toHaveCount(0);
   });
+  test("Flow 19: on a phone the check-in dialog is a bottom sheet with a Close button", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/login?next=/events");
+    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: "Sign In as Learner" }).click();
+
+    const card = page.locator("article", { hasText: "PIN Retry Drill" });
+    const dialog = page.getByRole("dialog", { name: "Attendance Check-In" });
+    await card.getByRole("button", { name: /Check In for/ }).click();
+    await expect(dialog).toBeVisible();
+
+    // Sheet: flush with the bottom edge and the full width of the viewport.
+    await expect
+      .poll(async () => {
+        const box = await dialog.boundingBox();
+        return box ? Math.round(box.y + box.height) : 0;
+      })
+      .toBe(812);
+    const box = await dialog.boundingBox();
+    expect(box?.width).toBe(375);
+
+    // Dragging the handle down dismisses the sheet.
+    if (!box) throw new Error("sheet has no bounding box");
+    await page.mouse.move(box.x + box.width / 2, box.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + 120, { steps: 6 });
+    await page.mouse.move(box.x + box.width / 2, box.y + 260, { steps: 6 });
+    await page.mouse.up();
+    await expect(dialog).toHaveCount(0);
+
+    // Dragging is never the only way out: Close is visible and closes the sheet.
+    await card.getByRole("button", { name: /Check In for/ }).click();
+    const close = dialog.getByRole("button", { name: "Close modal" });
+    await expect(close).toBeVisible();
+    await close.click();
+    await expect(dialog).toHaveCount(0);
+  });
 });

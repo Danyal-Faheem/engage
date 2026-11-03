@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
-import { fluidSpring, microTapScale } from "../../lib/motion";
+import { microTapScale, quickSpring } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -164,9 +164,9 @@ export const UserMenu: React.FC = () => {
             initial={{ opacity: 0, scale: 0.96, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -4 }}
-            transition={fluidSpring}
+            transition={quickSpring}
             role="menu"
-            className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-surface-raised backdrop-blur-xl border border-border shadow-xl p-3 z-50 overflow-hidden"
+            className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-card bg-surface-raised border border-border shadow-2 p-3 z-50 overflow-hidden"
           >
             {/* User Profile Header */}
             <div className="flex items-center gap-3 p-2.5 rounded-xl bg-surface-subtle border border-border">

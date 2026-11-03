@@ -333,7 +333,7 @@ export const DeepLinkPicker: React.FC = () => {
       )}
 
       {/* Sticky footer: the count, the replace rule and the submit action. */}
-      <div className="sticky bottom-0 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-4 bg-surface-raised backdrop-blur-md border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="sticky bottom-0 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-4 bg-surface-raised border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
           <p aria-live="polite" className="text-sm font-semibold text-text">
             {picked.length === 0

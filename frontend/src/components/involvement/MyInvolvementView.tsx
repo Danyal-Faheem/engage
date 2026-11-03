@@ -10,14 +10,12 @@ import {
   RotateCw,
   ShieldCheck,
 } from "lucide-react";
-import { motion } from "motion/react";
 import type React from "react";
 import { useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
-import { cardHover, staggerContainer, staggerItem } from "../../lib/motion";
 import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -312,18 +310,11 @@ export const MyInvolvementView: React.FC = () => {
             <Skeleton className="h-20 w-full rounded-2xl" />
           </div>
         ) : memberships.length > 0 ? (
-          <motion.div
-            variants={staggerContainer}
-            initial="hidden"
-            animate="visible"
-            className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-          >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {memberships.map((membership) => (
-              <motion.div
+              <div
                 key={membership.id}
-                variants={staggerItem}
-                whileHover={cardHover}
-                className="rounded-2xl bg-surface-raised border border-border p-4 flex items-center justify-between gap-4 transition-colors"
+                className="rounded-card bg-surface-raised border border-border p-4 flex items-center justify-between gap-4 transition-colors hover:bg-surface-subtle hover:border-control"
               >
                 <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-12 h-12 rounded-xl overflow-hidden bg-surface-subtle border border-border flex-shrink-0">
@@ -356,9 +347,9 @@ export const MyInvolvementView: React.FC = () => {
                     </Badge>
                   )}
                 </div>
-              </motion.div>
+              </div>
             ))}
-          </motion.div>
+          </div>
         ) : (
           <EmptyState
             icon={<Compass className="w-6 h-6 text-muted" />}
@@ -391,9 +382,8 @@ export const MyInvolvementView: React.FC = () => {
         ) : attendances.length > 0 ? (
           <div className="space-y-3">
             {attendances.map((att) => (
-              <motion.div
+              <div
                 key={att.id}
-                whileHover={cardHover}
                 className="rounded-2xl bg-surface-raised border border-border p-4.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors"
               >
                 <div className="flex items-start sm:items-center gap-3.5 min-w-0">
@@ -433,7 +423,7 @@ export const MyInvolvementView: React.FC = () => {
                     </span>
                   )}
                 </div>
-              </motion.div>
+              </div>
             ))}
           </div>
         ) : (

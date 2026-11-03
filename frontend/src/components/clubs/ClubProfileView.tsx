@@ -203,7 +203,6 @@ export const ClubProfileView: React.FC = () => {
           ) : (
             <div className="w-full h-full bg-primary" />
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-scrim via-transparent to-transparent" />
         </div>
 
         <div className="px-6 sm:px-8 pb-8 pt-0 relative">

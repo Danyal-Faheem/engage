@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { useCourseContext } from "../../context/CourseContext";
 import { useOrganizations } from "../../hooks/useOrganizations";
 import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
-import { microTapScale, staggerContainer, staggerItem } from "../../lib/motion";
+import { microTapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { OrganizationCategory } from "../../types";
 import { Alert } from "../common/Alert";
@@ -156,18 +156,13 @@ export const ClubDirectory: React.FC = () => {
         </div>
       ) : organizations.length > 0 ? (
         <>
-          <motion.div
-            variants={staggerContainer}
-            initial="hidden"
-            animate="visible"
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
-          >
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {organizations.map((org) => (
-              <motion.div key={org.id} variants={staggerItem}>
+              <div key={org.id}>
                 <ClubCard organization={org} />
-              </motion.div>
+              </div>
             ))}
-          </motion.div>
+          </div>
 
           {hasNextPage && (
             <div className="flex justify-center pt-4">
