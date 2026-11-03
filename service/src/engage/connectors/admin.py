@@ -370,6 +370,8 @@ class SyncJobAdmin(ServiceErrorAdminMixin):
         "status",
         "not_before",
         "attempts",
+        "error_code",
+        "error_detail",
         "finished_at",
     )
     list_filter = ("status", "reason", "connector")
@@ -385,6 +387,7 @@ class SyncJobAdmin(ServiceErrorAdminMixin):
         "claimed_at",
         "finished_at",
         "error_code",
+        "error_detail",
         "counters",
         "created_at",
     )

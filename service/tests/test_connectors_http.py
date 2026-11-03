@@ -23,6 +23,7 @@ from engage.connectors.http import (
     TOKEN_TYPE_JWT,
     ConnectorHttpClient,
     ConnectorHttpError,
+    endpoint_template,
 )
 from engage.connectors.models import Connector
 from engage.identity.models import LoginProvider
@@ -571,3 +572,72 @@ def test_allowlist_matches_path_only_and_exact_segments(connector: Connector) ->
 
     client.get("/api/enrollment/v1/enrollments?course_id=course-v1%3AX%2BY%2BZ&page_size=100")
     assert mock_session.request.call_count == 1
+
+
+def test_endpoint_template_masks_identifiers_and_drops_the_query() -> None:
+    """Course keys and numeric ids are masked, and usernames in a query string never appear."""
+    roster = endpoint_template(
+        "post",
+        "/courses/course-v1%3AOrg%2BCS101%2B2026/instructor/api/list_course_role_members?x=1",
+    )
+    assert roster == "POST /courses/{course_key}/instructor/api/list_course_role_members"
+
+    users = endpoint_template(
+        "GET",
+        "https://lms.example.edu/api/cohorts/v1/courses/course-v1%3AO%2BC%2BR/cohorts/7/users/"
+        "?username=alice",
+    )
+    assert users == "GET /api/cohorts/v1/courses/{course_key}/cohorts/{id}/users/"
+
+    accounts = endpoint_template("GET", "/api/user/v1/accounts?username=alice,bob")
+    assert accounts == "GET /api/user/v1/accounts"
+    assert "alice" not in accounts + users + roster
+
+
+def test_error_detail_has_status_endpoint_and_transport_class_only() -> None:
+    """detail() carries the status, endpoint and transport class, never the message or URL."""
+    err = ConnectorHttpError(
+        "auth_failed", status_code=401, message="raw secret text", endpoint="POST /x"
+    )
+    assert err.detail() == "HTTP 401 POST /x"
+
+    cause = requests.exceptions.ConnectionError("GET http://lms/api?username=alice-secret failed")
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        try:
+            raise cause
+        except requests.exceptions.ConnectionError as transport_error:
+            raise ConnectorHttpError(
+                "upstream_error",
+                message="Upstream connection error",
+                endpoint="GET /api/user/v1/accounts",
+            ) from transport_error
+    detail = exc_info.value.detail()
+    assert detail == "GET /api/user/v1/accounts (ConnectionError)"
+    assert "alice-secret" not in detail
+    assert "raw secret text" not in err.detail()
+
+
+def test_client_errors_carry_the_endpoint_template(connector: Connector) -> None:
+    """A refused response names its endpoint without the query string."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(403)
+    client = ConnectorHttpClient(connector, OPENEDX_ALLOWLIST, session=mock_session)
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/enrollment/v1/enrollments?course_id=course-v1%3AX%2BY%2BZ&page_size=100")
+    assert exc_info.value.detail() == "HTTP 403 GET /api/enrollment/v1/enrollments"
+
+
+def test_transport_error_detail_never_contains_the_url(connector: Connector) -> None:
+    """A connection failure on a username lookup leaves the username out of the detail."""
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = requests.exceptions.ConnectionError(
+        "Max retries exceeded with url: /api/user/v1/accounts?username=alice-secret"
+    )
+    client = ConnectorHttpClient(connector, OPENEDX_ALLOWLIST, session=mock_session, max_attempts=1)
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/user/v1/accounts?username=alice-secret")
+    detail = exc_info.value.detail()
+    assert detail == "GET /api/user/v1/accounts (ConnectionError)"
+    assert "alice-secret" not in detail

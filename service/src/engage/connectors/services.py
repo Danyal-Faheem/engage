@@ -43,11 +43,13 @@ class SyncResult:
         status: Execution status ("succeeded", "failed", "skipped").
         error_code: Stable machine-readable error category if failed.
         counters: Metric counters from the synchronization run.
+        error_detail: Bounded, PII-free description of the failure, if any.
     """
 
     status: str
     error_code: str = ""
     counters: dict[str, Any] = field(default_factory=dict)
+    error_detail: str = ""
 
 
 @transaction.atomic
@@ -394,12 +396,37 @@ def _failed_since(cutoff: datetime.datetime) -> Exists:
     )
 
 
+# Upper bound for SyncJob.error_detail, matching its CharField(max_length=500).
+SYNC_ERROR_DETAIL_MAX_LENGTH = 500
+# Stored on a job whose claim expired while a worker was running it.
+HUNG_JOB_DETAIL = "claim expired before the job finished; the worker stopped mid-job"
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """Describe a failed fetch for SyncJob.error_detail, without any message text.
+
+    Exception messages are never stored. requests puts full URLs, and so usernames in
+    query strings, into them, and a token can sit in a header of a logged request.
+
+    Args:
+        exc: Exception raised while fetching or applying a course.
+
+    Returns:
+        For a ConnectorHttpError, its HTTP status, endpoint template and transport
+        class. For any other exception, only its class name.
+    """
+    if isinstance(exc, ConnectorHttpError):
+        return exc.detail()
+    return type(exc).__name__
+
+
 def _handle_job_failure(
     job: SyncJob,
     error_code: str,
     *,
     counters: dict[str, Any] | None = None,
     now: datetime.datetime | None = None,
+    error_detail: str = "",
 ) -> SyncResult:
     """Record a failure for a job and reschedule backoff retry or mark failed.
 
@@ -411,6 +438,7 @@ def _handle_job_failure(
         error_code: Error code category string.
         counters: Metric counters or error context.
         now: Optional current timestamp.
+        error_detail: Bounded, PII-free failure detail (see _failure_detail).
 
     Returns:
         SyncResult indicating failure.
@@ -420,6 +448,7 @@ def _handle_job_failure(
 
     job.attempts += 1
     job.error_code = error_code
+    job.error_detail = error_detail[:SYNC_ERROR_DETAIL_MAX_LENGTH]
     if counters is not None:
         job.counters = counters
 
@@ -451,6 +480,7 @@ def _handle_job_failure(
         update_fields=[
             "attempts",
             "error_code",
+            "error_detail",
             "counters",
             "status",
             "not_before",
@@ -459,7 +489,12 @@ def _handle_job_failure(
         ]
     )
     result_status = "skipped" if job.status == SyncJob.Status.SKIPPED else "failed"
-    return SyncResult(status=result_status, error_code=job.error_code, counters=counters or {})
+    return SyncResult(
+        status=result_status,
+        error_code=job.error_code,
+        counters=counters or {},
+        error_detail=job.error_detail,
+    )
 
 
 def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
@@ -486,8 +521,9 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         # Defence in depth: a job claimed before its connector was disabled never reaches the LMS.
         job.status = SyncJob.Status.SKIPPED
         job.error_code = "connector_disabled"
+        job.error_detail = ""
         job.finished_at = timezone.now()
-        job.save(update_fields=["status", "error_code", "finished_at"])
+        job.save(update_fields=["status", "error_code", "error_detail", "finished_at"])
         return SyncResult(status="skipped", error_code="connector_disabled")
 
     if job.course is None:
@@ -512,10 +548,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     try:
         remote_course = adapter.get_course(course.external_id)
     except ConnectorHttpError as exc:
-        return _handle_job_failure(job, exc.error_code)
-    except Exception:
+        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+    except Exception as exc:
         logger.exception("Unexpected error fetching course metadata: %s", course.external_id)
-        return _handle_job_failure(job, "upstream_error")
+        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
 
     if remote_course is None:
         now = timezone.now()
@@ -555,25 +591,26 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             islice(adapter.iter_enrollments(course.external_id), max_enrollments + 1)
         )
     except ConnectorHttpError as exc:
-        return _handle_job_failure(job, exc.error_code)
-    except Exception:
+        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+    except Exception as exc:
         logger.exception("Unexpected error fetching enrollments for %s", course.external_id)
-        return _handle_job_failure(job, "upstream_error")
+        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
 
     if len(raw_enrollments) > max_enrollments:
         return _handle_job_failure(
             job,
             "too_large",
             counters={"enrollments_limit": max_enrollments},
+            error_detail=f"more than {max_enrollments} enrollments",
         )
 
     try:
         raw_groups = list(adapter.iter_groups(course.external_id))
     except ConnectorHttpError as exc:
-        return _handle_job_failure(job, exc.error_code)
-    except Exception:
+        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+    except Exception as exc:
         logger.exception("Unexpected error fetching groups for %s", course.external_id)
-        return _handle_job_failure(job, "upstream_error")
+        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
 
     # Username resolution
     roster_usernames: set[str] = {e.member.username for e in raw_enrollments if e.member.username}
@@ -602,10 +639,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         try:
             resolved = adapter.resolve_user_ids(unresolved)
         except ConnectorHttpError as exc:
-            return _handle_job_failure(job, exc.error_code)
-        except Exception:
+            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+        except Exception as exc:
             logger.exception("Unexpected error resolving user accounts")
-            return _handle_job_failure(job, "upstream_error")
+            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
 
     user_id_map: dict[str, str] = {}
     for e in raw_enrollments:
@@ -656,6 +693,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         return _handle_job_failure(
             job,
             "suspicious_shrink",
+            error_detail="active enrolments fell by more than half on a course of 20+",
             counters={
                 "current_active": current_active_count,
                 "snapshot_active": snapshot_active_count,
@@ -984,9 +1022,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
 
         job.status = SyncJob.Status.SUCCEEDED
         job.error_code = ""
+        job.error_detail = ""
         job.finished_at = now
         job.counters = counters
-        job.save(update_fields=["status", "error_code", "finished_at", "counters"])
+        job.save(update_fields=["status", "error_code", "error_detail", "finished_at", "counters"])
 
         return SyncResult(status="succeeded", counters=counters, error_code="")
 
@@ -1146,13 +1185,31 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
             if has_queued:
                 hung_job.status = SyncJob.Status.SKIPPED
                 hung_job.error_code = "superseded_while_hung"
+                hung_job.error_detail = HUNG_JOB_DETAIL
                 hung_job.finished_at = now
-                hung_job.save(update_fields=["status", "error_code", "finished_at", "attempts"])
+                hung_job.save(
+                    update_fields=[
+                        "status",
+                        "error_code",
+                        "error_detail",
+                        "finished_at",
+                        "attempts",
+                    ]
+                )
             elif hung_job.attempts >= 5:
                 hung_job.status = SyncJob.Status.FAILED
                 hung_job.error_code = "hung_timeout"
+                hung_job.error_detail = HUNG_JOB_DETAIL
                 hung_job.finished_at = now
-                hung_job.save(update_fields=["status", "error_code", "finished_at", "attempts"])
+                hung_job.save(
+                    update_fields=[
+                        "status",
+                        "error_code",
+                        "error_detail",
+                        "finished_at",
+                        "attempts",
+                    ]
+                )
             else:
                 delay_minutes = min(2**hung_job.attempts, 360)
                 hung_job.status = SyncJob.Status.QUEUED

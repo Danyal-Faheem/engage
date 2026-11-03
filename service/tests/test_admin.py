@@ -5,8 +5,10 @@ from django.test import Client
 from django.urls import reverse
 
 from engage.accounts.models import User
+from engage.connectors.models import Connector, SyncJob
 from engage.events.models import Event
 from engage.events.services import create_event
+from engage.identity.models import LoginProvider
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     archive_organization,
@@ -169,3 +171,39 @@ def test_service_refusal_in_membership_admin_is_a_message_not_a_server_error(
     assert response.status_code == 200
     assert "Staff-created memberships must be active or pending." in response.content.decode()
     assert not Membership.objects.filter(organization=organization, user=learner).exists()
+
+
+@pytest.mark.django_db
+def test_sync_job_admin_shows_the_failure_detail(admin_client: Client) -> None:
+    """Operators see the bounded failure detail on the job page and in the job list."""
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="LMS provider",
+        base_url="https://lms.example.edu",
+        client_id="login-client",
+        client_secret_env="LMS_LOGIN_SECRET",
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="LMS connector",
+        login_provider=provider,
+        base_url="https://lms.example.edu",
+        client_id="connector-client",
+        client_secret_env="ENGAGE_CONNECTOR_SECRET",
+    )
+    detail = "HTTP 401 POST /courses/{course_key}/instructor/api/list_course_role_members"
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        error_code="auth_failed",
+        error_detail=detail,
+    )
+
+    change = admin_client.get(reverse("admin:connectors_syncjob_change", args=[job.pk]))
+    assert change.status_code == 200
+    assert detail.encode() in change.content
+
+    listing = admin_client.get(reverse("admin:connectors_syncjob_changelist"))
+    assert listing.status_code == 200
+    assert detail.encode() in listing.content

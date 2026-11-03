@@ -454,6 +454,14 @@ class SyncJob(models.Model):
     claimed_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     error_code = models.CharField(max_length=64, blank=True)
+    error_detail = models.CharField(
+        max_length=500,
+        blank=True,
+        help_text=(
+            "Bounded, PII-free failure detail: HTTP status, endpoint template and exception "
+            "class. Never tokens or user data."
+        ),
+    )
     counters = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

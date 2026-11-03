@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import datetime
+import io
+import json
 from typing import Any
+from unittest.mock import MagicMock
+from urllib.parse import urlsplit
 
 import pytest
+import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
@@ -21,7 +27,8 @@ from engage.connectors.adapters.base import (
     RemoteGroup,
     RemoteMember,
 )
-from engage.connectors.http import ConnectorHttpError
+from engage.connectors.adapters.openedx import OPENEDX_ALLOWLIST, OpenEdxConnectorAdapter
+from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
 from engage.connectors.models import (
     Connector,
     Course,
@@ -2135,3 +2142,220 @@ def test_claim_and_sync_skip_disabled_connector(
     assert queued_job.status == SyncJob.Status.SKIPPED
     assert queued_job.error_code == "connector_disabled"
     assert queued_job.finished_at is not None
+
+
+ROSTER_ENDPOINT = "POST /courses/{course_key}/instructor/api/list_course_role_members"
+
+
+def _lms_response(status: int, body: Any = None) -> requests.Response:
+    """Build a buffered JSON response as the mocked LMS session returns it."""
+    resp = requests.Response()
+    resp.status_code = status
+    payload = json.dumps(body if body is not None else {}).encode("utf-8")
+    resp._content = payload
+    resp.raw = io.BytesIO(payload)
+    resp.headers["Content-Type"] = "application/json"
+    return resp
+
+
+class _RefusingAdapter(FakeConnectorAdapter):
+    """Adapter whose course fetch is refused with a 401 on the roster endpoint."""
+
+    def get_course(self, external_id: str) -> RemoteCourse | None:
+        raise ConnectorHttpError("auth_failed", status_code=401, endpoint=ROSTER_ENDPOINT)
+
+
+def test_sync_failure_detail_names_status_and_endpoint_but_no_secret(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused roster call records status and endpoint, never a token, secret or course key."""
+    cache.clear()
+    issued = {"jwt": "SECRET-JWT-TOKEN-8842", "bearer": "SECRET-OPAQUE-TOKEN-1190"}
+
+    def lms(**kwargs: Any) -> requests.Response:
+        path = urlsplit(kwargs["url"]).path
+        if path == "/oauth2/access_token":
+            kind = "jwt" if kwargs["data"].get("token_type") == "jwt" else "bearer"
+            token_type = "JWT" if kind == "jwt" else "Bearer"
+            body = {"access_token": issued[kind], "token_type": token_type, "expires_in": 3600}
+            return _lms_response(200, body)
+        if path.endswith("/instructor/api/list_course_role_members"):
+            return _lms_response(401)
+        if path.startswith("/api/courses/v1/courses/"):
+            body = {"id": course.external_id, "name": "Intro", "number": "CS101"}
+            return _lms_response(200, body)
+        raise AssertionError(f"unexpected request {path}")
+
+    session = MagicMock(spec=requests.Session)
+    session.request.side_effect = lms
+    adapter = OpenEdxConnectorAdapter(
+        connector, client=ConnectorHttpClient(connector, OPENEDX_ALLOWLIST, session=session)
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = _running_job(connector, course)
+
+    result = sync_course(job)
+
+    job.refresh_from_db()
+    assert result.status == "failed"
+    assert job.error_code == "auth_failed"
+    assert job.error_detail == f"HTTP 401 {ROSTER_ENDPOINT}"
+    assert result.error_detail == job.error_detail
+    for secret in (*issued.values(), connector.client_secret, course.external_id):
+        assert secret not in job.error_detail
+
+
+def test_sync_failure_detail_for_network_error_drops_the_url(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transport error keeps the endpoint and class name, not the URL with the username."""
+    cache.clear()
+    monkeypatch.setattr("engage.connectors.http.time.sleep", lambda _seconds: None)
+
+    def lms(**kwargs: Any) -> requests.Response:
+        path = urlsplit(kwargs["url"]).path
+        if path == "/oauth2/access_token":
+            return _lms_response(200, {"access_token": "t", "expires_in": 3600})
+        if path.startswith("/api/courses/v1/courses/"):
+            return _lms_response(
+                200, {"id": course.external_id, "name": "Intro", "number": "CS101"}
+            )
+        if path == "/api/user/v1/accounts":
+            raise requests.exceptions.ConnectionError(
+                "Max retries exceeded with url: /api/user/v1/accounts?username=alice-secret-user"
+            )
+        if path.endswith("/instructor/api/list_course_role_members"):
+            return _lms_response(200, {"users": [], "num_pages": 1})
+        if path.startswith("/api/enrollment/v1/enrollments"):
+            return _lms_response(
+                200, {"results": [{"user": "alice-secret-user", "is_active": True}], "next": None}
+            )
+        if path.startswith("/api/cohorts/v1/courses/"):
+            return _lms_response(200, [])
+        if path == "/api/team/v0/teams/":
+            return _lms_response(200, {"results": [], "next": None})
+        raise AssertionError(f"unexpected request {path}")
+
+    session = MagicMock(spec=requests.Session)
+    session.request.side_effect = lms
+    adapter = OpenEdxConnectorAdapter(
+        connector, client=ConnectorHttpClient(connector, OPENEDX_ALLOWLIST, session=session)
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = _running_job(connector, course)
+
+    result = sync_course(job)
+
+    job.refresh_from_db()
+    assert result.status == "failed"
+    assert job.error_detail == "GET /api/user/v1/accounts (ConnectionError)"
+    assert "alice-secret-user" not in job.error_detail
+
+
+def test_sync_failure_detail_for_unexpected_exception_is_the_class_name(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected exception records only its class name, never its message."""
+
+    class _BrokenGroupsAdapter(FakeConnectorAdapter):
+        def iter_groups(self, course_external_id: str) -> Any:
+            raise KeyError("alice-secret-user")
+
+    remote_course = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    adapter = _BrokenGroupsAdapter(course=remote_course, enrollments=[])
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = _running_job(connector, course)
+
+    result = sync_course(job)
+
+    job.refresh_from_db()
+    assert result.error_code == "upstream_error"
+    assert job.error_detail == "KeyError"
+    assert "alice-secret-user" not in job.error_detail
+
+
+def test_sync_failure_detail_is_bounded_to_500_characters(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored detail never exceeds the 500-character column bound."""
+
+    class _HugeEndpointAdapter(FakeConnectorAdapter):
+        def get_course(self, external_id: str) -> RemoteCourse | None:
+            raise ConnectorHttpError(
+                "upstream_error", status_code=500, endpoint="GET /" + "a" * 900
+            )
+
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter", lambda conn: _HugeEndpointAdapter()
+    )
+    job = _running_job(connector, course)
+
+    sync_course(job)
+
+    job.refresh_from_db()
+    assert len(job.error_detail) == 500
+    assert job.error_detail.startswith("HTTP 500 GET /aaaa")
+
+
+def test_successful_run_clears_the_previous_failure_detail(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job that succeeds on a later attempt does not keep the detail of the failed attempt."""
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: _RefusingAdapter())
+    job = _running_job(connector, course)
+    sync_course(job)
+    job.refresh_from_db()
+    assert job.error_detail == f"HTTP 401 {ROSTER_ENDPOINT}"
+
+    remote_course = RemoteCourse(
+        external_id=course.external_id,
+        title=course.title,
+        short_code=course.short_code,
+        starts_at=None,
+        ends_at=None,
+    )
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter",
+        lambda conn: FakeConnectorAdapter(course=remote_course, enrollments=[]),
+    )
+    job.status = SyncJob.Status.RUNNING
+    job.save(update_fields=["status"])
+
+    result = sync_course(job)
+
+    job.refresh_from_db()
+    assert result.status == "succeeded"
+    assert job.error_code == ""
+    assert job.error_detail == ""
+
+
+def test_engage_sync_worker_line_shows_the_failure_detail(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker log line names the failure and its detail, not only the empty counters."""
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: _RefusingAdapter())
+    course.synced_at = timezone.now() - datetime.timedelta(hours=10)
+    course.save(update_fields=["synced_at"])
+
+    out = io.StringIO()
+    call_command("engage_sync", "--once", stdout=out)
+
+    assert f"failed [auth_failed] (HTTP 401 {ROSTER_ENDPOINT}): {{}}" in out.getvalue()
+
+
+def test_engage_sync_course_error_names_the_failure_detail(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed --course run prints the detail, and the command error carries it too."""
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: _RefusingAdapter())
+    out = io.StringIO()
+
+    with pytest.raises(CommandError, match=r"auth_failed \(HTTP 401 POST /courses/"):
+        call_command("engage_sync", "--course", str(course.id), stdout=out)
+    assert f"[auth_failed] (HTTP 401 {ROSTER_ENDPOINT})" in out.getvalue()

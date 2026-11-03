@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from engage.connectors.models import Connector, Course, SyncJob
 from engage.connectors.services import (
+    SyncResult,
     claim_next_job,
     discover_courses,
     enqueue_due,
@@ -21,6 +22,18 @@ from engage.connectors.services import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _detail_suffix(result: SyncResult) -> str:
+    """Return the failure detail as a parenthesised suffix for a log line.
+
+    Args:
+        result: Outcome of a sync run.
+
+    Returns:
+        " (detail)" when the run recorded a detail, otherwise an empty string.
+    """
+    return f" ({result.error_detail})" if result.error_detail else ""
 
 
 class Command(BaseCommand):
@@ -93,7 +106,8 @@ class Command(BaseCommand):
                 self.stdout.write(
                     self.style.ERROR(
                         f"Job {job.id} for course {job.course.external_id} "
-                        f"failed [{result.error_code}]: {result.counters}"
+                        f"failed [{result.error_code}]{_detail_suffix(result)}: "
+                        f"{result.counters}"
                     )
                 )
         elif job.program:
@@ -171,10 +185,13 @@ class Command(BaseCommand):
                 self.stdout.write(
                     self.style.ERROR(
                         f"Course {course.external_id} sync failed "
-                        f"[{result.error_code}]: {result.counters}"
+                        f"[{result.error_code}]{_detail_suffix(result)}: "
+                        f"{result.counters}"
                     )
                 )
-                raise CommandError(f"Course sync failed with error: {result.error_code}")
+                raise CommandError(
+                    f"Course sync failed with error: {result.error_code}{_detail_suffix(result)}"
+                )
             return
 
         if once:
