@@ -20,7 +20,7 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status |
-| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PLANNED — after stage 6 |
+| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (2026-11-03) |
 | R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
 
 ---
@@ -1800,7 +1800,18 @@ Not run: the wrong-PIN lockout (only one failure), the worker-stop doctor WARN, 
 
 ---
 
-## Stage 7 — Moodle — PLANNED
+## Stage 7 — Moodle — PARTIAL (2026-11-03)
+
+**Stage 7 status (2026-11-03): PARTIAL.** Acceptance (7.9) is open.
+- **Done:** steps 7.0–7.4 and 7.6–7.8.
+- **Not implemented:** 7.5 (optional Moodle change nudges).
+- **7.9 on Moodle 4.5 (moodle-docker):** steps 1, 2, 3, 5 and 7 passed. Step 4 is partial: event
+  creation and check-in were not exercised. Step 6 (Deep Linking on an HTTPS Moodle) was not
+  run. Step 8 was skipped.
+- **7.9 on Moodle 5.3 (reduced pass):** registration, approval, finalize and student launch only.
+- **Automated gate open:** the nightly Moodle e2e has never run on GitHub, so the "passes twice
+  in a row" gate is unmet.
+- **Prerequisite open:** `v0.1.0` is not met. The owner accepted this.
 
 **Goal:** a Moodle site can be connected to Engage with no hand-copied keys or URLs. A Moodle
 user can log in to Engage with their Moodle account and launch from a Moodle course into a new
