@@ -396,7 +396,11 @@ class DeepLinkSession(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="deep_link_sessions"
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="deep_link_sessions",
     )
     registration = models.ForeignKey(
         LTIRegistration, on_delete=models.CASCADE, related_name="deep_link_sessions"
@@ -415,6 +419,11 @@ class DeepLinkSession(models.Model):
     data = models.TextField(blank=True)
     signed_jwt = models.TextField(blank=True, default="")
     accept_multiple = models.BooleanField(default=False)
+    # Framed picker (stage 7.6): the session is reached through a single-use bearer token whose
+    # sha256 is stored here, no browser session is written, and `user` is null when the LTI
+    # subject has no Engage identity yet.
+    framed = models.BooleanField(default=False)
+    token_hash = models.CharField(max_length=64, unique=True, null=True, blank=True, default=None)
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

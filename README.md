@@ -420,6 +420,16 @@ For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_B
 
 The endpoints are `GET /api/v1/deep-links/<id>/`, `GET /api/v1/deep-links/<id>/candidates/` and `POST /api/v1/deep-links/<id>/respond/`. They require a signed-in user who owns the session, and for a course-context session, an active elevated launch.
 
+#### Framed picker (Moodle)
+
+Moodle opens "Select content" in a modal iframe, and the LMS may only accept the signed response from inside that frame. When a Deep Linking launch arrives with `Sec-Fetch-Dest: iframe` (or `document_target` of `iframe`/`frame`), Engage does not start a browser session and does not open a new tab. This is a narrow, deliberate exception to "no app framing":
+
+- `continue` resolves the user only from an existing `LTIIdentity` (never by email or username). An unknown subject gets a session with no user.
+- It mints a single-use 256-bit token (only its SHA-256 is stored, 30 minutes) and sends the frame to `/lti/deep-link/<token>/picker`. That page may be framed only by the registration's issuer origin, may submit forms only to itself and the LMS return URL, sends no Referer, and sets no cookie.
+- The picker API accepts the token as `X-Engage-Deep-Link` on the three `/api/v1/deep-links/` endpoints only. It gives no access to any other API. Candidates are what that user may see, or listed clubs and campus events for a new identity.
+- Submitting the selection consumes the session. A replayed or expired token is refused. Moodle must be able to fetch Engage's `/lti/jwks/` over public HTTPS to accept the response.
+- Course associations ("discovery hints") are written only when the subject already has an Engage user.
+
 ### LTI Advantage Dynamic Registration
 
 An LMS that supports LTI Advantage Dynamic Registration (Moodle 3.10+, Canvas, Brightspace) can register with Engage from one URL, with no hand-copied keys. Open edX does not support it, so it keeps the Tutor-provisioned registration.

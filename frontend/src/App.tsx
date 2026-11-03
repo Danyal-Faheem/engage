@@ -19,7 +19,7 @@ import { ClubProfileView } from "./components/clubs/ClubProfileView";
 import { CourseContextHome } from "./components/clubs/CourseContextHome";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
-import { DeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
+import { DeepLinkPicker, FramedDeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
 import { EventDetailView } from "./components/events/EventDetailView";
 import { EventsFeed } from "./components/events/EventsFeed";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
@@ -90,6 +90,9 @@ export default function App() {
             <Routes>
               {/* Standalone Login Screen */}
               <Route path="/login" element={<LoginPage />} />
+
+              {/* Framed LTI Deep Linking picker: token-scoped, no session, no app shell */}
+              <Route path="/lti/deep-link/:token/picker" element={<FramedDeepLinkPicker />} />
 
               {/* Application Shell Routes */}
               <Route element={<AppShell />}>

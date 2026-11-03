@@ -27,8 +27,10 @@ from engage.accounts.models import User
 from engage.identity.models import LoginProvider
 
 from .models import (
+    DeepLinkSession,
     LaunchGrant,
     LTIDeployment,
+    LTIIdentity,
     LTIRegistration,
     OIDCLoginAttempt,
     PendingLaunch,
@@ -1290,3 +1292,71 @@ def approve_registration(registration: LTIRegistration, *, approved_by: User) ->
         approved_by.pk,
     )
     return True
+
+
+FRAMED_DEEP_LINK_TTL = timedelta(minutes=30)
+FRAMED_DOCUMENT_TARGETS = frozenset({"iframe", "frame"})
+
+
+class FramedDeepLinkInactiveUserError(Exception):
+    """Raised when the Engage user behind a framed Deep Linking launch is deactivated."""
+
+
+def is_framed_deep_link(pending: PendingLaunch) -> bool:
+    """Return whether a pending launch is a Deep Linking request running inside a frame.
+
+    Moodle opens "Select content" in a modal iframe and sends no ``document_target`` on Deep
+    Linking requests, so the launch view records ``iframe`` from the browser's
+    ``Sec-Fetch-Dest`` header (or an explicit ``document_target``).
+
+    Args:
+        pending: The validated pending launch.
+
+    Returns:
+        True when the launch is a Deep Linking request whose target is a frame.
+    """
+    return (
+        pending.message_type == DEEP_LINKING_REQUEST_MESSAGE
+        and pending.document_target in FRAMED_DOCUMENT_TARGETS
+    )
+
+
+def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSession, str]:
+    """Create the token-scoped Deep Linking session for the framed picker.
+
+    No Django session and no launch grant are written. The user is resolved only from an existing
+    ``LTIIdentity`` on this registration (never from email or username), so an unknown subject
+    gets a session with no user. The raw token is returned once and only its SHA-256 is stored.
+
+    Args:
+        pending: A validated, unconsumed framed Deep Linking launch.
+
+    Returns:
+        The new session and its raw single-use bearer token.
+
+    Raises:
+        FramedDeepLinkInactiveUserError: If the linked Engage user is deactivated.
+    """
+    identity = (
+        LTIIdentity.objects.select_related("user")
+        .filter(registration=pending.registration, subject=pending.subject)
+        .first()
+    )
+    user = identity.user if identity is not None else None
+    if user is not None and not user.is_active:
+        raise FramedDeepLinkInactiveUserError
+    token = secrets.token_hex(32)
+    dl_settings = pending.deep_linking or {}
+    session = DeepLinkSession.objects.create(
+        user=user,
+        registration=pending.registration,
+        deployment=pending.deployment,
+        context=pending.context,
+        return_url=dl_settings.get("return_url", ""),
+        data=dl_settings.get("data", ""),
+        accept_multiple=dl_settings.get("accept_multiple", False),
+        framed=True,
+        token_hash=_digest(token),
+        expires_at=timezone.now() + FRAMED_DEEP_LINK_TTL,
+    )
+    return session, token
