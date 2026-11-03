@@ -3,8 +3,9 @@
 Companion plugin for [Engage](../../README.md). Licence: **GPL-3.0-or-later** (the Engage service
 itself is AGPL-3.0; the two programs only talk over HTTP and LTI and share no code).
 
-This file currently holds the **Stage 7.0 spike findings**. The plugin scaffold, install and
-provisioning documentation will extend it.
+Installation and operation are described in [INSTALL.md](INSTALL.md) and in the "Moodle" section
+of the [repository README](../../README.md). This file holds the **Stage 7.0 spike findings**
+that the design rests on.
 
 ## Spike findings (Stage 7.0)
 
