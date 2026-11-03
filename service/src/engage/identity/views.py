@@ -304,6 +304,23 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             status_code=400,
         )
 
+    # A Moodle launch subject and the local_oauth2 subject are the same Moodle user id. If they
+    # differ, the person signing in is not the person who launched, so refuse before any account
+    # is created or linked.
+    if (
+        attempt.pending_launch
+        and provider.kind == "moodle"
+        and profile.external_user_id != attempt.pending_launch.subject
+    ):
+        logger.warning("Moodle OAuth subject differs from the launch subject for %s", provider.id)
+        return _render_error(
+            request,
+            code="identity_conflict",
+            detail="The account you signed in with does not match the LMS user who launched.",
+            status_code=409,
+            title="Account Linking Conflict",
+        )
+
     # Resolve user account
     try:
         user = resolve_provider_user(provider, profile)

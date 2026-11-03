@@ -390,3 +390,56 @@ def test_lti_only_moodle_user_is_adopted_through_callback(
     assert not legacy.is_active
     # No account was linked or created by email.
     assert ProviderAccount.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_callback_refuses_a_moodle_account_that_is_not_the_launching_user(
+    client: Client,
+    provider: LoginProvider,
+    signing_key: rsa.RSAPrivateKey,
+    jwks: dict[str, Any],
+) -> None:
+    """OAuth subject 4 cannot complete a launch made by Moodle user 9 (regression, item 16)."""
+    registration = LTIRegistration.objects.create(
+        issuer=BASE,
+        client_id="lti-client",
+        auth_login_url=f"{BASE}/mod/lti/auth.php",
+        auth_token_url=f"{BASE}/mod/lti/token.php",
+        platform_jwks_url=f"{BASE}/mod/lti/certs.php",
+        login_provider=provider,
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="1")
+    pending = PendingLaunch.objects.create(
+        token_hash="u" * 64,
+        correlation_hash="d" * 64,
+        registration=registration,
+        deployment=deployment,
+        subject="9",
+        resource_link_id="rl",
+        recognized_roles=["Learner"],
+        display_name="Other",
+        expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+    )
+    client.get(reverse("identity:login", kwargs={"provider_id": provider.id}))
+    session_key = client.session.session_key
+    assert session_key is not None
+    OAuthAttempt.objects.create(
+        provider=provider,
+        state_hash=hashlib.sha256(b"st").hexdigest(),
+        code_verifier=VERIFIER,
+        session_binding=hashlib.sha256(session_key.encode()).hexdigest(),
+        pending_launch=pending,
+        next_path="/",
+        expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+    )
+    callback = reverse("identity:callback", kwargs={"provider_id": provider.id})
+    with patch(
+        "engage.identity.adapters.moodle._http", stub_moodle(make_id_token(signing_key), jwks)
+    ):
+        response = client.get(f"{callback}?code=c&state=st")
+
+    assert response.status_code == 409
+    assert not ProviderAccount.objects.exists()
+    assert not LTIIdentity.objects.exists()
+    pending.refresh_from_db()
+    assert pending.consumed_at is None
