@@ -111,6 +111,9 @@ def test_declared_length_and_streamed_cap() -> None:
         "https://lms.example.edu/con fig",
         "https://lms.example.edu/config\r\nHost: attacker.io",
         "https://lms.example.edu:0/config",
+        "https://evil.com;script-src*/config",
+        "https://evil.com'/config",
+        "https://-evil.com/config",
         "https://lms.example.edu:99999/config",
         "https://lms.example.edu:abc/config",
         "https://lms.example.edu/" + "a" * 3000,
@@ -122,6 +125,13 @@ def test_parse_target_refuses_unsafe_urls(url: str) -> None:
     with pytest.raises(GuardError) as error:
         parse_target(url)
     assert error.value.reason == http_guard.REASON_URL
+
+
+def test_parse_target_accepts_ip_literals_and_idna_hosts() -> None:
+    """The host character allowlist still lets IP literals and punycoded names through."""
+    assert parse_target("https://[2001:db8::1]/c").host == "2001:db8::1"
+    assert parse_target("https://203.0.113.9/c").host == "203.0.113.9"
+    assert parse_target("https://bücher.example/c").host == "xn--bcher-kva.example"
 
 
 def test_parse_target_allows_http_only_when_asked() -> None:

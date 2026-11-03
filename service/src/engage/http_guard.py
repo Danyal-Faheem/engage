@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 import ssl
 import time
@@ -174,6 +175,25 @@ class Target:
         return f"{self.scheme}://{self.host_header}"
 
 
+_HOST_PATTERN = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?")
+
+
+def _is_ip_literal(host: str) -> bool:
+    """Return whether the host is an IPv4 or IPv6 literal.
+
+    Args:
+        host: Lower-cased host name without brackets.
+
+    Returns:
+        True when the host parses as an IP address.
+    """
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def parse_target(url: str, *, allow_http: bool = False) -> Target:
     """Vet and parse an absolute URL supplied by a remote party.
 
@@ -211,6 +231,9 @@ def parse_target(url: str, *, allow_http: bool = False) -> Target:
         host = parts.hostname.encode("idna").decode("ascii").lower()
     except UnicodeError:
         raise GuardError(REASON_URL) from None
+    if not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host):
+        # Reject CSP- and header-significant characters (";", "'", "*", ...) in the host.
+        raise GuardError(REASON_URL)
     path_and_query = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     return Target(scheme, host, port or _DEFAULT_PORTS[scheme], path_and_query)
 
