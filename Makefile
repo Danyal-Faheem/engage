@@ -1,4 +1,4 @@
-.PHONY: moodle-dev moodle-dev-down moodle-dev-reset sync check test test-postgres collectstatic lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-api-types frontend-api-check frontend-build frontend-qa frontend-e2e
+.PHONY: moodle-dev moodle-dev-down moodle-dev-reset sync check test test-postgres collectstatic lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-api-types frontend-api-check frontend-build frontend-qa frontend-test frontend-e2e
 
 sync:
 	uv sync --locked --all-packages --group dev
@@ -54,7 +54,10 @@ frontend-api-check:
 frontend-build:
 	cd frontend && npm run build
 
-frontend-qa: frontend-lint frontend-typecheck frontend-build
+frontend-test:
+	cd frontend && npm test
+
+frontend-qa: frontend-lint frontend-typecheck frontend-test frontend-build
 
 # E2E_ARGS passes Playwright options, e.g. make frontend-e2e E2E_ARGS="--project=chromium".
 frontend-e2e:

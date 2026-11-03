@@ -15,9 +15,9 @@ import { Skeleton } from "../common/Skeleton";
  * @returns Skeleton shaped like a form page.
  */
 export const ManageLoading: React.FC = () => (
-  <div className="max-w-2xl mx-auto space-y-6" aria-busy="true" aria-live="polite">
-    <Skeleton className="w-48 h-8 rounded-lg" />
-    <Skeleton className="w-full h-96 rounded-3xl" />
+  <div className="max-w-[640px] mx-auto space-y-6" aria-busy="true" aria-live="polite">
+    <Skeleton className="w-48 h-8 rounded-control" />
+    <Skeleton className="w-full h-96 rounded-card" />
   </div>
 );
 

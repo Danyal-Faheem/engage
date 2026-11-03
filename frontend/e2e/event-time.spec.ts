@@ -58,10 +58,10 @@ test.describe("event cards with a browser zone different from the event's", () =
 
   test("show the event's own zone abbreviation, not the browser's", async ({ page }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    const card = page.locator("article", { hasText: "Autonomous Rover Showcase" });
+    const card = page.getByRole("listitem").filter({ hasText: "Autonomous Rover Showcase" });
     await expect(card).toBeVisible();
     await expect(card).toContainText("UTC");
     await expect(card).not.toContainText(/PST|PDT/);

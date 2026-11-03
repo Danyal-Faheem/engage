@@ -4,11 +4,11 @@ import { reseedDemoData } from "./support/demo";
 import { COHORT_SPACE_NAME, COURSE_SPACE_NAME } from "./support/lti";
 
 /*
- * "Your courses" on My Involvement (plan 6.13), backed by the seeded course: the learner is enrolled
+ * "Course spaces" on My activity (plan 6.13), backed by the seeded course: the learner is enrolled
  * in the course and its cohort, so both spaces and the mirrored course data come from real rows.
  */
 
-const RECOMMENDATION_SWITCH = "Count me in course recommendations";
+const RECOMMENDATION_SWITCH = "Include me in course recommendations";
 
 /**
  * Signs in as the seeded learner and opens My Involvement.
@@ -17,22 +17,20 @@ const RECOMMENDATION_SWITCH = "Count me in course recommendations";
  */
 async function openInvolvementAsLearner(page: Page): Promise<void> {
   await page.goto("/login?next=/me");
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: "Sign In as Learner" }).click();
-  await expect(page.getByRole("heading", { name: "Your courses" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Course spaces" })).toBeVisible();
 }
 
-test.describe("my involvement: your courses", () => {
-  test("the course and its cohort are listed under Your courses with the course badge", async ({
-    page,
-  }) => {
+test.describe("my activity: course spaces", () => {
+  test("the course and its cohort are listed under Course spaces", async ({ page }) => {
     await openInvolvementAsLearner(page);
 
-    const section = page.getByRole("region", { name: "Your courses" });
-    await expect(section.getByRole("heading", { name: COURSE_SPACE_NAME })).toBeVisible();
-    await expect(section.getByRole("heading", { name: COHORT_SPACE_NAME })).toBeVisible();
+    const section = page.getByRole("region", { name: "Course spaces" });
+    await expect(section.getByRole("link", { name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(section.getByRole("link", { name: COHORT_SPACE_NAME })).toBeVisible();
     await expect(section.getByText("Course space", { exact: true })).toHaveCount(2);
-    await expect(section.getByText("2 spaces", { exact: true })).toBeVisible();
+    await expect(section.getByRole("listitem")).toHaveCount(2);
   });
 
   test("the course data disclosure lists what Engage mirrors, without personal fields", async ({
@@ -40,11 +38,11 @@ test.describe("my involvement: your courses", () => {
   }) => {
     await openInvolvementAsLearner(page);
 
-    await page.getByText("Course data Engage holds", { exact: true }).click();
+    await page.getByText("What Engage stores", { exact: true }).click();
     await expect(
       page.getByText("It does not keep your email address, name, grades or progress."),
     ).toBeVisible();
-    // The course title also heads the space card, so the disclosure is checked inside its group.
+    // The course title also heads the space row, so the disclosure is checked inside its group.
     const mirrored = page.getByRole("group").filter({ hasText: "Cohort A (cohort)" });
     await expect(mirrored.getByText(COURSE_SPACE_NAME, { exact: true })).toBeVisible();
     await expect(mirrored.getByText("Cohort A (cohort)", { exact: true })).toBeVisible();
@@ -80,7 +78,7 @@ test.describe("my involvement: your courses", () => {
     });
   });
 
-  test("My Involvement with course spaces has no serious accessibility violations", async ({
+  test("My activity with course spaces has no serious accessibility violations", async ({
     page,
   }) => {
     await openInvolvementAsLearner(page);

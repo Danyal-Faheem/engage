@@ -13,7 +13,7 @@ const EVENT_YEAR = new Date().getFullYear() + 1;
  */
 async function signInAs(page: Page, persona: "Learner" | "Officer" | "Admin", next: string) {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: `Sign In as ${persona}` }).click();
 }
 
@@ -80,7 +80,9 @@ test.describe("staff manage screens", () => {
       "aria-invalid",
       "true",
     );
-    await expect(page.getByText(/already exists/i)).toBeVisible();
+    await expect(page.locator("#club-slug-error")).toContainText(/already exists/i);
+    // The summary at the top of the form links to the rejected field.
+    await expect(page.getByRole("alert").getByRole("link", { name: "Web address" })).toBeVisible();
     await expect(page).toHaveURL(/\/manage\/clubs\/new$/);
   });
 
@@ -115,7 +117,7 @@ test.describe("staff manage screens", () => {
 
     await page.getByRole("button", { name: "Publish Event" }).click();
     await expect(page.getByText("Draft", { exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /RSVP to Attend/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: "RSVP", exact: true })).toBeVisible();
   });
 
   test("an officer schedules an event for their own club from the Manage menu", async ({
@@ -140,7 +142,7 @@ test.describe("staff manage screens", () => {
 
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
-    await expect(page.getByText("Officer Access")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Officer tools" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Publish Event" })).toBeVisible();
   });
 
@@ -156,7 +158,10 @@ test.describe("staff manage screens", () => {
     await page.getByLabel("Ends", { exact: true }).fill(`${EVENT_YEAR}-12-03T17:00`);
     await page.getByRole("button", { name: "Create event" }).click();
 
-    await expect(page.getByText("The event must end after it starts.")).toBeVisible();
+    await expect(page.locator("#event-ends-error")).toHaveText(
+      "The event must end after it starts.",
+    );
+    await expect(page.getByRole("alert").getByRole("link", { name: "Ends" })).toBeVisible();
     await expect(page.getByLabel("Ends", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(page).toHaveURL(/\/manage\/events\/new$/);
   });

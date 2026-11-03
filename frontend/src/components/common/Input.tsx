@@ -2,20 +2,24 @@ import { Search, X } from "lucide-react";
 import React from "react";
 import { cn } from "../../lib/utils";
 
+/** Props for {@link Input}. */
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  /** Decorative leading icon. */
   icon?: React.ReactNode;
+  /** When set and the field has a value, shows a clear button (44px on touch). */
   onClear?: () => void;
 }
 
 /**
- * Text and search input field with subtle borders and smooth focus transitions.
+ * Text and search input: white fill, 1px control border (never transparent), 16px text so iOS
+ * does not zoom, 40px tall (44px on touch). Focus uses the global dual ring.
  */
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(
   ({ className, icon, onClear, value, ...props }, ref) => {
     return (
       <div className="relative flex items-center w-full">
         {icon && (
-          <div className="absolute left-3.5 text-stone-400 dark:text-stone-500 pointer-events-none flex items-center justify-center">
+          <div className="absolute left-3.5 text-muted pointer-events-none flex items-center justify-center">
             {icon}
           </div>
         )}
@@ -23,9 +27,9 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           ref={ref}
           value={value}
           className={cn(
-            "w-full bg-stone-100/80 dark:bg-stone-900/80 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-500 text-sm rounded-xl py-2.5 transition-all duration-200 outline-none border border-transparent focus:border-stone-300 dark:focus:border-stone-700 focus:bg-white dark:focus:bg-stone-900 focus:ring-4 focus:ring-stone-200/50 dark:focus:ring-stone-800/50",
+            "w-full min-h-(--control-height) pointer-coarse:min-h-(--control-height-touch) bg-surface text-text placeholder:text-muted text-body rounded-control py-2 transition-colors border border-control focus:border-primary aria-[invalid=true]:border-danger disabled:bg-surface-subtle disabled:text-muted",
             icon ? "pl-10" : "pl-3.5",
-            onClear && value ? "pr-9" : "pr-3.5",
+            onClear && value ? "pr-10" : "pr-3.5",
             className,
           )}
           {...props}
@@ -34,9 +38,10 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           <button
             type="button"
             onClick={onClear}
-            className="absolute right-3 p-1 rounded-full text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 transition-colors"
+            aria-label="Clear"
+            className="absolute right-0 flex size-8 pointer-coarse:size-(--control-height-touch) items-center justify-center rounded-control text-muted hover:text-text transition-colors"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="size-4" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -47,11 +52,11 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
 Input.displayName = "Input";
 
 /**
- * Pre-configured Search input variant.
+ * Input with a leading search icon.
  */
 export const SearchInput = React.forwardRef<HTMLInputElement, Omit<InputProps, "icon">>(
   (props, ref) => {
-    return <Input ref={ref} icon={<Search className="w-4 h-4" />} {...props} />;
+    return <Input ref={ref} icon={<Search className="size-4" aria-hidden="true" />} {...props} />;
   },
 );
 

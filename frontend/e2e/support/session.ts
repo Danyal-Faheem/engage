@@ -17,7 +17,7 @@ export type Persona = "Learner" | "Instructor" | "Officer";
  */
 export async function signInAs(page: Page, persona: Persona, next: string): Promise<void> {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: `Sign In as ${persona}` }).click();
   await expect(page.getByTestId("user-menu")).toBeVisible();
 }

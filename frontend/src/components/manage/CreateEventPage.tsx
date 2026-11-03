@@ -4,7 +4,7 @@
  * detail page.
  */
 
-import { Calendar, MoveLeft, Save } from "lucide-react";
+import { Calendar, MoveLeft } from "lucide-react";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -23,6 +23,7 @@ import type { EventAudience, EventCategory, EventWrite } from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
+import { FormErrorSummary, FormFooter, FormSection } from "../common/FormParts";
 
 /** Editable event fields. Date and time values are wall clock times in `timezone`. */
 interface EventFormValues {
@@ -52,6 +53,20 @@ const FORM_FIELDS: readonly string[] = [
   "ends_at",
   "location",
   "capacity",
+];
+
+/** Field key, control id and label for the error summary, in form order. */
+const FIELD_LABELS: readonly [EventFormKey, string, string][] = [
+  ["organization", "event-organization", "Club"],
+  ["title", "event-title", "Title"],
+  ["category", "event-category", "Category"],
+  ["audience", "event-audience", "Who can attend"],
+  ["description", "event-description", "Description"],
+  ["timezone", "event-timezone", "Time zone"],
+  ["starts_at", "event-starts", "Starts"],
+  ["ends_at", "event-ends", "Ends"],
+  ["location", "event-location", "Location"],
+  ["capacity", "event-capacity", "Capacity"],
 ];
 
 const CATEGORY_OPTIONS = Object.keys(EVENT_CATEGORY_LABELS) as EventCategory[];
@@ -124,6 +139,11 @@ export const CreateEventPage: React.FC = () => {
   const messageFor = (key: EventFormKey): string | undefined =>
     serverErrors.fields[key] ?? clientErrors[key];
 
+  const summaryErrors = FIELD_LABELS.flatMap(([key, id, label]) => {
+    const message = messageFor(key);
+    return message ? [{ id, label, message }] : [];
+  });
+
   const update = <K extends EventFormKey>(key: K, value: EventFormValues[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
   };
@@ -164,20 +184,18 @@ export const CreateEventPage: React.FC = () => {
   const noClubs = clubsLoaded && clubs.organizations.length === 0;
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
+    <div className="max-w-[640px] mx-auto space-y-6">
       <Link
         to="/events"
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 transition-colors"
+        className="inline-flex items-center gap-1.5 text-small font-semibold text-muted hover:text-text transition-colors"
       >
         <MoveLeft className="w-4 h-4" aria-hidden="true" />
         <span>Back to Events</span>
       </Link>
 
       <div className="space-y-2">
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-50 tracking-tight">
-          New event
-        </h1>
-        <p className="text-sm text-stone-500 dark:text-stone-400">
+        <h1 className="text-title text-text">New event</h1>
+        <p className="text-body text-muted">
           Events start as drafts. Publish one from its page when members should see it.
         </p>
       </div>
@@ -202,175 +220,169 @@ export const CreateEventPage: React.FC = () => {
           }
         />
       ) : (
-        <form
-          ref={formRef}
-          onSubmit={handleSubmit}
-          className="rounded-3xl bg-white dark:bg-stone-900 border border-stone-200/90 dark:border-stone-800 shadow-md p-6 sm:p-8 space-y-6"
-        >
-          {serverErrors.formError && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-700 dark:text-rose-300"
+        <form ref={formRef} onSubmit={handleSubmit} className="space-y-8">
+          <FormErrorSummary
+            errors={summaryErrors}
+            formError={serverErrors.formError ?? undefined}
+          />
+
+          <FormSection legend="Basics">
+            <FormField
+              id="event-organization"
+              label="Club"
+              hint={
+                isStaff
+                  ? "Every active club is available to campus staff."
+                  : "Only clubs where you are an officer are listed."
+              }
+              error={
+                clubs.isError
+                  ? "Could not load your clubs. Reload the page to try again."
+                  : messageFor("organization")
+              }
             >
-              {serverErrors.formError}
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  required
+                  disabled={clubs.isPending || clubs.isError}
+                  value={values.organization}
+                  onChange={(e) => update("organization", e.target.value)}
+                  className={controlClassName}
+                >
+                  <option value="" disabled>
+                    {clubs.isPending ? "Loading clubs..." : "Choose a club"}
+                  </option>
+                  {clubs.organizations.map((club) => (
+                    <option key={club.id} value={club.id}>
+                      {club.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+
+            <FormField id="event-title" label="Title" error={messageFor("title")}>
+              {(a11y) => (
+                <input
+                  {...a11y}
+                  type="text"
+                  required
+                  maxLength={255}
+                  value={values.title}
+                  onChange={(e) => update("title", e.target.value)}
+                  placeholder="Autonomous rover showcase"
+                  className={controlClassName}
+                />
+              )}
+            </FormField>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <FormField id="event-category" label="Category" error={messageFor("category")}>
+                {(a11y) => (
+                  <select
+                    {...a11y}
+                    value={values.category}
+                    onChange={(e) => update("category", e.target.value as EventCategory)}
+                    className={controlClassName}
+                  >
+                    {CATEGORY_OPTIONS.map((value) => (
+                      <option key={value} value={value}>
+                        {EVENT_CATEGORY_LABELS[value]}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </FormField>
+
+              <FormField id="event-audience" label="Who can attend" error={messageFor("audience")}>
+                {(a11y) => (
+                  <select
+                    {...a11y}
+                    value={values.audience}
+                    onChange={(e) => update("audience", e.target.value as EventAudience)}
+                    className={controlClassName}
+                  >
+                    {AUDIENCE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </FormField>
             </div>
-          )}
 
-          <FormField
-            id="event-organization"
-            label="Club"
-            hint={
-              isStaff
-                ? "Every active club is available to campus staff."
-                : "Only clubs where you are an officer are listed."
-            }
-            error={
-              clubs.isError
-                ? "Could not load your clubs. Reload the page to try again."
-                : messageFor("organization")
-            }
-          >
-            {(a11y) => (
-              <select
-                {...a11y}
-                required
-                disabled={clubs.isPending || clubs.isError}
-                value={values.organization}
-                onChange={(e) => update("organization", e.target.value)}
-                className={controlClassName}
-              >
-                <option value="" disabled>
-                  {clubs.isPending ? "Loading clubs..." : "Choose a club"}
-                </option>
-                {clubs.organizations.map((club) => (
-                  <option key={club.id} value={club.id}>
-                    {club.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </FormField>
+            <FormField
+              id="event-description"
+              label="Description"
+              optional
+              error={messageFor("description")}
+            >
+              {(a11y) => (
+                <textarea
+                  {...a11y}
+                  rows={4}
+                  value={values.description}
+                  onChange={(e) => update("description", e.target.value)}
+                  placeholder="Agenda, what to bring and who should attend"
+                  className={`${controlClassName} resize-y`}
+                />
+              )}
+            </FormField>
+          </FormSection>
 
-          <FormField id="event-title" label="Title" error={messageFor("title")}>
-            {(a11y) => (
-              <input
-                {...a11y}
-                type="text"
-                required
-                maxLength={255}
-                value={values.title}
-                onChange={(e) => update("title", e.target.value)}
-                placeholder="Autonomous rover showcase"
-                className={controlClassName}
-              />
-            )}
-          </FormField>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <FormField id="event-category" label="Category" error={messageFor("category")}>
+          <FormSection legend="Schedule">
+            <FormField
+              id="event-timezone"
+              label="Time zone"
+              hint="Start and end times are read in this zone, and attendees see them in it."
+              error={messageFor("timezone")}
+            >
               {(a11y) => (
                 <select
                   {...a11y}
-                  value={values.category}
-                  onChange={(e) => update("category", e.target.value as EventCategory)}
+                  value={values.timezone}
+                  onChange={(e) => update("timezone", e.target.value)}
                   className={controlClassName}
                 >
-                  {CATEGORY_OPTIONS.map((value) => (
-                    <option key={value} value={value}>
-                      {EVENT_CATEGORY_LABELS[value]}
+                  {zones.map((zone) => (
+                    <option key={zone} value={zone}>
+                      {zone.replace(/_/g, " ")}
                     </option>
                   ))}
                 </select>
               )}
             </FormField>
 
-            <FormField id="event-audience" label="Who can attend" error={messageFor("audience")}>
-              {(a11y) => (
-                <select
-                  {...a11y}
-                  value={values.audience}
-                  onChange={(e) => update("audience", e.target.value as EventAudience)}
-                  className={controlClassName}
-                >
-                  {AUDIENCE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </FormField>
-          </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <FormField id="event-starts" label="Starts" error={messageFor("starts_at")}>
+                {(a11y) => (
+                  <input
+                    {...a11y}
+                    type="datetime-local"
+                    required
+                    value={values.starts_at}
+                    onChange={(e) => update("starts_at", e.target.value)}
+                    className={controlClassName}
+                  />
+                )}
+              </FormField>
 
-          <FormField
-            id="event-description"
-            label="Description"
-            optional
-            error={messageFor("description")}
-          >
-            {(a11y) => (
-              <textarea
-                {...a11y}
-                rows={4}
-                value={values.description}
-                onChange={(e) => update("description", e.target.value)}
-                placeholder="Agenda, what to bring and who should attend"
-                className={`${controlClassName} resize-y`}
-              />
-            )}
-          </FormField>
+              <FormField id="event-ends" label="Ends" error={messageFor("ends_at")}>
+                {(a11y) => (
+                  <input
+                    {...a11y}
+                    type="datetime-local"
+                    required
+                    value={values.ends_at}
+                    onChange={(e) => update("ends_at", e.target.value)}
+                    className={controlClassName}
+                  />
+                )}
+              </FormField>
+            </div>
 
-          <FormField
-            id="event-timezone"
-            label="Time zone"
-            hint="Start and end times are read in this zone, and attendees see them in it."
-            error={messageFor("timezone")}
-          >
-            {(a11y) => (
-              <select
-                {...a11y}
-                value={values.timezone}
-                onChange={(e) => update("timezone", e.target.value)}
-                className={controlClassName}
-              >
-                {zones.map((zone) => (
-                  <option key={zone} value={zone}>
-                    {zone.replace(/_/g, " ")}
-                  </option>
-                ))}
-              </select>
-            )}
-          </FormField>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <FormField id="event-starts" label="Starts" error={messageFor("starts_at")}>
-              {(a11y) => (
-                <input
-                  {...a11y}
-                  type="datetime-local"
-                  required
-                  value={values.starts_at}
-                  onChange={(e) => update("starts_at", e.target.value)}
-                  className={controlClassName}
-                />
-              )}
-            </FormField>
-
-            <FormField id="event-ends" label="Ends" error={messageFor("ends_at")}>
-              {(a11y) => (
-                <input
-                  {...a11y}
-                  type="datetime-local"
-                  required
-                  value={values.ends_at}
-                  onChange={(e) => update("ends_at", e.target.value)}
-                  className={controlClassName}
-                />
-              )}
-            </FormField>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <FormField id="event-location" label="Location" optional error={messageFor("location")}>
               {(a11y) => (
                 <input
@@ -384,7 +396,9 @@ export const CreateEventPage: React.FC = () => {
                 />
               )}
             </FormField>
+          </FormSection>
 
+          <FormSection legend="Capacity">
             <FormField
               id="event-capacity"
               label="Capacity"
@@ -405,29 +419,21 @@ export const CreateEventPage: React.FC = () => {
                 />
               )}
             </FormField>
-          </div>
+          </FormSection>
 
-          <div className="pt-5 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between gap-4 flex-wrap">
-            <p className="text-xs text-stone-500 dark:text-stone-400">
-              Saved as a draft until you publish it.
-            </p>
-            <div className="flex items-center gap-2.5">
-              <Button type="button" variant="outline" size="sm" onClick={() => navigate("/events")}>
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                isLoading={createMutation.isPending}
-                disabled={clubs.isPending || clubs.isError}
-                className="gap-1.5"
-              >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Create event</span>
-              </Button>
-            </div>
-          </div>
+          <FormFooter note="Saved as a draft until you publish it.">
+            <Button type="button" variant="secondary" onClick={() => navigate("/events")}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              isLoading={createMutation.isPending}
+              disabled={clubs.isPending || clubs.isError}
+            >
+              Create event
+            </Button>
+          </FormFooter>
         </form>
       )}
     </div>

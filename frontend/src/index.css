@@ -1,41 +1,230 @@
+/* biome-ignore-all lint/complexity/noImportantStyles: the reduced-motion rule must beat utilities */
 @import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "./themes/neutral.css";
+@import "./themes/openedx.css";
+@import "./themes/moodle.css";
+@import "./themes/canvas.css";
+
+/*
+ * Design tokens (docs/UI_REVAMP_PLAN.md sections 5.2, 7.1 and 7.4; DESIGN.md).
+ *
+ * Components use only these semantic names (bg-surface, text-muted, border-control, bg-primary,
+ * rounded-control). The raw Tailwind palette is removed on purpose, so a stray raw palette
+ * class no longer compiles to anything. Light values live here on :root; dark values
+ * follow the OS in the media query below. Presets (themes/*.css) and the institution override
+ * (lib/theme.ts) may redefine only the whitelist in section 5.3.
+ */
+@theme static {
+  --color-*: initial;
+
+  /* Surfaces */
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-subtle: #f4f6f8;
+  --color-surface-tint: #eaf2fb;
+
+  /* Text and borders */
+  --color-text: #1b1f24;
+  --color-muted: #59636e;
+  --color-border: #d5dae0;
+  --color-control: #737b85;
+
+  /* Brand and interaction */
+  --color-primary: #1d5fa6;
+  --color-primary-hover: #164a84;
+  --color-primary-active: color-mix(in oklab, var(--color-primary-hover), black 15%);
+  --color-on-primary: #ffffff;
+  --color-link: #0b5cad;
+  --color-focus: #1d5fa6;
+
+  /* Status: fill/icon, tinted background, text on that background */
+  --color-success: #178253;
+  --color-success-bg: #e6f4ec;
+  --color-success-text: #0f6b43;
+  --color-on-success: #ffffff;
+  --color-danger: #b3261e;
+  --color-danger-hover: #8f1f18;
+  --color-on-danger: #ffffff;
+  --color-danger-bg: #fbeaec;
+  --color-danger-text: #a8222e;
+  --color-warning: #9a5b00;
+  --color-warning-bg: #fff4d6;
+  --color-warning-text: #7a4f00;
+  --color-info: #0b5cad;
+  --color-info-bg: #e8f1fa;
+  --color-info-text: #0b5cad;
+  --color-neutral-bg: #eef1f4;
+  --color-neutral-text: #3f4750;
+
+  /* Overlays: scrim behind dialogs and on photos, and the text drawn on it */
+  --color-scrim: rgb(0 0 0 / 0.5);
+  --color-on-scrim: #ffffff;
+
+  /* Shape */
+  --radius-control: 0.5rem;
+  --radius-card: 0.5rem;
+  --radius-badge: 0.25rem;
+  --control-height: 2.5rem;
+  --control-height-touch: 2.75rem;
+  --row-height: 3.5rem;
+
+  /* Elevation */
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.08);
+  --shadow-2: 0 4px 12px rgb(0 0 0 / 0.15);
+  --shadow-3: 0 12px 32px rgb(0 0 0 / 0.2);
+
+  /* Header */
+  --header-bg: var(--color-surface);
+  --header-fg: var(--color-text);
+  --header-border: var(--color-border);
+
+  /* Type */
+  --font-sans:
+    "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial,
+    sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --text-title: 1.5rem;
+  --text-title--line-height: 2rem;
+  --text-title--font-weight: 700;
+  --text-heading: 1.25rem;
+  --text-heading--line-height: 1.75rem;
+  --text-heading--font-weight: 600;
+  --text-subheading: 1rem;
+  --text-subheading--line-height: 1.5rem;
+  --text-subheading--font-weight: 600;
+  --text-body: 1rem;
+  --text-body--line-height: 1.5rem;
+  --text-small: 0.875rem;
+  --text-small--line-height: 1.25rem;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+
+  /* Space scale (4, 8, 12, 16, 24, 32, 48) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+}
+
+/* Dark follows the OS only (plan section 5.5). Engage's own, provisional values (section 7.2). */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-surface: #1c2026;
+    --color-surface-raised: #242a31;
+    --color-surface-subtle: #262c33;
+    --color-surface-tint: #1f3350;
+    --color-text: #e8eaed;
+    --color-muted: #a9b1ba;
+    --color-border: #3a424b;
+    --color-control: #7c8691;
+    --color-primary: #7fb0ec;
+    --color-primary-hover: #a3c8f2;
+    --color-primary-active: color-mix(in oklab, var(--color-primary-hover), white 15%);
+    --color-on-primary: #0a1e38;
+    --color-link: #8cbcf0;
+    --color-focus: #7fb0ec;
+    --color-success: #4cc38a;
+    --color-success-bg: #14352a;
+    --color-success-text: #6fd6a4;
+    --color-on-success: #0b2a1c;
+    --color-danger: #ff8a94;
+    --color-danger-hover: #ffa8af;
+    --color-on-danger: #2a0709;
+    --color-danger-bg: #3d1b20;
+    --color-danger-text: #ffa8af;
+    --color-warning: #f2c14e;
+    --color-warning-bg: #3a2d0e;
+    --color-warning-text: #f2c14e;
+    --color-info: #8cbcf0;
+    --color-info-bg: #17283d;
+    --color-info-text: #8cbcf0;
+    --color-neutral-bg: #2e353d;
+    --color-neutral-text: #c9cfd6;
+    --color-scrim: rgb(0 0 0 / 0.6);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 4px 12px rgb(0 0 0 / 0.5);
+    --shadow-3: 0 12px 32px rgb(0 0 0 / 0.6);
+  }
+}
+
+@media (max-width: 639px) {
+  :root {
+    --text-title: 1.375rem;
+    --text-title--line-height: 1.75rem;
+  }
+}
+
+/* Officer and staff containers opt into the denser 44px row height (plan section 5.2). */
+[data-density="compact"] {
+  --row-height: 2.75rem;
+}
 
 @layer base {
-  :root {
-    --font-sans:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui,
-      sans-serif;
-    --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
+  html {
+    /* The sticky header is 3.5rem tall; keep keyboard focus and anchors clear of it. */
+    scroll-padding-top: 5rem;
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* Some engines ignore scroll-padding for keyboard focus; a margin on the target is honoured. */
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex] {
+    scroll-margin-top: 5rem;
   }
 
   body {
+    background-color: var(--color-surface);
+    color: var(--color-text);
     font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--color-primary), transparent 75%);
+  }
+
+  ::placeholder {
+    color: var(--color-muted);
+    opacity: 1;
+  }
 }
 
-/* Glassmorphism utility surfaces */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.4);
+/*
+ * One dual focus ring for every focusable element (WCAG 2.4.7, 2.4.11): a 2px brand outline with
+ * a 2px surface-coloured gap. Deliberately unlayered so it also wins over a component's
+ * `outline-none`; components must not draw their own focus rings.
+ */
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--color-surface);
 }
 
-.glass-panel-dark {
-  background: rgba(24, 24, 27, 0.82);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.glass-pill {
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  box-shadow:
-    0 8px 32px -4px rgba(0, 0, 0, 0.12),
-    0 2px 8px -2px rgba(0, 0, 0, 0.06);
+/*
+ * Reduced motion: Motion's `reducedMotion="user"` only covers transforms and layout, so CSS
+ * transitions and animations are shortened here (plan section 8).
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

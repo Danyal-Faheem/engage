@@ -118,6 +118,10 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_HOST` | `engage.{{ LMS_HOST }}` | Hostname for the Engage web service. |
 | `ENGAGE_DEV_PORT` | `8010` | Port for the Engage dev service on host (`http://engage.local.openedx.io:8010`). |
 | `ENGAGE_PUBLIC_BASE_URL` | Derived, not a setting: `https://` or `http://` (per `ENABLE_HTTPS`) followed by `ENGAGE_HOST`; `dev` also adds `:ENGAGE_DEV_PORT` | The public address Deep Linking launch URLs are built from. The scheme rule matches the demo-course import. `engage_doctor` fails if it is missing or the placeholder. |
+| `ENGAGE_THEME_PRESET` | `""` | Look of the UI: `neutral`, `openedx`, `moodle` or `canvas`. Empty picks one from the connected LMS kind. |
+| `ENGAGE_BRAND_PRIMARY_COLOR` | `""` | Institution colour as `#RRGGBB`; empty keeps the preset colour. Tip: Open edX operators can set this to their `INDIGO_PRIMARY_COLOR`. It is not defaulted to it, because Indigo may not be installed. Invalid values are ignored by the service with a logged warning. |
+| `ENGAGE_BRAND_LOGO_URL` | `""` | Header logo: an `https://` URL or a same-origin path. Empty shows `ENGAGE_BRAND_NAME` as text. The service sends no `img-src` policy, so any https host works. |
+| `ENGAGE_BRAND_NAME` | `Engage` | Header text and the logo's alt text. |
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |
 | `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | LTI 1.3 deployment ID. Fixed: Open edX sends `1` for passport-based tools. |

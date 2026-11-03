@@ -1,42 +1,32 @@
 import type { Transition, Variants } from "motion/react";
 
 /**
- * Apple Fluid Motion physics configurations.
+ * Apple Fluid Motion physics (docs/UI_REVAMP_PLAN.md section 8).
  *
- * Implements critically damped springs (damping ratio ζ = 1.0) with response
- * timing between 0.35s and 0.40s for fluid, responsive, non-oscillating animations
- * matching macOS and iOS system transitions.
+ * Critically damped springs (damping ratio zeta = c / (2 * sqrt(k * m)) = 1.0) with a response
+ * time T = 2 * pi / sqrt(k / m) between 0.35s and 0.40s, so nothing oscillates. These are the
+ * only springs components may use. Motion answers a person's action; nothing animates by itself.
  */
 
 /**
- * Primary critically damped spring configuration for structural views and transitions.
- * Equivalent to Apple's standard smooth interactive spring.
+ * Spring for dialogs, sheets and structural changes: stiffness 273, damping 33, mass 1
+ * (zeta 1.00, response 0.38s).
  */
 export const fluidSpring: Transition = {
   type: "spring",
-  stiffness: 380,
-  damping: 38,
-  mass: 0.9,
+  stiffness: 273,
+  damping: 33,
+  mass: 1,
 };
 
 /**
- * Snappy spring configuration for buttons, pills, and tactile controls.
+ * Spring for menus and popovers: stiffness 322, damping 36, mass 1 (zeta 1.00, response 0.35s).
  */
-export const snappySpring: Transition = {
+export const quickSpring: Transition = {
   type: "spring",
-  stiffness: 500,
-  damping: 45,
-  mass: 0.8,
-};
-
-/**
- * Gentle spring for backdrop cards and ambient surfaces.
- */
-export const gentleSpring: Transition = {
-  type: "spring",
-  stiffness: 280,
-  damping: 32,
-  mass: 1.0,
+  stiffness: 322,
+  damping: 36,
+  mass: 1,
 };
 
 /**
@@ -48,117 +38,29 @@ export const tapScale = {
 } as const;
 
 /**
- * Micro-scale press response for subtle icon buttons and inline controls.
+ * Scrim fade for dialogs and sheets. A flat colour fade: no blur.
  */
-export const microTapScale = {
-  scale: 0.95,
-  transition: { duration: 0.08, ease: "easeOut" },
-} as const;
-
-/**
- * Apple-style hover lift animation for interactive cards.
- */
-export const cardHover = {
-  y: -3,
-  scale: 1.01,
-  transition: {
-    type: "spring",
-    stiffness: 400,
-    damping: 32,
-  },
-} as const;
-
-/**
- * Motion variants for modal backdrops with frosted glass blur.
- */
-export const modalOverlayVariants: Variants = {
-  hidden: {
-    opacity: 0,
-    backdropFilter: "blur(0px)",
-  },
-  visible: {
-    opacity: 1,
-    backdropFilter: "blur(12px)",
-    transition: { duration: 0.22, ease: "easeOut" },
-  },
-  exit: {
-    opacity: 0,
-    backdropFilter: "blur(0px)",
-    transition: { duration: 0.16, ease: "easeIn" },
-  },
+export const scrimVariants: Variants = {
+  hidden: { opacity: 0 },
+  visible: { opacity: 1, transition: { duration: 0.2, ease: "easeOut" } },
+  exit: { opacity: 0, transition: { duration: 0.15, ease: "easeIn" } },
 };
 
 /**
- * Motion variants for modal dialog window with interruptible fluid spring scale.
+ * Centred dialog: rises 12px while fading in on the fluid spring. Exit uses the same spring so a
+ * dialog reopened mid-exit reverses smoothly instead of restarting.
  */
 export const modalDialogVariants: Variants = {
-  hidden: {
-    opacity: 0,
-    scale: 0.94,
-    y: 12,
-  },
-  visible: {
-    opacity: 1,
-    scale: 1,
-    y: 0,
-    transition: fluidSpring,
-  },
-  exit: {
-    opacity: 0,
-    scale: 0.95,
-    y: 8,
-    transition: {
-      duration: 0.16,
-      ease: [0.32, 0, 0.67, 0],
-    },
-  },
+  hidden: { opacity: 0, y: 12 },
+  visible: { opacity: 1, y: 0, transition: fluidSpring },
+  exit: { opacity: 0, y: 12, transition: fluidSpring },
 };
 
 /**
- * Sheet variants for slide-up drawers on mobile viewports.
+ * Bottom sheet for narrow viewports: slides up from the bottom edge on the fluid spring.
  */
 export const sheetVariants: Variants = {
-  hidden: {
-    y: "100%",
-    opacity: 0.9,
-  },
-  visible: {
-    y: 0,
-    opacity: 1,
-    transition: fluidSpring,
-  },
-  exit: {
-    y: "100%",
-    opacity: 0.9,
-    transition: {
-      duration: 0.22,
-      ease: [0.32, 0, 0.67, 0],
-    },
-  },
-};
-
-/**
- * Staggered container variants for animating lists of cards or items.
- */
-export const staggerContainer: Variants = {
-  hidden: { opacity: 0 },
-  visible: {
-    opacity: 1,
-    transition: {
-      staggerChildren: 0.05,
-      delayChildren: 0.02,
-    },
-  },
-};
-
-/**
- * Child item variant for staggered list reveals.
- */
-export const staggerItem: Variants = {
-  hidden: { opacity: 0, y: 10 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: fluidSpring,
-  },
+  hidden: { y: "100%" },
+  visible: { y: 0, transition: fluidSpring },
+  exit: { y: "100%", transition: fluidSpring },
 };

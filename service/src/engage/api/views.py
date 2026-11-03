@@ -34,6 +34,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
+from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
 from engage.connectors.services import course_data_for
 from engage.events.calendar import events_calendar
@@ -104,6 +105,7 @@ from .serializers import (
     PublicMemberSerializer,
     RecommendationSerializer,
     RegistrationSerializer,
+    ThemeSerializer,
     UserMeSerializer,
     UserPreferencesSerializer,
 )
@@ -660,6 +662,28 @@ class MyCourseDataView(APIView):
             CourseDataCourseSerializer(course_data_for(user), many=True).data,
             status=status.HTTP_200_OK,
         )
+
+
+class ThemeView(APIView):
+    """Public, cacheable institution theme used to brand the SPA."""
+
+    authentication_classes: list[Any] = []
+    permission_classes = [AllowAny]
+    serializer_class = ThemeSerializer
+
+    @extend_schema(responses=ThemeSerializer, auth=[])
+    def get(self, request: Request) -> Response:
+        """Return the resolved preset, primary colour, logo URL and brand name.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with the theme and a public ``Cache-Control`` header.
+        """
+        response = Response(ThemeSerializer(dict(resolve_theme())).data)
+        response["Cache-Control"] = "public, max-age=300"
+        return response
 
 
 class UserPreferencesView(APIView):

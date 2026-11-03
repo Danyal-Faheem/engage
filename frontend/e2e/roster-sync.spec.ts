@@ -11,7 +11,7 @@ import { signInAs, spacePathByName } from "./support/session";
  * operator would. Each spec reseeds afterwards, because the roster and tracking state change.
  */
 
-const YOUR_COURSES = "Your courses";
+const COURSE_SPACES = "Course spaces";
 
 /**
  * Runs `engage_sync --once` and checks that the queued job succeeded. The command exits 0 even when
@@ -35,8 +35,8 @@ test.describe("roster sync", () => {
     const learnerContext = await browser.newContext();
     const learner = await learnerContext.newPage();
     await signInAs(learner, "Learner", "/me");
-    const courses = learner.getByRole("region", { name: YOUR_COURSES });
-    await expect(courses.getByText("0 spaces", { exact: true })).toBeVisible();
+    const courses = learner.getByRole("region", { name: COURSE_SPACES });
+    await expect(courses.getByText("You are not in any course spaces yet.")).toBeVisible();
 
     const staffContext = await browser.newContext();
     const staff = await staffContext.newPage();
@@ -47,9 +47,9 @@ test.describe("roster sync", () => {
     syncOnce();
 
     await learner.reload();
-    await expect(courses.getByRole("heading", { name: COURSE_SPACE_NAME })).toBeVisible();
-    await expect(courses.getByRole("heading", { name: COHORT_SPACE_NAME })).toBeVisible();
-    await expect(courses.getByText("2 spaces", { exact: true })).toBeVisible();
+    await expect(courses.getByRole("link", { name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(courses.getByRole("link", { name: COHORT_SPACE_NAME })).toBeVisible();
+    await expect(courses.getByRole("listitem")).toHaveCount(2);
     await learnerContext.close();
   });
 
@@ -60,12 +60,13 @@ test.describe("roster sync", () => {
     const learnerContext = await browser.newContext();
     const learner = await learnerContext.newPage();
     await signInAs(learner, "Learner", "/me");
-    const courses = learner.getByRole("region", { name: YOUR_COURSES });
-    await expect(courses.getByRole("heading", { name: COURSE_SPACE_NAME })).toBeVisible();
-    await expect(courses.getByRole("heading", { name: COHORT_SPACE_NAME })).toBeVisible();
+    const courses = learner.getByRole("region", { name: COURSE_SPACES });
+    await expect(courses.getByRole("link", { name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(courses.getByRole("link", { name: COHORT_SPACE_NAME })).toBeVisible();
 
     const spacePath = await spacePathByName(learner, COURSE_SPACE_NAME);
     await learner.goto(spacePath);
+    await learner.getByRole("tab", { name: "Events" }).click();
     const eventLink = learner.getByRole("link", { name: new RegExp(COURSE_EVENT_NAME) });
     await expect(eventLink).toBeVisible();
     const eventPath = await eventLink.getAttribute("href");
@@ -82,9 +83,12 @@ test.describe("roster sync", () => {
     syncOnce();
 
     await learner.goto("/me");
-    const removedCourses = learner.getByRole("region", { name: YOUR_COURSES });
-    await expect(removedCourses.getByText("0 spaces", { exact: true })).toBeVisible();
-    await expect(removedCourses.getByRole("heading", { name: COURSE_SPACE_NAME })).toHaveCount(0);
+    const removedCourses = learner.getByRole("region", { name: COURSE_SPACES });
+    // The summary line only renders once the page has loaded, so the checks below are not vacuous.
+    await expect(learner.getByText(/ attended$/)).toBeVisible();
+    await expect(
+      removedCourses.getByRole("link", { name: COURSE_SPACE_NAME, exact: true }),
+    ).toHaveCount(0);
 
     await learner.goto(spacePath);
     await expect(learner.getByText("Club not found", { exact: true })).toBeVisible();
@@ -117,8 +121,9 @@ test.describe("roster sync", () => {
       await signInAs(page, persona, "/");
       await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
       await expect(page.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
-      await expect(page.getByText("Leadership & Officers", { exact: true })).toBeVisible();
-      await expect(page.getByText("Member Roster", { exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: "Officers" })).toBeVisible();
+      await page.getByRole("tab", { name: "Members" }).click();
+      await expect(page.getByRole("heading", { level: 2, name: "Member roster" })).toBeVisible();
       await context.close();
     }
   });

@@ -2,6 +2,7 @@
  * Labelled form control wrapper that wires hint and error text to the control for assistive tech.
  */
 
+import { CircleAlert } from "lucide-react";
 import type React from "react";
 import { cn } from "../../lib/utils";
 
@@ -14,6 +15,7 @@ export interface FieldA11y {
   "aria-describedby": string | undefined;
 }
 
+/** Props for {@link FormField}. */
 export interface FormFieldProps {
   /** Id of the control; the label points at it and hint and error ids derive from it. */
   id: string;
@@ -29,9 +31,12 @@ export interface FormFieldProps {
   children: (a11y: FieldA11y) => React.ReactNode;
 }
 
-/** Shared surface for text inputs, selects and textareas on manage forms. */
+/**
+ * Shared surface for text inputs, selects and textareas on manage forms: white fill, 1px control
+ * border, 16px text.
+ */
 export const controlClassName =
-  "w-full bg-stone-100/80 dark:bg-stone-900/80 text-stone-900 dark:text-stone-100 placeholder:text-stone-600 dark:placeholder:text-stone-400 text-sm rounded-xl px-3.5 py-2.5 outline-none border border-transparent focus:border-stone-300 dark:focus:border-stone-700 focus:bg-white dark:focus:bg-stone-900 focus:ring-4 focus:ring-stone-200/50 dark:focus:ring-stone-800/50 transition-all aria-[invalid=true]:border-rose-400 dark:aria-[invalid=true]:border-rose-500";
+  "w-full min-h-(--control-height) pointer-coarse:min-h-(--control-height-touch) bg-surface text-text placeholder:text-muted text-body rounded-control px-3.5 py-2 border border-control focus:border-primary transition-colors aria-[invalid=true]:border-danger disabled:bg-surface-subtle disabled:text-muted";
 
 /**
  * Label, control, hint and error stacked for one form field.
@@ -53,25 +58,24 @@ export const FormField: React.FC<FormFieldProps> = ({
   const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
 
   return (
-    <div className={cn("space-y-1.5", className)}>
-      <label
-        htmlFor={id}
-        className="block text-xs font-semibold text-stone-700 dark:text-stone-300"
-      >
+    <div className={cn("space-y-1", className)}>
+      <label htmlFor={id} className="block text-body font-semibold text-text">
         {label}
-        {optional && (
-          <span className="font-normal text-stone-500 dark:text-stone-400"> (optional)</span>
-        )}
+        {optional && <span className="font-normal text-muted"> (optional)</span>}
       </label>
       {children({ id, "aria-invalid": error ? true : undefined, "aria-describedby": describedBy })}
       {hint && (
-        <p id={hintId} className="text-[11px] text-stone-500 dark:text-stone-400">
+        <p id={hintId} className="text-small text-muted">
           {hint}
         </p>
       )}
       {error && (
-        <p id={errorId} className="text-xs font-medium text-rose-600 dark:text-rose-400">
-          {error}
+        <p
+          id={errorId}
+          className="flex items-start gap-1.5 text-small font-medium text-danger-text"
+        >
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
         </p>
       )}
     </div>

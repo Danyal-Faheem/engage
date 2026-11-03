@@ -7,7 +7,7 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
     // Sign in at the top level first. setContent keeps this page's localhost origin, so the
     // iframe is same-site and carries the session cookie; an anonymous iframe shows /login.
     await page.goto("/login?next=/");
-    await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
+    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
     await expect(page.getByTestId("user-menu")).toBeVisible();
 
@@ -26,13 +26,13 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
             background: #f8fafc;
           }
           .openedx-navbar {
-            background: #00262b;
-            color: #ffffff;
+            background: #ffffff;
+            color: #212529;
             padding: 12px 24px;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            box-shadow: 0 1px 0 rgba(0,0,0,0.15);
           }
           .openedx-brand {
             font-size: 16px;
@@ -116,13 +116,13 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
     await expect(devSwitcher).not.toBeVisible();
 
     // 5. Test navigation within the Open edX iframe
-    const eventsTab = iframeElement.getByRole("link", { name: /Campus Events/i });
+    const eventsTab = iframeElement
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: "Events", exact: true });
     await expect(eventsTab).toBeVisible();
     await eventsTab.click();
 
-    await expect(
-      iframeElement.getByRole("heading", { name: "Campus Events & Activities" }),
-    ).toBeVisible();
+    await expect(iframeElement.getByRole("heading", { name: "Events", exact: true })).toBeVisible();
 
     // 6. Capture full screenshot showing the Open edX parent frame wrapping the Engage app
     await page.screenshot({

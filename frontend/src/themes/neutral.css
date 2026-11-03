@@ -1,0 +1,24 @@
+/*
+ * Neutral preset: Engage's own default look (docs/UI_REVAMP_PLAN.md sections 5.3 and 7.5).
+ *
+ * A preset may redefine only the whitelist below: brand colours, font, control and card radius.
+ * Everything else (status colours, text, control borders, focus, spacing, motion) is shared.
+ * Colours apply to light mode only; in dark the base tokens in index.css and lib/theme.ts apply.
+ * `tokens.test.ts` checks these values against index.css and enforces contrast.
+ */
+@media not (prefers-color-scheme: dark) {
+  [data-theme="neutral"] {
+    --color-primary: #1d5fa6;
+    --color-primary-hover: #164a84;
+    --color-link: #0b5cad;
+    --color-surface-tint: #eaf2fb;
+  }
+}
+
+[data-theme="neutral"] {
+  --font-sans:
+    "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial,
+    sans-serif;
+  --radius-control: 0.5rem;
+  --radius-card: 0.5rem;
+}

@@ -1,15 +1,19 @@
+/**
+ * Account menu in the top bar: who is signed in (name, email, role as text) and Log out.
+ */
+
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, LogIn, LogOut, Shield, User } from "lucide-react";
+import { ChevronDown, LogIn, LogOut } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
-import { fluidSpring, microTapScale } from "../../lib/motion";
+import { quickSpring, tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
-import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
+import { useMenu } from "./useMenu";
 
 /**
  * Derives two uppercase initials from a display name or email address.
@@ -35,53 +39,16 @@ function getInitials(name?: string | null, email?: string | null): string {
 }
 
 /**
- * User account menu shell popover.
+ * Account menu: a trigger showing the user's name, and a dropdown with name, email, role and a
+ * "Log out" item (CSRF-protected session logout).
  *
- * Displays user avatar, name, email, and staff badge.
- * Provides a secure CSRF-protected logout trigger to terminate the session.
+ * @returns The menu, a skeleton while the session loads, or a Sign in link when signed out.
  */
 export const UserMenu: React.FC = () => {
   const queryClient = useQueryClient();
   const { user, isLoading } = useAuth();
-  const [isOpen, setIsOpen] = useState(false);
+  const menu = useMenu();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  // Close on outside click
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-
-    if (isOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, [isOpen]);
-
-  // Close on Escape key press
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setIsOpen(false);
-      }
-    }
-
-    if (isOpen) {
-      document.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen]);
-
-  const displayName = user?.display_name || "Campus User";
-  const displayEmail = user?.email || "";
-  const initials = getInitials(user?.display_name, user?.email);
 
   const handleLogout = async () => {
     try {
@@ -96,117 +63,92 @@ export const UserMenu: React.FC = () => {
   };
 
   if (isLoading) {
-    return <div className="w-8 h-8 rounded-full bg-stone-200 dark:bg-stone-800 animate-pulse" />;
+    return <div className="h-8 w-8 rounded-full bg-border animate-pulse" />;
   }
 
   if (!user) {
     return (
       <Link to="/login">
-        <Button
-          variant="outline"
-          size="sm"
-          className="text-xs font-semibold rounded-full px-3.5 py-1.5 gap-1.5 border-stone-200/90 dark:border-stone-800"
-        >
-          <LogIn className="w-3.5 h-3.5" />
-          <span>Sign In</span>
+        <Button variant="outline" size="sm" className="gap-1.5">
+          <LogIn className="h-4 w-4" aria-hidden="true" />
+          <span>Sign in</span>
         </Button>
       </Link>
     );
   }
 
+  const displayName = user.display_name || "Campus User";
+  const initials = getInitials(user.display_name, user.email);
+  let role = "Student";
+  if (user.is_staff) role = "Staff";
+  else if ((user.manages_organizations ?? []).length > 0) role = "Club officer";
+
   return (
-    <div className="relative" ref={menuRef}>
-      {/* Trigger Pill Button */}
+    <div className="relative" ref={menu.containerRef}>
       <motion.button
+        ref={menu.triggerRef}
         type="button"
-        whileTap={microTapScale}
-        onClick={() => setIsOpen((prev) => !prev)}
-        aria-expanded={isOpen}
+        whileTap={tapScale}
+        onClick={menu.toggle}
+        onKeyDown={menu.onKeyDown}
+        onBlur={menu.onBlur}
+        aria-expanded={menu.isOpen}
         aria-haspopup="menu"
         data-testid="user-menu"
         className={cn(
-          "flex items-center gap-2.5 p-1 sm:px-2.5 sm:py-1.5 rounded-full border transition-all cursor-pointer select-none",
-          isOpen
-            ? "bg-stone-100 dark:bg-stone-800 border-stone-300 dark:border-stone-700 ring-2 ring-stone-900/10 dark:ring-stone-100/10"
-            : "bg-white/80 dark:bg-stone-900/80 hover:bg-stone-100/90 dark:hover:bg-stone-800/90 border-stone-200/90 dark:border-stone-800",
+          "flex min-h-11 items-center gap-2 rounded-control p-1 sm:px-2 text-text transition-colors cursor-pointer select-none hover:bg-surface-subtle",
+          menu.isOpen && "bg-surface-subtle",
         )}
       >
-        {/* Avatar */}
-        <div
+        <span
           aria-hidden="true"
-          className="w-8 h-8 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-xs select-none shadow-xs"
+          className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-primary text-caption font-semibold text-on-primary"
         >
           {initials}
-        </div>
-
-        {/* Name and role. Visually hidden on small screens but kept in the accessible name. */}
-        <div className="sr-only sm:not-sr-only sm:flex flex-col items-start text-left leading-tight pr-0.5">
-          <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate max-w-[140px]">
-            {displayName}
-          </span>
-          <span className="text-[11px] text-stone-500 dark:text-stone-400 font-normal">
-            {user?.is_staff ? "Campus Staff" : "Member"}
-          </span>
-        </div>
-
+        </span>
+        {/* Visible from sm up; kept in the accessible name on small screens. */}
+        <span className="sr-only sm:not-sr-only max-w-40 truncate text-small font-semibold">
+          {displayName}
+        </span>
         <ChevronDown
           className={cn(
-            "hidden sm:block w-3.5 h-3.5 text-stone-400 transition-transform duration-200",
-            isOpen && "rotate-180 text-stone-700 dark:text-stone-200",
+            "hidden sm:block h-4 w-4 text-muted transition-transform duration-200",
+            menu.isOpen && "rotate-180",
           )}
+          aria-hidden="true"
         />
       </motion.button>
 
-      {/* Popover Menu */}
       <AnimatePresence>
-        {isOpen && (
+        {menu.isOpen && (
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -4 }}
-            transition={fluidSpring}
-            role="menu"
-            className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-white/95 dark:bg-stone-900/95 backdrop-blur-xl border border-stone-200/90 dark:border-stone-800 shadow-xl p-3 z-50 overflow-hidden"
+            transition={quickSpring}
+            onKeyDown={menu.onKeyDown}
+            onBlur={menu.onBlur}
+            className="absolute right-0 top-full z-50 mt-2 w-72 origin-top-right overflow-hidden rounded-card border border-border bg-surface-raised shadow-2"
           >
-            {/* User Profile Header */}
-            <div className="flex items-center gap-3 p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/60 border border-stone-200/60 dark:border-stone-700/60">
-              <div className="w-10 h-10 rounded-full bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 flex items-center justify-center font-bold text-sm shadow-xs flex-shrink-0">
-                {initials}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <p className="text-xs font-bold text-stone-900 dark:text-stone-100 truncate">
-                    {displayName}
-                  </p>
-                  {user?.is_staff ? (
-                    <Badge variant="admin" size="sm">
-                      <Shield className="w-3 h-3 inline mr-0.5" />
-                      Staff
-                    </Badge>
-                  ) : (
-                    <Badge variant="default" size="sm">
-                      <User className="w-3 h-3 inline mr-0.5" />
-                      Student
-                    </Badge>
-                  )}
-                </div>
-                {displayEmail && (
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400 font-normal truncate mt-0.5">
-                    {displayEmail}
-                  </p>
-                )}
-              </div>
+            <div className="px-4 py-3">
+              <p className="truncate text-small font-semibold text-text">{displayName}</p>
+              {user.email && <p className="truncate text-small text-muted">{user.email}</p>}
+              <p className="mt-0.5 text-small text-muted">{role}</p>
             </div>
-
-            {/* Logout Action */}
-            <div className="mt-2 pt-2 border-t border-stone-100 dark:border-stone-800">
+            <div
+              ref={menu.menuRef}
+              role="menu"
+              aria-label="Account"
+              className="border-t border-border p-1.5"
+            >
               <button
                 type="button"
+                role="menuitem"
                 onClick={handleLogout}
                 disabled={isLoggingOut}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer select-none disabled:opacity-50"
+                className="flex min-h-11 w-full items-center gap-2.5 rounded-control px-2.5 text-left text-small font-semibold text-text transition-colors cursor-pointer select-none hover:bg-surface-subtle focus-visible:bg-surface-subtle disabled:opacity-50"
               >
-                <LogOut className="w-4 h-4 flex-shrink-0" />
+                <LogOut className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
                 <span>{isLoggingOut ? "Signing out..." : "Log out"}</span>
               </button>
             </div>
