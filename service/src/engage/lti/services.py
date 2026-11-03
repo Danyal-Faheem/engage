@@ -711,7 +711,7 @@ def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
     class BoundedRequestsSession(requests.Session):
         """Requests session with strict timeouts for JWKS fetching."""
 
-        def request(  # type: ignore[override]
+        def request(
             self, method: str, url: str | bytes, *args: Any, **kwargs: Any
         ) -> requests.Response:
             """Send request with enforced timeout values."""
@@ -721,7 +721,7 @@ def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
     class GuardedJwksSession(requests.Session):
         """Session whose only operation, GET, goes through the SSRF guard."""
 
-        def request(  # type: ignore[override]
+        def request(
             self, method: str, url: str | bytes, *args: Any, **kwargs: Any
         ) -> requests.Response:
             """Fetch the key set through the guard and wrap it as a ``requests.Response``."""
