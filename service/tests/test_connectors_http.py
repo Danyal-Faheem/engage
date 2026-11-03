@@ -19,6 +19,8 @@ from engage.connectors.adapters.openedx import OPENEDX_ALLOWLIST
 from engage.connectors.http import (
     DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_READ_TIMEOUT,
+    TOKEN_TYPE_BEARER,
+    TOKEN_TYPE_JWT,
     ConnectorHttpClient,
     ConnectorHttpError,
 )
@@ -264,23 +266,110 @@ def test_exponential_backoff_and_exhaustion_rate_limited(
 
 
 def test_token_caching_and_expiration(connector: Connector, allowlist: Any) -> None:
-    """get_bearer_token caches token in cache under connector:{id}:token for expires_in - 60s."""
+    """get_access_token caches each token type under its own key for expires_in - 60s."""
     cache.clear()
     client = ConnectorHttpClient(connector, allowlist)
 
     fetch_mock = MagicMock(return_value=("token-12345", 3600))
-    token1 = client.get_bearer_token(fetch_mock)
+    token1 = client.get_access_token(TOKEN_TYPE_BEARER, fetch_mock)
     assert token1 == "token-12345"
     assert fetch_mock.call_count == 1
+    fetch_mock.assert_called_with(TOKEN_TYPE_BEARER)
 
     # Second call uses cache
-    token2 = client.get_bearer_token(fetch_mock)
+    token2 = client.get_access_token(TOKEN_TYPE_BEARER, fetch_mock)
     assert token2 == "token-12345"
     assert fetch_mock.call_count == 1
 
-    # Verify cache key exists
-    cached_val = cache.get(f"connector:{connector.id}:token")
+    # Verify cache key exists, scoped to the token type
+    cached_val = cache.get(f"connector:{connector.id}:token:bearer")
     assert cached_val == "token-12345"
+    assert cache.get(f"connector:{connector.id}:token:jwt") is None
+
+
+def test_token_cache_is_independent_per_type(connector: Connector, allowlist: Any) -> None:
+    """Bearer and JWT tokens never share a cache entry, and invalidating one keeps the other."""
+    cache.clear()
+    client = ConnectorHttpClient(connector, allowlist)
+    fetch_mock = MagicMock(side_effect=lambda kind: (f"{kind}-token", 3600))
+
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetch_mock) == "bearer-token"
+    assert client.get_access_token(TOKEN_TYPE_JWT, fetch_mock) == "jwt-token"
+    assert fetch_mock.call_count == 2
+
+    client.invalidate_token_cache(TOKEN_TYPE_JWT)
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetch_mock) == "bearer-token"
+    assert fetch_mock.call_count == 2
+    assert client.get_access_token(TOKEN_TYPE_JWT, fetch_mock) == "jwt-token"
+    assert fetch_mock.call_count == 3
+
+
+def test_unknown_token_type_is_rejected(connector: Connector, allowlist: Any) -> None:
+    """A token type the client does not know is a programming error, not a sent header."""
+    client = ConnectorHttpClient(connector, allowlist)
+    with pytest.raises(ValueError, match="Unknown token type"):
+        client.get_access_token("basic", MagicMock(return_value=("t", 3600)))
+
+
+def test_authorization_scheme_follows_token_type_per_path(
+    connector: Connector, allowlist: Any
+) -> None:
+    """Each request sends the scheme of the token type its path requires, on the first try."""
+    cache.clear()
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.return_value = make_mock_response(200, json_data={})
+
+    def token_type_for(path: str) -> str:
+        return TOKEN_TYPE_BEARER if path.startswith("/api/courses/") else TOKEN_TYPE_JWT
+
+    tokens = {TOKEN_TYPE_BEARER: "opaque-1", TOKEN_TYPE_JWT: "jwt-1"}
+    client = ConnectorHttpClient(
+        connector,
+        allowlist,
+        token_fetcher=lambda kind: (tokens[kind], 3600),
+        token_type_for=token_type_for,
+        session=mock_session,
+    )
+
+    client.get("/api/courses/v1/courses/test")
+    client.get("/api/enrollment/v1/enrollments?course_id=x")
+
+    headers = [
+        call.kwargs["headers"]["Authorization"] for call in mock_session.request.call_args_list
+    ]
+    assert headers == ["Bearer opaque-1", "JWT jwt-1"]
+
+
+def test_401_refreshes_only_the_token_type_that_was_refused(
+    connector: Connector, allowlist: Any
+) -> None:
+    """A 401 on a JWT request invalidates and refetches only the JWT, and the retry uses it."""
+    cache.clear()
+    fetch_mock = MagicMock(side_effect=lambda kind: (f"{kind}-fresh", 3600))
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = [
+        make_mock_response(401),
+        make_mock_response(200, json_data={"ok": True}),
+    ]
+    client = ConnectorHttpClient(
+        connector,
+        allowlist,
+        token_fetcher=fetch_mock,
+        token_type_for=lambda _path: TOKEN_TYPE_JWT,
+        session=mock_session,
+    )
+    client.get_access_token(TOKEN_TYPE_BEARER, fetch_mock)
+    cache.set(f"connector:{connector.id}:token:jwt", "jwt-stale", timeout=3600)
+
+    assert client.get("/api/enrollment/v1/enrollments").status_code == 200
+    assert mock_session.request.call_args_list[0].kwargs["headers"]["Authorization"] == (
+        "JWT jwt-stale"
+    )
+    assert mock_session.request.call_args_list[1].kwargs["headers"]["Authorization"] == (
+        "JWT jwt-fresh"
+    )
+    assert fetch_mock.call_args_list == [((TOKEN_TYPE_BEARER,),), ((TOKEN_TYPE_JWT,),)]
+    assert cache.get(f"connector:{connector.id}:token:bearer") == "bearer-fresh"
 
 
 def test_401_cache_clearing_and_retry_once(connector: Connector, allowlist: Any) -> None:
@@ -350,7 +439,7 @@ def test_redaction_in_logs_and_exceptions(
     client = ConnectorHttpClient(
         connector,
         allowlist,
-        token_fetcher=lambda: (secret_token, 3600),
+        token_fetcher=lambda _token_type: (secret_token, 3600),
         session=mock_session,
     )
 

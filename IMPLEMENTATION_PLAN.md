@@ -654,14 +654,26 @@ at the same paths on the `release/verawood.1` ref.
 | openedx-events 11.2.0 ships `COURSE_ENROLLMENT_CREATED` (`org.openedx.learning.course.enrollment.created.v1`), `COURSE_ENROLLMENT_CHANGED`, `COURSE_UNENROLLMENT_COMPLETED` and `COHORT_MEMBERSHIP_CHANGED` (`org.openedx.learning.cohort_membership.changed.v1`). Tutor 22 configures the Redis-streams event bus (`EVENT_BUS_PRODUCER = 'edx_event_bus_redis.create_producer'`). In `EVENT_BUS_PRODUCER_CONFIG`, only unenrolment is listed, and it is `'enabled': False` by default. | [openedx_events/learning/signals.py](https://github.com/openedx/openedx-events/blob/main/openedx_events/learning/signals.py), [lms/envs/common.py "Event bus producing"](https://github.com/openedx/edx-platform/blob/release/verawood.1/lms/envs/common.py) |
 | `xblock-lti-consumer` 11.3.1: the `Lti1p3Passport` model has `lti_1p3_tool_keyset_url` / `lti_1p3_tool_public_key`. The block has `lti_advantage_deep_linking_enabled` and `lti_advantage_deep_linking_launch_url`. Studio renders the deep-link launch as `<a … target="_blank">`. Accepted content types are `ltiResourceLink`, `link`, `html` and `image`. Each response **replaces** the block's earlier selection. The response endpoint "needs the LMS session cookies to be Secure and SameSite=None". Content-item launches call `set_dl_content_launch_parameters(url=…, custom=…)`. The LTI `context_id` is the course key. | [lti_consumer/models.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/models.py), [lti_xblock.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/lti_xblock.py), [plugin/views.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/plugin/views.py), [lti_1p3/constants.py](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/lti_1p3/constants.py), [templates/html/lti_1p3_studio.html](https://github.com/openedx/xblock-lti-consumer/blob/master/lti_consumer/templates/html/lti_1p3_studio.html) (read from the installed 11.3.1 package; `master` may differ) |
 
-**Token-type constraint:**
-- The Teams views authenticate only with `BearerAuthenticationAllowInactiveUser` and session.
-  They do **not** use `JwtAuthentication`.
-- Open edX sets `JWT_AUTH_HEADER_PREFIX = 'JWT'`.
+**Token-type constraint (measured 2026-11-03 on the Verawood LMS, HTTP status):**
 
-So the connector uses an **opaque DOT access token sent as `Authorization: Bearer`**, which
-every endpoint above accepts. It does not use a JWT. (Teams `TeamsListView` /
-`MembershipListView` `authentication_classes`, read in the image; `openedx/envs/common.py`.)
+| Endpoint | Opaque DOT token, `Authorization: Bearer` | JWT (`token_type=jwt`), `Authorization: JWT` |
+|---|---|---|
+| enrollments, accounts, cohorts, courses | 200 | 200 |
+| `list_course_role_members` (instructor roster) | **401** | 200 |
+| teams (`/api/team/v0/`) | 200 | **401** |
+
+No single token type works for every endpoint, so the connector sends a per-endpoint scheme.
+Teams takes `Bearer`. Every other endpoint takes `JWT`, and that is the default for any new
+path. The reason is `DEFAULT_AUTHENTICATION_CLASSES`: the instructor roster view does not
+override it, so it uses `JwtAuthentication` and session. The Teams views are the exception.
+They authenticate only with `BearerAuthenticationAllowInactiveUser` and session, and they do
+**not** use `JwtAuthentication`. Open edX sets `JWT_AUTH_HEADER_PREFIX = 'JWT'`.
+(Teams `TeamsListView` / `MembershipListView` `authentication_classes`, read in the image;
+`openedx/envs/common.py`.)
+
+Each token type has its own cache entry, its own refresh on 401, and is never written to the
+database. The token endpoint refuses to return a token whose type differs from the one
+requested.
 
 **Other API facts:**
 - `team_membership/` with only `course_id` returns 400 ("username or (team_id or teamset_id)
@@ -680,8 +692,6 @@ The research pass reported, from code reading:
 - the enrolment API throttle for staff is 120/min.
 
 Unverified, so confirm in the 6.3 spike before coding:
-- That an opaque client-credentials token issued for the `--staff` owner passes every endpoint
-  above.
 - Whether `create_dot_application` needs `--scopes` for a client-credentials app. Scopes are
   not enforced by these endpoints, according to the research pass.
 - That global staff passes `list_course_role_members`'s `InstructorPermission` without a course role.
@@ -941,7 +951,8 @@ refresh, no token in captured log output.
 ### 6.3 Open edX adapter (L)
 
 **Spike first (½ day, no product code):** against `tutor dev`, confirm each "unverified" item
-above with `curl` using an opaque client-credentials Bearer token. Record the findings, with response samples
+above with `curl`, using the opaque and the JWT client-credentials tokens (see the token-type table
+above). Record the findings, with response samples
 stripped of personal data, in the `connectors/adapters/openedx.py` module docstring, in the
 same way 2.2 records the OAuth findings. Commit: `docs: record open edx connector api findings`.
 
@@ -950,7 +961,7 @@ same way 2.2 records the OAuth findings. Commit: `docs: record open edx connecto
 
 | Interface method | Open edX call | Notes |
 |---|---|---|
-| token | `POST /oauth2/access_token` `grant_type=client_credentials` (no `token_type=jwt`) | Basic auth with client id/secret. The opaque token is sent as `Authorization: Bearer` (Teams rejects JWTs). Cached (6.2). |
+| token | `POST /oauth2/access_token` `grant_type=client_credentials`, plus `token_type=jwt` for a JWT | Basic auth with client id/secret. Two token types, each cached and refreshed on its own (6.2). Teams paths send `Authorization: Bearer <opaque>`. Every other path sends `Authorization: JWT <jwt>`. The roster view needs the JWT, and Teams rejects it. |
 | `get_course` | `GET /api/courses/v1/courses/{course_key}` | 404 → `None`. Exact path unverified; confirm in the spike. |
 | `iter_courses` | `GET /api/courses/v1/courses/?page_size=100` | Admin picker only. Parameters confirmed in the spike. |
 | `iter_enrollments` | `GET /api/enrollment/v1/enrollments?course_id={key}&page_size=100`, following `next` | `user` is a username. `is_active` comes from the row. `mode` is **discarded** (minimisation). |

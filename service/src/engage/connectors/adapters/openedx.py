@@ -5,12 +5,22 @@ Platform Findings & Architecture Notes (Open edX Tutor 22 / Verawood):
 1. Authentication & Tokens:
    - DOT grant type `client_credentials` issued to an application owned by a staff
      user (`--staff`).
-   - Opaque Bearer token obtained via `POST /oauth2/access_token` with HTTP Basic Auth
-     `(client_id, client_secret)`.
-   - Teams APIs (`/api/team/v0/`) authenticate with `BearerAuthenticationAllowInactiveUser`
-     and reject JWTs. Open edX sets `JWT_AUTH_HEADER_PREFIX = 'JWT'`. Therefore, the
-     adapter uses opaque DOT access tokens sent as `Authorization: Bearer <token>`,
-     which are accepted across all required endpoints.
+   - Two token types come from `POST /oauth2/access_token` with HTTP Basic Auth
+     `(client_id, client_secret)`: an opaque token (no `token_type` parameter), sent as
+     `Authorization: Bearer <token>`, and a JWT (`token_type=jwt`), sent as
+     `Authorization: JWT <token>`. Open edX sets `JWT_AUTH_HEADER_PREFIX = 'JWT'`.
+   - No single token type works everywhere. Measured on the Verawood LMS (HTTP status):
+     enrollments, accounts, cohorts and courses return 200 with either type; the instructor
+     `list_course_role_members` returns 401 with Bearer and 200 with JWT; the teams APIs
+     return 200 with Bearer and 401 with JWT. The roster view inherits
+     `DEFAULT_AUTHENTICATION_CLASSES` (JwtAuthentication and session), while the Teams views
+     authenticate only with `BearerAuthenticationAllowInactiveUser`.
+   - `token_type_for_path` picks the scheme per endpoint: Bearer for the Teams paths and JWT
+     for everything else. JWT is the default because it is the Open edX DRF default, so a view
+     that does not override authentication accepts it. Teams is the one view that opts out.
+   - Each token type has its own cache entry and its own refresh. A 401 refreshes only the
+     token type that was refused. Tokens live in the Django cache and are never written to
+     the database.
 
 2. Courses API:
    - Metadata endpoint: `GET /api/courses/v1/courses/{course_key}`. Returns 404 if not found.
@@ -71,10 +81,18 @@ from engage.connectors.adapters.base import (
     RemoteGroup,
     RemoteMember,
 )
-from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
+from engage.connectors.http import (
+    TOKEN_TYPE_BEARER,
+    TOKEN_TYPE_JWT,
+    ConnectorHttpClient,
+    ConnectorHttpError,
+)
 from engage.connectors.models import Connector, Course
 
 logger = logging.getLogger(__name__)
+
+# The Teams views accept only opaque Bearer tokens (see the module docstring).
+_TEAMS_PATH = re.compile(r"/api/team/v0/(?:teams|team_membership)/?")
 
 # Each pattern is matched with fullmatch against the path only (no query string). Course keys
 # are quote_plus-encoded, so a key cannot add a "/" segment. Topics and detail endpoints the
@@ -85,9 +103,21 @@ OPENEDX_ALLOWLIST: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GET", re.compile(r"/api/enrollment/v1/enrollments/?")),
     ("POST", re.compile(r"/courses/[^/]+/instructor/api/list_course_role_members/?")),
     ("GET", re.compile(r"/api/cohorts/v1/courses/[^/]+/cohorts/(?:\d+/users/)?")),
-    ("GET", re.compile(r"/api/team/v0/(?:teams|team_membership)/?")),
+    ("GET", _TEAMS_PATH),
     ("GET", re.compile(r"/api/user/v1/accounts/?")),
 )
+
+
+def token_type_for_path(path: str) -> str:
+    """Return the access token type that an Open edX endpoint accepts.
+
+    Args:
+        path: Request path without query string.
+
+    Returns:
+        TOKEN_TYPE_BEARER for the Teams endpoints, otherwise TOKEN_TYPE_JWT.
+    """
+    return TOKEN_TYPE_BEARER if _TEAMS_PATH.fullmatch(path) else TOKEN_TYPE_JWT
 
 
 def _parse_datetime(val: Any) -> datetime | None:
@@ -126,14 +156,12 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
             client: Optional pre-configured ConnectorHttpClient instance.
         """
         self.connector = connector
-        if client is not None:
-            self.client = client
-        else:
-            self.client = ConnectorHttpClient(
-                connector=connector,
-                allowlist=OPENEDX_ALLOWLIST,
-                token_fetcher=self.get_token,
-            )
+        if client is None:
+            client = ConnectorHttpClient(connector=connector, allowlist=OPENEDX_ALLOWLIST)
+        # The adapter owns its token policy, so an injected client gets the same wiring.
+        client.token_fetcher = self.get_token
+        client.token_type_for = token_type_for_path
+        self.client = client
 
     def capabilities(self) -> frozenset[Capability]:
         """Return the capabilities supported by this adapter.
@@ -150,14 +178,19 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
             }
         )
 
-    def get_token(self) -> tuple[str, int]:
-        """Fetch an OAuth2 access token using client_credentials grant.
+    def get_token(self, token_type: str = TOKEN_TYPE_BEARER) -> tuple[str, int]:
+        """Fetch an OAuth2 access token of the requested type using client_credentials.
+
+        Args:
+            token_type: TOKEN_TYPE_BEARER for an opaque token, or TOKEN_TYPE_JWT for a JWT
+                (requested with token_type=jwt).
 
         Returns:
             Tuple of (access_token, expires_in_seconds).
 
         Raises:
-            ConnectorHttpError: If client credentials fail or response is invalid.
+            ConnectorHttpError: If client credentials fail, the response is invalid, or the
+                issued token is not of the requested type.
         """
         client_id = self.connector.client_id
         client_secret = self.connector.client_secret
@@ -167,11 +200,17 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
                 message="Connector client_id or secret is not configured",
             )
 
+        form: dict[str, str] = {"grant_type": "client_credentials"}
+        if token_type == TOKEN_TYPE_JWT:
+            form["token_type"] = "jwt"
+        elif token_type != TOKEN_TYPE_BEARER:
+            raise ValueError(f"Unknown token type: {token_type!r}")
+
         resp = self.client.post(
             "/oauth2/access_token",
-            data={"grant_type": "client_credentials"},
+            data=form,
             auth=HTTPBasicAuth(client_id, client_secret),
-            use_bearer=False,
+            authenticate=False,
         )
         try:
             data = resp.json()
@@ -195,6 +234,15 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
                 "auth_failed",
                 status_code=resp.status_code,
                 message="Missing access_token in token response",
+            )
+
+        # Refuse a token of the wrong type rather than send it under the wrong scheme.
+        issued_type = data.get("token_type")
+        if isinstance(issued_type, str) and issued_type.lower() != token_type:
+            raise ConnectorHttpError(
+                "auth_failed",
+                status_code=resp.status_code,
+                message=f"Token endpoint issued a {issued_type} token for a {token_type} request",
             )
 
         expires_in = data.get("expires_in", 3600)
@@ -724,15 +772,19 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
         """
         findings: list[str] = []
 
-        # 1. Check token acquisition
-        try:
-            self.client.get_bearer_token(self.get_token)
-        except ConnectorHttpError as err:
-            findings.append(f"OAuth2 authentication failed: [{err.error_code}] {err.message}")
-            return findings
-        except Exception as err:
-            findings.append(f"OAuth2 authentication failed: {err}")
-            return findings
+        # 1. Check that both token types can be issued. The roster, courses and enrolments use
+        # JWT, Teams uses Bearer, and a sync needs both.
+        for token_type in (TOKEN_TYPE_BEARER, TOKEN_TYPE_JWT):
+            try:
+                self.client.get_access_token(token_type, self.get_token)
+            except ConnectorHttpError as err:
+                findings.append(
+                    f"OAuth2 authentication failed ({token_type}): [{err.error_code}] {err.message}"
+                )
+                return findings
+            except Exception as err:
+                findings.append(f"OAuth2 authentication failed ({token_type}): {err}")
+                return findings
 
         # 2. Check API endpoint reachability
         try:
@@ -765,4 +817,5 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
 __all__ = [
     "OPENEDX_ALLOWLIST",
     "OpenEdxConnectorAdapter",
+    "token_type_for_path",
 ]

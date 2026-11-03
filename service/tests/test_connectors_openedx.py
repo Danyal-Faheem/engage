@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import urllib.parse
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -15,8 +16,15 @@ from engage.connectors.adapters.base import Capability
 from engage.connectors.adapters.openedx import (
     OPENEDX_ALLOWLIST,
     OpenEdxConnectorAdapter,
+    token_type_for_path,
 )
-from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
+from engage.connectors.http import (
+    TOKEN_TYPE_BEARER,
+    TOKEN_TYPE_JWT,
+    ConnectorHttpClient,
+    ConnectorHttpError,
+    endpoint_template,
+)
 from engage.connectors.models import Connector, Course
 from engage.identity.models import LoginProvider
 
@@ -84,16 +92,15 @@ def mock_session() -> MagicMock:
 def adapter(connector: Connector, mock_session: MagicMock) -> OpenEdxConnectorAdapter:
     """Provide an OpenEdxConnectorAdapter with mocked session."""
     cache.clear()
-    cache.set(f"connector:{connector.id}:token", "test-bearer-token", timeout=3600)
+    # Seed both token types so no test consumes a mocked response as a token request.
+    cache.set(f"connector:{connector.id}:token:bearer", "test-bearer-token", timeout=3600)
+    cache.set(f"connector:{connector.id}:token:jwt", "test-jwt-token", timeout=3600)
     client = ConnectorHttpClient(
         connector=connector,
         allowlist=OPENEDX_ALLOWLIST,
         session=mock_session,
     )
-    adapter_instance = OpenEdxConnectorAdapter(connector, client=client)
-    # Configure client token_fetcher
-    client.token_fetcher = adapter_instance.get_token
-    return adapter_instance
+    return OpenEdxConnectorAdapter(connector, client=client)
 
 
 def test_capabilities(adapter: OpenEdxConnectorAdapter) -> None:
@@ -402,6 +409,7 @@ def test_check_healthy(adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
     cache.clear()
     mock_session.request.side_effect = [
         make_mock_response(200, json_data={"access_token": "token-123", "expires_in": 3600}),
+        make_mock_response(200, json_data={"access_token": "jwt-123", "expires_in": 3600}),
         make_mock_response(200, json_data={"results": []}),
     ]
     findings = adapter.check()
@@ -422,6 +430,7 @@ def test_check_api_failure(adapter: OpenEdxConnectorAdapter, mock_session: Magic
     cache.clear()
     mock_session.request.side_effect = [
         make_mock_response(200, json_data={"access_token": "token-123", "expires_in": 3600}),
+        make_mock_response(200, json_data={"access_token": "jwt-123", "expires_in": 3600}),
         make_mock_response(403),
     ]
     findings = adapter.check()
@@ -437,13 +446,14 @@ def test_check_reports_enrolment_403_for_tracked_course(
     Course.objects.create(connector=connector, external_id="course-v1:Org+C101+2026", tracked=True)
     mock_session.request.side_effect = [
         make_mock_response(200, json_data={"access_token": "token-123", "expires_in": 3600}),
+        make_mock_response(200, json_data={"access_token": "jwt-123", "expires_in": 3600}),
         make_mock_response(200, json_data={"results": []}),
         make_mock_response(403),
     ]
     findings = adapter.check()
     assert len(findings) == 1
     assert "Enrollments API check failed: [forbidden" in findings[0]
-    enrolment_call = mock_session.request.call_args_list[2].kwargs
+    enrolment_call = mock_session.request.call_args_list[3].kwargs
     assert enrolment_call["url"] == "http://lms:8000/api/enrollment/v1/enrollments"
     assert enrolment_call["params"] == {"course_id": "course-v1:Org+C101+2026", "page_size": 1}
 
@@ -508,3 +518,239 @@ def test_next_link_to_foreign_host_never_receives_token(
     assert all(
         "evil.example.net" not in c.kwargs["url"] for c in mock_session.request.call_args_list
     )
+
+
+COURSE_ID = "course-v1:Engage+ENG101+Demo"
+ROLE_MEMBERS_PATH = (
+    "/courses/course-v1%3AEngage%2BENG101%2BDemo/instructor/api/list_course_role_members"
+)
+JWT_ISSUED = "jwt-issued-1"
+OPAQUE_ISSUED = "opaque-issued-1"
+
+
+class FakeOpenEdxLms:
+    """Answers the adapter's calls like the Verawood LMS, and records each Authorization header.
+
+    Tokens are issued by the token endpoint. A path in ``reject_once`` gets a 401 the first
+    time it is called with that exact Authorization header, which models an expired token.
+    """
+
+    def __init__(self) -> None:
+        """Start with no recorded calls and no rejections."""
+        self.calls: list[tuple[str, str, str]] = []
+        self.token_requests: list[str] = []
+        self.reject_once: set[str] = set()
+
+    def __call__(self, **kwargs: Any) -> requests.Response:
+        """Serve one request made through the mocked requests.Session."""
+        url: str = kwargs["url"]
+        method: str = kwargs["method"]
+        parsed = urllib.parse.urlsplit(url)
+        path = parsed.path
+        if path == "/oauth2/access_token":
+            form = kwargs["data"]
+            if form.get("token_type") == "jwt":
+                self.token_requests.append(TOKEN_TYPE_JWT)
+                return make_mock_response(
+                    200,
+                    json_data={"access_token": JWT_ISSUED, "token_type": "JWT", "expires_in": 3600},
+                )
+            self.token_requests.append(TOKEN_TYPE_BEARER)
+            return make_mock_response(
+                200,
+                json_data={
+                    "access_token": OPAQUE_ISSUED,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                },
+            )
+
+        authorization = (kwargs.get("headers") or {}).get("Authorization", "")
+        self.calls.append((method, endpoint_template(method, url), authorization))
+        if authorization in self.reject_once:
+            self.reject_once.discard(authorization)
+            return make_mock_response(401)
+
+        if method == "POST" and path.endswith("/instructor/api/list_course_role_members"):
+            return make_mock_response(
+                200, json_data={"users": [{"username": "staff1"}], "num_pages": 1}
+            )
+        if path.startswith("/api/courses/v1/courses/"):
+            return make_mock_response(
+                200, json_data={"id": COURSE_ID, "name": "Demo", "number": "ENG101"}
+            )
+        if path == "/api/enrollment/v1/enrollments":
+            return make_mock_response(
+                200, json_data={"results": [{"user": "learner1", "is_active": True}], "next": None}
+            )
+        if path.startswith("/api/cohorts/v1/courses/") and path.endswith("/cohorts/"):
+            return make_mock_response(200, json_data=[{"id": 7, "name": "Cohort A"}])
+        if path.startswith("/api/cohorts/v1/courses/") and path.endswith("/users/"):
+            return make_mock_response(
+                200, json_data={"results": [{"username": "learner1"}], "num_pages": 1}
+            )
+        if path == "/api/team/v0/teams/":
+            if "page=2" in url:
+                return make_mock_response(
+                    200, json_data={"results": [{"id": "t2", "name": "Team 2"}], "next": None}
+                )
+            return make_mock_response(
+                200,
+                json_data={
+                    "results": [{"id": "t1", "name": "Team 1"}],
+                    "next": f"http://lms:8000/api/team/v0/teams/?course_id={COURSE_ID}&page=2",
+                },
+            )
+        if path == "/api/team/v0/team_membership/":
+            return make_mock_response(
+                200, json_data={"results": [{"user": {"username": "learner1"}}], "next": None}
+            )
+        if path == "/api/user/v1/accounts":
+            return make_mock_response(200, json_data=[{"id": 42, "username": "learner1"}])
+        raise AssertionError(f"unexpected request {method} {url}")
+
+
+@pytest.fixture
+def fake_lms(adapter: OpenEdxConnectorAdapter, mock_session: MagicMock) -> FakeOpenEdxLms:
+    """Route the mocked session through FakeOpenEdxLms, with no cached tokens."""
+    cache.clear()
+    lms = FakeOpenEdxLms()
+    mock_session.request.side_effect = lms
+    return lms
+
+
+def test_token_type_policy_per_path() -> None:
+    """Teams paths take opaque Bearer tokens. Every other Open edX path takes JWT."""
+    assert token_type_for_path("/api/team/v0/teams/") == TOKEN_TYPE_BEARER
+    assert token_type_for_path("/api/team/v0/team_membership/") == TOKEN_TYPE_BEARER
+    assert token_type_for_path("/api/courses/v1/courses/course-v1%3AX%2BY%2BZ") == TOKEN_TYPE_JWT
+    assert token_type_for_path("/api/enrollment/v1/enrollments") == TOKEN_TYPE_JWT
+    assert token_type_for_path(ROLE_MEMBERS_PATH) == TOKEN_TYPE_JWT
+    assert token_type_for_path("/api/cohorts/v1/courses/x/cohorts/") == TOKEN_TYPE_JWT
+    assert token_type_for_path("/api/user/v1/accounts") == TOKEN_TYPE_JWT
+    # A lookalike path is not a Teams path.
+    assert token_type_for_path("/api/team/v0/teams_export") == TOKEN_TYPE_JWT
+
+
+def test_every_endpoint_sends_the_scheme_it_accepts(
+    adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
+) -> None:
+    """Each endpoint family gets the expected scheme, and the token types are fetched once each."""
+    assert adapter.get_course(COURSE_ID) is not None
+    assert list(adapter.iter_enrollments(COURSE_ID))
+    assert list(adapter.iter_groups(COURSE_ID))
+    assert adapter.resolve_user_ids(["learner1"]) == {"learner1": "42"}
+
+    expected = {
+        "GET /api/courses/v1/courses/{course_key}": "JWT",
+        "GET /api/enrollment/v1/enrollments": "JWT",
+        "POST /courses/{course_key}/instructor/api/list_course_role_members": "JWT",
+        "GET /api/cohorts/v1/courses/{course_key}/cohorts/": "JWT",
+        "GET /api/cohorts/v1/courses/{course_key}/cohorts/{id}/users/": "JWT",
+        "GET /api/team/v0/teams/": "Bearer",
+        "GET /api/team/v0/team_membership/": "Bearer",
+        "GET /api/user/v1/accounts": "JWT",
+    }
+    observed: dict[str, set[str]] = {}
+    for _method, endpoint, authorization in fake_lms.calls:
+        observed.setdefault(endpoint, set()).add(authorization.split(" ", 1)[0])
+    assert observed == {endpoint: {scheme} for endpoint, scheme in expected.items()}
+    # The header carries the token of its own type, not the other one.
+    assert {auth for _m, _e, auth in fake_lms.calls if auth.startswith("Bearer ")} == {
+        f"Bearer {OPAQUE_ISSUED}"
+    }
+    assert {auth for _m, _e, auth in fake_lms.calls if auth.startswith("JWT ")} == {
+        f"JWT {JWT_ISSUED}"
+    }
+    assert sorted(fake_lms.token_requests) == [TOKEN_TYPE_BEARER, TOKEN_TYPE_JWT]
+
+
+def test_jwt_401_refreshes_only_the_jwt(
+    connector: Connector, adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
+) -> None:
+    """An expired JWT is replaced on its own, and the cached opaque token is left alone."""
+    cache.set(f"connector:{connector.id}:token:jwt", "jwt-expired", timeout=3600)
+    cache.set(f"connector:{connector.id}:token:bearer", "opaque-live", timeout=3600)
+    fake_lms.reject_once.add("JWT jwt-expired")
+
+    assert adapter.get_course(COURSE_ID) is not None
+    assert fake_lms.token_requests == [TOKEN_TYPE_JWT]
+    assert fake_lms.calls == [
+        ("GET", "GET /api/courses/v1/courses/{course_key}", "JWT jwt-expired"),
+        ("GET", "GET /api/courses/v1/courses/{course_key}", f"JWT {JWT_ISSUED}"),
+    ]
+
+    # Teams still uses the untouched opaque token, with no new token request.
+    assert list(adapter.iter_groups(COURSE_ID))
+    assert fake_lms.token_requests == [TOKEN_TYPE_JWT]
+    assert cache.get(f"connector:{connector.id}:token:bearer") == "opaque-live"
+    assert ("GET", "GET /api/team/v0/teams/", "Bearer opaque-live") in fake_lms.calls
+
+
+def test_bearer_401_refreshes_only_the_opaque_token(
+    connector: Connector, adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
+) -> None:
+    """A rejected Teams token is replaced on its own, and the cached JWT is left alone."""
+    cache.set(f"connector:{connector.id}:token:jwt", "jwt-live", timeout=3600)
+    cache.set(f"connector:{connector.id}:token:bearer", "opaque-expired", timeout=3600)
+    fake_lms.reject_once.add("Bearer opaque-expired")
+
+    assert list(adapter.iter_groups(COURSE_ID))
+    assert fake_lms.token_requests == [TOKEN_TYPE_BEARER]
+    assert ("GET", "GET /api/team/v0/teams/", f"Bearer {OPAQUE_ISSUED}") in fake_lms.calls
+    assert cache.get(f"connector:{connector.id}:token:jwt") == "jwt-live"
+    assert cache.get(f"connector:{connector.id}:token:bearer") == OPAQUE_ISSUED
+
+
+def test_get_token_requests_the_type_it_is_asked_for(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A JWT request carries token_type=jwt, and a bearer request does not."""
+    mock_session.request.side_effect = [
+        make_mock_response(
+            200, json_data={"access_token": JWT_ISSUED, "token_type": "JWT", "expires_in": 60}
+        ),
+        make_mock_response(200, json_data={"access_token": OPAQUE_ISSUED, "expires_in": 60}),
+    ]
+    assert adapter.get_token(TOKEN_TYPE_JWT) == (JWT_ISSUED, 60)
+    assert mock_session.request.call_args.kwargs["data"] == {
+        "grant_type": "client_credentials",
+        "token_type": "jwt",
+    }
+    assert adapter.get_token(TOKEN_TYPE_BEARER) == (OPAQUE_ISSUED, 60)
+    assert mock_session.request.call_args.kwargs["data"] == {"grant_type": "client_credentials"}
+
+
+def test_jwt_request_refuses_an_opaque_token(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """If the LMS ignores token_type=jwt, the token is refused instead of sent as "JWT <opaque>"."""
+    mock_session.request.return_value = make_mock_response(
+        200, json_data={"access_token": "opaque", "token_type": "Bearer", "expires_in": 60}
+    )
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        adapter.get_token(TOKEN_TYPE_JWT)
+    assert exc_info.value.error_code == "auth_failed"
+    assert "Bearer token for a jwt request" in exc_info.value.message
+
+
+def test_check_acquires_both_token_types(
+    adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
+) -> None:
+    """check() proves both token types can be issued, since a sync needs both."""
+    assert adapter.check() == []
+    assert fake_lms.token_requests == [TOKEN_TYPE_BEARER, TOKEN_TYPE_JWT]
+
+
+def test_check_reports_a_refused_jwt_token(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A JWT that cannot be issued is named in the finding, even when the opaque token works."""
+    cache.clear()
+    mock_session.request.side_effect = [
+        make_mock_response(200, json_data={"access_token": "opaque", "expires_in": 60}),
+        make_mock_response(401),
+    ]
+    findings = adapter.check()
+    assert len(findings) == 1
+    assert findings[0].startswith("OAuth2 authentication failed (jwt):")
