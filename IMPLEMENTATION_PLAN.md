@@ -1539,7 +1539,7 @@ No `if (await …isVisible())` guards (3.9 lesson).
    Studio → enable deep linking on the Engage block → the picker opens in a new tab → choose an
    event → Studio shows the selection → the learner launch lands on that event.
 
-**Evidence (Playwright, 2026-11-03, worktree branch `worktree-agent-ad349f2fc5e69063a`):**
+**Evidence (Playwright, 2026-11-03, worktree branch `worktree-agent-a85d35a56c33a4b12`):**
 - The test-only LTI platform (`engage.fake_lms`, gated by `ENGAGE_TEST_FAKE_LMS` and DEBUG)
   signs real id_tokens and verifies Deep Linking responses against `/lti/jwks/`. Commits
   `7e31bda`, `93e6151`, `5a2809e`, `7e91775`.
@@ -1547,12 +1547,28 @@ No `if (await …isVisible())` guards (3.9 lesson).
   Manage menu run from real seeded data and real launches. The remaining route mocks are the
   attendance-export 403 and the manage-page club-list 500, both error states the seed cannot
   produce.
-- Counts: Chromium 69/69, WebKit 69/69. Firefox: 10 browser-free specs pass and 59 fail at
-  `browserType.launch` in this sandbox (the Firefox binary cannot start under the agent sandbox), so
-  Firefox is not verified here.
-- Not covered by e2e: plan flow 1 (the sync is seeded directly, not run), flow 5 (deep-link
-  resource launch landing on the club), flow 6 (roster removal then sync), and the opt-out causing
-  a rail to disappear (the switch only changes what peers see; covered by the backend test).
+- Flows 1, 5 and 6 of this section are covered by e2e:
+  - Flow 1 (staff track, real sync, learner sees both spaces): `frontend/e2e/roster-sync.spec.ts`.
+    The Open edX roster is served by `engage.fake_lms.openedx` (`/fake_lms/openedx/...`) and read
+    by `engage_sync --once`. Staff track the course in the Django admin. The learner signs in
+    first to see "0 spaces", then reloads after the sync.
+  - Flow 5 (deep-link picker, verified `ltiResourceLink` with `engage_target=org:<id>`, then a
+    resource launch that lands on the club under `/c/<ctx>/`): `frontend/e2e/deep-link.spec.ts`
+    ("deep-linked resource launch"). This test found a bug, now fixed in `728bfe7`: the
+    `engage_target` redirect used the LMS course key as the context segment instead of the
+    context primary key.
+  - Flow 6 (learner removed from the fake roster, then Sync now and `engage_sync --once`, then
+    both spaces and the course event are gone): `frontend/e2e/roster-sync.spec.ts`.
+  - Flows 2, 3 and 4 were not part of this change. Their existing e2e coverage is unchanged, and
+    flow 3 is only partly covered there (a non-officer's direct space URL in
+    `course-spaces.spec.ts`).
+- Counts: Chromium 75/75 and WebKit 75/75, run locally with `make frontend-e2e`. Firefox is
+  verified in CI only. The `e2e` job runs one matrix leg per project, and Firefox has not been
+  observed passing in CI yet. The bundled Firefox does not launch on the owner's macOS (`Could not
+  find profile folder`), so it was not run locally and no Firefox count is claimed.
+- Not covered by e2e: the real Open edX sync (the roster is the fake's recorded JSON), the
+  opt-out causing a rail to disappear (the switch only changes what peers see; covered by the
+  backend test), and the `tutor dev` runs 1 to 7, which need a live Tutor stack.
 
 **Live tutor dev acceptance (2026-11-03).** Engage `f988103` (main, clean tree), Tutor 22.0.2
 (`openedx-dev:22.0.2`, Verawood), `xblock-lti-consumer` 11.3.1 in the LMS image, demo course

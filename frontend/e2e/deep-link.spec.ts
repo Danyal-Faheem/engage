@@ -1,6 +1,11 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { CLUB_NAME, COURSE_SPACE_NAME, launchDeepLinkAsInstructor } from "./support/lti";
+import {
+  CLUB_NAME,
+  COURSE_SPACE_NAME,
+  launchDeepLinkAsInstructor,
+  launchResourceWithTargetAsLearner,
+} from "./support/lti";
 
 /*
  * LTI Deep Linking picker (plan 6.11, 6.13). Each test starts a real deep linking request from the
@@ -148,5 +153,38 @@ test.describe("deep link picker", () => {
     );
     expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
     await context.close();
+  });
+});
+
+test.describe("deep-linked resource launch", () => {
+  const CLUB_SPACE_PATH = /\/c\/[0-9a-f-]{36}\/clubs\/robotics-society$/;
+
+  test("the verified target launches a learner into the club inside the course context", async ({
+    browser,
+  }) => {
+    const pickerContext = await browser.newContext();
+    const picker = await launchDeepLinkAsInstructor(pickerContext);
+    await picker.getByRole("option", { name: new RegExp(CLUB_NAME) }).click();
+    await picker.getByRole("button", { name: "Add to course" }).click();
+    await expectVerifiedReturn(picker, [/^engage_target=org:[0-9a-f-]{36}$/]);
+    await expect(picker.locator("ol > li").first()).toContainText("type ltiResourceLink");
+
+    // The club id comes from the API, so the verified custom value must name the real club.
+    const clubResponse = await picker.request.get("/api/v1/organizations/robotics-society/");
+    const club = (await clubResponse.json()) as { id: string; name: string };
+    expect(club.name).toBe(CLUB_NAME);
+    const verifiedItem = await picker.locator("ol > li code").first().textContent();
+    expect(verifiedItem).toBe(`engage_target=org:${club.id}`);
+    await pickerContext.close();
+
+    const learnerContext = await browser.newContext();
+    const tab = await launchResourceWithTargetAsLearner(
+      learnerContext,
+      `org:${club.id}`,
+      CLUB_SPACE_PATH,
+    );
+    await expect(tab.getByRole("heading", { level: 1, name: CLUB_NAME })).toBeVisible();
+    await expect(tab.getByText("Club not found", { exact: true })).toHaveCount(0);
+    await learnerContext.close();
   });
 });

@@ -82,6 +82,34 @@ export async function launchUnmirroredCourseAsLearner(context: BrowserContext): 
 }
 
 /**
+ * Starts a resource launch that carries a custom `engage_target`, the way an LMS launches a content
+ * item that a Deep Linking response created. The launch opens in a new tab and signs in on the fake
+ * provider, so it needs a fresh browser context.
+ *
+ * @param context - Fresh browser context.
+ * @param engageTarget - Value of the custom `engage_target` parameter, such as `org:<uuid>`.
+ * @param landing - URL the new tab must reach once the launch completes.
+ * @returns The new tab, on the landing page.
+ */
+export async function launchResourceWithTargetAsLearner(
+  context: BrowserContext,
+  engageTarget: string,
+  landing: RegExp,
+): Promise<Page> {
+  const tab = await context.newPage();
+  const query = new URLSearchParams({
+    persona: "learner",
+    kind: "resource",
+    engage_target: engageTarget,
+  });
+  await tab.goto(`/fake_lms/launch/?${query.toString()}`);
+  await tab.getByRole("button", { name: "Sign In as Learner" }).click();
+  await tab.waitForURL(landing);
+  await expect(tab.getByTestId("user-menu")).toBeVisible();
+  return tab;
+}
+
+/**
  * Starts a deep linking request as the instructor, which lands on the picker.
  *
  * @param context - Fresh browser context.

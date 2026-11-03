@@ -119,6 +119,12 @@ jobs:
       - run: make frontend-qa
 
   e2e:
+    # One leg per Playwright project. The legs run in parallel, fail-fast is off so one browser
+    # failure does not hide the others, and each leg installs only its own browser.
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox, webkit]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,15 +140,14 @@ jobs:
       - run: npm ci
         working-directory: frontend
       - run: uv sync --locked --all-packages --group dev
-      # Chromium only keeps CI time down. Firefox and WebKit run locally with `make frontend-e2e`.
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps ${{ matrix.project }}
         working-directory: frontend
       # Starts the test LTI platform and the dev servers itself (see frontend/playwright.config.ts).
-      - run: make frontend-e2e E2E_ARGS="--project=chromium"
+      - run: make frontend-e2e E2E_ARGS="--project=${{ matrix.project }}"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.project }}
           path: |
             frontend/playwright-report
             frontend/test-results
