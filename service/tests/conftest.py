@@ -1,13 +1,21 @@
+import datetime
 import functools
 import os
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from django.core.cache import cache
 from django.db import connection
+
+from local_server import LocalServer
 
 os.environ.setdefault("DJANGO_DEBUG", "1")
 os.environ.setdefault("DJANGO_SECRET_KEY", "test-only-secret-key")
@@ -85,3 +93,62 @@ def doctor_ready(db: Any, settings: Any) -> None:
         is_active=True,
         activated_at=timezone.now(),
     )
+
+
+@pytest.fixture
+def local_server() -> Iterator[Callable[..., LocalServer]]:
+    """Start LocalServers that are stopped after the test.
+
+    Returns:
+        A factory taking an optional (certificate path, key path) pair for HTTPS.
+    """
+    started: list[LocalServer] = []
+
+    def start(tls: tuple[str, str] | None = None) -> LocalServer:
+        server = LocalServer(tls)
+        started.append(server)
+        return server
+
+    yield start
+    for server in started:
+        server.stop()
+
+
+@pytest.fixture
+def self_signed_cert(tmp_path: Path) -> Callable[..., tuple[str, str]]:
+    """Write self-signed certificates for the given host names.
+
+    Returns:
+        A function taking a host name and returning (certificate path, key path). The
+        certificate is its own trust anchor, so it can be used as REQUESTS_CA_BUNDLE.
+    """
+
+    def make(hostname: str) -> tuple[str, str]:
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
+        now = datetime.datetime.now(datetime.UTC)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        cert_path = tmp_path / f"{hostname}.crt"
+        key_path = tmp_path / f"{hostname}.key"
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        return str(cert_path), str(key_path)
+
+    return make

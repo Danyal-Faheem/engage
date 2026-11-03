@@ -22,8 +22,10 @@ from django.http import (
 )
 from django.http.response import HttpResponseRedirectBase
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.cache import add_never_cache_headers
 from django.utils.html import escape
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
@@ -46,6 +48,7 @@ from .models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
+from .registration import RegistrationError, frame_origin_for, register_platform
 from .services import (
     CORRELATION_COOKIE,
     LTIError,
@@ -523,3 +526,106 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
         f"script-src 'nonce-{script_nonce}'; form-action {return_origin};"
     )
     return response
+
+
+REGISTERED_MESSAGE = "Registered — waiting for approval by Engage staff."
+
+
+def _registration_page(
+    nonce: str, *, ok: bool, message: str, status: int, frame_origin: str | None, code: str = ""
+) -> HttpResponse:
+    """Render the Dynamic Registration result page with its security headers.
+
+    The page may be framed only by the platform that is registering, and only once that
+    platform's configuration URL has passed validation. The response is not cached, sends no
+    Referer, and is marked as already logged so Django's request logger does not write the
+    request path, which holds the invite token, into the application log.
+
+    Args:
+        nonce: CSP nonce shared by the page's inline style and script.
+        ok: Whether the registration succeeded.
+        message: Text to show. It must already be safe to display.
+        code: Stable error code shown to the reader, empty on success.
+        status: HTTP status code.
+        frame_origin: Origin allowed to frame the page, or None to forbid framing.
+
+    Returns:
+        The rendered response.
+    """
+    html = render_to_string(
+        "lti/register_result.html", {"nonce": nonce, "ok": ok, "message": message, "code": code}
+    )
+    response = HttpResponse(html, status=status, content_type="text/html; charset=utf-8")
+    ancestors = frame_origin or "'none'"
+    response["Content-Security-Policy"] = (
+        f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; "
+        f"base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}"
+    )
+    response["Referrer-Policy"] = "no-referrer"
+    add_never_cache_headers(response)
+    if frame_origin is None:
+        response["X-Frame-Options"] = "DENY"
+    vars(response)["_has_been_logged"] = True
+    return response
+
+
+@xframe_options_exempt
+@sensitive_variables("invite_token")
+def register_view(request: HttpRequest, invite_token: str) -> HttpResponse:
+    """Run LTI Dynamic Registration for a platform that opened an invite URL.
+
+    The platform sends ``openid_configuration`` and, optionally, ``registration_token`` as query
+    parameters. The invite token in the path is the only authority. Nothing in the response
+    reflects what the platform sent, and no URL Engage builds is derived from the Host header.
+
+    Args:
+        request: Incoming HTTP request.
+        invite_token: Plaintext invite token from the URL path.
+
+    Returns:
+        A small HTML page with the outcome, which also tells the platform the flow is over.
+    """
+    nonce = secrets.token_urlsafe(16)
+    if request.method != "GET":
+        response = _registration_page(
+            nonce,
+            ok=False,
+            message="Open the registration link from your platform.",
+            code="method_not_allowed",
+            status=405,
+            frame_origin=None,
+        )
+        response["Allow"] = "GET"
+        return response
+    openid_configuration = request.GET.get("openid_configuration", "")
+    try:
+        register_platform(
+            invite_token, openid_configuration, request.GET.get("registration_token", "")
+        )
+    except RegistrationError as err:
+        return _registration_page(
+            nonce,
+            ok=False,
+            message=err.message,
+            code=err.code,
+            status=err.status_code,
+            frame_origin=frame_origin_for(openid_configuration) if err.url_validated else None,
+        )
+    except Exception as err:
+        # Log the class only. The traceback and message can carry URLs and tokens.
+        logger.error("LTI dynamic registration crashed: %s", type(err).__name__)
+        return _registration_page(
+            nonce,
+            ok=False,
+            message=RegistrationError("internal_error").message,
+            code="internal_error",
+            status=500,
+            frame_origin=None,
+        )
+    return _registration_page(
+        nonce,
+        ok=True,
+        message=REGISTERED_MESSAGE,
+        status=200,
+        frame_origin=frame_origin_for(openid_configuration),
+    )

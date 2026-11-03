@@ -1407,3 +1407,55 @@ def test_doctor_counts_a_redirect_as_reachable_and_never_follows_it(
     assert "[status 301]" in output
     assert "unreachable" not in output
     assert seen == ["/"]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("base_url", "debug", "override", "expected_line"),
+    [
+        (
+            "https://engage.example.edu",
+            False,
+            False,
+            "[OK]   LTI Dynamic Registration will register",
+        ),
+        (
+            "http://engage.example.edu",
+            False,
+            False,
+            "[WARN] LTI Dynamic Registration is unavailable",
+        ),
+        ("http://engage.example.edu", True, False, "[OK]   LTI Dynamic Registration will register"),
+        ("https://engage.example.edu", True, True, "[WARN] ENGAGE_DR_ALLOW_PRIVATE_HOSTS is on"),
+    ],
+)
+def test_doctor_checks_dynamic_registration(
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str,
+    debug: bool,
+    override: bool,
+    expected_line: str,
+) -> None:
+    """Registration needs a usable public URL, and the SSRF override is always flagged."""
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
+    monkeypatch.setattr(settings, "DEBUG", debug)
+    monkeypatch.setattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", override)
+    out = io.StringIO()
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert expected_line in out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize("base_url", ["", "http://testserver"])
+def test_doctor_does_not_report_a_missing_public_url_twice(
+    monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    """An unset or placeholder URL is one failure, with no extra Dynamic Registration line."""
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
+    out = io.StringIO()
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert "Dynamic Registration" not in out.getvalue()

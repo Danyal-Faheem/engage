@@ -18,6 +18,7 @@ from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
+from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -35,6 +36,7 @@ from .models import (
 ATTEMPT_TTL = timedelta(minutes=5)
 INVITE_TTL = timedelta(hours=24)
 INVITE_TOKEN_MAX_LENGTH = 128
+PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
 SESSION_TTL = timedelta(hours=8)
 ELEVATED_ROLE_TTL = timedelta(minutes=30)
 CORRELATION_COOKIE = "engage_lti_correlation"
@@ -154,6 +156,10 @@ class RegistrationNotFound(LTIError):  # noqa: N818
 
 class LTIValidationError(LTIError):
     """Raised when an incoming LTI message fails validation or claim checks."""
+
+
+class PublicUrlNotConfiguredError(LTIError):
+    """Raised when ENGAGE_PUBLIC_BASE_URL cannot be used to build registration URLs."""
 
 
 def has_elevated_role(grant: LaunchGrant | object) -> bool:
@@ -1159,6 +1165,30 @@ def resolve_post_launch_destination(
     return f"/c/{pending.context.id}/" if pending.context else "/"
 
 
+def public_base_url() -> str:
+    """Return the public origin of this install, for URLs a remote platform will call.
+
+    The value comes from ENGAGE_PUBLIC_BASE_URL and never from the request Host header, which a
+    caller controls. The development placeholder and plain http are accepted only under DEBUG.
+
+    Returns:
+        The origin with no trailing slash, for example ``https://engage.institution.edu``.
+
+    Raises:
+        PublicUrlNotConfiguredError: If the setting is empty, is the placeholder, or is not
+            https outside DEBUG.
+    """
+    base_url = str(settings.ENGAGE_PUBLIC_BASE_URL or "").strip().rstrip("/")
+    if not base_url:
+        raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is not set.")
+    if not settings.DEBUG:
+        if base_url == PLACEHOLDER_PUBLIC_BASE_URL:
+            raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is the placeholder.")
+        if not base_url.startswith("https://"):
+            raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL must be https.")
+    return base_url
+
+
 def create_registration_invite(
     created_by: User,
     *,
@@ -1189,6 +1219,21 @@ def create_registration_invite(
         expires_at=issued_at + INVITE_TTL,
     )
     return invite, token
+
+
+def registration_invite_url(token: str) -> str:
+    """Build the URL a platform administrator opens to start Dynamic Registration.
+
+    Args:
+        token: Plaintext invite token.
+
+    Returns:
+        ``<public base URL>/lti/register/<token>/``.
+
+    Raises:
+        PublicUrlNotConfiguredError: If the public base URL cannot be used.
+    """
+    return f"{public_base_url()}{reverse('lti:register', kwargs={'invite_token': token})}"
 
 
 def find_valid_invite(token: str) -> RegistrationInvite | None:

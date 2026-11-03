@@ -1,18 +1,49 @@
-"""Shared guards for outbound HTTP: origin comparison, body caps, and timeouts.
+"""Shared guards for outbound HTTP: origin comparison, body caps, timeouts, and an SSRF guard.
 
 The Open edX connector client and LTI Dynamic Registration both talk to a remote LMS, and both
 must bound what a remote server can make Engage read. The pieces they have in common live here so
 there is one implementation of each guard.
+
+``guarded_request`` is for URLs that a remote party chose, such as the ``openid_configuration``
+URL a platform hands to Dynamic Registration. It refuses non-public addresses, resolves the host
+once and connects to that address (so a second DNS answer cannot redirect the connection), never
+follows redirects, and bounds the time and size of the response. It is deliberately not built on
+``requests``: that library reads proxy settings, ``.netrc`` credentials and CA bundles from the
+environment, any of which can undo a connection guard.
 """
 
 from __future__ import annotations
 
+import ipaddress
+import os
+import socket
+import ssl
+import time
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+
+import certifi
+import urllib3
+from urllib3 import exceptions as urllib3_exceptions
 
 DEFAULT_CONNECT_TIMEOUT = 3.0
+DEFAULT_READ_TIMEOUT = 10.0
+# A slow server can keep every individual read inside the read timeout and still drip for ever.
+TOTAL_DEADLINE_SECONDS = 20.0
 STREAM_CHUNK_SIZE = 65536
+MAX_URL_LENGTH = 2048
+MAX_PINNED_ADDRESSES = 3
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+# Reasons a guarded request can fail. They are stable and safe to log.
+REASON_URL = "url"
+REASON_HOST_REFUSED = "host_refused"
+REASON_UNRESOLVABLE = "unresolvable"
+REASON_TRANSPORT = "transport"
+REASON_REDIRECT = "redirect"
+REASON_TOO_LARGE = "too_large"
+REASON_ENCODING = "encoding"
 
 
 class ResponseTooLarge(Exception):  # noqa: N818
@@ -97,3 +128,369 @@ def read_capped_body(chunks: Iterable[bytes], max_bytes: int) -> bytes:
             if len(body) > max_bytes:
                 raise ResponseTooLarge(max_bytes)
     return bytes(body)
+
+
+class GuardError(Exception):
+    """A guarded request was refused or failed. The message is a stable reason, never a URL."""
+
+    def __init__(self, reason: str) -> None:
+        """Initialize the error.
+
+        Args:
+            reason: One of the REASON_* constants.
+        """
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Target:
+    """A parsed, vetted request target."""
+
+    scheme: str
+    host: str  # lower-case ASCII, IPv6 without brackets
+    port: int
+    path_and_query: str
+
+    @property
+    def host_header(self) -> str:
+        """Return the Host header value, with the port only when it is not the default.
+
+        Returns:
+            The value to send as ``Host``.
+        """
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        if self.port == _DEFAULT_PORTS[self.scheme]:
+            return host
+        return f"{host}:{self.port}"
+
+    @property
+    def origin(self) -> str:
+        """Return the origin (scheme, host and non-default port) of the target.
+
+        Returns:
+            For example ``https://lms.example.edu``, usable in a CSP source list.
+        """
+        return f"{self.scheme}://{self.host_header}"
+
+
+def parse_target(url: str, *, allow_http: bool = False) -> Target:
+    """Vet and parse an absolute URL supplied by a remote party.
+
+    The scheme must be https (http only when allow_http), and the URL must carry no fragment and
+    no userinfo. Nothing about the URL is resolved or fetched here.
+
+    Args:
+        url: The URL to vet.
+        allow_http: Whether plain http is acceptable (development only).
+
+    Returns:
+        The parsed target.
+
+    Raises:
+        GuardError: With REASON_URL if the URL is not acceptable.
+    """
+    if (
+        not isinstance(url, str)
+        or not url
+        or len(url) > MAX_URL_LENGTH
+        or any(ord(char) <= 0x20 or ord(char) == 0x7F or char == "\\" for char in url)
+    ):
+        raise GuardError(REASON_URL)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise GuardError(REASON_URL) from None
+    scheme = parts.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or (scheme == "http" and not allow_http):
+        raise GuardError(REASON_URL)
+    if "#" in url or parts.fragment or "@" in parts.netloc or not parts.hostname or port == 0:
+        raise GuardError(REASON_URL)
+    try:
+        host = parts.hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise GuardError(REASON_URL) from None
+    path_and_query = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    return Target(scheme, host, port or _DEFAULT_PORTS[scheme], path_and_query)
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 address an IPv6 address carries, for the transition formats that carry one.
+
+    Args:
+        ip: An IPv6 address.
+
+    Returns:
+        The embedded IPv4 address for IPv4-mapped, 6to4 and NAT64 (64:ff9b::/96) addresses,
+        otherwise None.
+    """
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip in ipaddress.ip_network("64:ff9b::/96"):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def is_public_address(address: str) -> bool:
+    """Decide whether an IP address is a routable public unicast address.
+
+    Loopback, private, link-local, multicast, unspecified, reserved, carrier-grade NAT and
+    documentation ranges are all refused, and so is an IPv6 address that wraps one of those
+    IPv4 addresses (``::ffff:127.0.0.1``, 6to4, NAT64).
+
+    Args:
+        address: Textual IPv4 or IPv6 address. An IPv6 zone suffix (``%eth0``) is ignored.
+
+    Returns:
+        True only if the address is public.
+    """
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            return is_public_address(str(embedded))
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_unspecified
+            or ip.is_reserved
+        )
+    )
+
+
+def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list[str]:
+    """Resolve a host once and vet every address it resolved to.
+
+    Every answer must be public. A host with one public and one internal address is refused, not
+    filtered, because a caller that picks an address later could be steered to the internal one.
+
+    Args:
+        host: Host name or IP literal from parse_target.
+        port: Port, used only to shape the lookup.
+        allow_private: Skip the public-address check (development only).
+
+    Returns:
+        The vetted addresses, in resolver order, de-duplicated and capped.
+
+    Raises:
+        GuardError: With REASON_UNRESOLVABLE if the host does not resolve, or REASON_HOST_REFUSED
+            if any address is not public.
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise GuardError(REASON_UNRESOLVABLE) from None
+    addresses: list[str] = []
+    for family, _, _, _, sockaddr in infos:
+        if family not in (socket.AF_INET, socket.AF_INET6):
+            continue
+        address = str(sockaddr[0]).split("%", 1)[0]
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise GuardError(REASON_UNRESOLVABLE)
+    if not allow_private and not all(is_public_address(address) for address in addresses):
+        raise GuardError(REASON_HOST_REFUSED)
+    return addresses[:MAX_PINNED_ADDRESSES]
+
+
+@dataclass(frozen=True)
+class GuardedResponse:
+    """The vetted result of a guarded request."""
+
+    status_code: int
+    body: bytes
+    headers: Mapping[str, str]
+
+
+def _ca_bundle() -> str:
+    """Return the CA bundle used to verify remote servers.
+
+    The same variables ``requests`` honours, so an institution whose LMS uses a private CA
+    configures it once for connectors and Dynamic Registration alike.
+
+    Returns:
+        Path to a CA bundle file or directory.
+    """
+    return (
+        os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or certifi.where()
+    )
+
+
+def _connection_pool(
+    target: Target, address: str, timeout: urllib3.Timeout
+) -> urllib3.HTTPConnectionPool:
+    """Build a one-connection pool that dials a vetted address for a named host.
+
+    Args:
+        target: The vetted request target.
+        address: The vetted IP address to connect to.
+        timeout: Connect and read timeouts.
+
+    Returns:
+        A pool that connects to the address. For https, the certificate is checked against the
+        original host name, and that name is sent as the SNI server name.
+    """
+    if target.scheme == "https":
+        ca_bundle = _ca_bundle()
+        is_directory = os.path.isdir(ca_bundle)
+        return urllib3.HTTPSConnectionPool(
+            address,
+            target.port,
+            timeout=timeout,
+            retries=False,
+            cert_reqs="CERT_REQUIRED",
+            ca_certs=None if is_directory else ca_bundle,
+            ca_cert_dir=ca_bundle if is_directory else None,
+            assert_hostname=target.host,
+            server_hostname=target.host,
+            ssl_minimum_version=ssl.TLSVersion.TLSv1_2,
+        )
+    return urllib3.HTTPConnectionPool(address, target.port, timeout=timeout, retries=False)
+
+
+def _is_connect_failure(error: BaseException) -> bool:
+    """Tell a failure to reach an address apart from one after the connection was made.
+
+    Args:
+        error: Exception raised by urllib3.
+
+    Returns:
+        True if the next address is worth trying.
+    """
+    reason = getattr(error, "reason", None)
+    connect_errors = (
+        urllib3_exceptions.NewConnectionError,
+        urllib3_exceptions.ConnectTimeoutError,
+    )
+    return isinstance(error, connect_errors) or isinstance(reason, connect_errors)
+
+
+def guarded_request(
+    method: str,
+    url: str,
+    *,
+    max_bytes: int,
+    headers: Mapping[str, str] | None = None,
+    body: bytes | None = None,
+    allow_http: bool = False,
+    allow_private: bool = False,
+    timeout: tuple[float, float] = (DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT),
+) -> GuardedResponse:
+    """Send one HTTP request to a URL a remote party supplied, without trusting it.
+
+    The URL is vetted, the host is resolved exactly once, every resulting address must be public,
+    and the connection goes to a resolved address with the original host name in Host and SNI, so
+    a later DNS answer cannot change where the request lands. Redirects are never followed, the
+    environment (proxies, .netrc) is never consulted, and the body is read in chunks and aborted
+    at max_bytes. A status of 400 or above is returned to the caller, not raised.
+
+    Args:
+        method: HTTP method.
+        url: Absolute URL to request.
+        max_bytes: Maximum response body size.
+        headers: Extra request headers. Host is always set from the URL.
+        body: Optional request body.
+        allow_http: Accept plain http (development only).
+        allow_private: Accept loopback and private addresses (development only).
+        timeout: (connect, read) timeouts in seconds.
+
+    Returns:
+        The status, headers and bounded body. The body of an error status that is over
+        max_bytes is returned empty.
+
+    Raises:
+        GuardError: If the URL or address is refused, the host cannot be reached, the server
+            answers with a redirect or an encoded body, or a successful body is over max_bytes.
+    """
+    target = parse_target(url, allow_http=allow_http)
+    addresses = resolve_pinned(target.host, target.port, allow_private=allow_private)
+    request_headers = {
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+        "User-Agent": "Engage-LTI-Registration",
+        **(headers or {}),
+        "Host": target.host_header,
+    }
+    deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
+    last_error: BaseException | None = None
+    for address in addresses:
+        pool = _connection_pool(
+            target, address, urllib3.Timeout(connect=timeout[0], read=timeout[1])
+        )
+        response = None
+        try:
+            response = pool.urlopen(
+                method,
+                target.path_and_query,
+                body=body,
+                headers=request_headers,
+                redirect=False,
+                retries=False,
+                assert_same_host=False,
+                preload_content=False,
+                decode_content=False,
+            )
+            return _read_guarded(response, max_bytes, deadline)
+        except GuardError:
+            raise
+        except (urllib3_exceptions.HTTPError, OSError) as err:
+            last_error = err
+            if not _is_connect_failure(err):
+                break
+        finally:
+            if response is not None:
+                response.release_conn()
+                response.close()
+            pool.close()
+    raise GuardError(REASON_TRANSPORT) from last_error
+
+
+def _read_guarded(
+    response: urllib3.BaseHTTPResponse, max_bytes: int, deadline: float
+) -> GuardedResponse:
+    """Check a response's status and encoding, then read its body within the caps.
+
+    Args:
+        response: A streaming urllib3 response.
+        max_bytes: Maximum body size.
+        deadline: Monotonic time after which reading is abandoned.
+
+    Returns:
+        The bounded response.
+
+    Raises:
+        GuardError: For a redirect, an encoded body, an oversize success body, or a read that
+            runs past the deadline.
+    """
+    status = int(response.status)
+    headers = {str(key).lower(): str(value) for key, value in response.headers.items()}
+    if 300 <= status < 400:
+        raise GuardError(REASON_REDIRECT)
+    if headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
+        raise GuardError(REASON_ENCODING)
+
+    def chunks() -> Iterator[bytes]:
+        for chunk in response.stream(STREAM_CHUNK_SIZE, decode_content=False):
+            if time.monotonic() > deadline:
+                raise GuardError(REASON_TRANSPORT)
+            yield chunk
+
+    try:
+        check_declared_length(headers.get("content-length"), max_bytes)
+        body = read_capped_body(chunks(), max_bytes)
+    except ResponseTooLarge:
+        if status >= 400:
+            return GuardedResponse(status, b"", headers)
+        raise GuardError(REASON_TOO_LARGE) from None
+    return GuardedResponse(status, body, headers)

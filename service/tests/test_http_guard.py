@@ -1,0 +1,530 @@
+"""The shared outbound-HTTP guard: address vetting, DNS pinning, caps, redirects, and TLS."""
+
+from __future__ import annotations
+
+import socket
+from collections.abc import Callable
+from typing import Any
+from unittest import mock
+
+import pytest
+
+from engage import http_guard
+from engage.http_guard import (
+    GuardError,
+    ResponseTooLarge,
+    check_declared_length,
+    guarded_request,
+    is_public_address,
+    origin_of,
+    parse_target,
+    read_capped_body,
+    resolve_pinned,
+)
+from local_server import RecordedRequest, StubResponse
+
+PUBLIC_V4 = "93.184.216.34"
+HOST = "lms.example.test"
+
+
+def _resolves_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> mock.Mock:
+    """Make every host name resolve to the given addresses.
+
+    Args:
+        monkeypatch: pytest monkeypatch fixture.
+        *addresses: IP addresses the resolver should return, in order.
+
+    Returns:
+        The mock standing in for socket.getaddrinfo, for call assertions.
+    """
+
+    def fake(host: str, port: int, *args: Any, **kwargs: Any) -> list[Any]:
+        return [
+            (
+                socket.AF_INET6 if ":" in address else socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (address, port, 0, 0) if ":" in address else (address, port),
+            )
+            for address in addresses
+        ]
+
+    stub = mock.Mock(side_effect=fake)
+    monkeypatch.setattr(http_guard.socket, "getaddrinfo", stub)
+    return stub
+
+
+# ---------------------------------------------------------------------------------------------
+# Helpers shared with stage 6
+# ---------------------------------------------------------------------------------------------
+
+
+def test_origin_of_compares_parsed_components_not_prefixes() -> None:
+    """Default ports are filled in, case is ignored, and a longer host is a different origin."""
+    assert origin_of("https://LMS.example.edu/x") == ("https", "lms.example.edu", 443)
+    assert origin_of("http://lms.example.edu") == ("http", "lms.example.edu", 80)
+    assert origin_of("https://lms.example.edu:8443/a") == ("https", "lms.example.edu", 8443)
+    assert origin_of("https://lms.example.edu") != origin_of("https://lms.example.edu.attacker.io")
+    assert origin_of("https://lms.example.edu") != origin_of("https://sub.lms.example.edu")
+    assert origin_of("https://lms.example.edu") != origin_of("https://lms.example.edu:8443")
+    assert origin_of("https://lms.example.edu") != origin_of("http://lms.example.edu")
+
+
+def test_declared_length_and_streamed_cap() -> None:
+    """A big Content-Length is refused up front, and a lying or missing one is caught streaming."""
+    check_declared_length(None, 10)
+    check_declared_length("not-a-number", 10)
+    check_declared_length("10", 10)
+    with pytest.raises(ResponseTooLarge) as declared:
+        check_declared_length("11", 10)
+    assert declared.value.declared == 11
+
+    assert read_capped_body([b"abc", b"", b"def"], 6) == b"abcdef"
+    with pytest.raises(ResponseTooLarge):
+        read_capped_body([b"abc", b"defg"], 6)
+
+
+# ---------------------------------------------------------------------------------------------
+# URL vetting
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://lms.example.edu/config",  # plain http without allow_http
+        "ftp://lms.example.edu/config",
+        "file:///etc/passwd",
+        "gopher://lms.example.edu/",
+        "//lms.example.edu/config",
+        "/config",
+        "lms.example.edu/config",
+        "https://",
+        "https:///config",
+        "https://user@lms.example.edu/config",
+        "https://user:pw@lms.example.edu/config",
+        "https://lms.example.edu@attacker.io/config",
+        "https://lms.example.edu/config#frag",
+        "https://lms.example.edu/config#",
+        "https://lms.example.edu\\@attacker.io/config",
+        "https://lms.example.edu/con fig",
+        "https://lms.example.edu/config\r\nHost: attacker.io",
+        "https://lms.example.edu:0/config",
+        "https://lms.example.edu:99999/config",
+        "https://lms.example.edu:abc/config",
+        "https://lms.example.edu/" + "a" * 3000,
+        "",
+    ],
+)
+def test_parse_target_refuses_unsafe_urls(url: str) -> None:
+    """Scheme, fragment, userinfo, whitespace and port abuse are all refused before any lookup."""
+    with pytest.raises(GuardError) as error:
+        parse_target(url)
+    assert error.value.reason == http_guard.REASON_URL
+
+
+def test_parse_target_allows_http_only_when_asked() -> None:
+    """Plain http is a development-only affordance."""
+    assert parse_target("http://localhost:8080/c", allow_http=True).scheme == "http"
+    with pytest.raises(GuardError):
+        parse_target("http://localhost:8080/c")
+
+
+def test_parse_target_builds_host_header_and_origin() -> None:
+    """The Host header drops a default port and brackets an IPv6 literal."""
+    default = parse_target("https://LMS.example.edu/a/b?x=1&y=2")
+    assert (default.host, default.port, default.path_and_query) == (
+        "lms.example.edu",
+        443,
+        "/a/b?x=1&y=2",
+    )
+    assert default.host_header == "lms.example.edu"
+    assert default.origin == "https://lms.example.edu"
+
+    custom = parse_target("https://lms.example.edu:8443")
+    assert custom.path_and_query == "/"
+    assert custom.host_header == "lms.example.edu:8443"
+
+    v6 = parse_target("https://[2001:db8::1]:9443/x")
+    assert v6.host == "2001:db8::1"
+    assert v6.host_header == "[2001:db8::1]:9443"
+
+
+# ---------------------------------------------------------------------------------------------
+# Address vetting
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "8.8.8.8",
+        PUBLIC_V4,
+        "2606:4700:4700::1111",
+        "::ffff:8.8.8.8",  # IPv4-mapped public address
+    ],
+)
+def test_public_addresses_are_accepted(address: str) -> None:
+    """Routable unicast addresses pass."""
+    assert is_public_address(address)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "127.255.255.254",
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.1.1",
+        "169.254.169.254",  # cloud metadata
+        "100.64.0.1",  # carrier-grade NAT
+        "0.0.0.0",  # noqa: S104
+        "224.0.0.1",
+        "239.255.255.250",
+        "240.0.0.1",
+        "255.255.255.255",
+        "198.51.100.7",  # documentation range
+        "::1",
+        "::",
+        "fe80::1",
+        "fe80::1%eth0",
+        "fc00::1",
+        "fd12:3456::1",
+        "ff02::1",
+        "::ffff:127.0.0.1",  # IPv4-mapped loopback
+        "::ffff:10.0.0.1",
+        "::ffff:169.254.169.254",
+        "::127.0.0.1",  # IPv4-compatible
+        "64:ff9b::7f00:1",  # NAT64 wrapping 127.0.0.1
+        "2002:7f00:1::",  # 6to4 wrapping 127.0.0.1
+        "2001:db8::1",  # documentation range
+        "not-an-ip",
+        "",
+    ],
+)
+def test_non_public_addresses_are_refused(address: str) -> None:
+    """Loopback, private, link-local, multicast, reserved and wrapped internal addresses fail."""
+    assert not is_public_address(address)
+
+
+def test_resolve_pinned_refuses_a_mixed_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One internal address in the answer refuses the host, even when another is public."""
+    _resolves_to(monkeypatch, PUBLIC_V4, "127.0.0.1")
+    with pytest.raises(GuardError) as error:
+        resolve_pinned(HOST, 443)
+    assert error.value.reason == http_guard.REASON_HOST_REFUSED
+
+
+def test_resolve_pinned_dedups_caps_and_can_allow_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Duplicates collapse, the list is capped, and the dev override admits loopback."""
+    _resolves_to(monkeypatch, PUBLIC_V4, PUBLIC_V4, "8.8.8.8", "8.8.4.4", "1.1.1.1")
+    assert resolve_pinned(HOST, 443) == [PUBLIC_V4, "8.8.8.8", "8.8.4.4"]
+
+    _resolves_to(monkeypatch, "127.0.0.1")
+    assert resolve_pinned(HOST, 443, allow_private=True) == ["127.0.0.1"]
+
+
+def test_resolve_pinned_reports_an_unresolvable_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lookup failure is its own reason, not a crash."""
+    monkeypatch.setattr(http_guard.socket, "getaddrinfo", mock.Mock(side_effect=socket.gaierror))
+    with pytest.raises(GuardError) as error:
+        resolve_pinned(HOST, 443)
+    assert error.value.reason == http_guard.REASON_UNRESOLVABLE
+
+
+# ---------------------------------------------------------------------------------------------
+# Real connections
+# ---------------------------------------------------------------------------------------------
+
+
+def _json_ok(_request: RecordedRequest) -> StubResponse:
+    return StubResponse(200, b'{"ok": true}', {"Content-Type": "application/json"})
+
+
+def _get(server: Any, **kwargs: Any) -> http_guard.GuardedResponse:
+    """GET /config on the named host, over http, with the development overrides on."""
+    return guarded_request(
+        "GET",
+        f"http://{HOST}:{server.port}/config?a=1",
+        max_bytes=kwargs.pop("max_bytes", 1024),
+        allow_http=True,
+        allow_private=True,
+        **kwargs,
+    )
+
+
+def test_hostname_resolving_to_loopback_is_refused_without_connecting(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """The SSRF case: a public-looking name that resolves to 127.0.0.1 never gets a request."""
+    server = local_server()
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as error:
+        guarded_request(
+            "GET", f"http://{HOST}:{server.port}/config", max_bytes=1024, allow_http=True
+        )
+
+    assert error.value.reason == http_guard.REASON_HOST_REFUSED
+    assert server.requests == []
+
+
+def test_request_connects_to_the_resolved_address_with_the_original_host_header(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """The name resolves to loopback (dev override), and the server sees Host: <name>:<port>."""
+    server = local_server()
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    response = _get(server)
+
+    assert response.status_code == 200
+    assert response.body == b'{"ok": true}'
+    [seen] = server.requests
+    assert (seen.method, seen.path) == ("GET", "/config?a=1")
+    assert seen.headers["host"] == f"{HOST}:{server.port}"
+    assert seen.headers["accept-encoding"] == "identity"
+    assert "authorization" not in seen.headers
+
+
+def test_dns_rebinding_cannot_change_where_the_connection_goes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host is resolved once. A second, hostile answer is never asked for or dialled."""
+    answers = iter([[PUBLIC_V4], ["127.0.0.1"], ["127.0.0.1"]])
+
+    def rebinding(host: str, port: int, *args: Any, **kwargs: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in next(answers)]
+
+    resolver = mock.Mock(side_effect=rebinding)
+    monkeypatch.setattr(http_guard.socket, "getaddrinfo", resolver)
+    dialled: list[tuple[str, int]] = []
+
+    def refuse_to_connect(address: tuple[str, int], *args: Any, **kwargs: Any) -> None:
+        dialled.append(address)
+        raise OSError("no route in tests")
+
+    monkeypatch.setattr("urllib3.util.connection.create_connection", refuse_to_connect)
+
+    with pytest.raises(GuardError) as error:
+        guarded_request("GET", f"https://{HOST}/config", max_bytes=1024)
+
+    assert error.value.reason == http_guard.REASON_TRANSPORT
+    assert resolver.call_count == 1
+    assert dialled == [(PUBLIC_V4, 443)]  # the pinned address, never the name or loopback
+
+
+def test_each_vetted_address_is_tried_in_order_when_connecting_fails(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """A dual-stack host whose first address is unreachable still works, on a vetted address."""
+    server = local_server()
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.2", "127.0.0.1")  # nothing listens on 127.0.0.2:<port>
+    real_connect = http_guard.urllib3.util.connection.create_connection
+    dialled: list[str] = []
+
+    def connect(address: tuple[str, int], *args: Any, **kwargs: Any) -> Any:
+        dialled.append(address[0])
+        if address[0] == "127.0.0.2":
+            raise ConnectionRefusedError
+        return real_connect(address, *args, **kwargs)
+
+    monkeypatch.setattr("urllib3.util.connection.create_connection", connect)
+
+    assert _get(server).status_code == 200
+    assert dialled == ["127.0.0.2", "127.0.0.1"]
+
+
+def test_redirects_are_never_followed(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """A 302 is refused, and the redirect target is never requested."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(
+        302, headers={"Location": f"http://{HOST}:{server.port}/elsewhere"}
+    )
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as error:
+        _get(server)
+
+    assert error.value.reason == http_guard.REASON_REDIRECT
+    assert [request.path for request in server.requests] == ["/config?a=1"]
+
+
+def test_declared_oversize_body_is_refused(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """A Content-Length over the cap is refused before the body is read."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(200, b"x" * 2048)
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as error:
+        _get(server, max_bytes=1024)
+
+    assert error.value.reason == http_guard.REASON_TOO_LARGE
+
+
+def test_undeclared_oversize_stream_is_aborted(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """A body with no Content-Length is cut off at the cap, not read to the end."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(200, chunks=[b"x" * 65536] * 64)
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as error:
+        _get(server, max_bytes=100_000)
+
+    assert error.value.reason == http_guard.REASON_TOO_LARGE
+
+
+def test_error_status_with_a_huge_body_is_returned_with_an_empty_body(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """The caller sees the status of an error reply, never an oversize upstream body."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(400, b"e" * 5000)
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    response = _get(server, max_bytes=1024)
+
+    assert (response.status_code, response.body) == (400, b"")
+
+
+def test_encoded_bodies_are_refused(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """Identity encoding is requested, so a compressed reply (a bomb vector) is refused."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(200, b"\x1f\x8b", {"Content-Encoding": "gzip"})
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as error:
+        _get(server)
+
+    assert error.value.reason == http_guard.REASON_ENCODING
+
+
+def test_a_slow_reply_hits_the_read_timeout(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """A server that stalls is cut off by the read timeout."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(200, b"{}", delay=1.5)
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as error:
+        _get(server, timeout=(1.0, 0.3))
+
+    assert error.value.reason == http_guard.REASON_TRANSPORT
+
+
+def test_post_sends_the_body_and_only_the_headers_it_was_given(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """The guard adds no credentials of its own, and the caller's Authorization is forwarded."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(201, b'{"client_id": "c"}')
+    _resolves_to(monkeypatch, "127.0.0.1")
+    url = f"http://{HOST}:{server.port}/register"
+    kwargs: dict[str, Any] = {"max_bytes": 1024, "allow_http": True, "allow_private": True}
+
+    guarded_request(
+        "POST", url, body=b'{"a": 1}', headers={"Content-Type": "application/json"}, **kwargs
+    )
+    guarded_request("POST", url, body=b"{}", headers={"Authorization": "Bearer t0k"}, **kwargs)
+
+    first, second = server.requests
+    assert first.body == b'{"a": 1}'
+    assert first.headers["content-type"] == "application/json"
+    assert "authorization" not in first.headers
+    assert second.headers["authorization"] == "Bearer t0k"
+
+
+def test_proxy_environment_is_ignored(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """An HTTP(S)_PROXY in the environment cannot reroute the request."""
+    server = local_server()
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.1")
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+
+    assert _get(server).status_code == 200
+    assert len(server.requests) == 1
+
+
+# ---------------------------------------------------------------------------------------------
+# TLS: pinning the address must not weaken certificate or host-name checks
+# ---------------------------------------------------------------------------------------------
+
+
+def _https_get(server: Any) -> http_guard.GuardedResponse:
+    return guarded_request(
+        "GET", f"https://{HOST}:{server.port}/config", max_bytes=1024, allow_private=True
+    )
+
+
+def test_tls_checks_the_certificate_against_the_original_host_name(
+    monkeypatch: pytest.MonkeyPatch,
+    local_server: Callable[..., Any],
+    self_signed_cert: Callable[..., tuple[str, str]],
+) -> None:
+    """Connecting to an IP still sends the name as SNI and verifies the certificate against it."""
+    cert, key = self_signed_cert(HOST)
+    server = local_server((cert, key))
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.1")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", cert)
+
+    assert _https_get(server).status_code == 200
+    assert server.server_names == [HOST]
+    assert server.requests[0].headers["host"] == f"{HOST}:{server.port}"
+
+
+def test_tls_refuses_a_certificate_for_another_host_name(
+    monkeypatch: pytest.MonkeyPatch,
+    local_server: Callable[..., Any],
+    self_signed_cert: Callable[..., tuple[str, str]],
+) -> None:
+    """A trusted certificate for a different name is a failure, not a pass-through."""
+    cert, key = self_signed_cert("other.example.test")
+    server = local_server((cert, key))
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.1")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", cert)
+
+    with pytest.raises(GuardError) as error:
+        _https_get(server)
+
+    assert error.value.reason == http_guard.REASON_TRANSPORT
+    assert server.requests == []
+
+
+def test_tls_refuses_an_untrusted_certificate(
+    monkeypatch: pytest.MonkeyPatch,
+    local_server: Callable[..., Any],
+    self_signed_cert: Callable[..., tuple[str, str]],
+) -> None:
+    """A self-signed certificate that is not in the trust store is refused."""
+    cert, key = self_signed_cert(HOST)
+    server = local_server((cert, key))
+    server.responder = _json_ok
+    _resolves_to(monkeypatch, "127.0.0.1")
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+
+    with pytest.raises(GuardError) as error:
+        _https_get(server)
+
+    assert error.value.reason == http_guard.REASON_TRANSPORT
+    assert server.requests == []
