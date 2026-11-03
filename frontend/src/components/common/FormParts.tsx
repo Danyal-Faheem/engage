@@ -22,7 +22,7 @@ export interface FormSectionProps {
  * @returns The fieldset markup.
  */
 export const FormSection: React.FC<FormSectionProps> = ({ legend, children }) => (
-  <fieldset className="m-0 min-w-0 space-y-5 border-0 p-0">
+  <fieldset className="min-w-0 space-y-5 border-0 p-0">
     <legend className="mb-1 border-b border-border pb-2 text-subheading text-text w-full">
       {legend}
     </legend>
