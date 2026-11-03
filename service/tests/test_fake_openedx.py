@@ -485,10 +485,11 @@ def test_enrollments_list_the_active_roster_in_the_adapter_shape() -> None:
 
 
 @pytest.mark.django_db
-def test_role_members_are_the_instructor_alone_and_staff_is_empty() -> None:
-    """The instructor role names the instructor, the staff role names nobody, and bad input is 400.
+def test_role_members_use_the_lms_shape_for_both_roles() -> None:
+    """Members sit under the role name, as the LMS returns them, and the staff role has an officer.
 
-    The adapter reads the staff role first and the instructor role second.
+    The adapter reads the staff role first and the instructor role second. The staff role holds
+    the officer, who is not enrolled, so the sync adds them from the roster alone.
     """
     client = Client()
     instructor = _call(
@@ -498,12 +499,59 @@ def test_role_members_are_the_instructor_alone_and_staff_is_empty() -> None:
         {"rolename": "instructor", "page": 1, "page_size": 100},
         HTTP_AUTHORIZATION=JWT_HEADER,
     ).json()
-    assert instructor == {"users": [{"username": "instructor"}], "num_pages": 1}
+    assert instructor == {
+        "course_id": COURSE_ID,
+        "instructor": [
+            {
+                "username": "instructor",
+                "email": "instructor@campus.edu",
+                "first_name": "Riley",
+                "last_name": "Instructor",
+            }
+        ],
+        "count": 1,
+        "num_pages": 1,
+        "current_page": 1,
+    }
 
     staff = _call(
         client, "POST", ROLE_MEMBERS_PATH, {"rolename": "staff"}, HTTP_AUTHORIZATION=JWT_HEADER
     ).json()
-    assert staff == {"users": [], "num_pages": 1}
+    assert staff["staff"] == [
+        {
+            "username": "officer",
+            "email": "officer@campus.edu",
+            "first_name": "Alex",
+            "last_name": "Officer",
+        }
+    ]
+    assert "users" not in staff
+    assert (staff["count"], staff["num_pages"], staff["current_page"]) == (1, 1, 1)
+
+
+@pytest.mark.django_db
+def test_role_members_paginate_and_reject_out_of_range_paging() -> None:
+    """A page past the end is empty, page_size is capped at 100, and bad paging is a 400."""
+    client = Client()
+    past_end = _call(
+        client,
+        "POST",
+        ROLE_MEMBERS_PATH,
+        {"rolename": "staff", "page": 2, "page_size": 1},
+        HTTP_AUTHORIZATION=JWT_HEADER,
+    ).json()
+    assert past_end["staff"] == []
+    assert (past_end["count"], past_end["num_pages"], past_end["current_page"]) == (1, 1, 2)
+
+    for bad_paging in ({"page": 0}, {"page_size": 101}, {"page": True}, {"page_size": "10"}):
+        response = _call(
+            client,
+            "POST",
+            ROLE_MEMBERS_PATH,
+            {"rolename": "staff", **bad_paging},
+            HTTP_AUTHORIZATION=JWT_HEADER,
+        )
+        assert response.status_code == 400, bad_paging
 
     unknown_role = _call(
         client, "POST", ROLE_MEMBERS_PATH, {"rolename": "root"}, HTTP_AUTHORIZATION=JWT_HEADER
@@ -572,7 +620,7 @@ def test_removed_member_leaves_roster_roles_and_cohort_but_still_resolves(
     instructors = _call(
         client, "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, HTTP_AUTHORIZATION=JWT_HEADER
     ).json()
-    assert instructors["users"] == []
+    assert instructors["instructor"] == []
     cohort = _call(client, "GET", COHORT_USERS_PATH, HTTP_AUTHORIZATION=BEARER).json()
     assert [row["username"] for row in cohort["results"]] == list(PEER_USERNAMES)
     accounts = _call(
@@ -592,7 +640,7 @@ def test_removed_member_leaves_roster_roles_and_cohort_but_still_resolves(
     instructors = _call(
         client, "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, HTTP_AUTHORIZATION=JWT_HEADER
     ).json()
-    assert instructors["users"] == [{"username": "instructor"}]
+    assert [row["username"] for row in instructors["instructor"]] == ["instructor"]
 
 
 def test_roster_file_holds_the_removed_list_and_refuses_unknown_usernames(
@@ -785,6 +833,8 @@ def test_openedx_adapter_reads_the_fake_roster_through_the_bridge(
     assert roles == {
         "learner": ("learner", True),
         "instructor": ("teaching_staff", True),
+        # Staff who are not enrolled are added from the staff roster.
+        "officer": ("teaching_staff", True),
         **{name: ("learner", True) for name in PEER_USERNAMES},
     }
 
@@ -841,6 +891,7 @@ def test_engage_sync_mirrors_the_fake_course_and_drops_then_restores_a_removed_l
     assert {e.external_user.username: e.role for e in active} == {
         "learner": Enrollment.Role.LEARNER,
         "instructor": Enrollment.Role.TEACHING_STAFF,
+        "officer": Enrollment.Role.TEACHING_STAFF,
         **{name: Enrollment.Role.LEARNER for name in PEER_USERNAMES},
     }
     assert {
@@ -849,6 +900,11 @@ def test_engage_sync_mirrors_the_fake_course_and_drops_then_restores_a_removed_l
     } == {"learner", *PEER_USERNAMES}
     assert ExternalUser.objects.get(connector=connector, external_user_id="1").user == learner
     assert Membership.objects.get(organization=space, user=instructor).role == (
+        Membership.Role.OFFICER
+    )
+    # The officer is staff on the roster but not enrolled, so only the staff role makes them one.
+    officer = User.objects.get(email="officer@campus.edu")
+    assert Membership.objects.get(organization=space, user=officer).role == (
         Membership.Role.OFFICER
     )
     assert Membership.objects.get(organization=space, user=learner).state == (

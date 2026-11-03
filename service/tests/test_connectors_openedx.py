@@ -55,6 +55,23 @@ def make_mock_response(
     return resp
 
 
+def role_roster_body(
+    course_id: str, rolename: str, members: list[dict[str, Any]], num_pages: int = 1
+) -> dict[str, Any]:
+    """Build a role-members body in the shape ListCourseRoleMembersView returns.
+
+    The members sit under the role name, with ``count``, ``num_pages`` and ``current_page``
+    beside them. The LMS never answers with a ``users`` or ``results`` key.
+    """
+    return {
+        "course_id": course_id,
+        rolename: members,
+        "count": len(members),
+        "num_pages": num_pages,
+        "current_page": 1,
+    }
+
+
 @pytest.fixture
 def test_login_provider(db: Any) -> LoginProvider:
     """Provide a test LoginProvider."""
@@ -229,22 +246,22 @@ def test_iter_enrollments_merging_and_roles(
     # 4. Enrollments list page 2 (no 'next')
     staff_resp = make_mock_response(
         200,
-        json_data={
-            "users": [
-                {"username": "ta_user", "email": "ta@example.com", "name": "Teaching Assistant"},
-                {"username": "merged_user", "email": "m@example.com", "name": "Merged"},
+        json_data=role_roster_body(
+            course_id,
+            "staff",
+            [
+                {"username": "ta_user", "email": "ta@example.com", "first_name": "Ta"},
+                {"username": "merged_user", "email": "m@example.com", "last_name": "Merged"},
             ],
-            "num_pages": 1,
-        },
+        ),
     )
     instructor_resp = make_mock_response(
         200,
-        json_data={
-            "users": [
-                {"username": "prof_x", "email": "prof@example.com", "name": "Prof X"},
-            ],
-            "num_pages": 1,
-        },
+        json_data=role_roster_body(
+            course_id,
+            "instructor",
+            [{"username": "prof_x", "email": "prof@example.com", "first_name": "Prof"}],
+        ),
     )
     enrollments_p1 = make_mock_response(
         200,
@@ -302,6 +319,96 @@ def test_iter_enrollments_merging_and_roles(
 
     assert by_user["prof_x"].role == "teaching_staff"
     assert by_user["prof_x"].is_active is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            {
+                "course_id": "course-v1:Engage+ENG101+Demo",
+                "instructor": [{"username": "x"}],
+                "num_pages": 1,
+            },
+            id="other-role-key",
+        ),
+        pytest.param({"users": [{"username": "x"}], "num_pages": 1}, id="legacy-users-key"),
+        pytest.param({"results": [{"username": "x"}], "next": None}, id="legacy-results-key"),
+        pytest.param([{"username": "x"}], id="bare-list"),
+    ],
+)
+def test_iter_enrollments_refuses_a_role_payload_without_its_role_key(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock, body: Any
+) -> None:
+    """The LMS keys role members by role name. A payload without that key fails the job.
+
+    The earlier reader took ``users``/``results`` and read every missing key as no staff, so
+    officers were demoted without an error. A missing key is now invalid_payload.
+    """
+    mock_session.request.side_effect = [make_mock_response(200, json_data=body)]
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(adapter.iter_enrollments(COURSE_ID))
+    assert exc_info.value.error_code == "invalid_payload"
+    assert mock_session.request.call_count == 1
+
+
+def test_iter_enrollments_pages_role_members_by_num_pages(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """A role roster that spans two pages is read on both, and page 2 is requested as page=2."""
+    staff_p1 = make_mock_response(
+        200,
+        json_data={
+            "course_id": COURSE_ID,
+            "staff": [{"username": "ta1"}],
+            "count": 2,
+            "num_pages": 2,
+            "current_page": 1,
+        },
+    )
+    staff_p2 = make_mock_response(
+        200,
+        json_data={
+            "course_id": COURSE_ID,
+            "staff": [{"username": "ta2"}],
+            "count": 2,
+            "num_pages": 2,
+            "current_page": 2,
+        },
+    )
+    instructor = make_mock_response(200, json_data=role_roster_body(COURSE_ID, "instructor", []))
+    enrollments = make_mock_response(
+        200,
+        json_data={"results": [{"user": "ta1"}, {"user": "ta2"}], "next": None},
+    )
+    mock_session.request.side_effect = [staff_p1, staff_p2, instructor, enrollments]
+
+    roles = {e.member.username: e.role for e in adapter.iter_enrollments(COURSE_ID)}
+
+    assert roles == {"ta1": "teaching_staff", "ta2": "teaching_staff"}
+    staff_calls = mock_session.request.call_args_list[:2]
+    assert [c.kwargs["json"] for c in staff_calls] == [
+        {"rolename": "staff", "page": 1, "page_size": 100},
+        {"rolename": "staff", "page": 2, "page_size": 100},
+    ]
+
+
+def test_iter_enrollments_reads_one_role_page_when_num_pages_is_absent(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """Without num_pages the roster is one page. The reader does not guess a next page."""
+    staff = make_mock_response(200, json_data={"course_id": COURSE_ID, "staff": []})
+    instructor = make_mock_response(200, json_data={"course_id": COURSE_ID, "instructor": []})
+    enrollments = make_mock_response(200, json_data={"results": [], "next": None})
+    mock_session.request.side_effect = [staff, instructor, enrollments]
+
+    assert list(adapter.iter_enrollments(COURSE_ID)) == []
+    role_calls = [
+        c
+        for c in mock_session.request.call_args_list
+        if "list_course_role_members" in c.kwargs["url"]
+    ]
+    assert len(role_calls) == 2
 
 
 def test_iter_groups_cohorts_and_teams(
@@ -473,8 +580,8 @@ def test_iter_enrollments_forbidden_when_enrolment_list_refused(
 ) -> None:
     """A 403 on the enrolment list (global staff lost) surfaces as forbidden."""
     mock_session.request.side_effect = [
-        make_mock_response(200, json_data={"users": []}),
-        make_mock_response(200, json_data={"users": []}),
+        make_mock_response(200, json_data=role_roster_body(COURSE_ID, "staff", [])),
+        make_mock_response(200, json_data=role_roster_body(COURSE_ID, "instructor", [])),
         make_mock_response(403),
     ]
     with pytest.raises(ConnectorHttpError) as exc_info:
@@ -572,9 +679,10 @@ class FakeOpenEdxLms:
             return make_mock_response(401)
 
         if method == "POST" and path.endswith("/instructor/api/list_course_role_members"):
-            return make_mock_response(
-                200, json_data={"users": [{"username": "staff1"}], "num_pages": 1}
-            )
+            # Like the LMS: the members sit under the requested role name.
+            rolename = kwargs["json"]["rolename"]
+            members = [{"username": "staff1"}] if rolename == "staff" else []
+            return make_mock_response(200, json_data=role_roster_body(COURSE_ID, rolename, members))
         if path.startswith("/api/courses/v1/courses/"):
             return make_mock_response(
                 200, json_data={"id": COURSE_ID, "name": "Demo", "number": "ENG101"}

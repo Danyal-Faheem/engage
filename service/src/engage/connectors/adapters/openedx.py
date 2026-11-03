@@ -39,6 +39,12 @@ Platform Findings & Architecture Notes (Open edX Tutor 22 / Verawood):
      `POST /courses/{course_key}/instructor/api/list_course_role_members`
      with JSON payload `{"rolename": "instructor" | "staff", "page": N, "page_size": 100}`.
      Requires course instructor or global staff privileges.
+   - Response (ListCourseRoleMembersView, lms/djangoapps/instructor/views/api.py): members sit
+     under the role name, beside the paging keys:
+     `{"course_id": ..., "<rolename>": [{"username", "email", "first_name", "last_name"}],
+     "count": N, "num_pages": N, "current_page": N}`. `page_size` is capped at 100 and
+     defaults to 20. A payload without the role key is `invalid_payload`, so a shape change
+     fails the sync instead of demoting every officer. Paged on `num_pages`.
    - Response contains usernames, emails, and names. Emails and names are stripped
      immediately upon receipt to uphold privacy constraints.
    - Staff members are merged with learners; any user present in the staff roster is assigned
@@ -391,32 +397,26 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
                         message="Invalid staff role members JSON payload",
                     ) from err
 
-                users: list[Any] = []
-                num_pages: int | None = None
-                if isinstance(data, dict):
-                    raw_users = data.get("users", []) or data.get("results", [])
-                    if isinstance(raw_users, list):
-                        users = raw_users
-                    raw_num_pages = data.get("num_pages")
-                    if isinstance(raw_num_pages, int):
-                        num_pages = raw_num_pages
-                elif isinstance(data, list):
-                    users = data
+                # The LMS keys the members by role name. Any other shape is a failed job, never
+                # an empty roster, because an empty roster would demote every officer.
+                members = data.get(role_name) if isinstance(data, dict) else None
+                if not isinstance(members, list):
+                    raise ConnectorHttpError(
+                        "invalid_payload",
+                        status_code=resp.status_code,
+                        message=f"Staff role members payload has no '{role_name}' list",
+                    )
 
-                for u in users:
-                    if isinstance(u, dict):
-                        username = u.get("username")
-                    else:
-                        username = str(u)
+                for member in members:
+                    if not isinstance(member, dict):
+                        continue
+                    username = member.get("username")
                     if username and isinstance(username, str):
                         staff_usernames.add(username)
 
-                if num_pages is not None:
-                    if page >= num_pages:
-                        break
-                elif len(users) < 100:
+                num_pages = data.get("num_pages")
+                if not isinstance(num_pages, int) or page >= num_pages:
                     break
-
                 page += 1
 
         # 2. Fetch learners from enrollment API

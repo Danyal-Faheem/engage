@@ -2229,7 +2229,9 @@ def test_sync_failure_detail_for_network_error_drops_the_url(
                 "Max retries exceeded with url: /api/user/v1/accounts?username=alice-secret-user"
             )
         if path.endswith("/instructor/api/list_course_role_members"):
-            return _lms_response(200, {"users": [], "num_pages": 1})
+            rolename = kwargs["json"]["rolename"]
+            body = {"course_id": "x", rolename: [], "count": 0, "num_pages": 1, "current_page": 1}
+            return _lms_response(200, body)
         if path.startswith("/api/enrollment/v1/enrollments"):
             return _lms_response(
                 200, {"results": [{"user": "alice-secret-user", "is_active": True}], "next": None}

@@ -63,8 +63,20 @@ ENROLLED_USERNAMES: tuple[str, ...] = (
     "peer-3",
     "peer-4",
 )
-# Members of each course role. The staff role is empty, as in the demo course.
-ROLE_MEMBERS: dict[str, tuple[str, ...]] = {"instructor": ("instructor",), "staff": ()}
+# Members of each course role. The instructor is enrolled, so the sync merges them into the
+# roster. The officer holds the staff role without enrolling, as course staff often do, so the
+# sync adds them from the roster alone. Both paths reach course-space officer membership.
+ROLE_MEMBERS: dict[str, tuple[str, ...]] = {"instructor": ("instructor",), "staff": ("officer",)}
+# What the LMS returns for each role member. The adapter drops the emails and names, so the
+# fake sends them too, which keeps that data minimisation under test.
+ROLE_MEMBER_PROFILES: dict[str, dict[str, str]] = {
+    "instructor": {
+        "email": "instructor@campus.edu",
+        "first_name": "Riley",
+        "last_name": "Instructor",
+    },
+    "officer": {"email": "officer@campus.edu", "first_name": "Alex", "last_name": "Officer"},
+}
 COHORT_USERNAMES: tuple[str, ...] = ("learner", "peer-1", "peer-2", "peer-3", "peer-4")
 
 
@@ -410,14 +422,18 @@ def enrollments_view(request: HttpRequest) -> HttpResponse:
 @require_POST
 @_require_token(_JWT_ONLY)
 def role_members_view(request: HttpRequest, course_id: str) -> HttpResponse:
-    """List the members of one course role, such as the instructor role.
+    """List the members of one course role, in the shape ListCourseRoleMembersView returns.
+
+    The members sit under the role name, beside ``count``, ``num_pages`` and ``current_page``.
+    ``page`` defaults to 1 and ``page_size`` to 20, and ``page_size`` is capped at 100, as the
+    LMS serializer caps it.
 
     Args:
         request: The incoming API request, with a JSON body that names the ``rolename``.
         course_id: The course key from the URL.
 
     Returns:
-        The role members on a single page, or a 400 or 404 JSON error.
+        The role members on the requested page, or a 400 or 404 JSON error.
     """
     if course_id != COURSE_ID:
         return _error(404, "Course not found.")
@@ -428,9 +444,43 @@ def role_members_view(request: HttpRequest, course_id: str) -> HttpResponse:
     rolename = body.get("rolename") if isinstance(body, dict) else None
     if not isinstance(rolename, str) or rolename not in ROLE_MEMBERS:
         return _error(400, "rolename must be 'instructor' or 'staff'.")
+    page = body.get("page", 1)
+    page_size = body.get("page_size", 20)
+    if not _is_int_between(page, 1, None) or not _is_int_between(page_size, 1, 100):
+        return _error(400, "page must be at least 1, and page_size must be from 1 to 100.")
     removed = removed_usernames()
-    users = [{"username": name} for name in ROLE_MEMBERS[rolename] if name not in removed]
-    return JsonResponse({"users": users, "num_pages": 1})
+    members = [name for name in ROLE_MEMBERS[rolename] if name not in removed]
+    start = (page - 1) * page_size
+    rows = [
+        {"username": name, **ROLE_MEMBER_PROFILES[name]}
+        for name in members[start : start + page_size]
+    ]
+    count = len(members)
+    return JsonResponse(
+        {
+            "course_id": COURSE_ID,
+            rolename: rows,
+            "count": count,
+            "num_pages": max(1, (count + page_size - 1) // page_size),
+            "current_page": page,
+        }
+    )
+
+
+def _is_int_between(value: object, low: int, high: int | None) -> bool:
+    """Check that a JSON value is an integer in range. A boolean is not an integer here.
+
+    Args:
+        value: The decoded JSON value.
+        low: The smallest accepted value.
+        high: The largest accepted value, or None for no upper limit.
+
+    Returns:
+        True when the value is an int (not a bool) within the range.
+    """
+    if type(value) is not int or value < low:
+        return False
+    return high is None or value <= high
 
 
 @require_GET

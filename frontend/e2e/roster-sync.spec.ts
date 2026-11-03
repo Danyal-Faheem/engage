@@ -96,4 +96,30 @@ test.describe("roster sync", () => {
     await expect(learner.getByText("Event not found", { exact: true })).toBeVisible();
     await learnerContext.close();
   });
+
+  test("staff on the LMS roster become officers of the course space after the sync", async ({
+    browser,
+  }) => {
+    // The fake roster lists the instructor as enrolled staff, and the officer as staff who is not
+    // enrolled. The sync must make both of them officers. Each one gets the officer-only sections.
+    reseedDemoData({ untrackedCourse: true });
+    const staffContext = await browser.newContext();
+    const staff = await staffContext.newPage();
+    await signInToAdmin(staff);
+    await trackDemoCourse(staff);
+    await staffContext.close();
+
+    syncOnce();
+
+    for (const persona of ["Instructor", "Officer"] as const) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await signInAs(page, persona, "/");
+      await page.goto(await spacePathByName(page, COURSE_SPACE_NAME));
+      await expect(page.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
+      await expect(page.getByText("Leadership & Officers", { exact: true })).toBeVisible();
+      await expect(page.getByText("Member Roster", { exact: true })).toBeVisible();
+      await context.close();
+    }
+  });
 });
