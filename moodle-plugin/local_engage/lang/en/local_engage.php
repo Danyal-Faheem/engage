@@ -1,6 +1,5 @@
 <?php
-// SPDX-License-Identifier: GPL-3.0-or-later
-// This file is part of Moodle - http://moodle.org/
+// This file is part of Moodle - https://moodle.org/
 //
 // Moodle is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -13,7 +12,7 @@
 // GNU General Public License for more details.
 //
 // You should have received a copy of the GNU General Public License
-// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
 
 /**
  * English language strings for local_engage.
@@ -21,6 +20,7 @@
  * @package    local_engage
  * @copyright  2026 Engage contributors
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 defined('MOODLE_INTERNAL') || die();
@@ -47,4 +47,12 @@ $string['afterregistration_desc'] = 'Engage staff must approve the new registrat
 $string['finalizecommand'] = 'php local/engage/cli/finalize_registration.php --engage-url=https://engage.example.edu --activate';
 $string['connectorrolename'] = 'Engage connector';
 $string['connectorroledescription'] = 'Read-only account used by the Engage connector to read courses, enrolments, groups and cohorts. Created by local_engage.';
+$string['privacy:metadata'] = 'The Engage plugin stores no personal data in Moodle. It lets the external Engage service read data from this site through web services.';
+$string['privacy:metadata:engage'] = 'The Engage connector reads course, enrolment, group and cohort data from this site through web services and keeps a copy in Engage.';
+$string['privacy:metadata:engage:userid'] = 'The Moodle user id, used as the external user id.';
+$string['privacy:metadata:engage:username'] = 'The username, when the connector account is allowed to read it.';
+$string['privacy:metadata:engage:fullname'] = 'The full name of each enrolled user (Moodle always returns it).';
+$string['privacy:metadata:engage:roles'] = 'The role shortnames of each user in each course.';
+$string['privacy:metadata:engage:groups'] = 'The course groups each user belongs to.';
+$string['privacy:metadata:engage:cohorts'] = 'The members of the site cohorts that Engage staff chose to track.';
 $string['oauthmanualsteps'] = 'local_oauth2 is not installed or has an unexpected table layout. Create the OAuth client by hand in Site administration > Server > OAuth2 Server > Manage OAuth clients: client id "engage", redirect URI {$a}, scopes "openid profile email", and tick "Require PKCE". Then put the client secret into the Engage environment variable named in the Engage login provider.';
