@@ -3,7 +3,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, LogIn, ShieldAlert } from "lucide-react";
+import { ExternalLink, GraduationCap, LogIn, ShieldAlert } from "lucide-react";
 import type React from "react";
 import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -110,7 +110,11 @@ export const LoginPage: React.FC = () => {
                     variant="primary"
                     className="w-full h-12 justify-center text-sm font-semibold rounded-xl shadow-xs"
                   >
-                    <LogIn className="w-4 h-4 mr-2" />
+                    {provider.kind === "moodle" ? (
+                      <GraduationCap className="w-4 h-4 mr-2" aria-hidden="true" />
+                    ) : (
+                      <LogIn className="w-4 h-4 mr-2" />
+                    )}
                     <span>Log in with {provider.name}</span>
                     <ExternalLink className="w-3.5 h-3.5 ml-2 opacity-60" />
                   </Button>
