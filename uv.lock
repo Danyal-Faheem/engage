@@ -448,6 +448,7 @@ version = "0.1.0"
 source = { editable = "service" }
 dependencies = [
     { name = "authlib" },
+    { name = "cryptography" },
     { name = "django" },
     { name = "django-filter" },
     { name = "django-storages", extra = ["s3"] },
@@ -464,6 +465,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "authlib", specifier = ">=1.3,<2" },
+    { name = "cryptography", specifier = ">=43" },
     { name = "django", specifier = ">=5.2,<5.3" },
     { name = "django-filter", specifier = ">=24.3,<25" },
     { name = "django-storages", extras = ["s3"], specifier = ">=1.14,<2" },
