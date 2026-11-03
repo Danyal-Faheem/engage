@@ -4,15 +4,28 @@ import React from "react";
 import { tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 
+/** Visual weight of a button. One `primary` per region; `tertiary` is a plain text action. */
+export type ButtonVariant = "primary" | "secondary" | "outline" | "tertiary" | "ghost" | "danger";
+
+/** Props for {@link Button}. */
 export interface ButtonProps extends Omit<HTMLMotionProps<"button">, "children"> {
-  variant?: "primary" | "secondary" | "outline" | "ghost" | "danger";
+  /**
+   * `primary` filled, `secondary` outline in the brand colour, `outline` neutral outline,
+   * `tertiary` (alias `ghost`) text only, `danger` destructive fill.
+   */
+  variant?: ButtonVariant;
+  /** `md` is the 40px control height (44px on touch); `lg` is always 44px. */
   size?: "sm" | "md" | "lg" | "icon";
+  /** Shows a spinner and disables the button without changing its width. */
   isLoading?: boolean;
   children?: React.ReactNode;
 }
 
 /**
- * High-craft button with zero-latency press scale response and fluid transitions.
+ * Neutral button with immediate press feedback (`whileTap` 0.97).
+ *
+ * Primary actions are always at least 44px tall; other buttons grow from 40px to 44px on coarse
+ * pointers. While loading, the label stays in layout (hidden) so the width never jumps.
  */
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
@@ -28,21 +41,24 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     ref,
   ) => {
     const baseStyles =
-      "inline-flex items-center justify-center font-medium transition-colors select-none cursor-pointer disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed";
+      "relative inline-flex items-center justify-center font-semibold transition-colors select-none cursor-pointer rounded-control disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed";
 
-    const variantStyles = {
-      primary: "bg-primary text-on-primary hover:bg-primary-hover shadow-xs",
-      secondary: "bg-surface-subtle text-text hover:bg-border",
-      outline: "border border-border bg-transparent text-text hover:bg-surface-subtle",
-      ghost: "bg-transparent text-text hover:bg-surface-subtle",
-      danger: "bg-danger text-on-danger hover:bg-danger-hover shadow-xs",
+    const variantStyles: Record<ButtonVariant, string> = {
+      primary:
+        "min-h-(--control-height-touch) bg-primary text-on-primary hover:bg-primary-hover active:bg-primary-active",
+      secondary:
+        "border border-primary bg-surface text-primary hover:bg-surface-tint active:bg-surface-tint",
+      outline: "border border-control bg-surface text-text hover:bg-surface-subtle",
+      tertiary: "bg-transparent text-link hover:bg-surface-subtle",
+      ghost: "bg-transparent text-link hover:bg-surface-subtle",
+      danger: "bg-danger text-on-danger hover:bg-danger-hover",
     };
 
     const sizeStyles = {
-      sm: "text-xs px-2.5 py-1.5 rounded-lg gap-1.5",
-      md: "text-sm px-4 py-2 rounded-xl gap-2",
-      lg: "text-base px-5 py-2.5 rounded-xl gap-2.5",
-      icon: "p-2 rounded-xl",
+      sm: "min-h-8 pointer-coarse:min-h-(--control-height-touch) text-small px-3 gap-1.5",
+      md: "min-h-(--control-height) pointer-coarse:min-h-(--control-height-touch) text-body px-4 gap-2",
+      lg: "min-h-(--control-height-touch) text-body px-5 gap-2.5",
+      icon: "size-(--control-height) pointer-coarse:size-(--control-height-touch) p-0",
     };
 
     return (
@@ -51,10 +67,21 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         whileTap={disabled || isLoading ? undefined : tapScale}
         className={cn(baseStyles, variantStyles[variant], sizeStyles[size], className)}
         disabled={disabled || isLoading}
+        aria-busy={isLoading || undefined}
         {...props}
       >
-        {isLoading && <Loader2 className="w-4 h-4 animate-spin text-current" />}
-        {children}
+        {isLoading && (
+          <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+            <Loader2 className="size-4 animate-spin" />
+          </span>
+        )}
+        {isLoading ? (
+          <span className="inline-flex items-center justify-center gap-[inherit] opacity-0">
+            {children}
+          </span>
+        ) : (
+          children
+        )}
       </motion.button>
     );
   },

@@ -13,13 +13,18 @@ export type BadgeVariant =
   | "danger"
   | "course_space";
 
+/** Props for {@link Badge}. */
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   variant?: BadgeVariant;
   size?: "sm" | "md";
 }
 
+const NEUTRAL = "bg-neutral-bg text-neutral-text border-border";
+
 /**
- * Apple-style pill badge with soft tinted backgrounds and high legibility.
+ * Small label with a 4px radius and a 1px border. Categories and roles are one neutral badge
+ * (the text carries the meaning); colour is reserved for the `success` and `danger` status tones.
+ * Use `StatusBadge` for membership and event states.
  */
 export const Badge: React.FC<BadgeProps> = ({
   className,
@@ -29,29 +34,29 @@ export const Badge: React.FC<BadgeProps> = ({
   ...props
 }) => {
   const variantStyles: Record<BadgeVariant, string> = {
-    default: "bg-surface-subtle text-text border-border",
-    engineering_tech: "bg-neutral-bg text-neutral-text border-border",
-    academic: "bg-warning-bg text-warning-text border-warning/30",
-    sports_wellness: "bg-success-bg text-success-text border-success/30",
-    arts_media: "bg-neutral-bg text-neutral-text border-border",
-    social_community: "bg-neutral-bg text-neutral-text border-border",
-    social: "bg-neutral-bg text-neutral-text border-border",
-    workshop: "bg-neutral-bg text-neutral-text border-border",
-    meeting: "bg-surface-subtle text-text border-border",
-    speaker: "bg-neutral-bg text-neutral-text border-border",
-    competition: "bg-warning-bg text-warning-text border-warning/30",
-    officer: "bg-neutral-bg text-neutral-text border-border font-semibold",
-    admin: "bg-danger-bg text-danger-text border-danger/30 font-semibold",
+    default: NEUTRAL,
+    engineering_tech: NEUTRAL,
+    academic: NEUTRAL,
+    sports_wellness: NEUTRAL,
+    arts_media: NEUTRAL,
+    social_community: NEUTRAL,
+    social: NEUTRAL,
+    workshop: NEUTRAL,
+    meeting: NEUTRAL,
+    speaker: NEUTRAL,
+    competition: NEUTRAL,
+    officer: `${NEUTRAL} font-semibold`,
+    admin: `${NEUTRAL} font-semibold`,
     danger: "bg-danger-bg text-danger-text border-danger/30",
     success: "bg-success-bg text-success-text border-success/30",
-    course_space: "bg-neutral-bg text-neutral-text border-border font-semibold",
+    course_space: `${NEUTRAL} font-semibold`,
   };
 
   const selectedVariantStyle = variantStyles[variant] ?? variantStyles.default;
 
   const sizeStyles = {
-    sm: "text-[11px] px-2 py-0.5 rounded-full font-medium tracking-tight border",
-    md: "text-xs px-2.5 py-1 rounded-full font-medium tracking-tight border",
+    sm: "text-small px-1.5 py-px rounded-badge font-medium border",
+    md: "text-small px-2 py-0.5 rounded-badge font-medium border",
   };
 
   return (

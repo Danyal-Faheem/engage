@@ -40,6 +40,7 @@ import { EmptyState } from "../common/EmptyState";
 import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
+import { StatusBadge } from "../common/StatusBadge";
 import { ClubEditModal } from "./ClubEditModal";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents, CourseSpaceMembership } from "./CourseSpaceSections";
@@ -284,7 +285,7 @@ export const ClubProfileView: React.FC = () => {
               </Badge>
               {isCourseSpace && <Badge variant="course_space">Course space</Badge>}
               {isOfficer && <Badge variant="officer">Officer Access</Badge>}
-              {organization.status === "archived" && <Badge variant="danger">Archived</Badge>}
+              {organization.status === "archived" && <StatusBadge status="archived" />}
             </div>
             <p className="text-sm sm:text-base font-medium text-muted">{organization.tagline}</p>
           </div>

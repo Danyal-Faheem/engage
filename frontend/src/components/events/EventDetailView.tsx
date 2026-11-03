@@ -40,6 +40,7 @@ import { EmptyState } from "../common/EmptyState";
 import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
+import { StatusBadge } from "../common/StatusBadge";
 import { CheckInModal } from "./CheckInModal";
 import { OfficerRosterModal } from "./OfficerRosterModal";
 
@@ -187,8 +188,8 @@ export const EventDetailView: React.FC = () => {
           <div className="flex items-center gap-2 flex-wrap">
             <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
             {isOfficerOrAdmin && <Badge variant="officer">Officer Access</Badge>}
-            {event.status === "draft" && <Badge variant="default">Draft</Badge>}
-            {event.status === "cancelled" && <Badge variant="danger">Cancelled</Badge>}
+            {event.status === "draft" && <StatusBadge status="draft" />}
+            {event.status === "cancelled" && <StatusBadge status="cancelled" />}
           </div>
         </div>
 

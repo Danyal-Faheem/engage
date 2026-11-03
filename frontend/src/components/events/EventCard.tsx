@@ -11,6 +11,7 @@ import type { CampusEvent } from "../../types";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { OrganizationLogo } from "../common/OrganizationLogo";
+import { StatusBadge } from "../common/StatusBadge";
 
 export interface EventCardProps {
   event: CampusEvent;
@@ -110,8 +111,8 @@ export const EventCard: React.FC<EventCardProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {event.status === "draft" && <Badge variant="default">Draft</Badge>}
-            {event.status === "cancelled" && <Badge variant="danger">Cancelled</Badge>}
+            {event.status === "draft" && <StatusBadge status="draft" />}
+            {event.status === "cancelled" && <StatusBadge status="cancelled" />}
             <Badge variant={event.category}>{eventCategoryLabel(event.category)}</Badge>
           </div>
         </div>

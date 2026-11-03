@@ -1,5 +1,18 @@
 import { type ClassValue, clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+/**
+ * `twMerge` that knows the design-token utilities: without this, `text-small` (a size) and
+ * `text-on-primary` (a colour) look like the same group and one silently drops the other.
+ */
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      "font-size": [{ text: ["title", "heading", "subheading", "body", "small", "caption"] }],
+      rounded: [{ rounded: ["control", "card", "badge"] }],
+    },
+  },
+});
 
 /**
  * Merges Tailwind and conditional class names safely without style collisions.
