@@ -1812,6 +1812,21 @@ Not run: the wrong-PIN lockout (only one failure), the worker-stop doctor WARN, 
 - **Automated gate open:** the nightly Moodle e2e has never run on GitHub, so the "passes twice
   in a row" gate is unmet.
 - **Prerequisite open:** `v0.1.0` is not met. The owner accepted this.
+- **TODO (before the plugin is released): PHPMD findings in `local_engage`.** The workflow's
+  PHPMD step is `continue-on-error`, so these do not fail CI. The owner deferred them to the end.
+  - `engage_config.php` `normalise_origin` (complexity 13, NPath 320) and `validate_invite_url`
+    (complexity 17, NPath 2160): split the checks into helpers and keep their order, because the
+    order decides which error is returned. Both are security-sensitive; `engage_config_test` covers
+    them.
+  - `hook_callbacks.php` `before_footer`: drop the unused `$hook` parameter.
+  - `provisioner.php`:
+    - too many public methods (12): make the `ensure_*`, `rotate_token` and
+      `provision_oauth_client` helpers private;
+    - class complexity 57: move the OAuth and LTI helpers into their own class;
+    - boolean flag arguments in `ensure_role`, `ensure_user` and `finalize_lti_types`: change the
+      signatures together with the `--activate` and `--adopt-existing` CLI options and the tests.
+  - `tests/provisioner_test.php`: too many public methods (13); split the test class.
+  - CI never installs `local_oauth2`, so the OAuth branch of `test_oauth_client` does not run there.
 
 **Goal:** a Moodle site can be connected to Engage with no hand-copied keys or URLs. A Moodle
 user can log in to Engage with their Moodle account and launch from a Moodle course into a new
