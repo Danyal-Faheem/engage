@@ -81,7 +81,7 @@ const SCREENS: Screen[] = [
     persona: "Learner",
     open: async (page) => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toBeVisible();
       await expect(page.getByText("Robotics & Autonomous Systems Society").first()).toBeVisible();
       await settle(page);
     },
@@ -102,7 +102,7 @@ const SCREENS: Screen[] = [
     persona: "Learner",
     open: async (page) => {
       await page.goto("/events");
-      await expect(page.getByRole("heading", { name: "Campus Events & Activities" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Events", exact: true })).toBeVisible();
       await expect(page.getByText("Autonomous Rover Showcase", { exact: true })).toBeVisible();
       await settle(page);
     },
@@ -132,7 +132,7 @@ const SCREENS: Screen[] = [
     persona: "Learner",
     open: async (page) => {
       await page.goto("/me");
-      await expect(page.getByRole("heading", { name: "My Campus Involvement" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "My activity", exact: true })).toBeVisible();
       await settle(page);
     },
   },

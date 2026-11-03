@@ -162,6 +162,8 @@
 
 @layer base {
   html {
+    /* The sticky header is 3.5rem tall; keep keyboard focus and anchors clear of it. */
+    scroll-padding-top: 5rem;
     font-size: 16px;
     -webkit-text-size-adjust: 100%;
   }

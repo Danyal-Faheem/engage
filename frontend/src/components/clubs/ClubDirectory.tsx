@@ -71,9 +71,7 @@ export const ClubDirectory: React.FC = () => {
       {/* Hero Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
-            Discover Campus Clubs
-          </h1>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">Clubs</h1>
           <p className="text-sm text-muted mt-1">
             Explore active student organizations, engineering teams, and campus guilds.
           </p>

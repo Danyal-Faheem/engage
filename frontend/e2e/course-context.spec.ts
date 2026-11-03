@@ -74,9 +74,7 @@ test.describe("course context home", () => {
     const context = await browser.newContext();
     const tab = await launchUnmirroredCourseAsLearner(context);
 
-    await expect(
-      tab.getByRole("heading", { level: 1, name: "Discover Campus Clubs" }),
-    ).toBeVisible();
+    await expect(tab.getByRole("heading", { level: 1, name: "Clubs", exact: true })).toBeVisible();
     await expect(tab.getByRole("region", { name: COURSE_SPACE_NAME })).toHaveCount(0);
     await expect(tab.getByRole("link", { name: "Open space" })).toHaveCount(0);
     await context.close();

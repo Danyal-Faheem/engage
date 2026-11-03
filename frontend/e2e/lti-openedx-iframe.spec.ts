@@ -116,13 +116,13 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
     await expect(devSwitcher).not.toBeVisible();
 
     // 5. Test navigation within the Open edX iframe
-    const eventsTab = iframeElement.getByRole("link", { name: /Campus Events/i });
+    const eventsTab = iframeElement
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: "Events", exact: true });
     await expect(eventsTab).toBeVisible();
     await eventsTab.click();
 
-    await expect(
-      iframeElement.getByRole("heading", { name: "Campus Events & Activities" }),
-    ).toBeVisible();
+    await expect(iframeElement.getByRole("heading", { name: "Events", exact: true })).toBeVisible();
 
     // 6. Capture full screenshot showing the Open edX parent frame wrapping the Engage app
     await page.screenshot({

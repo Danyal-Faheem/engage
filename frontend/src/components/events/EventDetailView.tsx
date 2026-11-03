@@ -41,6 +41,7 @@ import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
+import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { OfficerRosterModal } from "./OfficerRosterModal";
 
@@ -143,14 +144,8 @@ export const EventDetailView: React.FC = () => {
   return (
     <div className="space-y-6 max-w-3xl mx-auto">
       {/* Back Navigation */}
-      <div className="flex items-center justify-between">
-        <Link
-          to={backPath}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-text transition-colors"
-        >
-          <MoveLeft className="w-4 h-4" />
-          <span>Back to Events</span>
-        </Link>
+      <div className="flex items-center justify-between gap-3">
+        <Breadcrumbs items={[{ label: "Events", to: backPath }, { label: event.title }]} />
 
         <Button variant="outline" size="sm" onClick={handleCopyShare} className="text-xs gap-1.5">
           <Share2 className="w-3.5 h-3.5" />

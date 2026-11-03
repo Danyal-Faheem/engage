@@ -41,6 +41,7 @@ import { Modal } from "../common/Modal";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
+import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { ClubEditModal } from "./ClubEditModal";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents, CourseSpaceMembership } from "./CourseSpaceSections";
@@ -184,15 +185,7 @@ export const ClubProfileView: React.FC = () => {
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       {/* Back Navigation */}
-      <div>
-        <Link
-          to={backPath}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-text transition-colors"
-        >
-          <MoveLeft className="w-4 h-4" />
-          <span>Back to Directory</span>
-        </Link>
-      </div>
+      <Breadcrumbs items={[{ label: "Clubs", to: backPath }, { label: organization.name }]} />
 
       {/* Main Profile Card */}
       <div className="rounded-3xl bg-surface-raised border border-border shadow-md overflow-hidden">

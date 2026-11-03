@@ -45,7 +45,7 @@ test.describe("Engage E2E Automation Suite", () => {
     // Club directory and private views render nothing anonymously; both redirect to login.
     await page.goto("/");
     await expect(page).toHaveURL(/\/login\?next=%2F$/);
-    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toHaveCount(0);
 
     await page.goto("/me");
     await expect(page).toHaveURL(/\/login\?next=%2Fme$/);
@@ -121,7 +121,7 @@ test.describe("Engage E2E Automation Suite", () => {
     // Log in as learner
     await signInAsLearner(page, "/events");
 
-    await expect(page.getByRole("heading", { name: "Campus Events & Activities" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Events", exact: true })).toBeVisible();
 
     // Switch to Past Events tab
     await page.getByRole("button", { name: "Past Events" }).click();
@@ -143,7 +143,10 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page.getByRole("button", { name: /RSVP'd/i })).toBeVisible();
 
     // Switch to My RSVPs tab
-    await page.getByRole("link", { name: /Campus Events/i }).click();
+    await page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: "Events", exact: true })
+      .click();
     await page.getByRole("button", { name: "My RSVPs" }).click();
     await expect(page.getByText("Future of AI in Space Robotics", { exact: true })).toBeVisible();
   });
@@ -199,7 +202,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
-    await expect(page.getByRole("heading", { name: "My Campus Involvement" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "My activity", exact: true })).toBeVisible();
 
     // The server keeps only a hash of the feed token, so the feed URL appears on subscribing.
     await page.getByRole("button", { name: /Subscribe to Calendar/i }).click();
@@ -231,7 +234,7 @@ test.describe("Engage E2E Automation Suite", () => {
     await returnBtn.click();
 
     await expect(page).toHaveURL("http://localhost:5173/");
-    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toBeVisible();
   });
 
   test("Flow 11: Axe Accessibility Audit across core pages", async ({ page }) => {
@@ -262,13 +265,13 @@ test.describe("Engage E2E Automation Suite", () => {
     // Global directory legacy URL redirects to home
     await page.goto("/organizations");
     await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toBeVisible();
   });
 
   test("Flow 13: Club category pills send backend category values", async ({ page }) => {
     await signInAsLearner(page);
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Discover Campus Clubs" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Clubs", exact: true })).toBeVisible();
 
     const pills = [
       { label: "Academic", value: "academic" },

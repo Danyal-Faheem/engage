@@ -78,9 +78,7 @@ export const EventsFeed: React.FC = () => {
       {/* Header and Filter Pills */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
-            Campus Events & Activities
-          </h1>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">Events</h1>
           <p className="text-sm text-muted mt-1">
             Join workshops, guest lectures, hackathons, and community gatherings.
           </p>

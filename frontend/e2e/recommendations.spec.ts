@@ -23,9 +23,7 @@ async function openDirectoryAs(page: Page, persona: "Learner" | "Officer"): Prom
   await page.goto("/login?next=/");
   await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
   await page.getByRole("button", { name: `Sign In as ${persona}` }).click();
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Discover Campus Clubs" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Clubs", exact: true })).toBeVisible();
 }
 
 test.describe("course peer recommendations", () => {
@@ -44,9 +42,7 @@ test.describe("course peer recommendations", () => {
     await openDirectoryAs(page, "Officer");
 
     await expect(page.getByRole("heading", { name: RAIL })).toHaveCount(0);
-    await expect(
-      page.getByRole("heading", { level: 1, name: "Discover Campus Clubs" }),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Clubs", exact: true })).toBeVisible();
   });
 
   test("the directory with a recommendation rail has no serious accessibility violations", async ({

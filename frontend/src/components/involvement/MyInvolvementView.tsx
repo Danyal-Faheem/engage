@@ -84,7 +84,7 @@ export const MyInvolvementView: React.FC = () => {
       <div className="space-y-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
-            My Campus Involvement
+            My activity
           </h1>
           <p className="text-sm text-muted mt-1">
             Your official record of student organization memberships and verified event attendances.
@@ -137,7 +137,7 @@ export const MyInvolvementView: React.FC = () => {
       {/* View Title */}
       <div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
-          My Campus Involvement
+          My activity
         </h1>
         <p className="text-sm text-muted mt-1">
           Your official record of student organization memberships and verified event attendances.
@@ -354,7 +354,7 @@ export const MyInvolvementView: React.FC = () => {
           <EmptyState
             icon={<Compass className="w-6 h-6 text-muted" />}
             title="No club memberships yet"
-            description="Explore the Clubs Directory to join student organizations that match your interests."
+            description="Explore Clubs to join student organizations that match your interests."
           />
         )}
       </section>
