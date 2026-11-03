@@ -1585,10 +1585,11 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
 
     If a matching enabled Connector with auto_track_launched_courses=True is configured
     for this registration, tracks the course and enqueues a launch-reason sync job when the
-    course has not synced in 15 minutes, or when the launching user has no active mirror row
-    in it. A sync that failed in the last 15 minutes blocks both. A steady-state launch costs
-    one query, the mirror check included. Creating a course costs a savepoint around the
-    insert. No HTTP.
+    course has not synced in 15 minutes, when the launching user has no active mirror row in
+    it, or when the user has no membership in the course space (a login can link a learner
+    after the last sync, and only a sync creates the membership). A sync that failed in the
+    last 15 minutes blocks all three. A steady-state launch costs one query, the checks
+    included. Creating a course costs a savepoint around the insert. No HTTP.
 
     Args:
         context: LTIContext instance from the launch.
@@ -1605,6 +1606,11 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 external_user__user=user,
                 is_active=True,
             )
+        )
+        # Any membership state counts. A learner who left keeps a row, so a launch does not
+        # re-queue a sync for them on every visit.
+        annotations["user_in_space"] = Exists(
+            Membership.objects.filter(organization_id=OuterRef("space_id"), user=user)
         )
     course: Course | None = (
         Course.objects.filter(
@@ -1657,11 +1663,14 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
         course.save(update_fields=update_fields)
 
     recent_failure = bool(getattr(course, "recent_failure", False))
-    # A course created or re-read by this launch has no annotation. It counts as mirrored, so only
-    # its staleness decides, and a new course is always stale.
+    # A course created or re-read by this launch has no annotation. It counts as mirrored and as
+    # a member, so only its staleness decides, and a new course is always stale. A course with no
+    # space has no membership to check.
     user_mirrored = bool(getattr(course, "user_mirrored", True))
+    user_in_space = bool(getattr(course, "user_in_space", True))
+    needs_membership = course.space_id is not None and not user_in_space
     stale = course.synced_at is None or course.synced_at <= launch_window_start
-    if (stale or not user_mirrored) and not recent_failure:
+    if (stale or not user_mirrored or needs_membership) and not recent_failure:
         SyncJob.objects.bulk_create(
             [
                 SyncJob(

@@ -45,6 +45,7 @@ from engage.connectors.services import (
     claim_next_job,
     link_external_users_for,
     note_launch,
+    reconcile_spaces,
     sync_course,
     track_course,
 )
@@ -1235,7 +1236,7 @@ def _launch_course(connector: Connector) -> tuple[LTIContext, Course]:
 def _mirror_learner(
     connector: Connector, course: Course, email: str, *, is_active: bool = True
 ) -> User:
-    """Mirror one linked learner into the course, as a sync would."""
+    """Mirror one linked learner into the course and reconcile its space, as a sync does."""
     user = User.objects.create_user(email=email, display_name="Mirrored Learner")
     ext = ExternalUser.objects.create(
         connector=connector, external_user_id=f"id-{email}", username=email, user=user
@@ -1243,6 +1244,7 @@ def _mirror_learner(
     Enrollment.objects.create(
         course=course, external_user=ext, role=Enrollment.Role.LEARNER, is_active=is_active
     )
+    reconcile_spaces(course)
     return user
 
 
@@ -1268,6 +1270,58 @@ def test_launch_by_a_mirrored_learner_leaves_a_fresh_course_alone(connector: Con
     """A learner who is already mirrored does not trigger a sync inside the window."""
     ctx, course = _launch_course(connector)
     learner = _mirror_learner(connector, course, "mirrored@example.edu")
+
+    note_launch(ctx, user=learner)
+
+    assert not SyncJob.objects.filter(course=course).exists()
+
+
+@pytest.mark.django_db
+def test_first_launch_after_a_login_link_still_syncs_for_the_space_membership(
+    connector: Connector,
+) -> None:
+    """A rostered learner who logs in inside the sync debounce still gets a space membership.
+
+    The login links the ExternalUser row. link_external_users_for queues nothing for a course
+    synced under five minutes ago, so the learner is mirrored but has no membership in the space.
+    The launch must queue a sync, or the learner sees no spaces.
+    """
+    ctx, course = _launch_course(connector)
+    ext = ExternalUser.objects.create(
+        connector=connector, external_user_id="link-id-1", username="rostered"
+    )
+    Enrollment.objects.create(course=course, external_user=ext, role=Enrollment.Role.LEARNER)
+    # The last sync created the space while the learner had no login, so no membership yet.
+    reconcile_spaces(course)
+    user = User.objects.create_user(email="rostered@example.edu", display_name="Rostered")
+    account = ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        external_user_id="link-id-1",
+        user=user,
+        username="rostered",
+    )
+    link_external_users_for(account)
+    assert not SyncJob.objects.filter(course=course).exists()
+
+    note_launch(ctx, user=user)
+
+    queued = SyncJob.objects.filter(course=course, status=SyncJob.Status.QUEUED)
+    assert queued.count() == 1
+    assert queued.get().reason == SyncJob.Reason.LAUNCH
+
+
+@pytest.mark.django_db
+def test_launch_by_a_learner_who_left_the_space_does_not_requeue(connector: Connector) -> None:
+    """A learner who left keeps a membership row in state left, so launches do not re-queue.
+
+    The membership check counts any state, so a voluntary leaver is not synced on every launch.
+    """
+    ctx, course = _launch_course(connector)
+    learner = _mirror_learner(connector, course, "left@example.edu")
+    course.refresh_from_db()
+    Membership.objects.filter(organization_id=course.space_id, user=learner).update(
+        state=Membership.State.LEFT
+    )
 
     note_launch(ctx, user=learner)
 
