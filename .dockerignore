@@ -19,3 +19,17 @@ node_modules
 **/node_modules
 frontend/dist
 service/src/engage/spa
+
+# Local state that is gitignored, never needed by the image, and in some cases secret.
+.tutor-root
+.venv-tutor
+.claude/worktrees
+graphify-out
+.playwright-mcp
+service/db.sqlite3
+**/.coverage
+**/htmlcov
+**/*.egg-info
+**/*.tsbuildinfo
+frontend/.turbo
+**/.DS_Store

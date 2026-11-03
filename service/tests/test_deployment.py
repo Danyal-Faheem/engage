@@ -349,3 +349,25 @@ def test_spa_view_serves_built_index_when_present(client, tmp_path: Path) -> Non
 
     assert response.status_code == 200
     assert b'src="/static/assets/app.js"' in response.content
+
+
+def test_dockerignore_keeps_local_state_out_of_the_build_context() -> None:
+    """Local state never enters the image build context.
+
+    The Tutor root holds the dev database and secrets (about 600 MB), and the venvs and worktrees
+    are large. None of them is copied by service/Dockerfile, so each must stay excluded.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    entries = {
+        line.strip()
+        for line in (repo_root / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    required = {
+        ".tutor-root",
+        ".venv-tutor",
+        ".claude/worktrees",
+        "graphify-out",
+        ".playwright-mcp",
+    }
+    assert required <= entries, sorted(required - entries)
