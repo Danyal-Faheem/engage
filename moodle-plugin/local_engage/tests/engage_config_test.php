@@ -26,6 +26,7 @@ namespace local_engage;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \local_engage\engage_config
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(engage_config::class)]
 final class engage_config_test extends \advanced_testcase {
     /**
      * Origins are normalised and anything that is not a bare origin is refused.
@@ -34,6 +35,7 @@ final class engage_config_test extends \advanced_testcase {
      * @param string $input Candidate URL.
      * @param string|null $expected Expected origin.
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('origin_provider')]
     public function test_normalise_origin(string $input, ?string $expected): void {
         $this->assertSame($expected, engage_config::normalise_origin($input));
     }

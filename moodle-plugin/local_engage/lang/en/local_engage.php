@@ -45,3 +45,6 @@ $string['invitehostmismatch'] = 'The invite address does not match the configure
 $string['afterregistration'] = 'After registration';
 $string['afterregistration_desc'] = 'Engage staff must approve the new registration in Engage first. Then: (1) activate the tool in Site administration > Plugins > Activity modules > External tool > Manage tools if Moodle left it pending; (2) set its launch container to "New window" and make it available in the activity chooser, either by hand or with the command below; (3) run the provisioning command to create the connector account.';
 $string['finalizecommand'] = 'php local/engage/cli/finalize_registration.php --engage-url=https://engage.example.edu --activate';
+$string['connectorrolename'] = 'Engage connector';
+$string['connectorroledescription'] = 'Read-only account used by the Engage connector to read courses, enrolments, groups and cohorts. Created by local_engage.';
+$string['oauthmanualsteps'] = 'local_oauth2 is not installed or has an unexpected table layout. Create the OAuth client by hand in Site administration > Server > OAuth2 Server > Manage OAuth clients: client id "engage", redirect URI {$a}, scopes "openid profile email", and tick "Require PKCE". Then put the client secret into the Engage environment variable named in the Engage login provider.';
