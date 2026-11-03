@@ -502,6 +502,25 @@ def _handle_job_failure(
         )
 
 
+def fail_job_after_exception(job: SyncJob, error_code: str, exc: BaseException) -> SyncResult:
+    """Record a program or discovery job that raised, with the same handling as a course job.
+
+    Without this, the exception escapes the worker and the job stays RUNNING until the
+    hung-job recovery. The detail is the exception class name (or the HTTP detail of a
+    ConnectorHttpError), never its message.
+
+    Args:
+        job: Claimed SyncJob whose run raised.
+        error_code: Error category, such as "apply_error" or "upstream_error".
+        exc: The exception the run raised.
+
+    Returns:
+        SyncResult for the failed job, which is requeued with backoff or marked failed.
+    """
+    logger.exception("Sync job %s raised; recording it as %s", job.id, error_code)
+    return _handle_job_failure(job, error_code, error_detail=_failure_detail(exc))
+
+
 def _record_job_failure(
     job: SyncJob,
     error_code: str,
@@ -1772,6 +1791,7 @@ __all__ = [
     "claim_next_job",
     "discover_courses",
     "enqueue_due",
+    "fail_job_after_exception",
     "link_external_users_for",
     "note_launch",
     "reconcile_program_space",

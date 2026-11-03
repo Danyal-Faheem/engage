@@ -2667,6 +2667,90 @@ def test_engage_sync_once_survives_an_apply_phase_exception(
 
 
 @pytest.mark.django_db
+def test_engage_sync_once_fails_a_raising_program_job_and_keeps_draining(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program job that raises is failed and requeued, and the next queued job still runs.
+
+    Before this, the exception escaped the command and left the job RUNNING, so the one-shot
+    worker crashed and the claim sat until the hung-job recovery.
+    """
+    from engage.connectors.models import Program
+    from engage.connectors.services import reconcile_program_space
+
+    broken = Program.objects.create(name="Broken pathway")
+    healthy = Program.objects.create(name="Healthy pathway")
+    now = timezone.now()
+    broken_job = SyncJob.objects.create(
+        connector=connector,
+        program=broken,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    healthy_job = SyncJob.objects.create(
+        connector=connector,
+        program=healthy,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    real_reconcile = reconcile_program_space
+
+    def reconcile(program: Program) -> Any:
+        if program.pk == broken.pk:
+            raise RuntimeError("sentinel text with learner@example.com must not be stored")
+        return real_reconcile(program)
+
+    monkeypatch.setattr(
+        "engage.connectors.management.commands.engage_sync.reconcile_program_space", reconcile
+    )
+
+    out = io.StringIO()
+    call_command("engage_sync", "--once", stdout=out)
+
+    broken_job.refresh_from_db()
+    assert broken_job.status == SyncJob.Status.QUEUED
+    assert broken_job.attempts == 1
+    assert broken_job.error_code == "apply_error"
+    assert broken_job.error_detail == "RuntimeError"
+    assert broken_job.not_before > now
+    assert "learner@example.com" not in broken_job.error_detail
+    healthy_job.refresh_from_db()
+    assert healthy_job.status == SyncJob.Status.SUCCEEDED
+    assert "Job" in out.getvalue() and "failed [apply_error]" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_engage_sync_once_fails_a_raising_discovery_job_without_its_message(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A discovery job whose catalogue fetch raises is failed as upstream_error, PII-free."""
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=timezone.now(),
+    )
+
+    def discover(conn: Connector) -> list[Course]:
+        raise RuntimeError("GET https://lms.example/api?username=alice-secret-user failed")
+
+    monkeypatch.setattr(
+        "engage.connectors.management.commands.engage_sync.discover_courses", discover
+    )
+
+    call_command("engage_sync", "--once", stdout=io.StringIO())
+
+    job.refresh_from_db()
+    assert job.status == SyncJob.Status.QUEUED
+    assert job.attempts == 1
+    assert job.error_code == "upstream_error"
+    assert job.error_detail == "RuntimeError"
+    assert "alice-secret-user" not in job.error_detail
+
+
+@pytest.mark.django_db
 def test_long_course_title_syncs_and_its_space_name_fits_the_field(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -17,6 +17,7 @@ from engage.connectors.services import (
     claim_next_job,
     discover_courses,
     enqueue_due,
+    fail_job_after_exception,
     reconcile_program_space,
     sync_course,
 )
@@ -86,6 +87,21 @@ class Command(BaseCommand):
             help="Discover courses from upstream catalogue for designated connector.",
         )
 
+    def _write_job_failure(self, job: SyncJob, target: str, result: SyncResult) -> None:
+        """Report a program or discovery job that raised, as the course path reports its failures.
+
+        Args:
+            job: The job that failed.
+            target: What the job was for, such as "program Pathway" or "discovery for LMS".
+            result: The failure recorded by fail_job_after_exception.
+        """
+        self.stdout.write(
+            self.style.ERROR(
+                f"Job {job.id} for {target} {result.status} "
+                f"[{result.error_code}]{_detail_suffix(result)}."
+            )
+        )
+
     def _execute_job(self, job: SyncJob, *, allow_shrink: bool = False) -> None:
         """Execute a claimed sync job according to its target type.
 
@@ -111,7 +127,12 @@ class Command(BaseCommand):
                     )
                 )
         elif job.program:
-            reconcile_program_space(job.program)
+            try:
+                reconcile_program_space(job.program)
+            except Exception as exc:
+                failed = fail_job_after_exception(job, "apply_error", exc)
+                self._write_job_failure(job, f"program {job.program.name}", failed)
+                return
             job.status = SyncJob.Status.SUCCEEDED
             job.finished_at = timezone.now()
             job.save(update_fields=["status", "finished_at"])
@@ -119,7 +140,12 @@ class Command(BaseCommand):
                 self.style.SUCCESS(f"Job {job.id} for program {job.program.name} succeeded.")
             )
         else:
-            courses = discover_courses(job.connector)
+            try:
+                courses = discover_courses(job.connector)
+            except Exception as exc:
+                failed = fail_job_after_exception(job, "upstream_error", exc)
+                self._write_job_failure(job, f"discovery for {job.connector.name}", failed)
+                return
             job.status = SyncJob.Status.SUCCEEDED
             job.finished_at = timezone.now()
             job.counters = {"courses_discovered": len(courses)}
