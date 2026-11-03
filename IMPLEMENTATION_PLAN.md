@@ -1630,6 +1630,73 @@ course; cohort "Acceptance Cohort" (learner1, learner2); learner3 made course st
 configured, so team flows were not run. Engage: learner3 user row created on first launch; learner3
 opted out of course signals.
 
+**Live tutor dev acceptance, rerun (2026-11-03).** Engage code `783145c` (main; `f9eca59` is docs
+only), same stack and demo course as above, plain http (`ENABLE_HTTPS=false`). Run 12:29–13:10 UTC.
+Init applied `connectors.0003`; the worker was restarted at 12:33 as process `worker-loop-c2250c18`.
+
+Headline: the auth fix works live (B1 closed). The first sync was manual. Launch jobs, the removal and
+the restore ran on the worker. The officer path does not: the staff roster is read from the wrong response key
+(B8), so no teaching-team member gets officer rights on a real Open edX. CI cannot see it, because the
+fake LMS returns the same wrong shape.
+
+| Flow | Result | Evidence |
+|---|---|---|
+| 1. Init, restart, worker runs new code | PASS | `connectors.0003` applied. Worker restarted 12:33 on the bind-mounted tree (`worker-loop-c2250c18`). It completed jobs for the course that the old process had failed with `auth_failed` (`ba442f03` 12:45:13, `89d94151` 13:03:49). `error_detail` and the repeated-failure warning come from the new code. No success-path log line is unique to it. |
+| 2. `engage_doctor` | PASS | After the sync: 11 pass, 0 warn, 0 fail. The init-job run showed one WARN for the proxy header (F-4). |
+| 3. Demo course sync | PASS | `engage_sync --course 1d9bd815…` 12:35:02: `enrollments_total 4`, `added 4`, `groups_synced 1`, `unresolved 0`. The restarted worker never reclaimed the terminal `failed` job. Per `enqueue_due` (not run), `--once` skips the course inside the failure window (F-2). |
+| 4a. Counters, no roster PII | PASS, counters partial | Connector rows: ExternalUser 4, Enrollment 4, CourseGroup 1, CourseGroupMembership 2. No `@` in any connector text column. Staff count is 0 against 1 LMS staff role (B8). Usernames are stored by design (6.12). |
+| 4b. Course space, cohort space | PASS | learner3: hero shows "Open space", which opens `/c/<ctx>/clubs/space-0c428e9d`. learner1: course and cohort only. learner2 (after sync): cohort and course only. learner3 on the cohort URL: "Club not found". |
+| 4c. learner2 first launch | OBSERVED (F-3) | No course or cohort space at first launch (12:48). Spaces appeared after my manual `engage_sync --course` at 12:49:49, not after a launch job. The launch debounce explains the missing job (code and DB). |
+| 4d. Teaching team officer rights (learner3) | FAIL | `Enrollment.role` is `learner` for learner3. "Leadership & Officers: 0 active". No officer controls. Root cause B8. |
+| 4e. Course event created | PASS, labelled admin | Admin (global staff, `_is_staff` bypass) created "Acceptance Demo Session" as a draft, then published. DB: `published`, `audience=member`, hosted by Engage Demo Course. Not the teaching team. |
+| 4f. Learner RSVP | PASS | learner1 `POST …/rsvp/` 200, "1 registered". |
+| 4g. Self check-in with PIN | PASS | learner1 `POST …/self-check-in/` 200. DB: Attendance row by learner1, `failed_count 0`. The first event's window was not open yet, and the API returned 400 with the window message. Wrong-PIN path not tested. |
+| 4h. Attendance CSV | PASS, endpoint | Admin `GET /api/v1/events/<id>/attendance.csv`: 200 `text/csv` attachment. Columns `display_name,lms_username,registration_status,checked_in_at,voided`, 1 data row. The UI button was not clicked. |
+| 5. "Open space" and in-course recommendations | PASS | Rail "Popular with people in your courses" shows Robotics Club, `3+ people`. Click opens `/clubs/robotics` (3 members), no 404. |
+| 6. `/api/v1/me/course-data/` with real rows | PASS shape, role wrong | learner3: 200, `[{course_id, title, role:"learner", is_active, synced_at, groups:[]}]`. The role is the B8 symptom. |
+| 7. Unenrol in LMS → REMOVED | PASS | Admin unenrolled learner2 in instructor dashboard → Enrollments (no notify option offered). Launch job `89d94151` (queued by OAuth login 13:03:28) succeeded 13:03:49: `enrollments_deactivated 1`. Course and cohort memberships `removed`. The Robotics membership was not touched, as designed. |
+| 7b. Re-enrol → restored | PASS | learner2 re-enrolled (Notify Users by Email unchecked). Job `0f128bb9` (OAuth login 13:09:22) succeeded 13:09:51: `enrollments_reactivated 1`. Memberships back to `active`. |
+| 8. Deep linking | BLOCKED | Needs HTTPS (`ENABLE_HTTPS=false`). |
+| Teams, worker-down warning | NOT RUN | Teams not configured in the LMS. The worker-down check is outside this rerun list. |
+
+Bugs:
+- **B8 (major, blocks officer rights on real Open edX):** `OpenEdxConnectorAdapter.iter_enrollments` reads
+  `users` or `results` from `POST …/instructor/api/list_course_role_members`. The live response is keyed by
+  role name: `{"course_id", "staff": [{"username","email",…}], "count", "num_pages", "current_page"}`,
+  with `"instructor": []` for instructors. The staff set is always empty. Repro: `engage_sync --course`
+  on the demo course. learner3 is `learner` and the staff roster is 0, while the LMS has
+  `CourseAccessRole(learner3, staff)`. `service/src/engage/fake_lms/openedx.py:433` returns `{"users": …}`
+  and defaults `staff` to empty, so CI never sees a staff member. Fix: read `data[rolename]`, keep
+  `users` and `results` as fallbacks, make the fake return the real shape with a staff member, and add a
+  regression test.
+- **B7 (minor):** the worker container stays `unhealthy`. The engage image `HEALTHCHECK` probes
+  `127.0.0.1:8000/healthz`, but the worker runs `engage_sync --loop` and serves no HTTP. Fix: set the
+  worker's healthcheck in the plugin patch.
+- **F-2 (ops, per `enqueue_due`, not run):** after a terminal failure, `--once` skips the course until
+  `sync_interval` passes. `--course` is the only manual trigger. Document it or change `--once`.
+- **F-3 (UX):** the launch path only enqueues when the course has not synced in 15 minutes (`note_launch`),
+  and the account-link path (5 minutes) runs only on OAuth login. A first launch inside the window shows no
+  spaces. In this run they appeared only after a manual sync (12:49:49).
+- **F-4 (minor):** the init-job doctor warns that `SECURE_PROXY_SSL_HEADER` is unset. `ENGAGE_TRUST_PROXY`
+  is set only in the local compose layer, which the dev init job does not use. Runtime containers have it.
+- **F-5 (observability):** `unresolved_users` stays 0 for an LMS enrollment whose user has no local Engage
+  account yet (learner2 before its first login). The member is skipped silently.
+- Confirmed fixed: B1 (`auth_failed`) and B3 (the doctor reports the 301 as reachable).
+  `error_detail` is written on failure. The old demo job is empty because it predates migration 0003.
+
+Environment changes (no data deleted, no flush, no LMS reset):
+- `tutor dev do init --limit=engage` at about 12:30. `tutor dev restart engage engage-worker` at 12:33.
+- Manual `engage_sync --course` at 12:35:02 and 12:49:49 (operator triggers, separate from worker runs).
+- Engage data: two members-only events created by admin in Engage Demo Course, "Acceptance Demo
+  Session" (2026-11-04 18:00–20:00 GMT+4, published) and "Acceptance Check-in Session" (2026-11-03
+  17:00–19:00 GMT+4, published). learner1 RSVP'd to both and checked in to the second. learner2 joined
+  Robotics Club. Event PINs were redacted from the browser snapshot files.
+- LMS: learner2 unenrolled at about 12:57 (no notify option offered) and re-enrolled at about 13:04 (notify unchecked). Final state: all four
+  enrolled and active. The cohort row stays in the LMS, which is normal Open edX behaviour.
+
+Open: the teaching-team officer flows (4d and the teaching-team event checks) are blocked by B8. The
+18:00 event opens check-in at 2026-11-04 17:30 GMT+4, and that check-in was not run. Deep linking needs HTTPS.
+
 ### 6.16 Stage 6 acceptance
 
 - All 6.x tests pass on SQLite and PostgreSQL. `make qa` and CI are green, including the
