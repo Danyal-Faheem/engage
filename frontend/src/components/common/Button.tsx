@@ -41,7 +41,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     ref,
   ) => {
     const baseStyles =
-      "relative inline-flex items-center justify-center font-semibold transition-colors select-none cursor-pointer rounded-control disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed";
+      "relative inline-flex items-center whitespace-nowrap justify-center font-semibold transition-colors select-none cursor-pointer rounded-control disabled:opacity-50 disabled:pointer-events-none disabled:cursor-not-allowed";
 
     const variantStyles: Record<ButtonVariant, string> = {
       primary:
@@ -65,7 +65,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       <motion.button
         ref={ref}
         whileTap={disabled || isLoading ? undefined : tapScale}
-        className={cn(baseStyles, variantStyles[variant], sizeStyles[size], className)}
+        className={cn(baseStyles, sizeStyles[size], variantStyles[variant], className)}
         disabled={disabled || isLoading}
         aria-busy={isLoading || undefined}
         {...props}
