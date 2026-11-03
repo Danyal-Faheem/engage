@@ -673,8 +673,10 @@ def _group_memberships_drained(
     """Return True when a group that has members now resolves to none, in an empty response.
 
     Two shapes count as drained: a group still listed with no resolvable members, and a response
-    in which no group member resolves at all. A group deleted upstream with its members is not
-    drained, so it keeps syncing as before.
+    in which no group member resolves at all. A group deleted upstream keeps syncing while another
+    group in the response still has resolvable members. If it was the only group with members,
+    the response resolves no member at all, so the sync is refused like an empty groups response.
+    The guard cannot tell those two cases apart.
 
     Args:
         course: Course whose mirrored group memberships are compared.
