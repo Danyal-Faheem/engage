@@ -1697,6 +1697,54 @@ Environment changes (no data deleted, no flush, no LMS reset):
 Open: the teaching-team officer flows (4d and the teaching-team event checks) are blocked by B8. The
 18:00 event opens check-in at 2026-11-04 17:30 GMT+4, and that check-in was not run. Deep linking needs HTTPS.
 
+**Live tutor dev acceptance, officer recheck (2026-11-03).** Engage `664431d` (main, clean tree at start), same stack and demo course as the runs above: Tutor 22.0.2 (Verawood), plain http (`ENABLE_HTTPS=false`), `course-v1:Engage+ENG101+Demo`, Engage at `engage.local.openedx.io:8010`, LMS at `local.openedx.io:8000`. Run 13:57–14:17 UTC. Test accounts: learner1, learner3 (LMS course staff) and learner4 (new, enrolled in the demo course). Raw evidence (doctor output, DB dumps, worker health log, screenshots) is in the run scratchpad, not committed.
+
+Headline: the B8 officer fix works on real Open edX data. Teaching staff become `teaching_staff` enrolments and officers, and the roster reads under the role key. The worker is `healthy` with a live heartbeat (B7). A learner with no membership gets their space from the launch-triggered sync, with no manual sync (F-3). The officer flow, PIN check-in, attendance CSV and roster visibility all pass on real data. The sync counters still have no staff figure (O1). Not run: teams, HTTPS deep linking, worker-stop warning, program and discovery failure paths.
+
+| Check | Result | Evidence |
+|---|---|---|
+| 1. Worker healthy, heartbeat updates | PASS | `tutor_dev-engage-worker-1` is `healthy` from about 14:00. Its healthcheck is the heartbeat probe (`/tmp/engage-worker-heartbeat`, threshold 2130 s), not `:8000`. 24 samples 14:01–14:07 UTC, all `healthy`. The heartbeat mtime advanced about every 30 s. |
+| 2. `engage_doctor`, no proxy WARN | PASS | Runtime (`docker exec tutor_dev-engage-1 python service/manage.py engage_doctor`): 13 pass, 0 warn, 0 fail, including `SECURE_PROXY_SSL_HEADER is configured.` Init job (`tutor dev do init`, 14:00:21–14:00:45, exit 0): 13/0/0. |
+| 3. `engage_sync --course` succeeds, counters | PASS (no staff counter) | 14:03:19 UTC, `course-v1:Engage+ENG101+Demo` synced: `enrollments_total 5, enrollments_added 1, enrollments_updated 1, groups_synced 1, unresolved_users 0, pending_accounts 1`. The counters have no staff key. Staff was read from the DB: 1 `teaching_staff` enrolment. |
+| 4. learner3 role and officer | PASS | `Enrollment.role` = `teaching_staff` (was `learner` in the rerun). Course-space `Membership` = `officer`. `/api/v1/me/course-data/` as learner3: 200, `role: "teaching_staff"`. UI: "Officer Access" badge and "Leadership & Officers: learner3, Officer". |
+| 5. Officer flow as learner3 | PASS | Officer controls in the course space: Create event, Attendance table, Member Roster (Active 4, Removed 0, Remove controls). Event `3e9c99bc-…` "Acceptance Officer Recheck Session" created as a draft 14:09:26 and published 14:09:40 (200). Members only, 18:20–20:00 GST. The `Event` row stores no creator, so the DB cannot name its author. The create POST came from the session signed in as learner3, which was the only session showing the Create event control (learner1's course space did not). learner1 RSVP 200 (14:10:19, "1 registered"). Check-in with a wrong PIN: UI "Invalid check-in PIN.", API 400 (14:11:33). Correct PIN: API 200 (14:11:45). DB: registration active and checked in, `CheckInAttempt.failed_count` 1. Attendance CSV: "View Full Roster", then "Download attendance (CSV)": API 200, 137 bytes, header `display_name,lms_username,registration_status,checked_in_at,voided`, 1 data row. The PIN is redacted in the snapshots. |
+| 6. learner1 cannot see the roster; learner3 can | PASS | learner1: `GET /api/v1/organizations/<space>/members/` returns 403 with "Only managers can see this course space's roster." The course-space UI shows no Member Roster, Leadership, Officer Access, Create event or Attendance section. learner3: 200 and the roster is shown. |
+| 7. F-3, sync on launch without a manual sync | PASS | See the F-3 detail below. |
+
+F-3 detail:
+- learner4 was created with `tutor dev do createuser` and enrolled in the demo course with the LMS `enroll_user_in_course` command (audit mode) at 14:02 UTC.
+- The sync at 14:03:21 UTC mirrored learner4 with no Engage account: `pending_accounts 1`.
+- learner4 signed in to Engage through the LMS at 14:04:05. The ExternalUser was linked and no job was queued. The only SyncJob since the manual run was that run.
+- The LTI launch of the course at 14:06:42 (`POST /lti/launch/` 200) queued `launch` SyncJob `51926930` at 14:06:42.666. The sync had finished at 14:03:21.175, so the job came 3 min 21 s after it. The 15-minute staleness rule cannot fire. The OAuth callbacks at 14:04:04 and 14:06:42 are inside the 5-minute login debounce too: the 14:04:04 login was 43 s after the sync, so the login path could not queue a job either. Only the no-membership check (664431d) could have fired.
+- The worker claimed the job at 14:07:08 and succeeded at 14:07:09 (`pending_accounts 0`). learner4's course-space `Membership` was created at 14:07:09.288 as `member`. No manual sync ran after 14:03:21.
+
+Bug status:
+
+| Item | Status | Notes |
+|---|---|---|
+| B7 worker healthcheck | CLOSED | Live, check 1. |
+| B8 staff read as officers | CLOSED | Live, checks 3 to 6. |
+| F-3 launch sync without membership | CLOSED | Live, check 7. |
+| F-4 proxy WARN in dev | CLOSED for "no WARN" | Init and runtime are both configured. The init job now gets `ENGAGE_TRUST_PROXY=1` from `local-docker-compose-jobs-services`, which changed in this range. That is why the warning is gone. The unset-header suppression (6d3c4b8, DEBUG on plain http) was not exercised, because the header is set. |
+| F-5 pending_accounts | CLOSED | learner4 was counted as pending (1) at the sync and dropped to 0 after login and launch. `unresolved_users` stayed 0. |
+
+Observations, not blocking and not fixed:
+- O1. The sync counters have no staff count, so "counters include staff >= 1" cannot be checked from them. Adding a `teaching_staff` count would make a live check possible.
+- O2. In dev, each RSVP notification fails with `ConnectionRefusedError` (`EMAIL_HOST` defaults to localhost:25, and the stack has no SMTP reachable). The full traceback is logged, and the log includes the recipient address (learner1's address). The RSVP still returns 200. This is an environment gap and a minor PII-in-logs point (6.12).
+- O3. A bare Engage login with no LTI launch, opened at `/c/<ctx>/clubs/<space>`, shows "Club not found". The same URL works after a launch, which suggests the context grant is by design. I did not check the design doc.
+- O4. The roster shows Active (4) while 5 are enrolled. learner3, the officer, appears under Leadership and not in the roster list. This looks consistent.
+- O5. `Event` has no creator or host user field, and the only `created_by` in the events app is on `ContextEvent`, which is a discovery link. The DB therefore cannot say who authored an event, including officer-created ones. Authorship is not recorded.
+
+Environment changes (no data deleted, no LMS reset):
+- `tutor config save` at 13:57 UTC. `tutor dev start -d engage engage-worker` recreated `tutor_dev-engage-1` and `tutor_dev-engage-worker-1` at about 13:58 UTC.
+- `tutor dev do init --limit=engage` at 14:00. No migrations. Expired rows were purged (27: PendingLaunch 8, OIDCLoginAttempt 8, OAuthAttempt 2, LaunchGrant 9).
+- LMS: learner4 created (`learner4@example.com`, the shared test password as for learner1 to learner3) and enrolled in the demo course in audit mode at 14:02 UTC.
+- Engage: manual `engage_sync --course` at 14:03:19 UTC. Event "Acceptance Officer Recheck Session" created and published. learner1 RSVP and check-in. Launch and login SyncJobs, including `51926930`.
+- Repo: no code changes. `.playwright-mcp/` is git-ignored. One snapshot held the PIN and is redacted. This session's artifacts were moved to the scratchpad.
+- Secrets: one early `config.yml` dump printed the local JWT RSA private key body and other values into this session's output. Nothing was written to a file. Rotate the JWT key and the Engage and connector secrets if that transcript is shared.
+
+Not run: the wrong-PIN lockout (only one failure), the worker-stop doctor WARN, teams, HTTPS deep linking, program and discovery failure handling (25eb2b5, f620230), and the check-in of the 18:00 event.
+
 ### 6.16 Stage 6 acceptance
 
 - All 6.x tests pass on SQLite and PostgreSQL. `make qa` and CI are green, including the
