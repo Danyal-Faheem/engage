@@ -103,6 +103,8 @@ COHORT_MEMBER_BATCH = 50
 # The unfiltered course list has no pagination: 303 courses are 489 KB. 16 MB covers roughly
 # 9000 courses; beyond that the call fails as too_large rather than growing without bound.
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# Every other call (roster pages of 500 rows, cohort pages) is small; it keeps the default cap.
+DEFAULT_RESPONSE_BYTES = 5 * 1024 * 1024
 
 _ERROR_CODES: dict[str, str] = {
     "invalidtoken": "auth_failed",
@@ -168,7 +170,7 @@ class MoodleConnectorAdapter(ConnectorAdapter):
         self.connector = connector
         if client is None:
             client = ConnectorHttpClient(
-                connector=connector, allowlist=MOODLE_ALLOWLIST, max_bytes=MAX_RESPONSE_BYTES
+                connector=connector, allowlist=MOODLE_ALLOWLIST, max_bytes=DEFAULT_RESPONSE_BYTES
             )
         self.client = client
         self._rosters: dict[str, tuple[list[dict[str, Any]], set[str]]] = {}
@@ -291,7 +293,14 @@ class MoodleConnectorAdapter(ConnectorAdapter):
         Raises:
             ConnectorHttpError: If the payload shape is wrong.
         """
-        payload = self._call("core_course_get_courses_by_field", params)
+        # Only the unfiltered catalogue call is unpaginated and large; it gets the raised cap.
+        previous = self.client.max_bytes
+        if not params:
+            self.client.max_bytes = MAX_RESPONSE_BYTES
+        try:
+            payload = self._call("core_course_get_courses_by_field", params)
+        finally:
+            self.client.max_bytes = previous
         courses = payload.get("courses") if isinstance(payload, dict) else None
         if not isinstance(courses, list):
             raise ConnectorHttpError("invalid_payload", message="Course payload has no list")
@@ -359,7 +368,7 @@ class MoodleConnectorAdapter(ConnectorAdapter):
         return [row for row in payload if isinstance(row, dict) and "id" in row]
 
     def _paged_roster(
-        self, course_id: str, *, only_active: bool, fields: str
+        self, course_id: str, *, only_active: bool, fields: str, limit: int | None = None
     ) -> Iterator[dict[str, Any]]:
         """Iterate every roster row, page by page.
 
@@ -367,6 +376,8 @@ class MoodleConnectorAdapter(ConnectorAdapter):
             course_id: Moodle course id.
             only_active: Whether to list active enrolments only.
             fields: ``userfields`` option value.
+            limit: Stop after this many rows. The caller passes the sync's enrolment cap plus one,
+                so an oversize roster is detected without fetching all of it.
 
         Yields:
             Row dictionaries.
@@ -375,10 +386,12 @@ class MoodleConnectorAdapter(ConnectorAdapter):
             ConnectorHttpError: If the page guard is exceeded.
         """
         offset = 0
+        seen = 0
         for _ in range(self.client.max_pages):
             rows = self._roster_page(course_id, offset, only_active=only_active, fields=fields)
             yield from rows
-            if len(rows) < ROSTER_PAGE_SIZE:
+            seen += len(rows)
+            if len(rows) < ROSTER_PAGE_SIZE or (limit is not None and seen >= limit):
                 return
             offset += ROSTER_PAGE_SIZE
         raise ConnectorHttpError("too_large", message="Exceeded maximum page count limit")
@@ -401,8 +414,14 @@ class MoodleConnectorAdapter(ConnectorAdapter):
         cached = self._rosters.get(course_id)
         if cached is not None:
             return cached
-        rows = list(self._paged_roster(course_id, only_active=False, fields="id,roles,groups"))
-        if any("roles" not in row for row in rows):
+        limit = int(getattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 50000)) + 1
+        rows = list(
+            self._paged_roster(course_id, only_active=False, fields="id,roles,groups", limit=limit)
+        )
+        # One role-less row is normal (an enrolment without a role). A roster where no row has
+        # roles means the connector role lacks moodle/user:viewdetails and would look like
+        # "everyone left", so it is an error.
+        if rows and not any("roles" in row for row in rows):
             raise ConnectorHttpError(
                 "invalid_payload",
                 message=(
@@ -410,10 +429,19 @@ class MoodleConnectorAdapter(ConnectorAdapter):
                     "moodle/user:viewdetails"
                 ),
             )
+        roleless = sum(1 for row in rows if "roles" not in row)
+        if roleless:
+            logger.info(
+                "Moodle roster for course %s has %d rows without roles; they are skipped",
+                course_id,
+                roleless,
+            )
+        # The active pass is only needed for rows already fetched, so it is bounded as well.
         active = {
-            str(row["id"]) for row in self._paged_roster(course_id, only_active=True, fields="id")
+            str(row["id"])
+            for row in self._paged_roster(course_id, only_active=True, fields="id", limit=limit)
         }
-        if not active <= {str(row["id"]) for row in rows}:
+        if len(rows) < limit and not active <= {str(row["id"]) for row in rows}:
             raise ConnectorHttpError(
                 "invalid_payload", message="Active roster is not a subset of the full roster"
             )
@@ -579,7 +607,7 @@ class MoodleConnectorAdapter(ConnectorAdapter):
             try:
                 self._roster_page(course_id, 0, only_active=True, fields="id")
                 rows = self._roster_page(course_id, 0, only_active=False, fields="id,roles,groups")
-                if rows and any("roles" not in row for row in rows):
+                if rows and not any("roles" in row for row in rows):
                     findings.append(
                         "Roster rows carry no roles: grant moodle/user:viewdetails to the "
                         "connector role."

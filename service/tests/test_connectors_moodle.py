@@ -285,6 +285,52 @@ def test_rows_without_roles_key_are_an_error(
     assert "viewdetails" in excinfo.value.message
 
 
+def test_a_single_role_less_row_is_skipped_not_fatal(
+    adapter: MoodleConnectorAdapter, site: FakeMoodle, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One enrolment without a role must not block the whole course (review 8)."""
+    site.rosters["2"] = [
+        teacher(3),
+        student(4),
+        {"id": 8, "fullname": "<redacted>"},  # no roles key at all
+    ]
+    with caplog.at_level(logging.INFO):
+        mapped = {e.member.external_user_id: e.role for e in adapter.iter_enrollments("2")}
+    assert mapped == {"3": "teaching_staff", "4": "learner"}
+    assert "1 rows without roles" in caplog.text
+
+
+def test_roster_fetch_stops_at_the_enrolment_cap(
+    adapter: MoodleConnectorAdapter, site: FakeMoodle
+) -> None:
+    """An oversize roster is not downloaded in full, in either pass (review 14)."""
+    site.rosters["2"] = [student(1000 + i) for i in range(5 * 500)]
+    with override_settings(ENGAGE_SYNC_MAX_ENROLLMENTS=600):
+        rows = list(adapter.iter_enrollments("2"))
+    assert 600 < len(rows) <= 1000  # two pages: enough for the caller to see it is oversize
+    assert len(site.calls) <= 4  # two pages for the full list and two for the active list
+
+
+def test_only_the_catalogue_call_gets_the_large_response_cap(
+    adapter: MoodleConnectorAdapter, site: FakeMoodle
+) -> None:
+    """The 16 MB cap applies to the unfiltered course list only (review 14)."""
+    from engage.connectors.adapters.moodle import DEFAULT_RESPONSE_BYTES, MAX_RESPONSE_BYTES
+
+    caps: list[int] = []
+    original = adapter._call
+
+    def spy(function: str, params: Any = None) -> Any:
+        caps.append(adapter.client.max_bytes)
+        return original(function, params)
+
+    adapter._call = spy  # type: ignore[method-assign]
+    list(adapter.iter_courses())
+    adapter.get_course("2")
+    assert caps == [MAX_RESPONSE_BYTES, DEFAULT_RESPONSE_BYTES]
+    assert adapter.client.max_bytes == DEFAULT_RESPONSE_BYTES
+
+
 def test_non_numeric_course_id_is_rejected_without_a_request(
     adapter: MoodleConnectorAdapter, site: FakeMoodle
 ) -> None:
