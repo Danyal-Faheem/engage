@@ -221,6 +221,30 @@ function orderTies(body: string): string {
 }
 
 /**
+ * Whether an error from a route handler only means the test, page or context is already gone.
+ *
+ * @param error - Value thrown by `route.fetch` or `route.fulfill`.
+ * @returns True for teardown races that are safe to ignore.
+ */
+function isTeardownError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Test ended|has been disposed|Target page, context or browser has been closed|Target closed|Route is already handled/i.test(
+    message,
+  );
+}
+
+/**
+ * Closes a deterministic context after letting in-flight route handlers finish, so none of them
+ * runs against a torn-down test.
+ *
+ * @param context - Context created by `deterministicContext`.
+ */
+async function closeContext(context: BrowserContext): Promise<void> {
+  await context.unrouteAll({ behavior: "wait" }).catch(() => undefined);
+  await context.close();
+}
+
+/**
  * Creates a deterministic browser context: fixed zone, locale, clock and API timestamps.
  *
  * @param browser - Browser to create the context in.
@@ -245,14 +269,25 @@ async function deterministicContext(
     storageState: options.storageState,
   });
   await context.route("**/api/**", async (route) => {
-    const response = await route.fetch();
-    const type = response.headers()["content-type"] ?? "";
-    if (!type.includes("json")) {
-      await route.fulfill({ response });
-      return;
+    // A handler can outlive its test (the page navigates away or the context closes while
+    // `route.fetch` is in flight). Playwright then rejects with "Test ended" or "Response has been
+    // disposed"; those are expected at teardown and must not fail the test. A genuine network
+    // error falls back to the unmodified request so the page still gets its data.
+    try {
+      const response = await route.fetch();
+      const type = response.headers()["content-type"] ?? "";
+      if (!type.includes("json")) {
+        await route.fulfill({ response });
+        return;
+      }
+      const body = orderTies(anchorTimestamps(await response.text(), Date.now()));
+      await route.fulfill({ response, body });
+    } catch (error) {
+      if (isTeardownError(error)) {
+        return;
+      }
+      await route.continue().catch(() => undefined);
     }
-    const body = orderTies(anchorTimestamps(await response.text(), Date.now()));
-    await route.fulfill({ response, body });
   });
   return context;
 }
@@ -301,11 +336,14 @@ for (const scheme of SCHEMES) {
           colorScheme: scheme,
           storageState: screen.persona ? sessions.get(screen.persona) : undefined,
         });
-        const page = await context.newPage();
-        await page.clock.setFixedTime(FIXED_NOW);
-        await screen.open(page);
-        await expectNoSeriousViolations(page, `${screen.name} (${scheme})`);
-        await context.close();
+        try {
+          const page = await context.newPage();
+          await page.clock.setFixedTime(FIXED_NOW);
+          await screen.open(page);
+          await expectNoSeriousViolations(page, `${screen.name} (${scheme})`);
+        } finally {
+          await closeContext(context);
+        }
       });
     }
   });
@@ -330,15 +368,18 @@ test.describe("visual regression", () => {
             colorScheme: scheme,
             storageState: screen.persona ? sessions.get(screen.persona) : undefined,
           });
-          const page = await context.newPage();
-          await page.clock.setFixedTime(FIXED_NOW);
-          await screen.open(page);
-          await expect(page).toHaveScreenshot(`${screen.name}-${viewportName}-${scheme}.png`, {
-            animations: "disabled",
-            maxDiffPixelRatio: 0.01,
-            mask: screen.mask?.(page) ?? [],
-          });
-          await context.close();
+          try {
+            const page = await context.newPage();
+            await page.clock.setFixedTime(FIXED_NOW);
+            await screen.open(page);
+            await expect(page).toHaveScreenshot(`${screen.name}-${viewportName}-${scheme}.png`, {
+              animations: "disabled",
+              maxDiffPixelRatio: 0.01,
+              mask: screen.mask?.(page) ?? [],
+            });
+          } finally {
+            await closeContext(context);
+          }
         });
       }
     }
