@@ -214,7 +214,9 @@ def build_registration_request(base_url: str) -> dict[str, Any]:
         "token_endpoint_auth_method": "private_key_jwt",
         "scope": "",  # stays empty until NRPS and AGS arrive
         TOOL_CONFIGURATION_CLAIM: {
-            "domain": urlsplit(base_url).netloc,
+            # host[:port] of the target link; Moodle answers 400 domain_targetlinkuri_mismatch if
+            # a port is left off (7.0 spike).
+            "domain": urlsplit(base_url).netloc.lower(),
             "target_link_uri": launch_url,
             "claims": ["iss", "sub", "name", "given_name", "family_name", "email"],
             "messages": [

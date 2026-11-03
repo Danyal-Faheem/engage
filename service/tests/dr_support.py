@@ -1,9 +1,10 @@
 """Platform stand-ins for the Dynamic Registration tests.
 
-Platform responses come from ``fixture(name)``. It reads
-``service/tests/fixtures/<name>/openid-configuration.json`` and
-``registration-response.json`` when those files exist (the 7.0 spike samples go there) and falls
-back to the shapes below, which follow Moodle's ``mod/lti/openid-configuration.php`` and
+Platform responses come from ``fixture(name)``. For Moodle it reads the real Moodle 4.5 samples
+the 7.0 spike recorded in ``fixtures/moodle/`` (``moodle_openid_configuration_405.json`` and
+``moodle_registration_response_405.json``). Other platforms read
+``fixtures/<name>/openid-configuration.json`` and ``registration-response.json`` when present.
+Otherwise the shapes below are used; they follow Moodle's ``mod/lti/openid-configuration.php`` and
 ``registration_helper`` and Canvas's public Dynamic Registration documentation. A Moodle sample's
 own site root is rewritten to ``https://lms.example.edu`` on load (see ``MOODLE_TEST_ROOT``), so
 the tests keep their production-shaped assumptions and everything else in the sample is used as
@@ -214,6 +215,9 @@ def fixture(name: str) -> PlatformFixture:
     directory = FIXTURE_DIR / name
     config_file = directory / "openid-configuration.json"
     reply_file = directory / "registration-response.json"
+    if name == "moodle":  # the real 4.5 samples recorded by the 7.0 spike
+        config_file = directory / "moodle_openid_configuration_405.json"
+        reply_file = directory / "moodle_registration_response_405.json"
     if config_file.is_file() and reply_file.is_file():
         config = json.loads(config_file.read_text(encoding="utf-8"))
         reply = json.loads(reply_file.read_text(encoding="utf-8"))

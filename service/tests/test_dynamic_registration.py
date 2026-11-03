@@ -309,6 +309,48 @@ def test_the_posted_registration_is_built_from_the_public_base_url(
     assert "logo_uri" not in body  # there is no icon asset to point at yet
 
 
+def test_tool_domain_keeps_the_port_of_the_public_base_url(
+    moodle: FakePlatform, token: str, settings: Any
+) -> None:
+    """Moodle answers 400 domain_targetlinkuri_mismatch unless domain is host:port of the target."""
+    settings.ENGAGE_PUBLIC_BASE_URL = "https://engage.example.edu:8443"
+
+    go(moodle, token)
+
+    [post] = moodle.posts
+    assert post.body is not None
+    tool = post.body[TOOL_CLAIM]
+    assert tool["domain"] == "engage.example.edu:8443"
+    assert tool["target_link_uri"] == "https://engage.example.edu:8443/lti/launch/"
+
+
+def test_moodle_bare_string_400_is_a_registration_rejection(
+    moodle: FakePlatform, token: str
+) -> None:
+    """Moodle's errors are bare text/html strings, not JSON; they map to registration_rejected."""
+    moodle.post_status = 400
+    moodle.post_body = b"domain_targetlinkuri_mismatch"
+
+    assert code_of(moodle, token) == "registration_rejected"
+    assert_nothing_registered_and_invite_reusable(token)
+
+
+def test_moodle_200_reply_without_client_uri_or_access_token_registers(
+    moodle: FakePlatform, token: str
+) -> None:
+    """The real Moodle reply is 200, has no registration_client_uri and no access token."""
+    assert "registration_client_uri" not in moodle.fixture.reply
+    assert "registration_access_token" not in moodle.fixture.reply
+    moodle.post_status = 200
+
+    registration = go(moodle, token)
+
+    assert registration.registration_client_uri == ""
+    assert registration.enabled is False
+    assert registration.deployments.get().deployment_id == "1"  # a string in the real sample
+    assert registration.platform_family == "moodle"
+
+
 def test_the_posted_registration_never_uses_the_request_host_header(
     moodle: FakePlatform, token: str, client: Client, settings: Any
 ) -> None:
@@ -1011,7 +1053,7 @@ def _serve_platform(
             )
         if request.method == "POST" and request.path == "/mod/lti/openid-registration.php":
             return StubResponse(
-                201,
+                200,  # Moodle answers 200, not 201
                 json.dumps(reply or platform.reply).encode(),
                 {"Content-Type": "application/json"},
             )
@@ -1055,7 +1097,7 @@ def test_end_to_end_registration_over_real_sockets(
     assert posted["jwks_uri"] == "http://engage.example.test:8123/lti/jwks/"
     assert registration.enabled is False
     assert registration.issuer == f"http://{host}:{server.port}"
-    assert registration.deployments.get().deployment_id == "7"
+    assert registration.deployments.get().deployment_id == "1"  # Moodle's type id
 
 
 def test_end_to_end_redirect_and_oversize_are_refused_over_real_sockets(
