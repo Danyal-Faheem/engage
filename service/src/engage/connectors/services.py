@@ -1176,7 +1176,13 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 job.finished_at = timezone.now()
                 job.save(update_fields=["status", "finished_at"])
             return SyncResult(status="succeeded")
-        discover_courses(job.connector)
+        try:
+            discover_courses(job.connector)
+        except ConnectorHttpError as exc:
+            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+        except Exception as exc:
+            logger.exception("Unexpected error discovering courses for %s", job.connector_id)
+            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
         if Capability.SITE_GROUPS in get_adapter(job.connector).capabilities():
             return sync_site_groups(job, allow_shrink=allow_shrink)
         with transaction.atomic():
@@ -1855,31 +1861,24 @@ def enqueue_due(now: datetime.datetime | None = None) -> list[SyncJob]:
             except IntegrityError:
                 pass
 
-        # Tracked site groups (Moodle cohorts) are synced by the connector's catalogue job.
-        site_groups_due = (
-            SiteGroup.objects.filter(connector=connector, tracked=True)
-            .filter(models.Q(synced_at__isnull=True) | models.Q(synced_at__lte=cutoff))
-            .exists()
+        # Site groups (Moodle cohorts) are listed and synced by the connector's catalogue job. It
+        # is due once per sync interval: never while one is queued or running, never right after
+        # a success (a site with no cohorts, or a group synced between interval and last-seen
+        # refresh, must not re-queue it every tick) and never right after a failure.
+        catalogue_jobs = SyncJob.objects.filter(
+            connector=connector, course__isnull=True, program__isnull=True
         )
-        if not site_groups_due and not SiteGroup.objects.filter(connector=connector).exists():
-            # Nothing lists the cohorts until one catalogue job has run, and staff can only track a
-            # cohort that is listed. The first listing is therefore queued without waiting for a
-            # tracked group.
-            site_groups_due = _supports_site_groups(connector)
-        recent_catalogue_failure = SyncJob.objects.filter(
-            connector=connector,
-            course__isnull=True,
-            program__isnull=True,
-            status=SyncJob.Status.FAILED,
-            finished_at__gte=cutoff,
-        ).exists()
-        catalogue_queued = SyncJob.objects.filter(
-            connector=connector,
-            course__isnull=True,
-            program__isnull=True,
-            status=SyncJob.Status.QUEUED,
-        ).exists()
-        if site_groups_due and not recent_catalogue_failure and not catalogue_queued:
+        site_groups_due = (
+            _supports_site_groups(connector)
+            and not catalogue_jobs.filter(
+                models.Q(status__in=[SyncJob.Status.QUEUED, SyncJob.Status.RUNNING])
+                | models.Q(
+                    status__in=[SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED],
+                    finished_at__gte=cutoff,
+                )
+            ).exists()
+        )
+        if site_groups_due:
             try:
                 with transaction.atomic():
                     all_enqueued.extend(

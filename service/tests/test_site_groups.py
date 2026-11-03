@@ -11,7 +11,6 @@ from django.core.management import call_command
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.http import ConnectorHttpError
 from engage.connectors.models import (
     Connector,
     Course,
@@ -235,9 +234,9 @@ def test_moodle_error_fails_the_job_without_changes(
     """A forbidden cohort call fails the job with the stable code."""
     run_catalogue(connector, site, monkeypatch)
     site.error = {"exception": "x", "errorcode": "nopermissions", "message": "m"}
-    with pytest.raises(ConnectorHttpError) as excinfo:
-        run_catalogue(connector, site, monkeypatch)
-    assert excinfo.value.error_code == "forbidden"
+    result = run_catalogue(connector, site, monkeypatch)
+    assert result.status == "failed"
+    assert result.error_code == "forbidden"
     assert SiteGroup.objects.count() == 3
 
 
@@ -257,8 +256,8 @@ def test_tracking_queues_a_catalogue_job_and_scheduler_picks_due_groups(
     assert queued.count() == 1
     queued.delete()
 
-    SiteGroup.objects.filter(pk=group.pk).update(
-        synced_at=timezone.now() - datetime.timedelta(days=2)
+    SyncJob.objects.filter(connector=connector, course__isnull=True).update(
+        finished_at=timezone.now() - datetime.timedelta(days=2)
     )
     enqueue_due()
     enqueue_due()
@@ -413,25 +412,6 @@ def test_space_detail_exposes_the_cohort_name_only(connector: Connector) -> None
     assert "77" not in str(detail["site_group"])
 
 
-def test_worker_catalogue_job_mirrors_site_groups(
-    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The engage_sync worker path mirrors cohorts, not only courses (regression)."""
-    adapter = make_adapter(connector, site)
-    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
-    monkeypatch.setattr(
-        "engage.connectors.management.commands.engage_sync.get_adapter", lambda conn: adapter
-    )
-    SyncJob.objects.create(connector=connector, reason=SyncJob.Reason.MANUAL)
-
-    call_command("engage_sync", "--once", stdout=StringIO())
-
-    assert set(
-        SiteGroup.objects.filter(connector=connector).values_list("external_id", flat=True)
-    ) == {"1", "2", "3"}
-    assert SyncJob.objects.filter(connector=connector, status=SyncJob.Status.FAILED).count() == 0
-
-
 def test_scheduler_queues_the_first_catalogue_job_so_cohorts_can_be_listed(
     connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -468,3 +448,92 @@ def test_worker_command_syncs_site_groups_for_a_catalogue_job(
     job.refresh_from_db()
     assert job.status == SyncJob.Status.SUCCEEDED
     assert SiteGroup.objects.filter(connector=connector).count() == 3
+
+
+def _catalogue_queue(connector: Connector) -> Any:
+    """Return the queued catalogue jobs of a connector."""
+    return SyncJob.objects.filter(
+        connector=connector, course__isnull=True, program__isnull=True, status="queued"
+    )
+
+
+@pytest.mark.django_db
+def test_site_without_cohorts_is_not_requeued_every_tick(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A succeeded catalogue job holds the next one back for a sync interval (review 1a)."""
+    site.cohorts = []
+    site.cohort_members = {}
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    for _ in range(3):
+        enqueue_due()
+        _catalogue_queue(connector).delete()
+        assert run_catalogue(connector, site, monkeypatch).status == "succeeded"
+    enqueue_due()
+    assert _catalogue_queue(connector).count() == 0
+    # After a full interval the listing is refreshed again.
+    SyncJob.objects.filter(connector=connector).update(
+        finished_at=timezone.now() - connector.sync_interval - datetime.timedelta(minutes=1)
+    )
+    enqueue_due()
+    assert _catalogue_queue(connector).count() == 1
+
+
+@pytest.mark.django_db
+def test_tracked_group_is_not_requeued_between_interval_and_last_seen_refresh(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group synced 8 h ago (interval 6 h, last-seen refresh 24 h) is not due every tick."""
+    run_catalogue(connector, site, monkeypatch)
+    track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    eight_hours = timezone.now() - datetime.timedelta(hours=8)
+    SyncJob.objects.filter(connector=connector).update(finished_at=eight_hours)
+    enqueue_due()
+    first = _catalogue_queue(connector).count()
+    _catalogue_queue(connector).delete()
+    run_catalogue(connector, site, monkeypatch)
+    enqueue_due()
+    assert first == 1
+    assert _catalogue_queue(connector).count() == 0
+
+
+@pytest.mark.django_db
+def test_running_catalogue_job_blocks_a_second(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RUNNING catalogue job suppresses scheduling, not only a QUEUED one."""
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    enqueue_due()
+    assert _catalogue_queue(connector).count() == 0
+
+
+@pytest.mark.django_db
+def test_catalogue_failure_is_recorded_and_not_leaked_as_running(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected token fails the worker's catalogue job with a code instead of escaping."""
+    site.error = {"exception": "moodle_exception", "errorcode": "invalidtoken", "message": "x"}
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=timezone.now(),
+    )
+    call_command("engage_sync", "--once", stdout=StringIO())
+    job.refresh_from_db()
+    assert job.status != SyncJob.Status.RUNNING
+    assert job.error_code == "auth_failed"
+    n = SyncJob.objects.count()
+    enqueue_due()  # the retried or failed job keeps the scheduler from stacking another
+    assert SyncJob.objects.count() == n
