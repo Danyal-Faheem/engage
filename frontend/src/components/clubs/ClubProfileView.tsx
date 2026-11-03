@@ -282,7 +282,11 @@ export const ClubProfileView: React.FC = () => {
               <Badge variant={organization.category}>
                 {organizationCategoryLabel(organization.category)}
               </Badge>
-              {isCourseSpace && <Badge variant="course_space">Course space</Badge>}
+              {isCourseSpace && (
+                <Badge variant="course_space">
+                  {organization.site_group ? "Cohort" : "Course space"}
+                </Badge>
+              )}
               {isOfficer && <Badge variant="officer">Officer Access</Badge>}
               {organization.status === "archived" && <Badge variant="danger">Archived</Badge>}
             </div>

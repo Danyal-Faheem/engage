@@ -126,6 +126,8 @@ export interface Organization {
   kind?: OrganizationKind;
   /** The synced course behind a course space, null otherwise (plan 6.7). */
   course?: CourseSummary | null;
+  /** The site-wide LMS group (Moodle cohort) behind a cohort space, null otherwise (plan 7.8). */
+  site_group?: SiteGroupSummary | null;
   /** CDN URL to square organization badge logo. */
   logo_url: string;
   /** CDN URL to wide cover banner image. */
@@ -355,6 +357,9 @@ export type OrganizationKind = components["schemas"]["OrganizationKindEnum"];
 
 /** The synced course that a course space mirrors (plan 6.7, 6.8). */
 export type CourseSummary = components["schemas"]["CourseSummary"];
+
+/** The site-wide LMS group (Moodle cohort) that a space mirrors, name only (plan 7.4, 7.8). */
+export type SiteGroupSummary = components["schemas"]["SiteGroupSummary"];
 
 /** The course space linked to a launch context's course, as the viewer may see it. */
 export type CourseSpaceLink = components["schemas"]["CourseSpaceLink"];

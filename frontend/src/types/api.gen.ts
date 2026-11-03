@@ -1585,6 +1585,7 @@ export interface components {
        */
       readonly membership_status: string | null;
       readonly course: components["schemas"]["CourseSummary"] | null;
+      readonly site_group: components["schemas"]["SiteGroupSummary"] | null;
     };
     /**
      * @description * `club` - Club
@@ -1807,6 +1808,12 @@ export interface components {
      * @enum {string}
      */
     RoleEnum: "member" | "officer";
+    /** @description Site-wide LMS group (a Moodle cohort) that a space mirrors. Name only, no LMS ids. */
+    SiteGroupSummary: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly name: string;
+    };
     /**
      * @description * `pending` - Pending
      *     * `active` - Active

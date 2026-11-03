@@ -756,9 +756,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Organization.objects.none()
         user = cast(User, self.request.user)
-        qs = visible_organizations_for(
-            user, include_former_course_spaces=self.action == "retrieve"
-        )
+        qs = visible_organizations_for(user, include_former_course_spaces=self.action == "retrieve")
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -768,7 +766,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             # course space or recommended club the viewer can see still opens under its context.
             if self.action == "list":
                 qs = qs.filter(context_associations__context_id=grant.context_id)
-        return self._annotate_for_caller(qs.select_related("course"))
+        return self._annotate_for_caller(qs.select_related("course", "site_group"))
 
     def get_object(self) -> Organization:
         """Retrieve organization by primary key UUID or slug.

@@ -385,3 +385,29 @@ def test_postgres_concurrent_site_group_syncs_stay_consistent(
             "user_id", flat=True
         )
     ) == {u.pk for u in users}
+
+
+@pytest.mark.django_db
+def test_space_detail_exposes_the_cohort_name_only(connector: Connector) -> None:
+    """A cohort space's detail names its cohort without LMS ids; clubs report null."""
+    from rest_framework.test import APIClient
+    from test_api import auth_header_for_user
+
+    from engage.organizations.services import ensure_space
+
+    group = SiteGroup.objects.create(
+        connector=connector, external_id="77", name="Class of 2029", tracked=True
+    )
+    space = ensure_space(group)
+    member = User.objects.create_user(email="cohort-member@example.edu")
+    Membership.objects.create(
+        organization=space,
+        user=member,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.ACTIVE,
+    )
+    headers = auth_header_for_user(member)
+    detail = APIClient().get(f"/api/v1/organizations/{space.slug}/", **headers).json()
+    assert detail["site_group"] == {"id": str(group.pk), "name": "Class of 2029"}
+    assert detail["course"] is None
+    assert "77" not in str(detail["site_group"])
