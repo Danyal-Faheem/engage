@@ -440,6 +440,21 @@ def _claim_is_current(job: SyncJob) -> bool:
     return rows == [(SyncJob.Status.RUNNING, job.claimed_at)]
 
 
+def _lock_owned_spaces(course: Course) -> None:
+    """Row-lock the course's own space and its group spaces, in ascending pk order.
+
+    Must run inside a transaction. Reconcile takes the same locks later, and re-locking rows
+    the transaction already holds is a no-op.
+
+    Args:
+        course: Course whose spaces are about to be written.
+    """
+    group_space_ids = course.groups.filter(space__isnull=False).values_list("space_id", flat=True)
+    space_ids = sorted({pk for pk in [course.space_id, *group_space_ids] if pk is not None})
+    if space_ids:
+        list(Organization.objects.select_for_update().filter(pk__in=space_ids).order_by("pk"))
+
+
 def _abandon_stale_claim(job: SyncJob) -> SyncResult:
     """Return the result for a worker whose claim was taken over, without writing anything.
 
@@ -936,6 +951,10 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             # and the writes below. A reclaimed worker writes nothing.
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
+            # Lock every space this course owns before any write, in ascending pk order. The
+            # stale-group archive below writes a space, and Organization rows come first in the
+            # documented lock order.
+            _lock_owned_spaces(course)
             now = timezone.now()
             stale_before = now - LAST_SEEN_REFRESH
 

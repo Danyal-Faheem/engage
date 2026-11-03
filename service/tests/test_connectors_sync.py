@@ -3018,3 +3018,47 @@ def test_recently_seen_learner_is_not_resolved_again(
     assert result.status == "succeeded"
     assert adapter.resolve_calls == []
     assert _active_external_ids(course) == {"303"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_stale_group_archive_locks_the_space_before_writing_it(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL: a stale group's space is row-locked, in order, before the apply writes it.
+
+    Organization rows come first in the documented lock order, so the apply must lock every
+    space it owns before it archives one. An UPDATE that runs first can deadlock with a sync that
+    holds that space's lock and waits on another.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    group = CourseGroup.objects.create(
+        course=course, kind=CourseGroup.Kind.COHORT, external_id="cohort-gone", name="Gone"
+    )
+    ensure_space(group)
+    group.refresh_from_db()
+    space_pk = group.space_id
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=[], groups=[])
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    with CaptureQueriesContext(connection) as captured:
+        result = sync_course(_running_job(connector, course))
+
+    assert result.status == "succeeded"
+    statements = [q["sql"] for q in captured.captured_queries]
+    org_writes = [
+        i
+        for i, sql in enumerate(statements)
+        if sql.startswith('UPDATE "organizations_organization"')
+    ]
+    org_locks = [
+        i
+        for i, sql in enumerate(statements)
+        if "FOR UPDATE" in sql and '"organizations_organization"' in sql
+    ]
+    assert org_writes, "the stale group's space should have been archived"
+    assert org_locks and org_locks[0] < org_writes[0], (
+        f"first organization write (statement {org_writes[0]}) ran before the first "
+        f"organization lock (statement {org_locks[0] if org_locks else None})"
+    )
+    assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
