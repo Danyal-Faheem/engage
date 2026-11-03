@@ -50,6 +50,12 @@ if ($hassiteconfig) {
         0
     ));
 
+    $ADMIN->add('server', new admin_externalpage(
+        'local_engage_connect',
+        get_string('connecttitle', 'local_engage'),
+        new moodle_url('/local/engage/connect.php'),
+        'moodle/site:config'
+    ));
     $ADMIN->add('localplugins', new admin_externalpage(
         'local_engage_register',
         get_string('registerlink', 'local_engage'),

@@ -50,10 +50,7 @@ if ($invite !== '' && data_submitted()) {
         // is loaded in a frame on this page, as Moodle's Manage tools page does: Engage's
         // registration page frames only against Moodle's origin and tells its parent window when
         // it is done (org.imsglobal.lti.close), which only works inside a frame.
-        $starturl = new moodle_url('/mod/lti/startltiadvregistration.php', [
-            'url' => trim($invite),
-            'sesskey' => sesskey(),
-        ]);
+        $starturl = \local_engage\connect_wizard::registration_start_url($invite);
     }
 }
 
