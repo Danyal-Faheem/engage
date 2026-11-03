@@ -411,3 +411,22 @@ def test_space_detail_exposes_the_cohort_name_only(connector: Connector) -> None
     assert detail["site_group"] == {"id": str(group.pk), "name": "Class of 2029"}
     assert detail["course"] is None
     assert "77" not in str(detail["site_group"])
+
+
+def test_worker_catalogue_job_mirrors_site_groups(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engage_sync worker path mirrors cohorts, not only courses (regression)."""
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    monkeypatch.setattr(
+        "engage.connectors.management.commands.engage_sync.get_adapter", lambda conn: adapter
+    )
+    SyncJob.objects.create(connector=connector, reason=SyncJob.Reason.MANUAL)
+
+    call_command("engage_sync", "--once", stdout=StringIO())
+
+    assert set(
+        SiteGroup.objects.filter(connector=connector).values_list("external_id", flat=True)
+    ) == {"1", "2", "3"}
+    assert SyncJob.objects.filter(connector=connector, status=SyncJob.Status.FAILED).count() == 0
