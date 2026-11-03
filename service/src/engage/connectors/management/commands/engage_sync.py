@@ -12,6 +12,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.utils import timezone
 
+from engage.connectors.adapters import Capability, get_adapter
 from engage.connectors.models import Connector, Course, SyncJob
 from engage.connectors.services import (
     SyncResult,
@@ -157,6 +158,17 @@ class Command(BaseCommand):
             self.stdout.write(
                 self.style.SUCCESS(f"Job {job.id} for program {job.program.name} succeeded.")
             )
+        elif Capability.SITE_GROUPS in get_adapter(job.connector).capabilities():
+            # A catalogue job for an LMS with site groups (Moodle cohorts) must mirror them too;
+            # sync_course owns that path, together with the job bookkeeping.
+            result = sync_course(job, allow_shrink=allow_shrink)
+            if result.status == "succeeded":
+                name = job.connector.name
+                self.stdout.write(
+                    self.style.SUCCESS(f"Job {job.id} catalogue for {name} succeeded.")
+                )
+            else:
+                self._write_job_failure(job, f"catalogue for {job.connector.name}", result)
         else:
             try:
                 courses = discover_courses(job.connector)
