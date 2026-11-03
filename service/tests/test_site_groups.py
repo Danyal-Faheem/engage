@@ -391,9 +391,9 @@ def test_postgres_concurrent_site_group_syncs_stay_consistent(
 def test_space_detail_exposes_the_cohort_name_only(connector: Connector) -> None:
     """A cohort space's detail names its cohort without LMS ids; clubs report null."""
     from rest_framework.test import APIClient
-    from test_api import auth_header_for_user
 
     from engage.organizations.services import ensure_space
+    from test_api import auth_header_for_user
 
     group = SiteGroup.objects.create(
         connector=connector, external_id="77", name="Class of 2029", tracked=True
