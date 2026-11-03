@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -216,6 +217,54 @@ def test_connector_clean_requires_provider_unless_lti_linking_applies(
         client_secret_env="X_TOKEN",
     )
     ok.full_clean()
+
+
+@pytest.mark.django_db
+def test_connector_clean_refuses_a_registration_from_another_site(
+    registration: LTIRegistration,
+) -> None:
+    """Site A's registration must not carry LTI identities for site B's roster (review 7)."""
+    other = Connector(
+        kind=Connector.Kind.MOODLE,
+        name="m",
+        base_url="https://staging.example.edu",
+        registration=registration,
+        client_secret_env="X_TOKEN",
+    )
+    with pytest.raises(ValidationError) as excinfo:
+        other.full_clean()
+    assert "registration" in excinfo.value.message_dict
+    lookalike = Connector(
+        kind=Connector.Kind.MOODLE,
+        name="m",
+        base_url=ISSUER.replace("https://", "https://x."),
+        registration=registration,
+        client_secret_env="X_TOKEN",
+    )
+    with pytest.raises(ValidationError):
+        lookalike.full_clean()
+
+
+@pytest.mark.django_db
+def test_moodle_connector_requires_https_outside_debug(
+    registration: LTIRegistration, settings: Any
+) -> None:
+    """A plain-http Moodle URL would send the permanent token in clear (review 13)."""
+    settings.DEBUG = False
+    plain = Connector(
+        kind=Connector.Kind.MOODLE,
+        name="m",
+        base_url=ISSUER.replace("https://", "http://"),
+        registration=registration,
+        client_secret_env="X_TOKEN",
+    )
+    with pytest.raises(ValidationError) as excinfo:
+        plain.clean()
+    assert "base_url" in excinfo.value.message_dict
+    settings.DEBUG = True
+    with pytest.raises(ValidationError) as excinfo:
+        plain.clean()  # still refused: the registration issuer is https, so origins differ
+    assert "registration" in excinfo.value.message_dict
 
 
 @pytest.mark.django_db
