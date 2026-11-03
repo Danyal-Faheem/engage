@@ -1168,8 +1168,11 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
             status=SyncJob.Status.RUNNING, course__isnull=False
         ).values("course_id")
         # A disabled connector's queued jobs wait unclaimed until it is enabled again.
+        # of=("self",) locks only the job row. Without it, the connector join also locks the
+        # shared Connector row, and SKIP LOCKED then hides every job of that connector from
+        # the other worker.
         job = (
-            SyncJob.objects.select_for_update(skip_locked=True)
+            SyncJob.objects.select_for_update(skip_locked=True, of=("self",))
             .filter(
                 status=SyncJob.Status.QUEUED,
                 not_before__lte=now,
