@@ -83,6 +83,7 @@ class FakeMoodle:
         self.suspended: dict[str, set[int]] = {}
         self.cohorts: list[dict[str, Any]] = []
         self.cohort_members: dict[int, list[int]] = {}
+        self.cohorts_unanswered: set[int] = set()  # omitted from the members answer
         self.calls: list[dict[str, Any]] = []
         self.urls: list[str] = []
         self.error: dict[str, Any] | None = None
@@ -150,7 +151,11 @@ class FakeMoodle:
     def fn_core_cohort_get_cohort_members(self, form: dict[str, str]) -> Any:
         """Serve members of the requested cohorts."""
         ids = [int(v) for k, v in form.items() if k.startswith("cohortids[")]
-        return [{"cohortid": i, "userids": self.cohort_members.get(i, [])} for i in ids]
+        return [
+            {"cohortid": i, "userids": self.cohort_members.get(i, [])}
+            for i in ids
+            if i not in self.cohorts_unanswered
+        ]
 
 
 def student(user_id: int, *groups: tuple[int, str]) -> dict[str, Any]:

@@ -185,17 +185,71 @@ def test_removed_member_leaves_the_space_and_untracking_archives_it(
 def test_cohort_deleted_upstream_is_removed_and_its_space_archived(
     connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cohort missing upstream is deleted; its space is archived, not deleted."""
+    """A tracked cohort missing for over the grace period is deleted; its space is archived."""
     run_catalogue(connector, site, monkeypatch)
     login(connector, "4", "alice@example.edu")
     track("1", connector)
     run_catalogue(connector, site, monkeypatch)
     space_pk = SiteGroup.objects.get(external_id="1").space_id
     site.cohorts = [c for c in site.cohorts if c["id"] != 1]
+    # First miss: kept, with its members and active space (a partial listing must not wipe it).
+    assert run_catalogue(connector, site, monkeypatch).status == "succeeded"
+    assert SiteGroup.objects.filter(external_id="1").exists()
+    assert SiteGroupMembership.objects.filter(site_group__external_id="1").count() == 3
+    assert Organization.objects.get(pk=space_pk).status == Organization.Status.ACTIVE
+    # Absent past the grace period: removed and the space archived.
+    SiteGroup.objects.filter(external_id="1").update(
+        synced_at=timezone.now() - datetime.timedelta(days=8)
+    )
     result = run_catalogue(connector, site, monkeypatch)
     assert result.status == "succeeded"
     assert not SiteGroup.objects.filter(external_id="1").exists()
     assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_cohort_missing_from_members_answer_keeps_its_members(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracked cohort absent from the members call is unknown, not empty (review 5)."""
+    login(connector, "4", "u4@example.edu")
+    login(connector, "6", "u6@example.edu")
+    run_catalogue(connector, site, monkeypatch)
+    track("1", connector)
+    track("2", connector)
+    run_catalogue(connector, site, monkeypatch)
+    assert SiteGroupMembership.objects.filter(site_group__external_id="2").count() == 1
+    site.cohorts_unanswered = {2}
+    assert run_catalogue(connector, site, monkeypatch).status == "succeeded"
+    assert SiteGroupMembership.objects.filter(site_group__external_id="2").count() == 1
+
+
+@pytest.mark.django_db
+def test_retracking_a_cohort_reactivates_its_space(
+    connector: Connector, site: FakeMoodle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Untrack archives the space once; tracking again brings it back with its members."""
+    login(connector, "4", "u4@example.edu")
+    run_catalogue(connector, site, monkeypatch)
+    group = track("1", connector)
+    run_catalogue(connector, site, monkeypatch)
+    group.refresh_from_db()
+    space = Organization.objects.get(pk=group.space_id)
+    actor = User.objects.create_user(email="staff@example.edu", display_name="Staff")
+    set_site_group_tracked(group, tracked=False, actor=actor)
+    run_catalogue(connector, site, monkeypatch)
+    space.refresh_from_db()
+    assert space.status == Organization.Status.ARCHIVED
+    archived_at = space.updated_at
+    run_catalogue(connector, site, monkeypatch)  # a further sync must not touch it
+    space.refresh_from_db()
+    assert space.updated_at == archived_at
+    group.refresh_from_db()
+    set_site_group_tracked(group, tracked=True, actor=actor)
+    run_catalogue(connector, site, monkeypatch)
+    space.refresh_from_db()
+    assert space.status == Organization.Status.ACTIVE
+    assert Membership.objects.filter(organization=space, state="active").count() == 1
 
 
 @pytest.mark.django_db

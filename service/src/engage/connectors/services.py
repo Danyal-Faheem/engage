@@ -399,8 +399,19 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                     row.save(update_fields=["name", "synced_at"])
 
             removed = 0
+            # A tracked group missing from one listing is not deleted at once: a partial listing
+            # must not archive a space and orphan its events. It is kept, with its members, until
+            # it has been absent for SITE_GROUP_GRACE.
+            kept_ids: set[str] = set()
             for ext_id, row in list(rows.items()):
                 if ext_id in remote_ids:
+                    continue
+                if (
+                    row.tracked
+                    and row.synced_at is not None
+                    and row.synced_at > now - SITE_GROUP_GRACE
+                ):
+                    kept_ids.add(ext_id)
                     continue
                 if row.space_id is not None:
                     Organization.objects.filter(pk=row.space_id).update(
@@ -411,6 +422,8 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 row.delete()
                 removed += 1
                 del rows[ext_id]
+            # A tracked group the members call did not answer for is unknown, not empty.
+            kept_ids |= {ext_id for ext_id in tracked_ids if ext_id not in members}
 
             _upsert_external_users(connector, member_ids, now)
             ext_pk = dict(
@@ -431,6 +444,8 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                     site_group__connector=connector
                 ).values_list("id", "site_group_id", "external_user_id")
             }
+            kept_pks = {rows[ext_id].pk for ext_id in kept_ids if ext_id in rows}
+            desired |= {key for key in current if key[0] in kept_pks}
             SiteGroupMembership.objects.bulk_create(
                 [
                     SiteGroupMembership(site_group_id=g_id, external_user_id=u_id)
@@ -455,9 +470,9 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 if row.tracked and connector.create_group_spaces:
                     reconcile_site_group_space(row)
                 elif not row.tracked and row.space_id is not None:
-                    Organization.objects.filter(pk=row.space_id).update(
-                        status=Organization.Status.ARCHIVED, updated_at=now
-                    )
+                    Organization.objects.filter(
+                        pk=row.space_id, status=Organization.Status.ACTIVE
+                    ).update(status=Organization.Status.ARCHIVED, updated_at=now)
 
             counters = {
                 "site_groups_total": len(remote_groups),
@@ -631,6 +646,11 @@ def set_site_group_tracked(group: SiteGroup, *, tracked: bool, actor: User) -> S
     if group.tracked != tracked:
         group.tracked = tracked
         group.save(update_fields=["tracked"])
+        if tracked and group.space_id is not None:
+            # Untracking archived the space; tracking again brings it back with its history.
+            Organization.objects.filter(
+                pk=group.space_id, status=Organization.Status.ARCHIVED
+            ).update(status=Organization.Status.ACTIVE, updated_at=timezone.now())
         already_queued = SyncJob.objects.filter(
             connector=group.connector,
             course__isnull=True,
@@ -1053,6 +1073,7 @@ def _requeue(job: SyncJob, now: datetime.datetime) -> bool:
 # last_seen_at on mirror rows moves at most once a day (the apply phase skips rewrites within a
 # day), so a learner still on the roster can look up to a day old.
 LAST_SEEN_REFRESH = datetime.timedelta(days=1)
+SITE_GROUP_GRACE = datetime.timedelta(days=7)  # a tracked cohort may be absent this long
 
 
 def _trusted_external_user_ids(
