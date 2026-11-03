@@ -50,6 +50,7 @@ from engage.organizations.services import (
     organization_is_visible_to,
     reconcile_space_memberships,
     remove_member,
+    restore_membership,
     update_organization,
     visible_organizations_for,
 )
@@ -389,6 +390,92 @@ def test_reconcile_spaces_manual_override_preserved(
     assert changes2.untouched >= 1
     m.refresh_from_db()
     assert m.state == Membership.State.REMOVED
+
+
+def _synced_officer_and_learner(
+    connector: Connector, course: Course
+) -> tuple[User, User, Membership, Membership]:
+    """Sync one teaching-staff officer and one learner into the course space.
+
+    Args:
+        connector: Connector that owns the course.
+        course: Tracked course whose space is reconciled.
+
+    Returns:
+        Tuple of (officer user, learner user, officer membership, learner membership).
+    """
+    teacher = User.objects.create_user(email="teacher@example.edu")
+    learner = User.objects.create_user(email="learner@example.edu")
+    teacher_ext = ExternalUser.objects.create(
+        connector=connector, external_user_id="teacher-ext", user=teacher
+    )
+    learner_ext = ExternalUser.objects.create(
+        connector=connector, external_user_id="learner-ext", user=learner
+    )
+    Enrollment.objects.create(
+        course=course,
+        external_user=teacher_ext,
+        role=Enrollment.Role.TEACHING_STAFF,
+        is_active=True,
+    )
+    learner_enrollment = Enrollment.objects.create(
+        course=course,
+        external_user=learner_ext,
+        role=Enrollment.Role.LEARNER,
+        is_active=True,
+    )
+    reconcile_spaces(course)
+    officer_row = Membership.objects.get(organization=course.space, user=teacher)
+    learner_row = Membership.objects.get(organization=course.space, user=learner)
+    assert officer_row.role == Membership.Role.OFFICER
+    assert learner_row.role == Membership.Role.MEMBER
+    assert officer_row.origin == Membership.Origin.SYNC
+    assert learner_row.origin == Membership.Origin.SYNC
+    assert learner_enrollment.is_active
+    return teacher, learner, officer_row, learner_row
+
+
+@pytest.mark.django_db
+def test_non_staff_officer_removal_keeps_sync_origin(connector: Connector, course: Course) -> None:
+    """An officer who is not campus staff does not pin a synced row to manual.
+
+    Only campus staff pin a row. A non-staff removal stays under sync, so the next reconcile
+    applies the upstream enrolment again.
+    """
+    teacher, _, _, learner_row = _synced_officer_and_learner(connector, course)
+
+    remove_member(teacher, learner_row)
+    learner_row.refresh_from_db()
+    assert learner_row.state == Membership.State.REMOVED
+    assert learner_row.origin == Membership.Origin.SYNC
+
+    changes = reconcile_spaces(course)
+    assert changes.restored == 1
+    learner_row.refresh_from_db()
+    assert learner_row.state == Membership.State.ACTIVE
+    assert learner_row.origin == Membership.Origin.SYNC
+
+
+@pytest.mark.django_db
+def test_non_staff_officer_restore_keeps_sync_origin(connector: Connector, course: Course) -> None:
+    """An officer who is not campus staff restoring a synced row keeps it under sync."""
+    teacher, learner, _, learner_row = _synced_officer_and_learner(connector, course)
+    Enrollment.objects.filter(course=course, external_user__user=learner).update(is_active=False)
+    reconcile_spaces(course)
+    learner_row.refresh_from_db()
+    assert learner_row.state == Membership.State.REMOVED
+    assert learner_row.origin == Membership.Origin.SYNC
+
+    restore_membership(teacher, learner_row)
+    learner_row.refresh_from_db()
+    assert learner_row.state == Membership.State.ACTIVE
+    assert learner_row.origin == Membership.Origin.SYNC
+
+    # Sync still owns the row: with the enrolment inactive, the next reconcile removes it again.
+    changes = reconcile_spaces(course)
+    assert changes.removed == 1
+    learner_row.refresh_from_db()
+    assert learner_row.state == Membership.State.REMOVED
 
 
 @pytest.mark.django_db
