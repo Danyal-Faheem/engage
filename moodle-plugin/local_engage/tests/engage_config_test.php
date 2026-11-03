@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(engage_config::class)]
 /**
  * Tests for the Engage settings helper.
  *
@@ -26,7 +27,6 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\engage_config
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(engage_config::class)]
 final class engage_config_test extends \advanced_testcase {
     /**
      * Origins are normalised and anything that is not a bare origin is refused.

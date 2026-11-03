@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(provisioner::class)]
 /**
  * Tests for connector provisioning.
  *
@@ -26,7 +27,6 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\provisioner
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(provisioner::class)]
 final class provisioner_test extends \advanced_testcase {
     /**
      * Capability names the connector role holds at system level.
