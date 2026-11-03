@@ -138,7 +138,7 @@ export const MyInvolvementView: React.FC = () => {
       : null;
 
   const linkButton =
-    "inline-flex min-h-(--control-height-touch) items-center justify-center gap-1.5 rounded-control border border-primary bg-surface px-4 font-semibold text-primary hover:bg-surface-tint";
+    "inline-flex min-h-(--control-height-touch) items-center justify-center gap-1.5 rounded-control border border-primary bg-surface px-4 font-semibold text-link hover:bg-surface-tint";
 
   return (
     <div className="space-y-8">

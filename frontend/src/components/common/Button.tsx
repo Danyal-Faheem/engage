@@ -47,7 +47,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       primary:
         "min-h-(--control-height-touch) bg-primary text-on-primary hover:bg-primary-hover active:bg-primary-active",
       secondary:
-        "border border-primary bg-surface text-primary hover:bg-surface-tint active:bg-surface-tint",
+        "border border-primary bg-surface text-link hover:bg-surface-tint active:bg-surface-tint",
       outline: "border border-control bg-surface text-text hover:bg-surface-subtle",
       tertiary: "bg-transparent text-link hover:bg-surface-subtle",
       ghost: "bg-transparent text-link hover:bg-surface-subtle",
