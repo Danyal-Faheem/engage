@@ -25,6 +25,7 @@ import type {
   PublicMember,
   Recommendation,
   Registration,
+  Theme,
   UserMe,
   UserPreferences,
 } from "../types";
@@ -270,6 +271,15 @@ export async function fetchAttendanceCsv(
  * Engage REST API client operations.
  */
 export const api = {
+  /**
+   * Public institution theme (no session needed).
+   */
+  theme: {
+    get: async (): Promise<Theme> => {
+      return request<Theme>("/api/v1/theme/");
+    },
+  },
+
   /**
    * User authentication and external login provider endpoints.
    */

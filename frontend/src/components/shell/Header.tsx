@@ -1,12 +1,14 @@
 /**
- * App header: the Engage wordmark and menus in one sticky bar, then (when launched from a course)
+ * App header: the institution logo or name (default "Engage") and menus in one sticky bar, then (when launched from a course)
  * the course context bar, then the three primary tabs. Rendered on every page of the shell.
  */
 
 import type React from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
+import { useBrand } from "../../hooks/useBrand";
 import { NavTabs } from "../common/Tabs";
 import { CourseBar } from "./CourseBar";
 import { ManageMenu } from "./ManageMenu";
@@ -25,6 +27,10 @@ export const Header: React.FC = () => {
   const { contexts } = useAuth();
   const course = contextId ? contexts.find((c) => c.id === contextId) : undefined;
 
+  const brand = useBrand();
+  const [logoFailed, setLogoFailed] = useState<string | null>(null);
+  const showLogo = brand.logoUrl !== null && logoFailed !== brand.logoUrl;
+
   const base = contextId ? `/c/${contextId}` : "";
   const tabs = [
     { label: "Clubs", to: base || "/", end: true },
@@ -40,7 +46,16 @@ export const Header: React.FC = () => {
             to={base || "/"}
             className="inline-flex min-h-11 select-none items-center text-heading font-bold tracking-tight text-text"
           >
-            Engage
+            {showLogo ? (
+              <img
+                src={brand.logoUrl ?? undefined}
+                alt={brand.name}
+                onError={() => setLogoFailed(brand.logoUrl)}
+                className="h-8 w-auto max-w-40 object-contain"
+              />
+            ) : (
+              brand.name
+            )}
           </Link>
           <div className="flex items-center gap-2">
             <ManageMenu />

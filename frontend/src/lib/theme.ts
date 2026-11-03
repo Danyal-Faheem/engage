@@ -200,10 +200,156 @@ export function deriveBrandColours(
   const link = ensureContrast(primary, surface, TEXT_CONTRAST, "darken");
   if (contrastRatio(link, surface) < TEXT_CONTRAST) {
     warnings.push(`Link colour cannot reach ${TEXT_CONTRAST}:1 on ${surface}`);
+  } else if (link !== primary) {
+    warnings.push(
+      `Brand colour ${primary} is below ${TEXT_CONTRAST}:1 on ${surface}; link text darkened to ${link}`,
+    );
   }
   const onPrimary = pickOnColour(primary);
   if (!onPrimary.passes) {
     warnings.push(`No foreground reaches ${TEXT_CONTRAST}:1 on ${primary}`);
   }
   return { hover: darkenOklch(primary, 0.2), link, onPrimary: onPrimary.colour, warnings };
+}
+
+/** Lightest dark-mode surface (`--color-surface-subtle`); text that passes here passes on all. */
+export const DARK_SURFACE = "#262C33";
+
+/** Institution theme as served by `GET /api/v1/theme/` and inlined in the page. */
+export interface ThemeConfig {
+  /** Preset id written to `data-theme`. */
+  preset: string;
+  /** Institution colour as `#RRGGBB`, or null to keep the preset's colour. */
+  primary: string | null;
+  /** Logo URL (https or same-origin path), or null for the name wordmark. */
+  logoUrl: string | null;
+  /** Brand name: header text and logo alt. */
+  name: string;
+}
+
+/** Name shown when no theme is available. */
+export const DEFAULT_BRAND_NAME = "Engage";
+
+/**
+ * Computes the custom properties an institution colour overrides on `<html>`.
+ *
+ * Light mode keeps the colour as given and derives hover, link, tint and on-primary. Dark mode
+ * lifts primary and link (never darker than given) to 4.5:1 on the dark surface. A colour that
+ * already passes is never moved, so `#2B7ABC` stays as it is on white.
+ * `--color-primary-active` is not set: it stays the `color-mix` from the stylesheet.
+ *
+ * @param primary - Institution colour as `#RRGGBB`.
+ * @param dark - Whether the dark colour scheme is active.
+ * @returns Custom property names mapped to values, plus warnings to log.
+ */
+export function brandProperties(
+  primary: string,
+  dark: boolean,
+): { properties: Record<string, string>; warnings: string[] } {
+  if (!dark) {
+    const derived = deriveBrandColours(primary);
+    return {
+      properties: {
+        "--color-primary": primary,
+        "--color-primary-hover": derived.hover,
+        "--color-link": derived.link,
+        "--color-surface-tint": lightenOklch(primary, 0.92),
+        "--color-on-primary": derived.onPrimary,
+      },
+      warnings: derived.warnings,
+    };
+  }
+  const lifted = ensureContrast(primary, DARK_SURFACE, TEXT_CONTRAST, "lighten");
+  const warnings: string[] = [];
+  if (contrastRatio(lifted, DARK_SURFACE) < TEXT_CONTRAST) {
+    warnings.push(`Brand colour ${primary} cannot reach ${TEXT_CONTRAST}:1 on the dark surface`);
+  }
+  return {
+    properties: {
+      "--color-primary": lifted,
+      "--color-primary-hover": lightenOklch(lifted, 0.2),
+      "--color-link": lifted,
+      "--color-surface-tint": darkenOklch(primary, 0.75),
+      "--color-on-primary": pickOnColour(lifted).colour,
+    },
+    warnings,
+  };
+}
+
+/**
+ * Reads the theme the server inlined into the page, if any.
+ *
+ * @param doc - Document to read; defaults to the global one.
+ * @returns The parsed theme, or null when absent or malformed (for example under `vite dev`).
+ */
+export function readInlinedTheme(doc: Document = document): ThemeConfig | null {
+  try {
+    const text = doc.getElementById("engage-theme")?.textContent;
+    const raw: unknown = text ? JSON.parse(text) : null;
+    if (typeof raw !== "object" || raw === null) {
+      return null;
+    }
+    const value = raw as Partial<ThemeConfig>;
+    return {
+      preset: typeof value.preset === "string" ? value.preset : "neutral",
+      primary: typeof value.primary === "string" ? value.primary : null,
+      logoUrl: typeof value.logoUrl === "string" ? value.logoUrl : null,
+      name: typeof value.name === "string" && value.name ? value.name : DEFAULT_BRAND_NAME,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const BRAND_PROPERTIES = [
+  "--color-primary",
+  "--color-primary-hover",
+  "--color-link",
+  "--color-surface-tint",
+  "--color-on-primary",
+] as const;
+
+/**
+ * Applies the institution override to `<html>` and keeps it in step with the OS colour scheme.
+ *
+ * Sets `data-theme`, and when a valid institution colour is given writes the brand custom
+ * properties inline (highest precedence, above the preset). Warnings go to `console.warn`.
+ *
+ * @param theme - Theme to apply.
+ * @param root - Element receiving the attribute and properties.
+ * @param win - Window used for `matchMedia`.
+ * @returns A function that stops following the colour scheme and removes the override.
+ */
+export function applyTheme(
+  theme: ThemeConfig,
+  root: HTMLElement = document.documentElement,
+  win: Window = window,
+): () => void {
+  root.setAttribute("data-theme", theme.preset);
+  const clear = (): void => {
+    for (const name of BRAND_PROPERTIES) {
+      root.style.removeProperty(name);
+    }
+  };
+  if (!theme.primary || !HEX_PATTERN.test(theme.primary)) {
+    clear();
+    return clear;
+  }
+  const primary = theme.primary;
+  const query = win.matchMedia("(prefers-color-scheme: dark)");
+  const render = (): void => {
+    const { properties, warnings } = brandProperties(primary, query.matches);
+    for (const [name, value] of Object.entries(properties)) {
+      root.style.setProperty(name, value);
+    }
+    for (const warning of warnings) {
+      console.warn(`[engage theme] ${warning}`);
+    }
+  };
+  render();
+  query.addEventListener("change", render);
+  return () => {
+    query.removeEventListener("change", render);
+    clear();
+  };
 }
