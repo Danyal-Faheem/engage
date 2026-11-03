@@ -38,6 +38,8 @@ tutor plugins enable engage
 tutor config save
 ```
 
+After upgrading the plugin, run `tutor config save` again: `tutor dev start` does not re-render `env/`, so a stale `env/` misses changes such as the `engage-worker` override.
+
 ### 3. Choose the Engage Image
 
 By default Tutor uses the published image, `ENGAGE_DOCKER_IMAGE`. To run your own checkout, set `ENGAGE_SOURCE_DIR` and build the image from it:
