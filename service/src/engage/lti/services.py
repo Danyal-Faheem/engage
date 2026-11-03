@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from django.conf import settings
 from django.contrib.auth import login as auth_login
@@ -1115,12 +1115,10 @@ def resolve_post_launch_destination(
         from engage.events.services import visible_events_for
         from engage.organizations.services import visible_organizations_for
 
-        ctx_ident = (
-            quote(pending.context.context_id, safe="")
-            if pending.context and pending.context.context_id
-            else ""
-        )
-        ctx_prefix = f"/c/{ctx_ident}" if ctx_ident else ""
+        # The context segment is the LTIContext primary key, as in the plain launch redirect below.
+        # The course id is not a path segment: the frontend and the context-scoped APIs look a
+        # context up by that key.
+        ctx_prefix = f"/c/{pending.context.id}" if pending.context else ""
 
         if pending.engage_target.startswith("org:"):
             target_raw = pending.engage_target.split(":", 1)[1]
