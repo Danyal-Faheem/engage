@@ -12,7 +12,7 @@ from typing import Any, cast
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, OuterRef, Subquery
+from django.db.models import Case, Exists, OuterRef, QuerySet, Subquery, When
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -31,7 +31,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.identity.models import ProviderAccount
-from engage.lti.models import LTIContext
+from engage.lti.models import LTIContext, LTIIdentity
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import SpaceChanges, ensure_space, reconcile_space_memberships
 
@@ -336,7 +336,8 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         SyncResult for the job.
     """
     connector = job.connector
-    adapter = cast(SiteGroupAdapter, get_adapter(connector))
+    base_adapter = get_adapter(connector)
+    adapter = cast(SiteGroupAdapter, base_adapter)
     try:
         remote_groups = list(adapter.iter_site_groups())
         existing = {g.external_id: g for g in SiteGroup.objects.filter(connector=connector)}
@@ -362,10 +363,18 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             job, "suspicious_empty", error_detail="site group memberships fell to zero"
         )
 
+    # Members are mirrored for tracked groups only; all other groups keep none.
+    member_ids = {
+        m.external_user_id
+        for ext_id in tracked_ids
+        for m in members.get(ext_id, ())
+        if m.external_user_id
+    }
     try:
         with transaction.atomic():
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
+            _serialize_connector_apply(connector)
             now = timezone.now()
             rows = {
                 g.external_id: g
@@ -403,13 +412,6 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 removed += 1
                 del rows[ext_id]
 
-            # Members are mirrored for tracked groups only; all other groups keep none.
-            member_ids = {
-                m.external_user_id
-                for ext_id in tracked_ids
-                for m in members.get(ext_id, ())
-                if m.external_user_id
-            }
             _upsert_external_users(connector, member_ids, now)
             ext_pk = dict(
                 ExternalUser.objects.filter(
@@ -440,7 +442,13 @@ def sync_site_groups(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             if stale:
                 SiteGroupMembership.objects.filter(id__in=stale).delete()
 
-            link_external_users(connector, member_ids)
+            link_external_users(
+                connector,
+                member_ids,
+                lti_subject_is_user_id=(
+                    Capability.LTI_SUBJECT_IS_USER_ID in base_adapter.capabilities()
+                ),
+            )
 
             # Spaces: tracked groups get one; untracked groups lose theirs (archived).
             for row in rows.values():
@@ -515,33 +523,98 @@ def _upsert_external_users(
         )
 
 
-def link_external_users(connector: Connector, external_ids: Collection[str]) -> int:
-    """Link unlinked ExternalUser rows to Engage users through ProviderAccount.
+def _lock_rows_in_sync_order(queryset: QuerySet[ExternalUser]) -> list[Any]:
+    """Row-lock the matching ExternalUser rows in external_user_id order and return their pks.
+
+    The sync upserts mirror rows in sorted external-id order, so every writer must lock them in
+    that same order. An UPDATE that picks its own row order can deadlock against a concurrent
+    course or catalogue sync that holds some of the same rows. The lock is FOR NO KEY UPDATE:
+    a plain FOR UPDATE would block the foreign-key checks that other sync transactions run at
+    commit on the same rows, which deadlocks.
+
+    Args:
+        queryset: ExternalUser rows about to be updated.
+
+    Returns:
+        Primary keys of the locked rows.
+    """
+    return list(
+        queryset.select_for_update(no_key=True)
+        .order_by("external_user_id")
+        .values_list("pk", flat=True)
+    )
+
+
+def link_external_users(
+    connector: Connector, external_ids: Collection[str], *, lti_subject_is_user_id: bool = False
+) -> int:
+    """Link ExternalUser rows to Engage users.
+
+    A ProviderAccount of the connector's login provider always wins. For an LMS whose LTI
+    subject is its user id (Capability.LTI_SUBJECT_IS_USER_ID), a row with no ProviderAccount
+    is linked through the LTIIdentity of the connector's registration whose subject equals the
+    external user id. That is the same issuer and the same id namespace; email and username are
+    never used. A row linked through an LTIIdentity follows it when adoption moves the
+    identity to another user. Rows are locked in external_user_id order (see
+    _lock_rows_in_sync_order), so call this inside the sync transaction.
 
     Args:
         connector: Connector whose rows are linked.
         external_ids: Upstream user ids to consider.
+        lti_subject_is_user_id: Whether the adapter declares LTI_SUBJECT_IS_USER_ID.
 
     Returns:
-        Number of rows linked.
+        Number of rows linked or relinked.
     """
-    if not external_ids or connector.login_provider_id is None:
+    if not external_ids:
         return 0
+    ids = list(external_ids)
+    linked = 0
     provider_id = connector.login_provider_id
-    pa_subquery = ProviderAccount.objects.filter(
-        provider_id=provider_id,
-        external_user_id=OuterRef("external_user_id"),
-    ).values("user_id")[:1]
-    matching = ProviderAccount.objects.filter(provider_id=provider_id).values("external_user_id")
-    return (
-        ExternalUser.objects.filter(
-            connector=connector,
-            user__isnull=True,
-            external_user_id__in=list(external_ids),
+    if provider_id is not None:
+        pa_subquery = ProviderAccount.objects.filter(
+            provider_id=provider_id,
+            external_user_id=OuterRef("external_user_id"),
+        ).values("user_id")[:1]
+        matching = ProviderAccount.objects.filter(provider_id=provider_id).values(
+            "external_user_id"
         )
-        .filter(external_user_id__in=Subquery(matching))
-        .update(user=Subquery(pa_subquery))
-    )
+        pks = _lock_rows_in_sync_order(
+            ExternalUser.objects.filter(
+                connector=connector, user__isnull=True, external_user_id__in=ids
+            ).filter(external_user_id__in=Subquery(matching))
+        )
+        if pks:
+            linked += ExternalUser.objects.filter(pk__in=pks).update(user=Subquery(pa_subquery))
+    if lti_subject_is_user_id and connector.registration_id is not None:
+        identity_user = LTIIdentity.objects.filter(
+            registration_id=connector.registration_id,
+            subject=OuterRef("external_user_id"),
+        ).values("user_id")[:1]
+        candidates = ExternalUser.objects.filter(connector=connector, external_user_id__in=ids)
+        if provider_id is not None:
+            candidates = candidates.exclude(
+                external_user_id__in=ProviderAccount.objects.filter(provider_id=provider_id).values(
+                    "external_user_id"
+                )
+            )
+        has_identity = LTIIdentity.objects.filter(
+            registration_id=connector.registration_id,
+            subject=OuterRef("external_user_id"),
+        )
+        unlinked = _lock_rows_in_sync_order(
+            candidates.filter(user__isnull=True).filter(Exists(has_identity))
+        )
+        moved = _lock_rows_in_sync_order(
+            candidates.filter(user__isnull=False).filter(
+                Exists(has_identity.exclude(user_id=OuterRef("user_id")))
+            )
+        )
+        if unlinked or moved:
+            linked += ExternalUser.objects.filter(pk__in=[*unlinked, *moved]).update(
+                user=Subquery(identity_user)
+            )
+    return linked
 
 
 def set_site_group_tracked(group: SiteGroup, *, tracked: bool, actor: User) -> SiteGroup:
@@ -767,6 +840,22 @@ def _lock_owned_spaces(course: Course) -> None:
     space_ids = sorted({pk for pk in [course.space_id, *group_space_ids] if pk is not None})
     if space_ids:
         list(Organization.objects.select_for_update().filter(pk__in=space_ids).order_by("pk"))
+
+
+def _serialize_connector_apply(connector: Connector) -> None:
+    """Take the connector's apply lock, so this connector's sync transactions run one at a time.
+
+    Course syncs and the catalogue (site group) sync of one connector upsert and link the same
+    ExternalUser rows, and their commit-time foreign-key checks can wait on each other's row
+    locks. Taking one lock first, in the same position in every sync (after the job claim), makes
+    the order the same everywhere. The lock is FOR NO KEY UPDATE on the Connector row, which
+    does not block foreign-key checks that reference it. Fetching and the HTTP calls stay
+    outside it. Must run inside the apply transaction.
+
+    Args:
+        connector: Connector whose applies are serialized.
+    """
+    list(Connector.objects.select_for_update(no_key=True).filter(pk=connector.pk).values("pk"))
 
 
 def _abandon_stale_claim(job: SyncJob) -> SyncResult:
@@ -1292,6 +1381,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             # and the writes below. A reclaimed worker writes nothing.
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
+            _serialize_connector_apply(job.connector)
             # Lock every space this course owns before any write, in ascending pk order. The
             # stale-group archive below writes a space, and Organization rows come first in the
             # documented lock order.
@@ -1566,22 +1656,13 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             if stale_membership_ids:
                 CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
 
-            # Link ExternalUser.user from ProviderAccount, scoped to this course's snapshot only
-            provider_id = job.connector.login_provider_id
-            pa_subquery = ProviderAccount.objects.filter(
-                provider_id=provider_id,
-                external_user_id=OuterRef("external_user_id"),
-            ).values("user_id")[:1]
-
-            matching_pa = ProviderAccount.objects.filter(
-                provider_id=provider_id,
-            ).values("external_user_id")
-
-            ExternalUser.objects.filter(
-                connector=job.connector,
-                user__isnull=True,
-                external_user_id__in=list(all_external_users),
-            ).filter(external_user_id__in=Subquery(matching_pa)).update(user=Subquery(pa_subquery))
+            # Link ExternalUser.user (ProviderAccount first, then LTIIdentity where the adapter
+            # declares the LTI subject is the user id), scoped to this course's snapshot only
+            link_external_users(
+                job.connector,
+                all_external_users,
+                lti_subject_is_user_id=Capability.LTI_SUBJECT_IS_USER_ID in adapter.capabilities(),
+            )
 
             # Active enrolments whose person has no Engage login yet. They are mirrored but give
             # no access until they sign in, so they are counted here rather than skipped silently.
@@ -1980,12 +2061,27 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
         )
         # The learner's link time on the connector's login provider, or None when there is no
         # such account. A value doubles as the linked gate. Sync maps through this provider only.
-        annotations["linked_since"] = Subquery(
-            ProviderAccount.objects.filter(
-                provider_id=OuterRef("connector__login_provider_id"), user=user
-            )
-            .order_by()
-            .values("created_at")[:1]
+        # A connector with no login provider links through the LTI identity of its registration
+        # (Capability.LTI_SUBJECT_IS_USER_ID), so that identity's creation time is used instead.
+        annotations["linked_since"] = Case(
+            When(
+                connector__login_provider__isnull=True,
+                then=Subquery(
+                    LTIIdentity.objects.filter(
+                        registration_id=OuterRef("connector__registration_id"), user=user
+                    )
+                    .order_by()
+                    .values("created_at")[:1]
+                ),
+            ),
+            default=Subquery(
+                ProviderAccount.objects.filter(
+                    provider_id=OuterRef("connector__login_provider_id"), user=user
+                )
+                .order_by()
+                .values("created_at")[:1]
+            ),
+            output_field=models.DateTimeField(),
         )
         # Only a successful run applies the roster link step, so failed and skipped jobs are
         # left out. Only a success inside the retry window can matter, so older ones are not read.

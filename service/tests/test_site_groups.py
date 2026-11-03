@@ -324,3 +324,64 @@ def test_course_sync_still_works_alongside_site_groups(
     assert sync_course(job).status == "succeeded"
     run_catalogue(connector, site, monkeypatch)
     assert ExternalUser.objects.filter(connector=connector).count() == 3
+
+
+def _running_catalogue_job(connector: Connector) -> SyncJob:
+    """Create a RUNNING catalogue job."""
+    return SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_site_group_syncs_stay_consistent(
+    connector: Connector, site: FakeMoodle, race: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two catalogue syncs and a course sync running together do not deadlock or duplicate rows."""
+    from django.db import connection
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    site.rosters["2"] = [teacher(3), student(4), student(5)]
+    run_catalogue(connector, site, monkeypatch)
+    users = [login(connector, str(i), f"u{i}@example.edu") for i in (3, 4, 5)]
+    track("1", connector)
+    course = Course.objects.get(connector=connector, external_id="2")
+    course.tracked = True
+    course.save(update_fields=["tracked"])
+
+    adapter = make_adapter(connector, site)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    catalogue_a = _running_catalogue_job(connector)
+    catalogue_b = _running_catalogue_job(connector)
+    course_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    results: list[Any] = []
+
+    def run(job: SyncJob) -> Any:
+        def call() -> None:
+            results.append(sync_course(job))
+
+        return call
+
+    outcomes = race(run(catalogue_a), run(catalogue_b), run(course_job))
+
+    assert outcomes == [None, None, None]
+    assert [r.status for r in results] == ["succeeded"] * 3, [r.error_code for r in results]
+    assert SiteGroup.objects.filter(connector=connector).count() == 3
+    assert SiteGroupMembership.objects.count() == 3
+    space = SiteGroup.objects.get(external_id="1").space
+    assert space is not None
+    assert set(
+        Membership.objects.filter(organization=space, state="active").values_list(
+            "user_id", flat=True
+        )
+    ) == {u.pk for u in users}

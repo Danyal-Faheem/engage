@@ -7,6 +7,7 @@ import os
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -28,8 +29,13 @@ class Connector(models.Model):
     login_provider = models.ForeignKey(
         "identity.LoginProvider",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="connectors",
-        help_text="External user ID namespace for identity linking.",
+        help_text=(
+            "External user ID namespace for identity linking. May be empty only for an LMS "
+            "whose LTI subject is its user id (Moodle); the LTI registration then links users."
+        ),
     )
     registration = models.ForeignKey(
         "lti.LTIRegistration",
@@ -45,7 +51,11 @@ class Connector(models.Model):
         blank=True,
         help_text="Internal network LMS base URL if differing from public base URL.",
     )
-    client_id = models.CharField(max_length=255)
+    client_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="OAuth client id; may be blank for Moodle, whose web-service token needs none.",
+    )
     client_secret_env = models.CharField(
         max_length=120,
         help_text="Name of environment variable storing client secret.",
@@ -98,12 +108,36 @@ class Connector(models.Model):
             ValidationError: If client_secret_env contains invalid characters or forbidden names.
         """
         super().clean()
+        if self.login_provider_id is None:
+            self._require_lti_linking()
         if self.base_url:
             self.base_url = self.base_url.rstrip("/")
         if self.internal_base_url:
             self.internal_base_url = self.internal_base_url.rstrip("/")
         if self.client_secret_env:
             self.client_secret_env = validate_secret_env_name(self.client_secret_env)
+
+    def _require_lti_linking(self) -> None:
+        """Check that a connector without a login provider can link users through LTI.
+
+        Raises:
+            ValidationError: If the adapter does not declare that the LTI subject is the LMS
+                user id, or no LTI registration is set to carry the identities.
+        """
+        from engage.connectors.adapters import Capability, get_adapter
+
+        try:
+            capabilities = get_adapter(self).capabilities()
+        except ValueError:
+            capabilities = frozenset()
+        if Capability.LTI_SUBJECT_IS_USER_ID not in capabilities:
+            raise ValidationError(
+                {"login_provider": "A login provider is required for this kind of LMS."}
+            )
+        if self.registration_id is None:
+            raise ValidationError(
+                {"registration": "An LTI registration is required when there is no login provider."}
+            )
 
     @property
     def client_secret(self) -> str:
