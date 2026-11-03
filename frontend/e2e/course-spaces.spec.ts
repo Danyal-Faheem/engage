@@ -1,46 +1,14 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { reseedDemoData } from "./support/demo";
 import { COURSE_EVENT_NAME, COURSE_SPACE_NAME } from "./support/lti";
+import { signInAs, spacePathByName } from "./support/session";
 
 /*
  * Course space profile (plan 6.13) on the seeded course. The learner is a member of the course
  * space through enrolment, the instructor is its officer, and a user outside the course has no
  * access. Space slugs change on every seed, so each spec looks the space up by name.
  */
-
-/**
- * Signs in through the fake Campus edX provider as a seeded persona.
- *
- * @param page - Page to sign in on.
- * @param persona - Persona button label suffix, e.g. "Learner".
- * @param next - Path to land on after sign-in.
- */
-async function signInAs(page: Page, persona: "Learner" | "Instructor" | "Officer", next: string) {
-  await page.goto(`/login?next=${encodeURIComponent(next)}`);
-  await page.getByRole("button", { name: /Log in with Campus edX/i }).click();
-  await page.getByRole("button", { name: `Sign In as ${persona}` }).click();
-  await expect(page.getByTestId("user-menu")).toBeVisible();
-}
-
-/**
- * Finds the profile path of a space the signed-in user belongs to, by its name.
- *
- * @param page - Page that is already signed in.
- * @param name - Display name of the space.
- * @returns The `/clubs/<slug>` path of that space.
- */
-async function spacePathByName(page: Page, name: string): Promise<string> {
-  const response = await page.request.get("/api/v1/me/involvement/");
-  const body = (await response.json()) as {
-    memberships: { organization: { slug: string; name: string } }[];
-  };
-  const match = body.memberships.find((membership) => membership.organization.name === name);
-  if (!match) {
-    throw new Error(`The signed-in user has no membership named "${name}"`);
-  }
-  return `/clubs/${match.organization.slug}`;
-}
 
 test.describe("course space profile", () => {
   test("a member sees its course and offers no Join control", async ({ page }) => {

@@ -27,6 +27,7 @@ from engage.connectors.models import (
 from engage.connectors.services import link_external_users_for, reconcile_spaces
 from engage.events.models import Attendance, CalendarFeedToken, ContextEvent, Event, Registration
 from engage.events.services import create_event, publish_event, rotate_calendar_feed_token
+from engage.fake_lms.openedx import CONNECTOR_CLIENT_ID, reset_roster
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.lti.models import (
     DeepLinkSession,
@@ -47,6 +48,11 @@ DEMO_LMS_URL = "https://lms.demo.invalid"
 # With ENGAGE_TEST_FAKE_LMS the demo platform is the test LTI platform under the browser origin,
 # because launches and deep-link returns must reach it from the browser (see engage.fake_lms).
 FAKE_LMS_PATH = "/fake_lms"
+# With ENGAGE_TEST_FAKE_LMS the demo connector syncs from the fake Open edX REST surface, mounted
+# under the same origins as the fake LTI platform (see engage.fake_lms.openedx).
+FAKE_OPENEDX_PATH = f"{FAKE_LMS_PATH}/openedx"
+# Password of the demo admin in fake mode, so the end-to-end suite can sign in to the admin site.
+FAKE_ADMIN_PASSWORD = "fake-admin-password"
 DEMO_COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
 # Fixed id, so the picker can be opened directly and the e2e suite can name it.
 DEMO_DEEP_LINK_SESSION_ID = uuid.UUID("e3a1c5d7-2b4f-4c6e-8a9b-0d1e2f3a4b5c")
@@ -88,6 +94,14 @@ class Command(BaseCommand):
             action="store_true",
             help="Flush existing demo data before seeding",
         )
+        parser.add_argument(
+            "--untracked-course",
+            action="store_true",
+            help=(
+                "Seed the demo course as discovered but untracked: no roster, cohort, spaces or "
+                "lab event. Combine with --flush, because old mirror rows are not removed."
+            ),
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Execute the seeding process.
@@ -102,12 +116,16 @@ class Command(BaseCommand):
         base_url: str = options["base_url"].rstrip("/")
         backend_url: str = options["backend_url"].rstrip("/")
         flush: bool = options["flush"]
+        untracked: bool = options["untracked_course"]
 
         with transaction.atomic():
             if flush:
                 self.stdout.write("Flushing existing demo records...")
                 try:
-                    self._flush_demo_records({DEMO_LMS_URL, f"{base_url}{FAKE_LMS_PATH}"})
+                    self._flush_demo_records(
+                        {DEMO_LMS_URL, f"{base_url}{FAKE_LMS_PATH}"},
+                        {DEMO_LMS_URL, f"{base_url}{FAKE_OPENEDX_PATH}"},
+                    )
                 except ProtectedError as exc:
                     # Raised inside the atomic block, so nothing above is committed.
                     names = ", ".join(sorted({type(row).__name__ for row in exc.protected_objects}))
@@ -145,6 +163,11 @@ class Command(BaseCommand):
                     "is_active": True,
                 },
             )
+            if settings.ENABLE_FAKE_LMS:
+                # The end-to-end suite signs in to the admin site. Other modes leave the
+                # password alone.
+                admin.set_password(FAKE_ADMIN_PASSWORD)
+                admin.save(update_fields=["password"])
 
             self.stdout.write("2. Seeding Fake OAuth LoginProvider & ProviderAccounts...")
             os.environ["FAKE_OAUTH_CLIENT_SECRET"] = "fake-client-secret"
@@ -376,14 +399,20 @@ class Command(BaseCommand):
             )
 
             self.stdout.write("5. Seeding Open edX course data...")
-            self._seed_course_data(provider, learner, robotics, base_url, backend_url)
+            self._seed_course_data(
+                provider, learner, robotics, base_url, backend_url, untracked=untracked
+            )
 
             self.stdout.write("6. Seeding Calendar Token...")
             rotate_calendar_feed_token(learner)
 
+        if settings.ENABLE_FAKE_LMS:
+            # A fresh run must not inherit members removed by an earlier end-to-end run.
+            # Reset after the transaction, so a failed seed leaves the roster file alone.
+            reset_roster()
         self.stdout.write(self.style.SUCCESS("Engage demo seed completed successfully."))
 
-    def _flush_demo_records(self, issuers: set[str]) -> None:
+    def _flush_demo_records(self, issuers: set[str], connector_urls: set[str]) -> None:
         """Delete demo-owned records in dependency order and leave every real record alone.
 
         Demo-owned records are those a demo user created or holds, the demo clubs and programs
@@ -395,6 +424,8 @@ class Command(BaseCommand):
 
         Args:
             issuers: Demo platform issuers to flush; the fake platform and the real demo URL.
+            connector_urls: Demo connector base URLs to flush; the fake Open edX origin and the
+                real demo URL.
         """
         user_pks = list(
             User.objects.filter(email__in=DEMO_USER_EMAILS).values_list("pk", flat=True)
@@ -408,7 +439,7 @@ class Command(BaseCommand):
             )
         )
         connectors = list(
-            Connector.objects.filter(base_url=DEMO_LMS_URL).values_list("pk", flat=True)
+            Connector.objects.filter(base_url__in=connector_urls).values_list("pk", flat=True)
         )
         course_space_pks = list(
             Organization.objects.filter(
@@ -482,6 +513,8 @@ class Command(BaseCommand):
         robotics: Organization,
         base_url: str,
         backend_url: str,
+        *,
+        untracked: bool,
     ) -> None:
         """Seed the Open edX demo course: connector, mirror rows, spaces, LTI context and picker.
 
@@ -490,7 +523,11 @@ class Command(BaseCommand):
         Every row is updated in place, so running the command again is safe.
 
         With ENGAGE_TEST_FAKE_LMS the LTI registration points at the test platform under
-        ``base_url``, and its keys are fetched from ``backend_url``.
+        ``base_url``, its keys are fetched from ``backend_url``, and the connector syncs from the
+        fake Open edX REST surface under the same two origins.
+
+        With ``untracked`` the course row is seeded as discovered but not tracked. Its roster,
+        cohort, spaces and lab event are not written, so the first sync can really build them.
 
         Args:
             provider: Fake Campus edX login provider that the connector authenticates against.
@@ -498,6 +535,7 @@ class Command(BaseCommand):
             robotics: Robotics club that the classmates join.
             base_url: Browser-facing origin, without a trailing slash.
             backend_url: Origin that the Engage server uses to reach itself, without a slash.
+            untracked: Seed the course without its roster, spaces or lab event.
         """
         now = timezone.now()
         if settings.ENABLE_FAKE_LMS:
@@ -532,33 +570,47 @@ class Command(BaseCommand):
             context_id=DEMO_COURSE_KEY,
             defaults={"title": "Intro to Robotics", "label": DEMO_COURSE_KEY},
         )
+        if settings.ENABLE_FAKE_LMS:
+            connector_base_url = f"{base_url}{FAKE_OPENEDX_PATH}"
+            connector_internal_url = f"{backend_url}{FAKE_OPENEDX_PATH}"
+        else:
+            connector_base_url = DEMO_LMS_URL
+            connector_internal_url = ""
         connector, _ = Connector.objects.update_or_create(
             kind=Connector.Kind.OPENEDX,
-            base_url=DEMO_LMS_URL,
+            base_url=connector_base_url,
             defaults={
                 "name": "Demo Open edX",
                 "login_provider": provider,
                 "registration": registration,
-                "client_id": "engage-demo-connector",
+                "internal_base_url": connector_internal_url,
+                "client_id": CONNECTOR_CLIENT_ID,
                 "client_secret_env": "ENGAGE_DEMO_CONNECTOR_SECRET",
                 "enabled": True,
                 "sync_interval": timedelta(days=3650),
+                # A learner launch on an existing course tracks it and queues a sync (see
+                # note_launch). An untracked course must stay untracked until someone tracks it.
+                "auto_track_launched_courses": not untracked,
             },
         )
+        course_defaults: dict[str, Any] = {
+            "title": "Intro to Robotics",
+            "short_code": "ROBO101",
+            "starts_at": now - timedelta(days=30),
+            "ends_at": now + timedelta(days=120),
+            "status": Course.Status.ACTIVE,
+            "missing_since": None,
+        }
+        if untracked:
+            # Discovered but never synced: the first sync must build the roster itself.
+            course_defaults.update({"tracked": False, "synced_at": None})
+        else:
+            # Set before linking, so link_external_users_for queues no launch sync.
+            course_defaults.update({"tracked": True, "synced_at": now})
         course, _ = Course.objects.update_or_create(
             connector=connector,
             external_id=DEMO_COURSE_KEY,
-            defaults={
-                "title": "Intro to Robotics",
-                "short_code": "ROBO101",
-                "starts_at": now - timedelta(days=30),
-                "ends_at": now + timedelta(days=120),
-                "tracked": True,
-                "status": Course.Status.ACTIVE,
-                "missing_since": None,
-                # Set before linking, so link_external_users_for queues no launch sync.
-                "synced_at": now,
-            },
+            defaults=course_defaults,
         )
 
         instructor, _ = User.objects.update_or_create(
@@ -583,36 +635,43 @@ class Command(BaseCommand):
             )
             peers.append(peer)
 
-        cohort, _ = CourseGroup.objects.update_or_create(
-            course=course,
-            kind=CourseGroup.Kind.COHORT,
-            external_id="cohort-a",
-            defaults={"name": "Cohort A", "synced_at": now},
-        )
-        members = [
-            (learner, Enrollment.Role.LEARNER),
-            (instructor, Enrollment.Role.TEACHING_STAFF),
-            *((peer, Enrollment.Role.LEARNER) for peer in peers),
-        ]
-        for user, role in members:
-            account = ProviderAccount.objects.get(provider=provider, user=user)
-            external_user, _ = ExternalUser.objects.update_or_create(
-                connector=connector,
-                external_user_id=account.external_user_id,
-                defaults={"username": account.username, "last_seen_at": now},
-            )
-            link_external_users_for(account)
-            enrollment, _ = Enrollment.objects.update_or_create(
+        if not untracked:
+            cohort, _ = CourseGroup.objects.update_or_create(
                 course=course,
-                external_user=external_user,
-                defaults={"role": role, "is_active": True, "ended_at": None, "last_seen_at": now},
+                kind=CourseGroup.Kind.COHORT,
+                external_id="cohort-a",
+                defaults={"name": "Cohort A", "synced_at": now},
             )
-            if role == Enrollment.Role.LEARNER:
-                CourseGroupMembership.objects.get_or_create(group=cohort, enrollment=enrollment)
+            members = [
+                (learner, Enrollment.Role.LEARNER),
+                (instructor, Enrollment.Role.TEACHING_STAFF),
+                *((peer, Enrollment.Role.LEARNER) for peer in peers),
+            ]
+            for user, role in members:
+                account = ProviderAccount.objects.get(provider=provider, user=user)
+                external_user, _ = ExternalUser.objects.update_or_create(
+                    connector=connector,
+                    external_user_id=account.external_user_id,
+                    defaults={"username": account.username, "last_seen_at": now},
+                )
+                link_external_users_for(account)
+                enrollment, _ = Enrollment.objects.update_or_create(
+                    course=course,
+                    external_user=external_user,
+                    defaults={
+                        "role": role,
+                        "is_active": True,
+                        "ended_at": None,
+                        "last_seen_at": now,
+                    },
+                )
+                if role == Enrollment.Role.LEARNER:
+                    CourseGroupMembership.objects.get_or_create(group=cohort, enrollment=enrollment)
 
-        reconcile_spaces(course)
-        course.refresh_from_db()
+            reconcile_spaces(course)
+            course.refresh_from_db()
 
+        # The classmates' club membership is a club fact, so it is seeded in both modes.
         for peer in peers:
             Membership.objects.update_or_create(
                 organization=robotics,
@@ -621,7 +680,8 @@ class Command(BaseCommand):
             )
 
         if (
-            course.space is not None
+            not untracked
+            and course.space is not None
             and not Event.objects.filter(organization=course.space).exists()
         ):
             lab = create_event(

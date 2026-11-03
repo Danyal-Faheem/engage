@@ -1,0 +1,99 @@
+import { expect, test } from "@playwright/test";
+import { reseedDemoData, runManage } from "./support/demo";
+import { COHORT_SPACE_NAME, COURSE_EVENT_NAME, COURSE_SPACE_NAME } from "./support/lti";
+import { queueSyncNow, signInToAdmin, trackDemoCourse } from "./support/roster";
+import { signInAs, spacePathByName } from "./support/session";
+
+/*
+ * Roster sync (plan 6.15, flows 1 and 6). The course is mirrored by the real sync: `engage_sync`
+ * reads the Open edX roster that engage.fake_lms serves, and the test-only `engage_fake_roster`
+ * command changes that roster. Staff use the Django admin for tracking and "Sync now", as an
+ * operator would. Each spec reseeds afterwards, because the roster and tracking state change.
+ */
+
+const YOUR_COURSES = "Your courses";
+
+/**
+ * Runs `engage_sync --once` and checks that the queued job succeeded. The command exits 0 even when
+ * a job fails, so the output is what proves the sync worked.
+ */
+function syncOnce(): void {
+  const output = runManage("engage_sync --once");
+  expect(output).toMatch(/Drained 1 job\(s\)/);
+  expect(output).toContain("succeeded:");
+}
+
+test.describe("roster sync", () => {
+  test.afterEach(() => {
+    reseedDemoData();
+  });
+
+  test("staff track the demo course, the sync imports it, and the learner sees both spaces", async ({
+    browser,
+  }) => {
+    reseedDemoData({ untrackedCourse: true });
+    const learnerContext = await browser.newContext();
+    const learner = await learnerContext.newPage();
+    await signInAs(learner, "Learner", "/me");
+    const courses = learner.getByRole("region", { name: YOUR_COURSES });
+    await expect(courses.getByText("0 spaces", { exact: true })).toBeVisible();
+
+    const staffContext = await browser.newContext();
+    const staff = await staffContext.newPage();
+    await signInToAdmin(staff);
+    await trackDemoCourse(staff);
+    await staffContext.close();
+
+    syncOnce();
+
+    await learner.reload();
+    await expect(courses.getByRole("heading", { name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(courses.getByRole("heading", { name: COHORT_SPACE_NAME })).toBeVisible();
+    await expect(courses.getByText("2 spaces", { exact: true })).toBeVisible();
+    await learnerContext.close();
+  });
+
+  test("a learner removed from the roster loses both spaces and the course event after the next sync", async ({
+    browser,
+  }) => {
+    // The default seed has the course tracked and mirrored, so the learner starts as a member.
+    const learnerContext = await browser.newContext();
+    const learner = await learnerContext.newPage();
+    await signInAs(learner, "Learner", "/me");
+    const courses = learner.getByRole("region", { name: YOUR_COURSES });
+    await expect(courses.getByRole("heading", { name: COURSE_SPACE_NAME })).toBeVisible();
+    await expect(courses.getByRole("heading", { name: COHORT_SPACE_NAME })).toBeVisible();
+
+    const spacePath = await spacePathByName(learner, COURSE_SPACE_NAME);
+    await learner.goto(spacePath);
+    const eventLink = learner.getByRole("link", { name: new RegExp(COURSE_EVENT_NAME) });
+    await expect(eventLink).toBeVisible();
+    const eventPath = await eventLink.getAttribute("href");
+    expect(eventPath).toMatch(/\/events\/[0-9a-f-]{36}$/);
+
+    // The LMS drops the learner from the roster. Staff queue a sync, and the sync runs.
+    runManage("engage_fake_roster --remove learner");
+    const staffContext = await browser.newContext();
+    const staff = await staffContext.newPage();
+    await signInToAdmin(staff);
+    await queueSyncNow(staff);
+    await staffContext.close();
+
+    syncOnce();
+
+    await learner.goto("/me");
+    const removedCourses = learner.getByRole("region", { name: YOUR_COURSES });
+    await expect(removedCourses.getByText("0 spaces", { exact: true })).toBeVisible();
+    await expect(removedCourses.getByRole("heading", { name: COURSE_SPACE_NAME })).toHaveCount(0);
+
+    await learner.goto(spacePath);
+    await expect(learner.getByText("Club not found", { exact: true })).toBeVisible();
+    await expect(learner.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toHaveCount(
+      0,
+    );
+
+    await learner.goto(eventPath as string);
+    await expect(learner.getByText("Event not found", { exact: true })).toBeVisible();
+    await learnerContext.close();
+  });
+});

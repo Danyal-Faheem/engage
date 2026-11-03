@@ -6,7 +6,6 @@ import json
 import secrets
 from datetime import timedelta
 from typing import Any
-from urllib.parse import quote
 
 import jwt
 import pytest
@@ -525,8 +524,7 @@ def test_continue_with_engage_target_org(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    quoted_ctx = quote(context.context_id, safe="")
-    assert res["Location"] == f"/c/{quoted_ctx}/clubs/{club.slug}"
+    assert res["Location"] == f"/c/{context.id}/clubs/{club.slug}"
 
 
 @pytest.mark.django_db
@@ -559,8 +557,7 @@ def test_continue_with_engage_target_org_not_found(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    quoted_ctx = quote(context.context_id, safe="")
-    assert res["Location"] == f"/c/{quoted_ctx}/404"
+    assert res["Location"] == f"/c/{context.id}/404"
 
 
 @pytest.mark.django_db
@@ -594,8 +591,7 @@ def test_continue_with_engage_target_event(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    quoted_ctx = quote(context.context_id, safe="")
-    assert res["Location"] == f"/c/{quoted_ctx}/events/{club_event.id}"
+    assert res["Location"] == f"/c/{context.id}/events/{club_event.id}"
 
 
 @pytest.mark.django_db
@@ -634,8 +630,9 @@ def test_continue_path_traversal_context_id_quoted(
     client.cookies[CORRELATION_COOKIE] = correlation
     res = client.get(f"/lti/continue/{token}/")
     assert res.status_code == 302
-    quoted = quote("../../malicious/path", safe="")
-    assert res["Location"] == f"/c/{quoted}/clubs/{club.slug}"
+    # The URL carries the context's primary key, so the course id never reaches the path at all.
+    assert res["Location"] == f"/c/{traversal_context.id}/clubs/{club.slug}"
+    assert "malicious" not in res["Location"]
     assert "/../" not in res["Location"]
     assert "//" not in res["Location"]
 
