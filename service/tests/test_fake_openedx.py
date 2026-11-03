@@ -54,6 +54,7 @@ from engage.fake_lms.openedx import (
     CONNECTOR_CLIENT_ID,
     CONNECTOR_CLIENT_SECRET,
     COURSE_ID,
+    JWT_ACCESS_TOKEN,
     remove_member,
     removed_usernames,
     reset_roster,
@@ -87,6 +88,7 @@ TEAMS_PATH = f"{API}/api/team/v0/teams/?course_id={ENCODED_COURSE}&page_size=100
 TEAM_MEMBERSHIP_PATH = f"{API}/api/team/v0/team_membership/?team_id=1&page_size=100"
 ACCOUNTS_PATH = f"{API}/api/user/v1/accounts?username=learner,peer-1"
 BEARER = f"Bearer {ACCESS_TOKEN}"
+JWT_HEADER = f"JWT {JWT_ACCESS_TOKEN}"
 PEER_USERNAMES = ("peer-1", "peer-2", "peer-3", "peer-4")
 
 
@@ -286,6 +288,21 @@ def test_token_endpoint_issues_the_bearer_token_for_the_connector_credentials() 
     }
 
 
+def test_token_endpoint_issues_a_jwt_when_the_connector_asks_for_one() -> None:
+    """token_type=jwt gets the JWT fixture, and the opaque token is not issued in its place."""
+    response = Client().post(
+        TOKEN_PATH,
+        {"grant_type": "client_credentials", "token_type": "jwt"},
+        HTTP_AUTHORIZATION=CONNECTOR_BASIC,
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "access_token": JWT_ACCESS_TOKEN,
+        "token_type": "JWT",
+        "expires_in": 3600,
+    }
+
+
 @pytest.mark.parametrize(
     ("authorization", "grant", "label"),
     [
@@ -358,6 +375,42 @@ def test_every_api_endpoint_refuses_a_missing_or_wrong_bearer_token(
     response = _call(Client(), method, target, body, **headers)
     assert response.status_code == 401
     assert "detail" in response.json()
+
+
+# The Verawood matrix: which Authorization scheme each endpoint takes. The roster needs the JWT,
+# Teams needs the opaque token, and the rest take either.
+SCHEME_MATRIX = [
+    pytest.param("GET", CATALOGUE_PATH, None, {BEARER, JWT_HEADER}, id="catalogue"),
+    pytest.param("GET", COURSE_PATH, None, {BEARER, JWT_HEADER}, id="course"),
+    pytest.param("GET", ENROLLMENTS_PATH, None, {BEARER, JWT_HEADER}, id="enrollments"),
+    pytest.param("GET", COHORTS_PATH, None, {BEARER, JWT_HEADER}, id="cohorts"),
+    pytest.param("GET", COHORT_USERS_PATH, None, {BEARER, JWT_HEADER}, id="cohort-users"),
+    pytest.param("GET", ACCOUNTS_PATH, None, {BEARER, JWT_HEADER}, id="accounts"),
+    pytest.param(
+        "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, {JWT_HEADER}, id="role-members"
+    ),
+    pytest.param("GET", TEAMS_PATH, None, {BEARER}, id="teams"),
+    pytest.param("GET", TEAM_MEMBERSHIP_PATH, None, {BEARER}, id="team-membership"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("method", "target", "body", "accepted"), SCHEME_MATRIX)
+def test_each_endpoint_takes_exactly_the_scheme_the_lms_takes(
+    method: str, target: str, body: Any, accepted: set[str]
+) -> None:
+    """Each endpoint answers 200 to the schemes the real LMS accepts, and 401 to the others.
+
+    Args:
+        method: HTTP method of the endpoint.
+        target: Path of the endpoint.
+        body: JSON body, or None.
+        accepted: Authorization headers that the endpoint must accept.
+    """
+    for header in (BEARER, JWT_HEADER):
+        status = _call(Client(), method, target, body, HTTP_AUTHORIZATION=header).status_code
+        expected = 200 if header in accepted else 401
+        assert status == expected, f"{method} {target} with {header.split(' ')[0]}"
 
 
 @pytest.mark.parametrize(
@@ -443,17 +496,17 @@ def test_role_members_are_the_instructor_alone_and_staff_is_empty() -> None:
         "POST",
         ROLE_MEMBERS_PATH,
         {"rolename": "instructor", "page": 1, "page_size": 100},
-        HTTP_AUTHORIZATION=BEARER,
+        HTTP_AUTHORIZATION=JWT_HEADER,
     ).json()
     assert instructor == {"users": [{"username": "instructor"}], "num_pages": 1}
 
     staff = _call(
-        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "staff"}, HTTP_AUTHORIZATION=BEARER
+        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "staff"}, HTTP_AUTHORIZATION=JWT_HEADER
     ).json()
     assert staff == {"users": [], "num_pages": 1}
 
     unknown_role = _call(
-        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "root"}, HTTP_AUTHORIZATION=BEARER
+        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "root"}, HTTP_AUTHORIZATION=JWT_HEADER
     )
     assert unknown_role.status_code == 400
     not_json = client.generic(
@@ -461,7 +514,7 @@ def test_role_members_are_the_instructor_alone_and_staff_is_empty() -> None:
         ROLE_MEMBERS_PATH,
         data="rolename=instructor",
         content_type="text/plain",
-        HTTP_AUTHORIZATION=BEARER,
+        HTTP_AUTHORIZATION=JWT_HEADER,
     )
     assert not_json.status_code == 400
 
@@ -517,7 +570,7 @@ def test_removed_member_leaves_roster_roles_and_cohort_but_still_resolves(
     roster = _call(client, "GET", ENROLLMENTS_PATH, HTTP_AUTHORIZATION=BEARER).json()
     assert {row["user"] for row in roster["results"]} == set(PEER_USERNAMES)
     instructors = _call(
-        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, HTTP_AUTHORIZATION=BEARER
+        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, HTTP_AUTHORIZATION=JWT_HEADER
     ).json()
     assert instructors["users"] == []
     cohort = _call(client, "GET", COHORT_USERS_PATH, HTTP_AUTHORIZATION=BEARER).json()
@@ -537,7 +590,7 @@ def test_removed_member_leaves_roster_roles_and_cohort_but_still_resolves(
     assert not (roster_dir / "fake_lms" / "openedx_roster.json").exists()
     reset_roster()  # a second reset is not an error
     instructors = _call(
-        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, HTTP_AUTHORIZATION=BEARER
+        client, "POST", ROLE_MEMBERS_PATH, {"rolename": "instructor"}, HTTP_AUTHORIZATION=JWT_HEADER
     ).json()
     assert instructors["users"] == [{"username": "instructor"}]
 

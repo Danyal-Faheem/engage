@@ -32,6 +32,9 @@ from .signing import COURSE_KEY
 CONNECTOR_CLIENT_ID = "engage-demo-connector"
 CONNECTOR_CLIENT_SECRET = "fake-connector-secret"
 ACCESS_TOKEN = "fake-access-token"
+# The JWT the token endpoint issues for token_type=jwt. Distinct from the opaque token, so a
+# request that sends one under the other scheme is refused.
+JWT_ACCESS_TOKEN = "fake-jwt-access-token"
 TOKEN_EXPIRES_IN_SECONDS = 3600
 COURSE_ID = COURSE_KEY
 COURSE_NAME = "Intro to Robotics"
@@ -202,47 +205,76 @@ def _connector_credentials_valid(request: HttpRequest) -> bool:
     return id_matches and secret_matches
 
 
-def _bearer_is_valid(request: HttpRequest) -> bool:
-    """Check the request's bearer token against the fixture token in constant time.
+# Authorization schemes each endpoint takes, as the real LMS does. The course, enrolment, cohort
+# and account APIs take an opaque Bearer token or a JWT. The instructor role-members view takes
+# only the JWT (its default DRF authentication is JwtAuthentication and session). The Teams views
+# take only the opaque Bearer token.
+_ANY_TOKEN: frozenset[str] = frozenset({"Bearer", "JWT"})
+_JWT_ONLY: frozenset[str] = frozenset({"JWT"})
+_OPAQUE_ONLY: frozenset[str] = frozenset({"Bearer"})
+
+
+def _token_is_accepted(request: HttpRequest, accepted: frozenset[str]) -> bool:
+    """Check the request's token against the fixture token of each accepted scheme.
 
     Args:
         request: The incoming API request.
+        accepted: Authorization schemes the endpoint takes ("Bearer" and/or "JWT").
 
     Returns:
-        True only when the header is ``Authorization: Bearer <ACCESS_TOKEN>``.
+        True only when the header uses an accepted scheme with that scheme's fixture token. The
+        token is compared in constant time.
     """
     header: str = request.META.get("HTTP_AUTHORIZATION", "")
     scheme, _, token = header.partition(" ")
-    return scheme == "Bearer" and secrets.compare_digest(token.encode(), ACCESS_TOKEN.encode())
+    if scheme not in accepted:
+        return False
+    expected = ACCESS_TOKEN if scheme == "Bearer" else JWT_ACCESS_TOKEN
+    return secrets.compare_digest(token.encode(), expected.encode())
 
 
-def _require_bearer(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
-    """Refuse a view call that does not carry the fixture bearer token.
+def _require_token(
+    accepted: frozenset[str],
+) -> Callable[[Callable[..., HttpResponse]], Callable[..., HttpResponse]]:
+    """Build a decorator that refuses a view call without a token of an accepted scheme.
 
     Args:
-        view: The view to protect.
+        accepted: Authorization schemes the protected view takes.
 
     Returns:
-        A view that answers 401 JSON without the bearer token, and otherwise calls ``view``.
+        A decorator. The decorated view answers 401 JSON without an accepted token, and otherwise
+        calls the view.
     """
 
-    @functools.wraps(view)
-    def wrapper(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
-        """Check the bearer token, then call the protected view.
+    def decorator(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+        """Wrap one view with the token check.
 
         Args:
-            request: The incoming API request.
-            *args: Positional arguments for the view.
-            **kwargs: Keyword arguments for the view, such as the course id.
+            view: The view to protect.
 
         Returns:
-            The view's response, or a 401 JSON error.
+            The wrapped view.
         """
-        if not _bearer_is_valid(request):
-            return _error(401, "Authentication credentials were not provided or are invalid.")
-        return view(request, *args, **kwargs)
 
-    return wrapper
+        @functools.wraps(view)
+        def wrapper(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
+            """Check the token, then call the protected view.
+
+            Args:
+                request: The incoming API request.
+                *args: Positional arguments for the view.
+                **kwargs: Keyword arguments for the view, such as the course id.
+
+            Returns:
+                The view's response, or a 401 JSON error.
+            """
+            if not _token_is_accepted(request, accepted):
+                return _error(401, "Authentication credentials were not provided or are invalid.")
+            return view(request, *args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 def _iso(moment: datetime) -> str:
@@ -278,10 +310,11 @@ def _course_payload() -> dict[str, str]:
 @csrf_exempt
 @require_POST
 def token_view(request: HttpRequest) -> HttpResponse:
-    """Issue the bearer token for the connector's client_credentials grant.
+    """Issue the token for the connector's client_credentials grant.
 
     The connector sends its client id and secret as HTTP Basic credentials and the grant type as
-    a form field. Any other combination is refused with 401.
+    a form field. Any other combination is refused with 401. An opaque Bearer token is issued
+    unless the request asks for token_type=jwt, which gets a JWT.
 
     Args:
         request: The token request.
@@ -293,6 +326,14 @@ def token_view(request: HttpRequest) -> HttpResponse:
         return _error(401, "Client authentication failed.")
     if request.POST.get("grant_type") != "client_credentials":
         return _error(401, "Unsupported grant type.")
+    if request.POST.get("token_type", "").lower() == "jwt":
+        return JsonResponse(
+            {
+                "access_token": JWT_ACCESS_TOKEN,
+                "token_type": "JWT",
+                "expires_in": TOKEN_EXPIRES_IN_SECONDS,
+            }
+        )
     return JsonResponse(
         {
             "access_token": ACCESS_TOKEN,
@@ -303,7 +344,7 @@ def token_view(request: HttpRequest) -> HttpResponse:
 
 
 @require_GET
-@_require_bearer
+@_require_token(_ANY_TOKEN)
 def catalogue_view(request: HttpRequest) -> HttpResponse:
     """List the courses in the catalogue, which is the demo course alone.
 
@@ -319,7 +360,7 @@ def catalogue_view(request: HttpRequest) -> HttpResponse:
 
 
 @require_GET
-@_require_bearer
+@_require_token(_ANY_TOKEN)
 def course_view(request: HttpRequest, course_id: str) -> HttpResponse:
     """Describe one course by its id, with 404 for any other id.
 
@@ -336,7 +377,7 @@ def course_view(request: HttpRequest, course_id: str) -> HttpResponse:
 
 
 @require_GET
-@_require_bearer
+@_require_token(_ANY_TOKEN)
 def enrollments_view(request: HttpRequest) -> HttpResponse:
     """List the active learners and instructors of the course, minus the removed members.
 
@@ -367,7 +408,7 @@ def enrollments_view(request: HttpRequest) -> HttpResponse:
 
 @csrf_exempt
 @require_POST
-@_require_bearer
+@_require_token(_JWT_ONLY)
 def role_members_view(request: HttpRequest, course_id: str) -> HttpResponse:
     """List the members of one course role, such as the instructor role.
 
@@ -393,7 +434,7 @@ def role_members_view(request: HttpRequest, course_id: str) -> HttpResponse:
 
 
 @require_GET
-@_require_bearer
+@_require_token(_ANY_TOKEN)
 def cohorts_view(request: HttpRequest, course_id: str) -> HttpResponse:
     """List the cohorts of the course, which is one cohort.
 
@@ -412,7 +453,7 @@ def cohorts_view(request: HttpRequest, course_id: str) -> HttpResponse:
 
 
 @require_GET
-@_require_bearer
+@_require_token(_ANY_TOKEN)
 def cohort_users_view(request: HttpRequest, course_id: str, cohort_id: str) -> HttpResponse:
     """List the members of one cohort, minus the removed members.
 
@@ -432,7 +473,7 @@ def cohort_users_view(request: HttpRequest, course_id: str, cohort_id: str) -> H
 
 
 @require_GET
-@_require_bearer
+@_require_token(_OPAQUE_ONLY)
 def empty_list_view(request: HttpRequest) -> HttpResponse:
     """Serve an empty list, the shape of teams and team memberships in the demo course.
 
@@ -446,7 +487,7 @@ def empty_list_view(request: HttpRequest) -> HttpResponse:
 
 
 @require_GET
-@_require_bearer
+@_require_token(_ANY_TOKEN)
 def accounts_view(request: HttpRequest) -> HttpResponse:
     """Resolve usernames to numeric account ids, for the known usernames only.
 
