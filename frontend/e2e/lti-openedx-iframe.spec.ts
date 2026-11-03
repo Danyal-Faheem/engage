@@ -26,13 +26,13 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
             background: #f8fafc;
           }
           .openedx-navbar {
-            background: #00262b;
-            color: #ffffff;
+            background: #ffffff;
+            color: #212529;
             padding: 12px 24px;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            box-shadow: 0 1px 0 rgba(0,0,0,0.15);
           }
           .openedx-brand {
             font-size: 16px;
