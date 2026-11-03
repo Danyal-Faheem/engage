@@ -67,6 +67,7 @@ class LoginProvider(models.Model):
 
     PROVIDER_KINDS = [
         ("openedx", "Open edX"),
+        ("moodle", "Moodle"),
     ]
 
     BLOCKED_ENV_VARS: ClassVar[frozenset[str]] = BLOCKED_SECRET_ENV_VARS

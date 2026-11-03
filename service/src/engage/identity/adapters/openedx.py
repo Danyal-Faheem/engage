@@ -14,12 +14,12 @@ from django.core.cache import cache
 
 from engage.identity.models import LoginProvider
 
-from .base import Profile
+from .base import OAuthExchangeError, Profile
 
 logger = logging.getLogger(__name__)
 
 
-class OpenEdxOAuthError(Exception):
+class OpenEdxOAuthError(OAuthExchangeError):
     """Exception raised when Open edX OAuth2 exchange or verification fails."""
 
 

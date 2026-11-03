@@ -1,0 +1,19 @@
+{
+  "name": "<redacted>",
+  "family_name": "<redacted>",
+  "given_name": "<redacted>",
+  "middle_name": null,
+  "nickname": null,
+  "preferred_username": "<redacted>",
+  "profile": "http://localhost:8101/user/profile.php?id=4",
+  "picture": "http://localhost:8101/theme/image.php/boost/core/1793727350/u/f1",
+  "website": null,
+  "gender": null,
+  "birthdate": null,
+  "zoneinfo": "99",
+  "locale": "en",
+  "updated_at": 1793724736,
+  "email": "<redacted>",
+  "email_verified": true,
+  "sub": "4"
+}

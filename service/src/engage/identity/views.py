@@ -25,7 +25,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from engage.connectors.services import note_launch
 from engage.identity.adapters import get_adapter
-from engage.identity.adapters.openedx import OpenEdxOAuthError
+from engage.identity.adapters.base import OAuthExchangeError
 from engage.identity.models import LoginProvider, OAuthAttempt
 from engage.identity.services import (
     IdentityConflictError,
@@ -295,7 +295,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     adapter = get_adapter(provider)
     try:
         profile = adapter.exchange(code, attempt.code_verifier, redirect_uri)
-    except OpenEdxOAuthError as exc:
+    except OAuthExchangeError as exc:
         logger.warning("OAuth exchange error for provider=%s: %s", provider.id, exc)
         return _render_error(
             request,
