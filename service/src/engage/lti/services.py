@@ -51,6 +51,7 @@ MAX_CORRELATION_BINDINGS = 8
 LAUNCH_PATH = "/lti/launch/"
 JWKS_CONNECT_TIMEOUT = 3.0
 JWKS_READ_TIMEOUT = 5.0
+JWKS_MAX_BYTES = 256 * 1024
 
 LTI_VERSION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/version"
 LTI_MESSAGE_TYPE_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/message_type"
@@ -684,6 +685,81 @@ def _tool_config(registration: LTIRegistration) -> Any:
     )
 
 
+def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
+    """Build the HTTP session PyLTI1p3 uses to fetch the platform's key set.
+
+    A registration that staff typed in by hand keeps the plain bounded session, because staff
+    vouch for its URLs (an intranet LMS may legitimately sit on a private address). A
+    dynamically registered one came from a platform operator, so its JWKS URL is fetched through
+    the SSRF guard on every launch: public addresses only, the address pinned, no redirects and a
+    size cap.
+
+    Args:
+        registration: The registration the launch belongs to.
+
+    Returns:
+        A ``requests.Session`` subclass.
+    """
+    import requests
+
+    from engage.http_guard import (
+        GuardError,
+        ResponseTooLarge,
+        guarded_request,
+    )
+
+    class BoundedRequestsSession(requests.Session):
+        """Requests session with strict timeouts for JWKS fetching."""
+
+        def request(  # type: ignore[override]
+            self, method: str, url: str | bytes, *args: Any, **kwargs: Any
+        ) -> requests.Response:
+            """Send request with enforced timeout values."""
+            kwargs["timeout"] = (JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT)
+            return super().request(method, url, *args, **kwargs)
+
+    class GuardedJwksSession(requests.Session):
+        """Session whose only operation, GET, goes through the SSRF guard."""
+
+        def request(  # type: ignore[override]
+            self, method: str, url: str | bytes, *args: Any, **kwargs: Any
+        ) -> requests.Response:
+            """Fetch the key set through the guard and wrap it as a ``requests.Response``."""
+            if method.upper() != "GET" or not isinstance(url, str):
+                raise requests.exceptions.InvalidURL("Only guarded GET requests are allowed.")
+            allow_private = bool(settings.DEBUG) and bool(
+                getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
+            )
+            try:
+                guarded = guarded_request(
+                    "GET",
+                    url,
+                    max_bytes=JWKS_MAX_BYTES,
+                    headers={"Accept": "application/json"},
+                    allow_http=bool(settings.DEBUG),
+                    allow_private=allow_private,
+                    timeout=(JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT),
+                )
+            except (GuardError, ResponseTooLarge) as exc:
+                raise requests.exceptions.ConnectionError(
+                    "The key set could not be fetched."
+                ) from exc
+            if guarded.status_code >= 400:
+                raise requests.exceptions.HTTPError(
+                    f"Key set request failed: {guarded.status_code}"
+                )
+            response = requests.Response()
+            response.status_code = guarded.status_code
+            response._content = guarded.body
+            response.url = url
+            response.encoding = "utf-8"
+            return response
+
+    if registration.source == LTIRegistration.Source.DYNAMIC:
+        return GuardedJwksSession()
+    return BoundedRequestsSession()
+
+
 def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) -> dict[str, Any]:
     """Delegate JWT signature and protocol verification to PyLTI1p3.
 
@@ -698,18 +774,7 @@ def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) 
         LTIValidationError: If signature verification or claim extraction fails.
     """
     try:
-        import requests
         from pylti1p3.contrib.django import DjangoMessageLaunch
-
-        class BoundedRequestsSession(requests.Session):
-            """Requests session with strict timeouts for JWKS fetching."""
-
-            def request(
-                self, method: str, url: str | bytes, *args: Any, **kwargs: Any
-            ) -> requests.Response:
-                """Send request with enforced timeout values."""
-                kwargs["timeout"] = (JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT)
-                return super().request(method, url, *args, **kwargs)
 
         class EngageMessageLaunch(DjangoMessageLaunch):
             """MessageLaunch subclass that handles multi-audience client resolution."""
@@ -726,7 +791,7 @@ def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) 
             request,
             _tool_config(registration),
             session_service=DatabaseLaunchSessionService(request),
-            requests_session=BoundedRequestsSession(),
+            requests_session=_jwks_session(registration),
         )
         claims = launch.get_launch_data()
     except Exception as exc:
