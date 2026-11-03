@@ -1263,6 +1263,18 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 external_user_id__in=list(all_external_users),
             ).filter(external_user_id__in=Subquery(matching_pa)).update(user=Subquery(pa_subquery))
 
+            # Active enrolments whose person has no Engage login yet. They are mirrored but give
+            # no access until they sign in, so they are counted here rather than skipped silently.
+            pending_accounts = ExternalUser.objects.filter(
+                connector=job.connector,
+                user__isnull=True,
+                external_user_id__in=[
+                    ext_id
+                    for ext_id, (_, _, is_active) in snapshot_enrollments.items()
+                    if is_active
+                ],
+            ).count()
+
             # Reconcile spaces. Spaces come back only when the course returns from archive.
             reconcile_spaces(course, reactivate=was_archived and new_status == Course.Status.ACTIVE)
 
@@ -1297,6 +1309,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 "enrollments_reactivated": enrollments_reactivated,
                 "groups_synced": len(deduped_raw_groups),
                 "unresolved_users": unresolved_count,
+                "pending_accounts": pending_accounts,
             }
 
             job.status = SyncJob.Status.SUCCEEDED

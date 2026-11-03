@@ -2111,6 +2111,35 @@ def test_doctor_does_not_alarm_on_a_retry_parked_by_backoff(connector: Connector
 
 
 @pytest.mark.django_db
+def test_sync_counts_enrolments_without_a_local_account_as_pending(
+    connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LMS enrolment with no Engage login yet is counted as pending, not skipped silently.
+
+    The account ids resolve, so unresolved_users stays 0. Linking a login later drops the count.
+    """
+    adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("pa", 3))
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+
+    first = sync_course(_running_job(connector, course))
+
+    assert first.status == "succeeded"
+    assert first.counters["pending_accounts"] == 3
+    assert first.counters["unresolved_users"] == 0
+
+    user = User.objects.create_user(email="pa0@example.edu", display_name="Pat")
+    ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        external_user_id="pa-id-0",
+        user=user,
+        username="pa0",
+    )
+    second = sync_course(_running_job(connector, course))
+
+    assert second.counters["pending_accounts"] == 2
+
+
+@pytest.mark.django_db
 def test_engage_sync_loop_touches_the_heartbeat_file(
     connector: Connector, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
