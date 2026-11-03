@@ -253,8 +253,34 @@ def test_version_synchronization_across_packages() -> None:
     assert "frontend/package.json" in versions
     assert "tutor-plugin/tutorengage/__init__.py" in versions
 
+    assert "moodle-plugin/local_engage/version.php" in versions
+
     errors = verify_versions(repo_root)
     assert not errors, f"Version synchronization errors: {errors}"
+
+
+def test_version_synchronization_detects_moodle_plugin_drift(tmp_path: Path) -> None:
+    """A local_engage release that differs from the package version is reported."""
+    repo_root = Path(__file__).resolve().parents[2]
+    for rel in (
+        "pyproject.toml",
+        "service/pyproject.toml",
+        "tutor-plugin/pyproject.toml",
+        "frontend/package.json",
+        "tutor-plugin/tutorengage/__init__.py",
+    ):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((repo_root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+    plugin = tmp_path / "moodle-plugin" / "local_engage"
+    plugin.mkdir(parents=True)
+    (plugin / "version.php").write_text(
+        "<?php\n$plugin->component = 'local_engage';\n$plugin->release = '9.9.9';\n",
+        encoding="utf-8",
+    )
+
+    errors = verify_versions(tmp_path)
+    assert any("mismatch" in err and "local_engage" in err for err in errors)
 
 
 def test_version_synchronization_tag_verification() -> None:

@@ -74,6 +74,18 @@ jobs:
         working-directory: frontend
       - name: Build packages
         run: make build
+      - name: Package local_engage Moodle plugin
+        # Moodle installs a local_engage zip into local/engage, so the top folder is "engage".
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          release="$(sed -n "s/^\$plugin->release = '\(.*\)';/\1/p" moodle-plugin/local_engage/version.php)"
+          test "$release" = "$version"
+          mkdir -p dist/moodle-plugin stage
+          cp -R moodle-plugin/local_engage stage/engage
+          find stage -name '.git*' -prune -exec rm -rf {} +
+          (cd stage && zip -r -X "../dist/moodle-plugin/local_engage-${version}.zip" engage)
+          unzip -l "dist/moodle-plugin/local_engage-${version}.zip" | grep -q ' engage/version.php'
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -82,3 +94,4 @@ jobs:
           files: |
             dist/service/*
             dist/tutor-plugin/*
+            dist/moodle-plugin/*

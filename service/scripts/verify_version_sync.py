@@ -51,6 +51,28 @@ def _extract_module_version(path: Path) -> str:
     raise ValueError(f"Could not find __version__ in {path}")
 
 
+def _extract_plugin_release(path: Path) -> str:
+    """Extract ``$plugin->release`` from a Moodle plugin ``version.php``.
+
+    Args:
+        path: Path to the plugin's ``version.php``.
+
+    Returns:
+        The release string.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If no ``$plugin->release`` assignment is found.
+    """
+    content = path.read_text(encoding="utf-8")
+    match = re.search(
+        r"^\s*\$plugin->release\s*=\s*['\"]([^'\"]+)['\"]\s*;", content, re.MULTILINE
+    )
+    if match:
+        return match.group(1)
+    raise ValueError(f"Could not find $plugin->release in {path}")
+
+
 def extract_versions(repo_root: Path) -> dict[str, str]:
     """Extract declared versions across workspace packages and modules.
 
@@ -70,6 +92,7 @@ def extract_versions(repo_root: Path) -> dict[str, str]:
     tutor_pyproject = repo_root / "tutor-plugin" / "pyproject.toml"
     frontend_package = repo_root / "frontend" / "package.json"
     tutor_init = repo_root / "tutor-plugin" / "tutorengage" / "__init__.py"
+    moodle_version = repo_root / "moodle-plugin" / "local_engage" / "version.php"
 
     root_data = tomllib.loads(root_pyproject.read_text(encoding="utf-8"))
     service_data = tomllib.loads(service_pyproject.read_text(encoding="utf-8"))
@@ -82,6 +105,7 @@ def extract_versions(repo_root: Path) -> dict[str, str]:
         "tutor-plugin/pyproject.toml": str(tutor_data["project"]["version"]),
         "frontend/package.json": str(frontend_data["version"]),
         "tutor-plugin/tutorengage/__init__.py": _extract_module_version(tutor_init),
+        "moodle-plugin/local_engage/version.php": _extract_plugin_release(moodle_version),
     }
 
 
