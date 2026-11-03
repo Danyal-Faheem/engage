@@ -21,6 +21,7 @@ from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.identity.models import LoginProvider
 
 from .models import (
     LaunchGrant,
@@ -28,9 +29,12 @@ from .models import (
     LTIRegistration,
     OIDCLoginAttempt,
     PendingLaunch,
+    RegistrationInvite,
 )
 
 ATTEMPT_TTL = timedelta(minutes=5)
+INVITE_TTL = timedelta(hours=24)
+INVITE_TOKEN_MAX_LENGTH = 128
 SESSION_TTL = timedelta(hours=8)
 ELEVATED_ROLE_TTL = timedelta(minutes=30)
 CORRELATION_COOKIE = "engage_lti_correlation"
@@ -1153,3 +1157,52 @@ def resolve_post_launch_destination(
         return f"{ctx_prefix}/404" if ctx_prefix else "/404"
 
     return f"/c/{pending.context.id}/" if pending.context else "/"
+
+
+def create_registration_invite(
+    created_by: User,
+    *,
+    note: str = "",
+    login_provider: LoginProvider | None = None,
+    now: datetime | None = None,
+) -> tuple[RegistrationInvite, str]:
+    """Mint a single-use invite that lets one platform register itself.
+
+    Only the SHA-256 digest of the token is stored. The returned token is the only copy.
+
+    Args:
+        created_by: The staff user minting the invite.
+        note: Free-text label, for example "Moodle production". Truncated to the column size.
+        login_provider: Optional provider to pair with the registration once it is created.
+        now: Creation time, for tests. Defaults to the current time.
+
+    Returns:
+        The saved invite and its plaintext token.
+    """
+    issued_at = now or timezone.now()
+    token = secrets.token_urlsafe(32)  # 256 bits
+    invite = RegistrationInvite.objects.create(
+        token_hash=_digest(token),
+        created_by=created_by,
+        note=note[:200],
+        login_provider=login_provider,
+        expires_at=issued_at + INVITE_TTL,
+    )
+    return invite, token
+
+
+def find_valid_invite(token: str) -> RegistrationInvite | None:
+    """Look an invite up by the digest of its token.
+
+    Args:
+        token: Plaintext invite token from the URL.
+
+    Returns:
+        The invite if it exists, is unconsumed and has not expired, otherwise None.
+    """
+    if not token or len(token) > INVITE_TOKEN_MAX_LENGTH:
+        return None
+    invite = RegistrationInvite.objects.filter(token_hash=_digest(token)).first()
+    if invite is None or not invite.is_valid:
+        return None
+    return invite
