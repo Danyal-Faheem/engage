@@ -158,7 +158,12 @@ Method: leave-one-out ablation on both versions, role assigned at system context
   `invaliduserfield`. With web services or the REST protocol disabled: **HTTP 403 with an empty
   body**. An expired token is deleted by Moodle on use, so the connector must be re-provisioned.
 - **No `nologin` connector user:** the web-service layer refuses it (`wsaccessusernologin`).
-  **Decision:** the provisioning user uses manual auth with a long random, unusable password.
+  **Decision (revised after review):** the provisioning user uses manual auth with a long random,
+  unusable password, and the plugin marks the account with a user preference; a pre-existing
+  unmarked account is refused unless `--adopt-existing` (password replaced, no other roles).
+  The `webservice` auth plugin was evaluated as an alternative (it refuses interactive logins):
+  tokens work with it on 4.5, but on 5.3 Moodle answers `wsaccessusernologin` unless the plugin
+  is enabled in Manage authentication, so it is not used.
 - A service restricted to named functions blocks everything else (`function_not_in_service`
   verified). Token IP restriction and expiry policy are UNVERIFIED.
 

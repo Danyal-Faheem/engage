@@ -86,7 +86,7 @@ final class provisioner_test extends \advanced_testcase {
 
         $user = $DB->get_record('user', ['username' => provisioner::USERNAME], '*', MUST_EXIST);
         $service = $DB->get_record('external_services', ['shortname' => provisioner::SERVICE_SHORTNAME], '*', MUST_EXIST);
-        $this->assertSame('manual', $user->auth);
+        $this->assertSame(provisioner::AUTH, $user->auth);
         $this->assertSame(
             1,
             $DB->count_records('external_services_users', ['externalserviceid' => $service->id, 'userid' => $user->id])
@@ -116,6 +116,81 @@ final class provisioner_test extends \advanced_testcase {
     }
 
     /**
+     * The connector account uses manual auth (webservice auth fails on 5.3) and is marked.
+     */
+    public function test_connector_user_is_manual_auth_and_marked(): void {
+        global $DB;
+        $this->resetAfterTest();
+        provisioner::provision();
+        $user = $DB->get_record('user', ['username' => provisioner::USERNAME], '*', MUST_EXIST);
+        $this->assertSame('manual', $user->auth);
+        $this->assertEquals(1, get_user_preferences(provisioner::MARKER_PREFERENCE, null, $user->id));
+    }
+
+    /**
+     * An account with the connector username that the plugin did not create is refused.
+     */
+    public function test_unmarked_existing_user_is_refused(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $squatter = $this->getDataGenerator()->create_user(['username' => provisioner::USERNAME]);
+        $before = $DB->get_field('user', 'password', ['id' => $squatter->id]);
+        try {
+            provisioner::provision();
+            $this->fail('An unmarked account must be refused.');
+        } catch (\moodle_exception $exception) {
+            $this->assertSame('connectoruserexists', $exception->errorcode);
+        }
+        $role = $DB->get_record('role', ['shortname' => provisioner::ROLE_SHORTNAME]);
+        $this->assertFalse($role && user_has_role_assignment($squatter->id, $role->id, \context_system::instance()->id));
+        $this->assertSame($before, $DB->get_field('user', 'password', ['id' => $squatter->id]));
+        $this->assertSame(0, $DB->count_records('external_tokens', ['userid' => $squatter->id]));
+    }
+
+    /**
+     * Adoption replaces the password, marks the account, and refuses accounts with other roles.
+     */
+    public function test_adopting_an_existing_user(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $squatter = $this->getDataGenerator()->create_user(['username' => provisioner::USERNAME]);
+        $before = $DB->get_field('user', 'password', ['id' => $squatter->id]);
+        provisioner::provision(['adoptExisting' => true]);
+        $user = $DB->get_record('user', ['id' => $squatter->id], '*', MUST_EXIST);
+        $this->assertSame('manual', $user->auth);
+        $this->assertNotSame($before, $user->password);
+        $this->assertEquals(1, get_user_preferences(provisioner::MARKER_PREFERENCE, null, $user->id));
+    }
+
+    /**
+     * An unmarked account holding an unrelated role cannot be adopted.
+     */
+    public function test_adoption_refuses_a_user_with_other_roles(): void {
+        $this->resetAfterTest();
+        $squatter = $this->getDataGenerator()->create_user(['username' => provisioner::USERNAME]);
+        $managerrole = get_archetype_roles('manager');
+        role_assign(reset($managerrole)->id, $squatter->id, \context_system::instance()->id);
+        try {
+            provisioner::provision(['adoptExisting' => true]);
+            $this->fail('An account with other roles must not be adopted.');
+        } catch (\moodle_exception $exception) {
+            $this->assertSame('connectoruserhasroles', $exception->errorcode);
+        }
+    }
+
+    /**
+     * Provisioning warns about a missing IP restriction and about token rotation.
+     */
+    public function test_notes_warn_about_ip_restriction_and_rotation(): void {
+        $this->resetAfterTest();
+        $result = provisioner::provision();
+        $this->assertStringContainsString('no IP restriction', implode("\n", $result['notes']));
+        $this->assertStringContainsString('replaced the previous', implode("\n", $result['notes']));
+        $restricted = provisioner::provision(['ipRestriction' => '203.0.113.7']);
+        $this->assertStringNotContainsString('no IP restriction', implode("\n", $restricted['notes']));
+    }
+
+    /**
      * The service has exactly the functions in db/services.php and extra functions are removed.
      */
     public function test_service_functions_are_exact(): void {
@@ -129,6 +204,8 @@ final class provisioner_test extends \advanced_testcase {
         sort($constant);
         $this->assertSame($declared, $constant);
         $this->assertNotContains('core_group_get_course_groups', $declared);
+        $this->assertNotContains('core_cohort_get_cohorts', $declared);
+        $this->assertCount(4, $declared);
 
         $service = $DB->get_record('external_services', ['shortname' => provisioner::SERVICE_SHORTNAME], '*', MUST_EXIST);
         $this->assertEquals(1, $service->restrictedusers);

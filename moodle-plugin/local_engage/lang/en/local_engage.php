@@ -56,3 +56,8 @@ $string['privacy:metadata:engage:roles'] = 'The role shortnames of each user in 
 $string['privacy:metadata:engage:groups'] = 'The course groups each user belongs to.';
 $string['privacy:metadata:engage:cohorts'] = 'The members of the site cohorts that Engage staff chose to track.';
 $string['oauthmanualsteps'] = 'local_oauth2 is not installed or has an unexpected table layout. Create the OAuth client by hand in Site administration > Server > OAuth2 Server > Manage OAuth clients: client id "engage", redirect URI {$a}, scopes "openid profile email", and tick "Require PKCE". Then put the client secret into the Engage environment variable named in the Engage login provider.';
+$string['connectoruserexists'] = 'A user named "engage_connector" already exists but was not created by local_engage. Refusing to give it the connector role: someone else may control it. Delete or rename it, or re-run with --adopt-existing to take it over (its password is replaced).';
+$string['connectoruserhasroles'] = 'The existing "engage_connector" user holds other role assignments, so it cannot be adopted. Remove them or delete the account.';
+$string['noiprestrictionwarning'] = 'WARNING: the token has no IP restriction. Anyone who obtains it can use it from anywhere. Re-run with --ip-restriction=<Engage egress address> to restrict it.';
+$string['rotationwarning'] = 'NOTE: this run replaced the previous web service token{$a}. Engage stops syncing until its environment holds the new value.';
+$string['registrationdone'] = 'Engage has finished the registration step. Engage staff must now approve it. You can review the tool in <a href="{$a}">Manage tools</a>.';

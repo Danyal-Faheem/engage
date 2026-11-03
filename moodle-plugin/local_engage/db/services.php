@@ -35,7 +35,6 @@ $services = [
             'core_course_get_courses_by_field',
             'core_enrol_get_enrolled_users',
             'core_cohort_search_cohorts',
-            'core_cohort_get_cohorts',
             'core_cohort_get_cohort_members',
         ],
         'restrictedusers' => 1,
