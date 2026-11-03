@@ -1,16 +1,4 @@
-import {
-  AlertCircle,
-  Ban,
-  Check,
-  CheckCircle2,
-  Copy,
-  Download,
-  KeyRound,
-  RotateCcw,
-  ShieldCheck,
-  Users,
-  X,
-} from "lucide-react";
+import { Ban, Check, CheckCircle2, Copy, Download, RotateCcw } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import {
@@ -23,10 +11,13 @@ import { fetchAttendanceCsv } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { saveBlob } from "../../lib/download";
 import type { Attendance, CampusEvent, Registration } from "../../types";
+import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
+import { DataTable, type DataTableColumn } from "../common/DataTable";
 import { Modal } from "../common/Modal";
 import { Skeleton } from "../common/Skeleton";
+import { StatusBadge } from "../common/StatusBadge";
 
 export interface OfficerRosterModalProps {
   event: CampusEvent | null;
@@ -34,9 +25,19 @@ export interface OfficerRosterModalProps {
   onClose: () => void;
 }
 
+/** One roster line: a registration joined with its attendance record, if any. */
+interface RosterRow {
+  attendee: Registration;
+  attendance: Attendance | undefined;
+  name: string;
+}
+
 /**
- * Officer tools modal for managing event registrations, viewing live attendee check-ins,
- * manually checking in attendees, voiding/restoring attendance, and displaying the self-check-in PIN.
+ * Officer roster dialog: the check-in code, a CSV download, and a compact sortable table of
+ * registered attendees with manual check-in, void and restore actions.
+ *
+ * @param props - The event, open state and close handler.
+ * @returns The dialog, or null without an event.
  */
 export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   event,
@@ -136,210 +137,192 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
 
   const isLoading = isLoadingAttendees || isLoadingAttendances;
 
+  const rows: RosterRow[] = (attendees ?? []).map((attendee) => ({
+    attendee,
+    attendance: attendanceMap.get(attendee.id) ?? attendanceMap.get(attendee.user.id),
+    name: attendee.user.display_name || "Campus attendee",
+  }));
+
+  const columns: DataTableColumn<RosterRow>[] = [
+    {
+      key: "name",
+      header: "Attendee",
+      rowHeader: true,
+      sortValue: (row) => row.name,
+      cell: (row) => (
+        <span className="inline-flex flex-wrap items-center gap-2">
+          {row.name}
+          {row.attendee.user.is_staff && (
+            <Badge variant="admin" size="sm">
+              Staff
+            </Badge>
+          )}
+        </span>
+      ),
+    },
+    {
+      key: "registered",
+      header: "Registered",
+      sortValue: (row) => new Date(row.attendee.registered_at).getTime(),
+      cell: (row) => new Date(row.attendee.registered_at).toLocaleDateString(),
+    },
+    {
+      key: "status",
+      header: "Attendance",
+      sortValue: (row) => (row.attendance ? (row.attendance.is_voided ? 1 : 2) : 0),
+      cell: ({ attendance }) =>
+        !attendance ? (
+          <span className="text-muted">Not checked in</span>
+        ) : attendance.is_voided ? (
+          <span className="inline-flex items-center gap-1 text-muted">
+            <Ban className="size-4" aria-hidden="true" />
+            Voided
+          </span>
+        ) : (
+          <StatusBadge status="checked_in" />
+        ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      isAction: true,
+      cell: ({ attendee, attendance, name }) => {
+        const isPending =
+          (managerCheckInMutation.isPending || updateAttendanceMutation.isPending) &&
+          actionInProgressId === attendee.id;
+        if (!attendance) {
+          return (
+            <Button
+              size="sm"
+              variant="outline"
+              isLoading={isPending}
+              onClick={() => handleManualCheckIn(attendee)}
+              aria-label={`Check in ${name}`}
+            >
+              <CheckCircle2 className="size-4" aria-hidden="true" />
+              Check in
+            </Button>
+          );
+        }
+        if (attendance.is_voided) {
+          return (
+            <Button
+              size="sm"
+              variant="outline"
+              isLoading={isPending}
+              onClick={() => handleUpdateAttendance(attendee, attendance.id, "restore")}
+              aria-label={`Restore attendance for ${name}`}
+            >
+              <RotateCcw className="size-4" aria-hidden="true" />
+              Restore
+            </Button>
+          );
+        }
+        return (
+          <Button
+            size="sm"
+            variant="tertiary"
+            isLoading={isPending}
+            onClick={() => handleUpdateAttendance(attendee, attendance.id, "void")}
+            aria-label={`Void attendance for ${name}`}
+          >
+            <Ban className="size-4" aria-hidden="true" />
+            Void
+          </Button>
+        );
+      },
+    },
+  ];
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Officer Attendance Management"
-      subtitle={`Live Roster: ${event.title}`}
+      title="Roster and attendance"
+      subtitle={event.title}
       maxWidth="lg"
     >
       <div className="space-y-6">
-        {/* Check-In PIN Card */}
-        <div className="rounded-card bg-warning-bg border border-warning/30 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="flex flex-col gap-3 rounded-card border border-border bg-surface-subtle p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <KeyRound className="w-4 h-4 text-warning-text" />
-              <h4 className="text-xs font-bold text-warning-text">Self-Check-In PIN</h4>
-            </div>
-            <p className="text-xs text-muted max-w-sm">
-              Display this {CHECKIN_PIN_LENGTH}-digit code on the projector or whiteboard so
-              attendees can self check-in.
+            <h4 className="text-subheading text-text">Check-in code</h4>
+            <p className="max-w-sm text-small text-muted">
+              Show this {CHECKIN_PIN_LENGTH}-digit code on the projector or whiteboard so attendees
+              can check in themselves.
             </p>
           </div>
-
           <div className="flex items-center gap-3">
-            <div className="px-4 py-2 rounded-xl bg-surface-raised border border-warning/30 shadow-xs font-mono font-extrabold text-2xl tracking-widest text-text">
+            <span className="rounded-control border border-border bg-surface px-3 py-1.5 font-mono text-title font-semibold tabular-nums tracking-widest text-text">
               {event.checkin_pin || "----"}
-            </div>
+            </span>
             {event.checkin_pin && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleCopyPin}
-                className="gap-1.5 text-xs bg-surface-raised border-warning/30"
-              >
+              <Button variant="outline" size="sm" onClick={handleCopyPin}>
                 {copied ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-success-text" />
-                    <span>Copied</span>
+                    <Check className="size-4 text-success-text" aria-hidden="true" />
+                    Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy</span>
+                    <Copy className="size-4" aria-hidden="true" />
+                    Copy
                   </>
                 )}
-                <span className="sr-only"> self-check-in PIN</span>
+                <span className="sr-only"> check-in code</span>
               </Button>
             )}
           </div>
         </div>
 
-        {/* Attendee Roster List */}
-        <div>
-          <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
-            <h4 className="text-xs font-semibold text-text flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5" />
-              <span>
-                Registered Attendees ({attendees?.length ?? event.active_registrations_count})
-              </span>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-subheading text-text">
+              Registered ({attendees?.length ?? event.active_registrations_count})
             </h4>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button
-                variant="outline"
-                size="sm"
-                isLoading={isDownloadingCsv}
-                onClick={handleDownloadCsv}
-                className="text-xs h-7 gap-1.5 bg-surface-raised border-border text-text hover:bg-surface-subtle"
-              >
-                <Download className="w-3.5 h-3.5 text-muted" />
-                <span>Download attendance (CSV)</span>
-              </Button>
-              <Badge variant="success" size="sm">
-                <ShieldCheck className="w-3 h-3" />
-                <span>Live Attendance Active</span>
-              </Badge>
-            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              isLoading={isDownloadingCsv}
+              onClick={handleDownloadCsv}
+            >
+              <Download className="size-4" aria-hidden="true" />
+              Download attendance (CSV)
+            </Button>
           </div>
 
           {downloadError && (
-            <div
-              role="alert"
-              className="p-3 mb-3 rounded-xl bg-danger-bg border border-danger/30 text-xs text-danger-text flex items-center justify-between gap-2"
+            <Alert
+              variant="danger"
+              action={
+                <Button
+                  variant="tertiary"
+                  size="sm"
+                  onClick={() => setDownloadError(null)}
+                  aria-label="Dismiss download error"
+                >
+                  Dismiss
+                </Button>
+              }
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertCircle className="w-4 h-4 text-danger-text flex-shrink-0" />
-                <span>{downloadError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDownloadError(null)}
-                className="text-danger-text hover:text-danger-text p-1 rounded transition-colors"
-                aria-label="Dismiss download error"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+              {downloadError}
+            </Alert>
           )}
 
           {isLoading ? (
             <div className="space-y-2">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </div>
-          ) : attendees && attendees.length > 0 ? (
-            <div className="divide-y divide-border rounded-xl border border-border bg-surface-subtle overflow-hidden">
-              {attendees.map((attendee) => {
-                const attendance =
-                  attendanceMap.get(attendee.id) ?? attendanceMap.get(attendee.user.id);
-                const isCheckedIn = Boolean(attendance && !attendance.is_voided);
-                const isVoided = Boolean(attendance?.is_voided);
-                const isPending =
-                  (managerCheckInMutation.isPending || updateAttendanceMutation.isPending) &&
-                  actionInProgressId === attendee.id;
-                const attendeeName = attendee.user.display_name || "Campus Attendee";
-
-                return (
-                  <div
-                    key={attendee.id}
-                    className="p-3.5 flex items-center justify-between gap-3 flex-wrap hover:bg-surface-subtle transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-border text-text flex items-center justify-center font-bold text-xs flex-shrink-0">
-                        {attendeeName.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="text-xs font-semibold text-text truncate">{attendeeName}</p>
-                          {attendee.user.is_staff && (
-                            <Badge variant="admin" size="sm">
-                              Staff
-                            </Badge>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-muted font-normal">
-                          Registered {new Date(attendee.registered_at).toLocaleDateString()}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {/* Attendance status indicators & actions */}
-                      {!attendance && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          isLoading={isPending}
-                          onClick={() => handleManualCheckIn(attendee)}
-                          className="text-xs h-7 gap-1 border-success/30 text-success-text hover:bg-success-bg bg-surface-raised"
-                        >
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Check In</span>
-                          <span className="sr-only"> {attendeeName}</span>
-                        </Button>
-                      )}
-
-                      {isCheckedIn && attendance && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-success-text bg-success-bg px-2 py-0.5 rounded-full border border-success/30">
-                            <Check className="w-3 h-3 text-success-text" />
-                            <span>Checked In</span>
-                          </span>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            isLoading={isPending}
-                            onClick={() => handleUpdateAttendance(attendee, attendance.id, "void")}
-                            className="text-[11px] h-7 px-2 text-muted hover:text-danger-text hover:bg-danger-bg rounded"
-                            aria-label={`Void attendance for ${attendeeName}`}
-                          >
-                            <Ban className="w-3 h-3 mr-0.5" />
-                            <span>Void</span>
-                          </Button>
-                        </div>
-                      )}
-
-                      {isVoided && attendance && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted bg-surface-subtle px-2 py-0.5 rounded-full border border-border">
-                            <span>Voided</span>
-                          </span>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            isLoading={isPending}
-                            onClick={() =>
-                              handleUpdateAttendance(attendee, attendance.id, "restore")
-                            }
-                            className="text-[11px] h-7 px-2 text-success-text border-success/30 hover:bg-success-bg rounded bg-surface-raised"
-                            aria-label={`Restore attendance for ${attendeeName}`}
-                          >
-                            <RotateCcw className="w-3 h-3 mr-0.5" />
-                            <span>Restore</span>
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              <Skeleton className="h-11 w-full" />
+              <Skeleton className="h-11 w-full" />
+              <Skeleton className="h-11 w-full" />
             </div>
           ) : (
-            <p className="text-xs text-muted text-center py-6">
-              No registered attendees yet for this event.
-            </p>
+            <DataTable
+              caption={`Registered attendees for ${event.title}`}
+              hideCaption
+              columns={columns}
+              rows={rows}
+              rowKey={(row) => row.attendee.id}
+              empty="No one has registered for this event yet."
+            />
           )}
         </div>
       </div>

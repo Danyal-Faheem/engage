@@ -29,6 +29,41 @@ async function openRosterAsOfficer(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Download attendance (CSV)" })).toBeVisible();
 }
 
+test.describe("officer roster table", () => {
+  test("sorts by a header and exposes aria-sort", async ({ page }) => {
+    await openRosterAsOfficer(page);
+    const table = page.getByRole("table", {
+      name: "Registered attendees for Autonomous Rover Showcase",
+    });
+    const header = table.getByRole("columnheader", { name: "Attendee" });
+    await expect(header).toHaveAttribute("aria-sort", "none");
+    await header.getByRole("button").click();
+    await expect(header).toHaveAttribute("aria-sort", "ascending");
+    await header.getByRole("button").click();
+    await expect(header).toHaveAttribute("aria-sort", "descending");
+  });
+
+  test("stacks into blocks under 640px without sideways scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openRosterAsOfficer(page);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("table")).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: /^Check in / }).first()).toBeVisible();
+    const overflow = await dialog.evaluate((el) => {
+      const scrollers = [el, ...Array.from(el.querySelectorAll("*"))];
+      return scrollers
+        .filter(
+          (node) =>
+            !node.classList.contains("sr-only") &&
+            node.scrollWidth > node.clientWidth + 1 &&
+            getComputedStyle(node).overflowX !== "visible",
+        )
+        .map((node) => `${node.tagName}.${node.className}`);
+    });
+    expect(overflow).toEqual([]);
+  });
+});
+
 test.describe("officer attendance export", () => {
   test("the roster downloads as a CSV with the attendance columns", async ({ page }) => {
     await openRosterAsOfficer(page);

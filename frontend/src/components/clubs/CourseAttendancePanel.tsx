@@ -7,11 +7,43 @@ import { ShieldCheck } from "lucide-react";
 import type React from "react";
 import { useCourseAttendanceSummary } from "../../hooks/useCourses";
 import { formatEventSchedule } from "../../lib/eventTime";
-import type { CourseSummary } from "../../types";
+import type { CourseAttendanceSummary, CourseSummary } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
+import { DataTable, type DataTableColumn } from "../common/DataTable";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
+
+const COLUMNS: DataTableColumn<CourseAttendanceSummary>[] = [
+  {
+    key: "event",
+    header: "Event",
+    rowHeader: true,
+    sortValue: (row) => row.starts_at,
+    cell: (row) => (
+      <>
+        <span className="block">{row.title}</span>
+        <span className="block text-small font-normal text-muted">
+          {formatEventSchedule(row.starts_at, row.ends_at)}
+        </span>
+      </>
+    ),
+  },
+  {
+    key: "registered",
+    header: "Registered",
+    align: "right",
+    sortValue: (row) => row.registered_count,
+    cell: (row) => row.registered_count,
+  },
+  {
+    key: "attended",
+    header: "Attended",
+    align: "right",
+    sortValue: (row) => row.attended_count,
+    cell: (row) => row.attended_count,
+  },
+];
 
 export interface CourseAttendancePanelProps {
   /** The synced course behind the space whose events are summarised. */
@@ -59,44 +91,13 @@ export const CourseAttendancePanel: React.FC<CourseAttendancePanelProps> = ({ co
           description="Attendance appears here once this space has scheduled events."
         />
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border bg-surface-raised">
-          <table className="w-full min-w-[30rem] text-left text-sm">
-            <caption className="sr-only">
-              Registered and attended counts for each event in this course space
-            </caption>
-            <thead className="bg-surface-subtle text-xs text-muted">
-              <tr>
-                <th scope="col" className="px-4 py-2.5 font-semibold">
-                  Event
-                </th>
-                <th scope="col" className="px-4 py-2.5 font-semibold text-right">
-                  Registered
-                </th>
-                <th scope="col" className="px-4 py-2.5 font-semibold text-right">
-                  Attended
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {data.map((row) => (
-                <tr key={row.event_id}>
-                  <th scope="row" className="px-4 py-3 font-medium text-text">
-                    <span className="block">{row.title}</span>
-                    <span className="block text-xs font-normal text-muted">
-                      {formatEventSchedule(row.starts_at, row.ends_at)}
-                    </span>
-                  </th>
-                  <td className="px-4 py-3 text-right tabular-nums text-text">
-                    {row.registered_count}
-                  </td>
-                  <td className="px-4 py-3 text-right tabular-nums text-text">
-                    {row.attended_count}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          caption="Registered and attended counts for each event in this course space"
+          hideCaption
+          columns={COLUMNS}
+          rows={data}
+          rowKey={(row) => row.event_id}
+        />
       )}
     </section>
   );

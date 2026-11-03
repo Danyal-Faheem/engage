@@ -199,9 +199,9 @@ test.describe("Engage E2E Automation Suite", () => {
 
     // Open live roster
     await page.getByRole("button", { name: "View Full Roster" }).click();
-    await expect(page.getByText("Officer Attendance Management")).toBeVisible();
+    await expect(page.getByText("Roster and attendance", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: /Close/i }).click();
-    await expect(page.getByText("Officer Attendance Management")).toHaveCount(0);
+    await expect(page.getByText("Roster and attendance", { exact: true })).toHaveCount(0);
 
     // Rotating replaces the seeded PIN, so the old value is no longer shown
     await page.getByRole("button", { name: "Rotate PIN code" }).click();
