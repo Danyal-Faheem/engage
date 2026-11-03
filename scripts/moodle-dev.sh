@@ -442,7 +442,13 @@ cmd_down() {
 }
 
 cmd_reset() {
-  if [ -d "$DIR/moodle-docker" ]; then dc down -v --remove-orphans > /dev/null 2>&1 || true; fi
+  if [ -d "$DIR/moodle-docker" ]; then
+    dc down -v --remove-orphans > /dev/null 2>&1 || true
+  else
+    # No checkout here (a fresh clone or another worktree ran `up`): the containers and volumes
+    # are still named by the project, so remove them by name or a stale database survives.
+    docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans > /dev/null 2>&1 || true
+  fi
   stop_engage 2> /dev/null || true
   # Docker may have created root-owned files inside the Moodle tree on Linux; try plainly first.
   rm -rf "$DIR" 2> /dev/null || { docker run --rm -v "$BASE:/b" alpine rm -rf "/b/$SHORT"; }
