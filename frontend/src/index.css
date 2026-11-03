@@ -168,6 +168,17 @@
     -webkit-text-size-adjust: 100%;
   }
 
+  /* Some engines ignore scroll-padding for keyboard focus; a margin on the target is honoured. */
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex] {
+    scroll-margin-top: 5rem;
+  }
+
   body {
     background-color: var(--color-surface);
     color: var(--color-text);
