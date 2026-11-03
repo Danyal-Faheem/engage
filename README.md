@@ -484,6 +484,20 @@ The same page offers **Rotate credentials** (a new token and OAuth secret, pushe
 
 **Local and private-network notes.** moodle-docker serves `http://localhost:<port>`, and Moodle redirects any other host name, so browse and configure `localhost`, not `127.0.0.1`. Moodle blocks requests to private hosts by default (`curlsecurityblockedhosts`, `curlsecurityallowedport`); relax them on a development site only if Moodle must reach a host-side Engage. Moodle 5.1+ serves from `public/`, and a source checkout of 5.x needs `composer install`. Exclude `/lti/register/` from reverse-proxy access logs, because the invite and registration token are in the URL. The nightly `.github/workflows/moodle-e2e.yml` shows a working end-to-end setup (`.github/moodle-e2e/`).
 
+### Local Moodle for development
+
+`make moodle-dev` (or `scripts/moodle-dev.sh up`) is the Moodle counterpart of `tutor dev launch` plus the demo course import. It needs only Docker, `uv` and `npm`. It starts Moodle 4.5 in moodle-docker (PostgreSQL) on `http://localhost:8120`, installs `local_oauth2` (pinned) and `local_engage` (bind-mounted read-only, so edits in `moodle-plugin/local_engage/` are live), runs Engage as the Django DEBUG dev server on `http://localhost:8140` (SQLite, plus a sync worker), registers Engage in Moodle through Dynamic Registration, approves it, provisions the connector and login provider, seeds a demo course (`teacher1`, `student1`, `student2`, a group, a cohort) with an "Engage" LTI activity, and syncs it. Log in to Moodle as `student1`, open the course and click "Engage": it opens in a new tab.
+
+```bash
+scripts/moodle-dev.sh up [--branch MOODLE_503_STABLE]   # 5.3 uses Moodle port 8121
+scripts/moodle-dev.sh status | creds | down | reset      # make moodle-dev-down / moodle-dev-reset
+```
+
+- `up` is idempotent: finished steps are skipped, and the first run takes several minutes (clones, install, `npm ci` and a frontend build if `frontend/dist` is missing, Chromium for Playwright). `down` stops the containers and Engage but keeps data. `reset` deletes the containers, volumes and `.moodle-dev/<version>/`.
+- Everything generated lives in the gitignored `.moodle-dev/<version>/`. Passwords are random per install in `credentials.env` (mode 600) and the Engage secrets (connector token, OAuth secret) in `engage/engage.env` (mode 600); `scripts/moodle-dev.sh creds` prints the path, never the values.
+- Engage must be same-site with Moodle (its launch cookie is `SameSite=Lax` under DEBUG), so both use `localhost`. The Moodle container fetches Engage's `jwks_uri` itself, so a small `socat` sidecar in its network namespace forwards `localhost:8140` to the host. Moodle's curl block list is relaxed on this site only, and Engage's `sessionid` cookie is shared with other Engage dev servers on `localhost`. Only one Engage can use port 8140, so stop one version before starting the other. On Linux Engage binds `0.0.0.0` (override with `ENGAGE_BIND`).
+- The one browser-only step, Moodle's Tool URL registration, is driven headless with Playwright (`.github/moodle-e2e/register_tool.mjs`). Pinned versions are variables at the top of the script.
+
 ### Attendance Export
 
 `GET /api/v1/events/<event-id>/attendance.csv` (trailing slash optional) streams one row per registration, including cancelled ones. Only global staff, or an active officer of the event's organization, can download it. Anyone else is refused.

@@ -1,4 +1,4 @@
-.PHONY: sync check test test-postgres collectstatic lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-api-types frontend-api-check frontend-build frontend-qa frontend-e2e
+.PHONY: moodle-dev moodle-dev-down moodle-dev-reset sync check test test-postgres collectstatic lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-api-types frontend-api-check frontend-build frontend-qa frontend-e2e
 
 sync:
 	uv sync --locked --all-packages --group dev
@@ -77,3 +77,14 @@ compose-config:
 
 tutor-plugin:
 	uv run --package tutor-contrib-engage python -c 'import tutorengage.plugin'
+
+# Local Moodle + Engage stack (see README "Local Moodle for development"). MOODLE_BRANCH picks 4.5 or 5.3.
+MOODLE_BRANCH ?= MOODLE_405_STABLE
+moodle-dev:
+	scripts/moodle-dev.sh up --branch $(MOODLE_BRANCH)
+
+moodle-dev-down:
+	scripts/moodle-dev.sh down --branch $(MOODLE_BRANCH)
+
+moodle-dev-reset:
+	scripts/moodle-dev.sh reset --branch $(MOODLE_BRANCH)

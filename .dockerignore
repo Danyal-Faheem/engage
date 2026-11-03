@@ -33,3 +33,5 @@ service/db.sqlite3
 **/*.tsbuildinfo
 frontend/.turbo
 **/.DS_Store
+
+.moodle-dev
