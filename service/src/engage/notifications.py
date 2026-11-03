@@ -36,7 +36,8 @@ def queue_email(*, recipient: str | None, subject: str, body: str) -> None:
                 to=[recipient],
                 connection=connection,
             ).send()
-        except Exception:  # Email is advisory; persisted state is authoritative.
-            logger.exception("Engage email delivery failed for %s", recipient)
+        except Exception as exc:  # Email is advisory; persisted state is authoritative.
+            # Log the exception class only: SMTP errors and tracebacks can carry the address.
+            logger.error("Engage email delivery failed (%s)", type(exc).__name__)
 
     transaction.on_commit(lambda: _email_executor.submit(deliver))
