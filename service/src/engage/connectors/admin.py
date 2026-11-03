@@ -323,7 +323,17 @@ class ProgramAdmin(ServiceErrorAdminMixin):
         """
         if not change:
             obj.created_by = cast(User, request.user)
-        super().save_model(request, obj, form, change)
+            super().save_model(request, obj, form, change)
+            return
+        # The space belongs to ensure_space and the sync. A full-row save would write back the
+        # space this request loaded, and clear one that a job linked after the form opened.
+        obj.save(
+            update_fields=[
+                field.name
+                for field in Program._meta.concrete_fields
+                if field.name not in {"id", "space", "created_at"}
+            ]
+        )
 
     def save_related(self, request: HttpRequest, form: Any, formsets: Any, change: bool) -> None:
         """Save the course selection, then create or update the program's space and members.
