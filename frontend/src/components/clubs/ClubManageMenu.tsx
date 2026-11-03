@@ -75,11 +75,11 @@ export const ClubManageMenu: React.FC<ClubManageMenuProps> = ({
             aria-label="Manage club"
             onKeyDown={menu.onKeyDown}
             onBlur={menu.onBlur}
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
+            initial={{ opacity: 0, scale: 0.96, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -4 }}
             transition={quickSpring}
-            className="absolute right-0 top-full z-40 mt-2 w-52 rounded-card border border-border bg-surface-raised p-1.5 shadow-2"
+            className="absolute right-0 top-full z-40 mt-2 w-52 origin-top-right rounded-card border border-border bg-surface-raised p-1.5 shadow-2"
           >
             {canEdit && (
               <button

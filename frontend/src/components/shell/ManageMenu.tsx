@@ -45,7 +45,7 @@ const ManageMenuItem: React.FC<ManageMenuItemProps> = ({
     </span>
     <span className="min-w-0">
       <span className="block text-small font-semibold text-text">{title}</span>
-      <span className="block text-caption text-muted">{description}</span>
+      <span className="block text-small text-muted">{description}</span>
     </span>
   </Link>
 );
@@ -105,7 +105,7 @@ export const ManageMenu: React.FC = () => {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -4 }}
             transition={quickSpring}
-            className="absolute right-0 top-full z-50 mt-2 w-64 rounded-card border border-border bg-surface-raised p-1.5 shadow-2 sm:w-72"
+            className="absolute right-0 top-full z-50 mt-2 w-64 origin-top-right rounded-card border border-border bg-surface-raised p-1.5 shadow-2 sm:w-72"
           >
             {isStaff && (
               <ManageMenuItem

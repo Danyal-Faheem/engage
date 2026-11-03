@@ -128,12 +128,12 @@ export const UserMenu: React.FC = () => {
             transition={quickSpring}
             onKeyDown={menu.onKeyDown}
             onBlur={menu.onBlur}
-            className="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-card border border-border bg-surface-raised shadow-2"
+            className="absolute right-0 top-full z-50 mt-2 w-72 origin-top-right overflow-hidden rounded-card border border-border bg-surface-raised shadow-2"
           >
             <div className="px-4 py-3">
               <p className="truncate text-small font-semibold text-text">{displayName}</p>
-              {user.email && <p className="truncate text-caption text-muted">{user.email}</p>}
-              <p className="mt-0.5 text-caption text-muted">{role}</p>
+              {user.email && <p className="truncate text-small text-muted">{user.email}</p>}
+              <p className="mt-0.5 text-small text-muted">{role}</p>
             </div>
             <div
               ref={menu.menuRef}
