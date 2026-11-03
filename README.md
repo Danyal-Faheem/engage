@@ -195,6 +195,7 @@ export DJANGO_SECRET_KEY="generate-a-strong-random-production-secret"
 export DJANGO_DEBUG="0"
 export APP_PUBLIC_HOSTS="engage.institution.edu"
 export CSRF_TRUSTED_ORIGINS="https://engage.institution.edu"
+export ENGAGE_PUBLIC_BASE_URL="https://engage.institution.edu"
 export ENGAGE_TRUST_PROXY="1"
 
 # 5. Apply database migrations
@@ -203,7 +204,9 @@ python service/manage.py migrate --noinput
 # 6. Collect static assets
 python service/manage.py collectstatic --noinput
 
-# 7. Run diagnostic doctor (unconfigured LMS warning is expected until LMS integration is configured)
+# 7. Create the LTI tool key if none is active, then run the diagnostic doctor.
+#    An unconfigured LMS warning is expected until LMS integration is configured.
+python service/manage.py engage_rotate_tool_key --if-missing
 python service/manage.py engage_doctor
 
 # 8. Launch Gunicorn WSGI server
