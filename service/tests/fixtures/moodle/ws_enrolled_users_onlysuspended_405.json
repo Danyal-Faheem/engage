@@ -1,0 +1,26 @@
+[
+  {
+    "id": 6,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 7,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  }
+]

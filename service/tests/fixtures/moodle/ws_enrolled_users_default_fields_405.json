@@ -1,0 +1,153 @@
+[
+  {
+    "id": 3,
+    "firstname": "<redacted>",
+    "lastname": "<redacted>",
+    "fullname": "<redacted>",
+    "firstaccess": 0,
+    "lastaccess": 0,
+    "lastcourseaccess": 0,
+    "profileimageurlsmall": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f2",
+    "profileimageurl": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f1",
+    "roles": [
+      {
+        "roleid": 3,
+        "name": "",
+        "shortname": "editingteacher",
+        "sortorder": 0
+      }
+    ],
+    "enrolledcourses": [
+      {
+        "id": 2,
+        "fullname": "Spike Course 101",
+        "shortname": "SPK101"
+      },
+      {
+        "id": 3,
+        "fullname": "Spike Hidden Course 102",
+        "shortname": "SPK102"
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "firstname": "<redacted>",
+    "lastname": "<redacted>",
+    "fullname": "<redacted>",
+    "firstaccess": 0,
+    "lastaccess": 0,
+    "lastcourseaccess": 0,
+    "profileimageurlsmall": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f2",
+    "profileimageurl": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f1",
+    "groups": [
+      {
+        "id": 1,
+        "name": "Group A",
+        "description": "",
+        "descriptionformat": 1
+      }
+    ],
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ],
+    "enrolledcourses": [
+      {
+        "id": 2,
+        "fullname": "Spike Course 101",
+        "shortname": "SPK101"
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "firstname": "<redacted>",
+    "lastname": "<redacted>",
+    "fullname": "<redacted>",
+    "firstaccess": 0,
+    "lastaccess": 0,
+    "lastcourseaccess": 0,
+    "profileimageurlsmall": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f2",
+    "profileimageurl": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f1",
+    "groups": [
+      {
+        "id": 1,
+        "name": "Group A",
+        "description": "",
+        "descriptionformat": 1
+      },
+      {
+        "id": 2,
+        "name": "Group B",
+        "description": "",
+        "descriptionformat": 1
+      }
+    ],
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ],
+    "enrolledcourses": [
+      {
+        "id": 2,
+        "fullname": "Spike Course 101",
+        "shortname": "SPK101"
+      }
+    ]
+  },
+  {
+    "id": 6,
+    "firstname": "<redacted>",
+    "lastname": "<redacted>",
+    "fullname": "<redacted>",
+    "firstaccess": 0,
+    "lastaccess": 0,
+    "lastcourseaccess": 0,
+    "profileimageurlsmall": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f2",
+    "profileimageurl": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f1",
+    "groups": [
+      {
+        "id": 2,
+        "name": "Group B",
+        "description": "",
+        "descriptionformat": 1
+      }
+    ],
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 7,
+    "firstname": "<redacted>",
+    "lastname": "<redacted>",
+    "fullname": "<redacted>",
+    "firstaccess": 0,
+    "lastaccess": 0,
+    "lastcourseaccess": 0,
+    "profileimageurlsmall": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f2",
+    "profileimageurl": "http://localhost:8100/theme/image.php/boost/core/1793724645/u/f1",
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  }
+]

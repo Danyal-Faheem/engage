@@ -20,6 +20,7 @@ class Connector(models.Model):
         """Supported LMS platform types."""
 
         OPENEDX = "openedx", "Open edX"
+        MOODLE = "moodle", "Moodle"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=32, choices=Kind.choices, default=Kind.OPENEDX)

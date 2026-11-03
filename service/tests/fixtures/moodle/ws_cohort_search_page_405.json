@@ -1,0 +1,14 @@
+{
+  "cohorts": [
+    {
+      "id": 1,
+      "name": "Cohort Alpha",
+      "idnumber": "coh-alpha",
+      "description": "Spike cohort",
+      "descriptionformat": 1,
+      "visible": true,
+      "theme": "",
+      "customfields": []
+    }
+  ]
+}

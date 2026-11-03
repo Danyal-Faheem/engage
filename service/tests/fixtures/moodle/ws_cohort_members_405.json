@@ -1,0 +1,23 @@
+[
+  {
+    "cohortid": 1,
+    "userids": [
+      7,
+      4,
+      5,
+      3
+    ]
+  },
+  {
+    "cohortid": 2,
+    "userids": [
+      6
+    ]
+  },
+  {
+    "cohortid": 3,
+    "userids": [
+      4
+    ]
+  }
+]

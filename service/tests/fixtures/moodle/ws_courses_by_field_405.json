@@ -1,0 +1,92 @@
+{
+  "courses": [
+    {
+      "id": 2,
+      "fullname": "Spike Course 101",
+      "displayname": "Spike Course 101",
+      "shortname": "SPK101",
+      "courseimage": "http://localhost:8100/pluginfile.php/17/course/generated/course.svg",
+      "categoryid": 1,
+      "categoryname": "Category 1",
+      "sortorder": 10002,
+      "summary": "Spike course",
+      "summaryformat": 1,
+      "summaryfiles": [],
+      "overviewfiles": [],
+      "showactivitydates": false,
+      "showcompletionconditions": true,
+      "contacts": [
+        {
+          "id": 3,
+          "fullname": "<redacted>"
+        }
+      ],
+      "enrollmentmethods": [
+        "manual"
+      ],
+      "format": "topics",
+      "showgrades": 1,
+      "newsitems": 1,
+      "startdate": 0,
+      "enddate": 0,
+      "maxbytes": 0,
+      "showreports": 0,
+      "visible": 1,
+      "groupmode": 0,
+      "groupmodeforce": 0,
+      "defaultgroupingid": 0,
+      "enablecompletion": 0,
+      "completionnotify": 0,
+      "lang": "",
+      "theme": "",
+      "marker": 0,
+      "filters": [
+        {
+          "filter": "displayh5p",
+          "localstate": 0,
+          "inheritedstate": 1
+        },
+        {
+          "filter": "activitynames",
+          "localstate": 0,
+          "inheritedstate": 1
+        },
+        {
+          "filter": "mathjaxloader",
+          "localstate": 0,
+          "inheritedstate": 1
+        },
+        {
+          "filter": "emoticon",
+          "localstate": 0,
+          "inheritedstate": 1
+        },
+        {
+          "filter": "urltolink",
+          "localstate": 0,
+          "inheritedstate": 1
+        },
+        {
+          "filter": "mediaplugin",
+          "localstate": 0,
+          "inheritedstate": 1
+        }
+      ],
+      "courseformatoptions": [
+        {
+          "name": "hiddensections",
+          "value": 1
+        },
+        {
+          "name": "coursedisplay",
+          "value": 0
+        },
+        {
+          "name": "indentation",
+          "value": "1"
+        }
+      ]
+    }
+  ],
+  "warnings": []
+}

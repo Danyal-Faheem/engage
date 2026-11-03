@@ -1,0 +1,38 @@
+[
+  {
+    "id": 3,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 3,
+        "name": "",
+        "shortname": "editingteacher",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "fullname": "<redacted>",
+    "roles": [
+      {
+        "roleid": 5,
+        "name": "",
+        "shortname": "student",
+        "sortorder": 0
+      }
+    ]
+  }
+]

@@ -1,0 +1,24 @@
+[
+  {
+    "id": 1,
+    "courseid": 2,
+    "name": "Group A",
+    "description": "",
+    "descriptionformat": 1,
+    "enrolmentkey": null,
+    "idnumber": "grp-a",
+    "visibility": 0,
+    "participation": true
+  },
+  {
+    "id": 2,
+    "courseid": 2,
+    "name": "Group B",
+    "description": "",
+    "descriptionformat": 1,
+    "enrolmentkey": null,
+    "idnumber": "grp-b",
+    "visibility": 0,
+    "participation": true
+  }
+]
