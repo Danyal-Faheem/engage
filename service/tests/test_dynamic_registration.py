@@ -14,6 +14,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from django.core.exceptions import PermissionDenied
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
@@ -47,6 +48,7 @@ from engage.lti.services import (
     INVITE_TTL,
     PublicUrlNotConfiguredError,
     _digest,
+    approve_registration,
     create_registration_invite,
     find_valid_invite,
     public_base_url,
@@ -1414,3 +1416,238 @@ def test_postgres_two_concurrent_registrations_with_one_invite_create_exactly_on
     invite.refresh_from_db()
     assert invite.consumed_at is not None
     assert invite.registration == LTIRegistration.objects.get()
+
+
+# ---------------------------------------------------------------------------------------------
+# Admin: invites and approval
+# ---------------------------------------------------------------------------------------------
+
+INVITE_URL_RE = re.compile(r"https://engage\.example\.edu/lti/register/([A-Za-z0-9_-]+)/")
+
+
+@pytest.fixture
+def pending_registration(moodle: FakePlatform, token: str) -> LTIRegistration:
+    """Return a registration created by Dynamic Registration, still awaiting approval."""
+    return go(moodle, token)
+
+
+def _provider() -> LoginProvider:
+    return LoginProvider.objects.create(
+        kind="openedx",
+        name="Campus LMS",
+        client_id="c",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://lms.example.edu",
+    )
+
+
+def _approve_post(client: Client, registrations: list[LTIRegistration], **extra: str) -> Any:
+    return client.post(
+        reverse("admin:lti_ltiregistration_changelist"),
+        {
+            "action": "approve_and_enable",
+            "_selected_action": [str(r.pk) for r in registrations],
+            **extra,
+        },
+    )
+
+
+def test_admin_creates_an_invite_and_shows_its_url_exactly_once(
+    admin_client: Client, admin_user: User
+) -> None:
+    """The add page mints an invite, shows the URL in that response only, and stores a digest."""
+    provider = _provider()
+    form = admin_client.get(reverse("admin:lti_registrationinvite_add"))
+    assert form.status_code == 200
+    assert b"Campus LMS" in form.content
+
+    response = admin_client.post(
+        reverse("admin:lti_registrationinvite_add"),
+        {"note": "Moodle production", "login_provider": str(provider.pk)},
+    )
+
+    assert response.status_code == 200
+    match = INVITE_URL_RE.search(response.content.decode())
+    assert match, "the invite URL is shown on the creation response"
+    token = match.group(1)
+    invite = RegistrationInvite.objects.get()
+    assert invite.token_hash == _digest(token)
+    assert (invite.created_by, invite.note, invite.login_provider) == (
+        admin_user,
+        "Moodle production",
+        provider,
+    )
+    assert abs(invite.expires_at - (timezone.now() + INVITE_TTL)) < timedelta(minutes=1)
+    assert "no-store" in response["Cache-Control"]
+    assert response["Referrer-Policy"] == "no-referrer"
+    assert token not in str(response.cookies)
+
+    # Nowhere else shows it: not the list, not the detail page, not a message, not the session.
+    for later in (
+        admin_client.get(reverse("admin:lti_registrationinvite_changelist")),
+        admin_client.get(reverse("admin:lti_registrationinvite_change", args=[invite.pk])),
+        admin_client.get(reverse("admin:index")),
+    ):
+        assert token not in later.content.decode()
+        assert invite.token_hash not in later.content.decode()
+    assert token not in json.dumps(dict(admin_client.session.items()), default=str)
+
+
+def test_invite_pages_need_staff_and_the_add_permission(client: Client, db: None) -> None:
+    """Anonymous users go to login. Staff without the permission get a 403 and create nothing."""
+    anonymous = client.get(reverse("admin:lti_registrationinvite_add"))
+    assert anonymous.status_code == 302
+    assert "/login/" in anonymous["Location"]
+
+    plain_staff = User.objects.create_user(email="limited@campus.edu", is_staff=True)
+    client.force_login(plain_staff)
+    assert client.get(reverse("admin:lti_registrationinvite_add")).status_code == 403
+    posted = client.post(reverse("admin:lti_registrationinvite_add"), {"note": "x"})
+    assert posted.status_code == 403
+    assert RegistrationInvite.objects.count() == 0
+
+
+def test_invite_admin_creates_nothing_when_the_public_url_is_unusable(
+    admin_client: Client, settings: Any
+) -> None:
+    """With no usable ENGAGE_PUBLIC_BASE_URL there is no form, and a POST mints nothing."""
+    settings.ENGAGE_PUBLIC_BASE_URL = ""
+
+    page = admin_client.get(reverse("admin:lti_registrationinvite_add"))
+    posted = admin_client.post(reverse("admin:lti_registrationinvite_add"), {"note": "x"})
+
+    assert b"cannot be created" in page.content
+    assert posted.status_code == 200
+    assert not INVITE_URL_RE.search(posted.content.decode())
+    assert RegistrationInvite.objects.count() == 0
+
+
+def test_invites_cannot_be_edited_in_admin(
+    admin_client: Client, invite: tuple[RegistrationInvite, str]
+) -> None:
+    """The digest and expiry are fixed when the invite is minted."""
+    stored, _ = invite
+    url = reverse("admin:lti_registrationinvite_change", args=[stored.pk])
+
+    assert admin_client.get(url).status_code == 200  # view-only
+    assert admin_client.post(url, {"note": "changed"}).status_code == 403
+    stored.refresh_from_db()
+    assert stored.note == "Moodle production"
+
+
+def test_the_registration_action_mints_a_reregistration_invite_with_the_same_provider(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Selecting one registration and running the action pairs its login provider."""
+    provider = _provider()
+    pending_registration.login_provider = provider
+    pending_registration.save()
+
+    response = admin_client.post(
+        reverse("admin:lti_ltiregistration_changelist"),
+        {
+            "action": "create_registration_invite",
+            "_selected_action": [str(pending_registration.pk)],
+        },
+    )
+
+    match = INVITE_URL_RE.search(response.content.decode())
+    assert response.status_code == 200 and match
+    invite = RegistrationInvite.objects.exclude(registration=pending_registration).get()
+    assert invite.token_hash == _digest(match.group(1))
+    assert invite.login_provider == provider
+
+
+def test_the_registration_action_needs_exactly_one_registration(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Two selected registrations mint nothing."""
+    other = LTIRegistration.objects.create(
+        issuer="https://other.example.edu",
+        client_id="o",
+        auth_login_url="https://other.example.edu/a",
+        auth_token_url="https://other.example.edu/t",
+        platform_jwks_url="https://other.example.edu/j",
+    )
+    before = RegistrationInvite.objects.count()
+
+    response = admin_client.post(
+        reverse("admin:lti_ltiregistration_changelist"),
+        {
+            "action": "create_registration_invite",
+            "_selected_action": [str(pending_registration.pk), str(other.pk)],
+        },
+        follow=True,
+    )
+
+    assert b"Select exactly one registration" in response.content
+    assert RegistrationInvite.objects.count() == before
+
+
+def test_approval_shows_the_platform_and_issuer_and_changes_nothing_until_confirmed(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """The first step is a confirmation page. Only the confirming POST enables the registration."""
+    LTIDeployment.objects.all().delete()
+
+    page = _approve_post(admin_client, [pending_registration])
+
+    html = page.content.decode()
+    assert page.status_code == 200
+    assert "moodle" in html
+    assert pending_registration.issuer in html
+    assert "Launches will fail until you add the platform" in html  # no deployment id yet
+    pending_registration.refresh_from_db()
+    assert pending_registration.enabled is False
+
+
+def test_confirmed_approval_enables_the_registration_without_touching_deployments(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Approve and enable: enabled flips, deployments stay as the platform returned them."""
+    deployments_before = list(pending_registration.deployments.values_list("pk", flat=True))
+
+    response = _approve_post(admin_client, [pending_registration], post="yes")
+
+    assert response.status_code == 302
+    pending_registration.refresh_from_db()
+    assert pending_registration.enabled is True
+    assert list(pending_registration.deployments.values_list("pk", flat=True)) == deployments_before
+
+
+def test_approving_an_already_enabled_registration_is_a_no_op(
+    pending_registration: LTIRegistration, admin_user: User
+) -> None:
+    """approve_registration reports whether it changed anything."""
+    assert approve_registration(pending_registration, approved_by=admin_user) is True
+    assert approve_registration(pending_registration, approved_by=admin_user) is False
+
+
+def test_only_staff_can_approve(pending_registration: LTIRegistration) -> None:
+    """The service itself refuses a non-staff approver."""
+    student = User.objects.create_user(email="student@campus.edu")
+
+    with pytest.raises(PermissionDenied):
+        approve_registration(pending_registration, approved_by=student)
+    pending_registration.refresh_from_db()
+    assert pending_registration.enabled is False
+
+
+def test_a_registration_cannot_launch_until_it_is_approved(
+    admin_client: Client, client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Login initiation refuses a disabled dynamic registration, and works once approved."""
+    login_query = {
+        "iss": pending_registration.issuer,
+        "client_id": pending_registration.client_id,
+        "login_hint": "hint",
+        "lti_message_hint": "message",
+        "target_link_uri": "http://testserver/lti/launch/",
+    }
+    assert client.get("/lti/login/", login_query).status_code == 400
+
+    _approve_post(admin_client, [pending_registration], post="yes")
+
+    approved = client.get("/lti/login/", login_query)
+    assert approved.status_code == 302
+    assert approved["Location"].startswith(pending_registration.auth_login_url)

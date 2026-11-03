@@ -1,0 +1,36 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url 'admin:lti_registrationinvite_changelist' %}">Registration invites</a>
+  &rsaquo; Create
+</div>
+{% endblock %}
+
+{% block content %}
+{% if form %}
+<p>
+  An invite lets one LMS register itself with Engage using LTI Advantage Dynamic Registration.
+  It works once and expires in 24 hours. The registration it creates stays disabled until you
+  approve it.
+</p>
+<form method="post">
+  {% csrf_token %}
+  <fieldset class="module aligned">
+    {% for field in form %}
+    <div class="form-row">
+      {{ field.errors }}
+      {{ field.label_tag }} {{ field }}
+      {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </fieldset>
+  <div class="submit-row">
+    <input type="submit" class="default" value="Create registration invite">
+  </div>
+</form>
+{% else %}
+<p>Registration invites cannot be created until the public address of Engage is configured.</p>
+{% endif %}
+{% endblock %}

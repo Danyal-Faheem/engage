@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import secrets
 import uuid
@@ -17,6 +18,7 @@ from django.conf import settings
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -32,6 +34,8 @@ from .models import (
     PendingLaunch,
     RegistrationInvite,
 )
+
+logger = logging.getLogger(__name__)
 
 ATTEMPT_TTL = timedelta(minutes=5)
 INVITE_TTL = timedelta(hours=24)
@@ -1251,3 +1255,38 @@ def find_valid_invite(token: str) -> RegistrationInvite | None:
     if invite is None or not invite.is_valid:
         return None
     return invite
+
+
+def approve_registration(registration: LTIRegistration, *, approved_by: User) -> bool:
+    """Enable a registration that staff have reviewed.
+
+    Dynamic registrations are created disabled, so no launch from that platform is accepted until
+    this runs. Approval never adds a deployment id: a platform that did not return one needs it
+    added by hand, and Engage does not trust new ones automatically.
+
+    Args:
+        registration: The registration to enable.
+        approved_by: The staff user approving it.
+
+    Returns:
+        True if the registration was disabled and is now enabled, False if it already was.
+
+    Raises:
+        PermissionDenied: If approved_by is not a staff user.
+    """
+    if not approved_by.is_staff:
+        raise PermissionDenied("Only staff can approve a registration.")
+    with transaction.atomic():
+        locked = LTIRegistration.objects.select_for_update().get(pk=registration.pk)
+        if locked.enabled:
+            return False
+        locked.enabled = True
+        locked.save(update_fields=["enabled", "updated_at"])
+    registration.enabled = True
+    logger.info(
+        "LTI registration approved: registration=%s family=%s by=%s",
+        locked.pk,
+        locked.platform_family or "-",
+        approved_by.pk,
+    )
+    return True
