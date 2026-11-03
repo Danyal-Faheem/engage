@@ -327,6 +327,16 @@ def ensure_space(owner: Course | CourseGroup | Program) -> Organization:
         owner.space = space
         return space
 
+    # The caller's copy can be stale: another transaction may have created the space since it
+    # was loaded. The row lock serialises concurrent creators, and the re-read adopts the winner.
+    current_space_id = (
+        type(owner).objects.select_for_update().values_list("space_id", flat=True).get(pk=owner.pk)
+    )
+    if current_space_id is not None:
+        space = Organization.objects.get(pk=current_space_id)
+        owner.space = space
+        return space
+
     if isinstance(owner, Course):
         name = owner.title or owner.short_code or f"Course Space {owner.external_id}"
     elif isinstance(owner, CourseGroup):

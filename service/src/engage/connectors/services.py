@@ -1697,8 +1697,15 @@ def delete_program(program: Program) -> None:
     Args:
         program: Program to delete.
     """
-    if program.space_id is not None:
-        space = Organization.objects.select_for_update().get(pk=program.space_id)
+    # Program row first, then its space: the order ensure_space uses, so the two cannot deadlock.
+    locked_space_id = (
+        Program.objects.select_for_update()
+        .filter(pk=program.pk)
+        .values_list("space_id", flat=True)
+        .first()
+    )
+    if locked_space_id is not None:
+        space = Organization.objects.select_for_update().get(pk=locked_space_id)
         space.status = Organization.Status.ARCHIVED
         space.save(update_fields=["status", "updated_at"])
     program.delete()

@@ -1248,3 +1248,59 @@ def test_postgres_reconcile_racing_a_leave_never_readds_the_leaver(
     )
     assert states == {Membership.State.LEFT}
 
+
+@pytest.mark.django_db
+def test_ensure_space_adopts_a_space_created_after_the_owner_was_loaded(
+    connector: Connector,
+) -> None:
+    """A stale in-memory program must not create a second space when one already exists."""
+    program = Program.objects.create(name="Late Link")
+    loaded_earlier = Program.objects.get(pk=program.pk)
+    linked = ensure_space(program)
+    spaces_before = Organization.objects.count()
+
+    adopted = ensure_space(loaded_earlier)
+
+    assert adopted.pk == linked.pk
+    assert Organization.objects.count() == spaces_before
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_space_creation_for_one_program_creates_one_space(
+    race: Any,
+) -> None:
+    """PostgreSQL: two creators holding the same stale program create exactly one space."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    program = Program.objects.create(name="Racing Pathway")
+    copies = [Program.objects.get(pk=program.pk) for _ in range(2)]
+    spaces_before = Organization.objects.count()
+
+    outcomes = race(*[lambda copy=copy: ensure_space(copy) for copy in copies])
+
+    assert outcomes == [None, None]
+    assert Organization.objects.count() - spaces_before == 1
+    program.refresh_from_db()
+    assert program.space_id is not None
+
+
+@pytest.mark.django_db
+def test_program_admin_save_does_not_clear_a_space_created_after_the_form_loaded(
+    staff_user: User,
+) -> None:
+    """The admin's full-row save must not write back a stale empty space link."""
+    from django.contrib.admin.sites import AdminSite
+    from django.test import RequestFactory
+
+    from engage.connectors.admin import ProgramAdmin
+
+    program = Program.objects.create(name="Admin Race")
+    loaded_by_form = Program.objects.get(pk=program.pk)
+    linked_by_job = ensure_space(program)
+    request = RequestFactory().post("/admin/")
+    request.user = staff_user
+
+    ProgramAdmin(Program, AdminSite()).save_model(request, loaded_by_form, None, True)
+
+    program.refresh_from_db()
+    assert program.space_id == linked_by_job.pk
