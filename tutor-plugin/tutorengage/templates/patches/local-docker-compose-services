@@ -41,6 +41,16 @@ engage-worker:
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
   command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
+  # The image HEALTHCHECK probes gunicorn on :8000, which the worker never serves, so it stayed
+  # unhealthy. The loop touches the heartbeat file, and this checks its age. The limit is the
+  # 30 minute claim window, five minutes of slack and one polling interval, so a long sync is
+  # not flagged. Keep the path in step with WORKER_HEARTBEAT_PATH in engage_sync.
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/engage-worker-heartbeat') < {{ ENGAGE_WORKER_INTERVAL|int + 2100 }} else 1)"]
+    interval: 30s
+    timeout: 5s
+    start_period: 60s
+    retries: 3
   depends_on:
     engage-postgres:
       condition: service_healthy

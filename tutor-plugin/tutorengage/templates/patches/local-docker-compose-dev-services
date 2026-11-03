@@ -49,6 +49,13 @@ engage-worker:
   image: {{ ENGAGE_DOCKER_IMAGE }}
   restart: unless-stopped
   command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
+  # Same worker healthcheck as the local layer: the image's :8000 probe never passes here.
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/engage-worker-heartbeat') < {{ ENGAGE_WORKER_INTERVAL|int + 2100 }} else 1)"]
+    interval: 30s
+    timeout: 5s
+    start_period: 60s
+    retries: 3
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
     DJANGO_DEBUG: "1"

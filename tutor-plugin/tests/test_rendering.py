@@ -391,6 +391,39 @@ def test_sync_worker_interval_is_templated(tutor_config, template):
     assert document["services"]["engage-worker"]["command"][-2:] == ["--interval", "5"]
 
 
+@pytest.mark.parametrize(
+    "template", [("local", "docker-compose.yml"), ("dev", "docker-compose.yml")]
+)
+def test_worker_healthcheck_reads_the_heartbeat_file(tutor_config, template):
+    """The worker has no web server, so it must not inherit the image's :8000/healthz probe.
+
+    Its healthcheck reads the heartbeat file that the loop touches. The threshold is the 30 minute
+    claim window plus five minutes, plus one polling interval.
+    """
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file({**config, "ENGAGE_WORKER_INTERVAL": 5}, *template))
+    healthcheck = document["services"]["engage-worker"]["healthcheck"]
+    assert len(healthcheck["test"]) == 4
+    assert healthcheck["test"][:3] == ["CMD", "python", "-c"]
+    script = healthcheck["test"][3]
+    assert "/tmp/engage-worker-heartbeat" in script
+    assert "2105" in script
+    assert "8000" not in " ".join(healthcheck["test"])
+    # Compose interpolates `$`, so the script must not contain one.
+    assert "$" not in " ".join(healthcheck["test"])
+    assert healthcheck["interval"] == "30s"
+
+
+@pytest.mark.parametrize(
+    "template", [("local", "docker-compose.yml"), ("dev", "docker-compose.yml")]
+)
+def test_web_service_keeps_the_image_healthcheck(tutor_config, template):
+    """Only the worker gets a patched healthcheck. The web service keeps the image's probe."""
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, *template))
+    assert "healthcheck" not in document["services"]["engage"]
+
+
 def test_dev_worker_mirrors_dev_engage_with_source_mounts(tutor_config):
     _, env, config = tutor_config
     source = {**config, "ENGAGE_SOURCE_DIR": "/src/engage"}

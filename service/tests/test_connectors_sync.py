@@ -2111,6 +2111,51 @@ def test_doctor_does_not_alarm_on_a_retry_parked_by_backoff(connector: Connector
 
 
 @pytest.mark.django_db
+def test_engage_sync_loop_touches_the_heartbeat_file(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker loop writes its heartbeat file, which the container healthcheck reads by age."""
+    import os
+    import signal
+    import time
+    from io import StringIO
+
+    from engage.connectors.management.commands import engage_sync
+
+    heartbeat = tmp_path / "heartbeat"
+    monkeypatch.setattr(engage_sync, "WORKER_HEARTBEAT_PATH", str(heartbeat))
+    course = Course.objects.create(connector=connector, external_id="hb-1", tracked=True)
+    SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.QUEUED,
+        not_before=timezone.now(),
+    )
+
+    class SignalDuringJob(FakeConnectorAdapter):
+        """Stops the loop after the first job starts, so the loop exits on its own."""
+
+        def get_course(self, external_id: str) -> RemoteCourse | None:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return _remote_course(course)
+
+    adapter = SignalDuringJob(course=None)
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    old_term = signal.getsignal(signal.SIGTERM)
+    old_int = signal.getsignal(signal.SIGINT)
+    try:
+        call_command("engage_sync", "--loop", "--interval", "1", stdout=StringIO())
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+
+    assert heartbeat.exists()
+    assert time.time() - heartbeat.stat().st_mtime < 60
+
+
+@pytest.mark.django_db
 def test_engage_sync_loop_finishes_current_job_then_exits_on_sigterm(
     connector: Connector, monkeypatch: pytest.MonkeyPatch
 ) -> None:

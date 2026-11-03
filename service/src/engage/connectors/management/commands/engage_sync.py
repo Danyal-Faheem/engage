@@ -6,6 +6,7 @@ import logging
 import signal
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
@@ -23,6 +24,23 @@ from engage.connectors.services import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The worker's liveness file. The loop touches it at the top of each iteration and after each
+# job, and the Tutor worker healthcheck reads its age. tutor-plugin's worker patch names the same
+# path, so change both together.
+WORKER_HEARTBEAT_PATH = "/tmp/engage-worker-heartbeat"
+
+
+def _touch_heartbeat() -> None:
+    """Record that the worker loop is alive by touching the heartbeat file.
+
+    A failed write is logged and not raised. The healthcheck then reports the worker as
+    unhealthy, and the loop keeps running.
+    """
+    try:
+        Path(WORKER_HEARTBEAT_PATH).touch()
+    except OSError:
+        logger.warning("Could not write the worker heartbeat file %s", WORKER_HEARTBEAT_PATH)
 
 
 def _detail_suffix(result: SyncResult) -> str:
@@ -260,6 +278,7 @@ class Command(BaseCommand):
             )
 
             while running:
+                _touch_heartbeat()
                 try:
                     enqueue_due()
                     while running:
@@ -267,6 +286,7 @@ class Command(BaseCommand):
                         if not claimed:
                             break
                         self._execute_job(claimed)
+                        _touch_heartbeat()
                 except Exception:
                     logger.exception("Error in sync worker loop iteration")
 
