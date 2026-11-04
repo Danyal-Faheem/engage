@@ -1812,6 +1812,50 @@ Not run: the wrong-PIN lockout (only one failure), the worker-stop doctor WARN, 
 - **Automated gate open:** the nightly Moodle e2e has never run on GitHub, so the "passes twice
   in a row" gate is unmet.
 - **Prerequisite open:** `v0.1.0` is not met. The owner accepted this.
+- **7.10 Connect wizard (2026-11-04):** implemented and merged. Live run on local Moodle 4.5
+  (`make moodle-dev`, wizard wiring): connect, approval, encrypted connector and login provider
+  from the push, student and teacher launches, cohort space, "Log in with Moodle" with no
+  duplicate user, rotation, replay refusal, disable and re-enable all passed. Escaped error text
+  was checked against a stub server only. Moodle 5.3: wizard reached Connected and a student
+  launch passed. Open: teacher officer status needed a manually queued sync.
+- **Opus review of `5bc63c7..dca240d` (2026-11-04). Fix before Stage 7 is DONE:**
+  1. **Critical (needs a staff approval to trigger).** `lti/platform_connect.py` `_apply_provider`
+     overwrites an existing paired provider's `base_url`, `client_id` and secret with whatever the
+     push sends. An approved registration from the wrong site, or a leaked invite paired with the
+     production provider, re-points that provider at another Moodle, whose id_tokens then map to
+     existing users (account takeover, staff included). Fix: refuse `connector_conflict` when the
+     stored normalised `base_url` differs from the pushed one; refuse or flag an invite provider
+     whose origin differs from the issuer at registration time; show the provider `base_url`
+     next to the issuer on the approval page. Add regression tests.
+  2. **Major.** `connectors/admin.py` `SiteGroupAdmin.save_model`: the form has already set
+     `obj.tracked`, so `set_site_group_tracked` sees no change and saves nothing. Tracking a cohort
+     from admin, the only UI for it, is a silent no-op. Fix: pass the database copy to the service.
+     Add an admin test.
+  3. **Major.** Re-registering a Moodle site creates a second `LTIRegistration`, and the push then
+     fails with 409 `connector_conflict` because the connector belongs to the old one. Fix: move the
+     connector and LTI identities to an approved re-registration with the same issuer, or add an
+     explicit, staff-confirmed "supersede" step.
+  4. **Major.** Moodle connector and OAuth calls (`connectors/http.py`, `identity/adapters/moodle.py`)
+     use plain `requests` against the operator-chosen `base_url`: no address pinning, so DNS
+     re-pointing after approval sends the WS token to internal hosts. Meanwhile staff-set
+     `trusted_internal_jwks_url` is forced through the SSRF guard and fails on Docker/Tutor setups.
+     Fix: route pushed Moodle traffic through `http_guard`; let the staff-trusted JWKS URL bypass it.
+  5. **Minor to major.** Origin checks ignore the path, so two Moodles under one host can push for
+     each other (`test_base_url_in_subdirectory_is_accepted` asserts this). Fix: exact normalised
+     `base_url == iss`, also in the connector model check.
+  6. **Minor.** The connect rate limit keys on `REMOTE_ADDR` (the proxy behind Caddy or Tutor), and
+     no `CACHES` is configured, so limits and the Moodle JWKS cache are per process. Use the trusted
+     proxy header and a shared cache; cache platform JWKS briefly.
+  7. **Minor.** Rotate and repeated Finish setup delete the old token and overwrite the OAuth secret
+     before the push; a failed push leaves Engage with dead credentials. Create new, push, then
+     revoke old.
+  8. **Minor.** Add `@sensitive_variables` to `handle_push`, `_parse_credentials` and the view.
+  9. **Minor.** Invite and picker tokens are in URL paths, so proxy access logs record them.
+  10. **Minor.** An unverified Moodle email becomes a new Engage user's email (no takeover, but
+      notifications can be misdirected).
+  Not reviewed in depth: most of the frontend overhaul against the API, e2e, `scripts/moodle-dev/`
+  (on Linux it binds a DEBUG Engage with private hosts allowed on `0.0.0.0`). PostgreSQL suite not
+  run on the merged head.
 - **TODO (before the plugin is released): PHPMD findings in `local_engage`.** The workflow's
   PHPMD step is `continue-on-error`, so these do not fail CI. The owner deferred them to the end.
   - `engage_config.php` `normalise_origin` (complexity 13, NPath 320) and `validate_invite_url`
