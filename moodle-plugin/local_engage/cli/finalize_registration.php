@@ -62,7 +62,9 @@ if ($origin === null) {
 }
 
 \core\session\manager::set_user(get_admin());
-$ids = \local_engage\provisioner::finalize_lti_types($origin, (bool) $options['activate']);
+$ids = $options['activate']
+    ? \local_engage\lti_tool_manager::activate_and_configure_types($origin)
+    : \local_engage\lti_tool_manager::configure_types($origin);
 if (!$ids) {
     cli_error("No LTI 1.3 tool registered from {$origin} was found. Register Moodle with Engage first.");
 }

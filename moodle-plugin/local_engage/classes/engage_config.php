@@ -38,25 +38,11 @@ class engage_config {
      * @return string|null The origin without trailing slash, or null if the URL is not acceptable.
      */
     public static function normalise_origin(string $url): ?string {
-        $parts = parse_url(trim($url));
-        if ($parts === false || empty($parts['scheme']) || empty($parts['host'])) {
+        $parts = self::parse_http_origin($url);
+        if ($parts === null || self::has_forbidden_url_parts($parts) || !self::is_root_path($parts)) {
             return null;
         }
-        $scheme = strtolower($parts['scheme']);
-        if (!in_array($scheme, ['http', 'https'], true)) {
-            return null;
-        }
-        if (isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
-            return null;
-        }
-        if (isset($parts['path']) && $parts['path'] !== '' && $parts['path'] !== '/') {
-            return null;
-        }
-        $origin = $scheme . '://' . strtolower($parts['host']);
-        if (isset($parts['port'])) {
-            $origin .= ':' . (int) $parts['port'];
-        }
-        return $origin;
+        return self::format_origin($parts);
     }
 
     /**
@@ -106,31 +92,106 @@ class engage_config {
      * @return string|null A language string identifier describing the problem, or null when valid.
      */
     public static function validate_invite_url(string $url): ?string {
-        $url = trim($url);
-        $parts = parse_url($url);
-        if ($parts === false || empty($parts['scheme']) || empty($parts['host'])) {
+        $parts = self::parse_http_origin($url);
+        if ($parts === null || self::has_forbidden_url_parts($parts)) {
             return 'invalidinvite';
         }
-        if (isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
-            return 'invalidinvite';
-        }
-        $origin = strtolower($parts['scheme']) . '://' . strtolower($parts['host'])
-            . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
         $configured = self::get_base_url();
-        $httpallowed = $configured !== null && strpos($configured, 'http://') === 0;
-        if (strtolower($parts['scheme']) !== 'https' && !$httpallowed) {
+        if (!self::is_allowed_invite_scheme($parts['scheme'], $configured)) {
             return 'invalidinvite';
         }
-        if (strtolower($parts['scheme']) !== 'https' && strtolower($parts['scheme']) !== 'http') {
+        if (!self::is_valid_invite_path($parts['path'] ?? '')) {
             return 'invalidinvite';
         }
-        $path = $parts['path'] ?? '';
-        if (!preg_match('#^' . preg_quote(self::INVITE_PATH_PREFIX, '#') . '[A-Za-z0-9_-]{16,256}/?$#', $path)) {
-            return 'invalidinvite';
-        }
-        if ($configured !== null && $configured !== $origin) {
+        if ($configured !== null && $configured !== self::format_origin($parts)) {
             return 'invitehostmismatch';
         }
         return null;
+    }
+
+    /**
+     * Parse a candidate URL and ensure it has an http or https scheme and a host.
+     *
+     * @param string $url The candidate URL.
+     * @return array|null The parsed URL components, or null if invalid or non-HTTP(S).
+     */
+    private static function parse_http_origin(string $url): ?array {
+        $parts = parse_url(trim($url));
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return null;
+        }
+        $scheme = strtolower($parts['scheme']);
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            return null;
+        }
+        return $parts;
+    }
+
+    /**
+     * Whether a parsed URL carries credentials, a query string, or a fragment.
+     *
+     * @param array $parts Parsed URL components from parse_url().
+     * @return bool
+     */
+    private static function has_forbidden_url_parts(array $parts): bool {
+        foreach (['user', 'pass', 'query', 'fragment'] as $key) {
+            if (isset($parts[$key])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a parsed URL has no path beyond the root slash.
+     *
+     * @param array $parts Parsed URL components from parse_url().
+     * @return bool
+     */
+    private static function is_root_path(array $parts): bool {
+        $path = $parts['path'] ?? '';
+        return $path === '' || $path === '/';
+    }
+
+    /**
+     * Format a parsed URL's scheme, lower-cased host, and optional port as an origin string.
+     *
+     * @param array $parts Parsed URL components with non-empty scheme and host.
+     * @return string
+     */
+    private static function format_origin(array $parts): string {
+        $origin = strtolower($parts['scheme']) . '://' . strtolower($parts['host']);
+        if (isset($parts['port'])) {
+            $origin .= ':' . (int) $parts['port'];
+        }
+        return $origin;
+    }
+
+    /**
+     * Whether an invite URL scheme is allowed given the currently configured base URL.
+     *
+     * @param string $scheme The URL scheme.
+     * @param string|null $configured The normalised configured Engage origin, if any.
+     * @return bool
+     */
+    private static function is_allowed_invite_scheme(string $scheme, ?string $configured): bool {
+        $lower = strtolower($scheme);
+        if ($lower === 'https') {
+            return true;
+        }
+        return $lower === 'http' && $configured !== null && strpos($configured, 'http://') === 0;
+    }
+
+    /**
+     * Whether a URL path matches Engage's Dynamic Registration invite route.
+     *
+     * @param string $path The URL path component.
+     * @return bool
+     */
+    private static function is_valid_invite_path(string $path): bool {
+        return (bool) preg_match(
+            '#^' . preg_quote(self::INVITE_PATH_PREFIX, '#') . '[A-Za-z0-9_-]{16,256}/?$#',
+            $path
+        );
     }
 }

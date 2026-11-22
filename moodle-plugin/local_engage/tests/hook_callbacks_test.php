@@ -16,7 +16,6 @@
 
 namespace local_engage;
 
-#[\PHPUnit\Framework\Attributes\CoversClass(hook_callbacks::class)]
 /**
  * Tests for the navigation hook callbacks.
  *
@@ -27,6 +26,7 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\hook_callbacks
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(hook_callbacks::class)]
 final class hook_callbacks_test extends \advanced_testcase {
     /**
      * Run the primary navigation hook and return the Engage node, if any.
@@ -127,8 +127,7 @@ final class hook_callbacks_test extends \advanced_testcase {
         $this->setUser($this->getDataGenerator()->create_user());
         $PAGE->set_url('/');
 
-        $hook = new \core\hook\output\before_footer_html_generation($PAGE->get_renderer('core'));
-        hook_callbacks::before_footer($hook);
+        hook_callbacks::before_footer();
         $code = $PAGE->requires->get_end_code();
         $this->assertStringContainsString("window.open(engageHref, '_blank', 'noopener,noreferrer')", $code);
         $this->assertStringContainsString('https:\/\/engage.example.edu\/', $code);
@@ -142,8 +141,7 @@ final class hook_callbacks_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setUser($this->getDataGenerator()->create_user());
         $PAGE->set_url('/');
-        $hook = new \core\hook\output\before_footer_html_generation($PAGE->get_renderer('core'));
-        hook_callbacks::before_footer($hook);
+        hook_callbacks::before_footer();
         $this->assertStringNotContainsString('engageHref', $PAGE->requires->get_end_code());
     }
 }

@@ -165,15 +165,37 @@ class pusher {
             return new push_result(push_result::BAD_RESPONSE, $status, 'HTTP ' . $status);
         }
         if ($status >= 200 && $status < 300 && ($data['status'] ?? null) === push_result::CONNECTED) {
-            $provider = $data['login_provider_id'] ?? null;
-            return new push_result(
-                push_result::CONNECTED,
-                $status,
-                '',
-                isset($data['connector_id']) ? (string) $data['connector_id'] : null,
-                is_string($provider) && engage_config::is_uuid($provider) ? strtolower($provider) : null
-            );
+            return self::connected_result($status, $data);
         }
+        return self::error_result($status, $data);
+    }
+
+    /**
+     * Build a connected push result from a decoded 2xx response payload.
+     *
+     * @param int $status The HTTP status code.
+     * @param array $data The decoded JSON response body.
+     * @return push_result
+     */
+    private static function connected_result(int $status, array $data): push_result {
+        $provider = $data['login_provider_id'] ?? null;
+        return new push_result(
+            push_result::CONNECTED,
+            $status,
+            '',
+            isset($data['connector_id']) ? (string) $data['connector_id'] : null,
+            is_string($provider) && engage_config::is_uuid($provider) ? strtolower($provider) : null
+        );
+    }
+
+    /**
+     * Build an error or bad-response push result from a decoded response payload.
+     *
+     * @param int $status The HTTP status code.
+     * @param array $data The decoded JSON response body.
+     * @return push_result
+     */
+    private static function error_result(int $status, array $data): push_result {
         $code = isset($data['error']) && is_string($data['error']) ? $data['error'] : '';
         $detail = isset($data['detail']) && is_string($data['detail']) ? \core_text::substr($data['detail'], 0, 255) : '';
         if ($code === '' || !in_array($code, push_result::ENGAGE_ERRORS, true)) {

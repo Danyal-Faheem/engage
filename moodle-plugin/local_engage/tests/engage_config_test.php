@@ -16,7 +16,6 @@
 
 namespace local_engage;
 
-#[\PHPUnit\Framework\Attributes\CoversClass(engage_config::class)]
 /**
  * Tests for the Engage settings helper.
  *
@@ -27,6 +26,7 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\engage_config
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(engage_config::class)]
 final class engage_config_test extends \advanced_testcase {
     /**
      * Origins are normalised and anything that is not a bare origin is refused.
@@ -48,11 +48,14 @@ final class engage_config_test extends \advanced_testcase {
     public static function origin_provider(): array {
         return [
             'https' => ['https://Engage.Example.edu/', 'https://engage.example.edu'],
+            'uppercase_scheme' => ['  HTTPS://Engage.Example.edu  ', 'https://engage.example.edu'],
             'port' => ['http://localhost:8010', 'http://localhost:8010'],
             'path' => ['https://engage.example.edu/app', null],
             'credentials' => ['https://user:pw@engage.example.edu', null],
             'query' => ['https://engage.example.edu/?a=1', null],
+            'fragment' => ['https://engage.example.edu/#section', null],
             'scheme' => ['ftp://engage.example.edu', null],
+            'empty' => ['', null],
             'garbage' => ['not a url', null],
         ];
     }
@@ -68,6 +71,8 @@ final class engage_config_test extends \advanced_testcase {
         $this->assertSame('invalidinvite', engage_config::validate_invite_url("https://engage.example.edu/other/$token/"));
         $withquery = "https://engage.example.edu/lti/register/$token/?x=1";
         $this->assertSame('invalidinvite', engage_config::validate_invite_url($withquery));
+        $withfragment = "https://engage.example.edu/lti/register/$token/#frag";
+        $this->assertSame('invalidinvite', engage_config::validate_invite_url($withfragment));
         $withcreds = "https://u:p@engage.example.edu/lti/register/$token/";
         $this->assertSame('invalidinvite', engage_config::validate_invite_url($withcreds));
         $short = 'https://engage.example.edu/lti/register/short/';
@@ -76,8 +81,28 @@ final class engage_config_test extends \advanced_testcase {
         set_config('baseurl', 'https://engage.example.edu', 'local_engage');
         $this->assertNull(engage_config::validate_invite_url("https://engage.example.edu/lti/register/$token/"));
         $this->assertSame(
+            'invalidinvite',
+            engage_config::validate_invite_url("http://engage.example.edu.attacker.io/lti/register/$token/")
+        );
+        $this->assertSame(
+            'invalidinvite',
+            engage_config::validate_invite_url("https://engage.example.edu.attacker.io/other/$token/")
+        );
+        $this->assertSame(
             'invitehostmismatch',
             engage_config::validate_invite_url("https://engage.example.edu.attacker.io/lti/register/$token/")
+        );
+
+        // Plain http is allowed only when the configured base URL is http, and non-http(s) stays refused.
+        set_config('baseurl', 'http://localhost:8010', 'local_engage');
+        $this->assertNull(engage_config::validate_invite_url("http://localhost:8010/lti/register/$token/"));
+        $this->assertSame(
+            'invalidinvite',
+            engage_config::validate_invite_url("ftp://localhost:8010/lti/register/$token/")
+        );
+        $this->assertSame(
+            'invitehostmismatch',
+            engage_config::validate_invite_url("http://other.example.edu/lti/register/$token/")
         );
     }
 

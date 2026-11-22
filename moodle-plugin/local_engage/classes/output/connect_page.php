@@ -93,29 +93,33 @@ class connect_page {
             $out .= $OUTPUT->notification(get_string($inviteerror, 'local_engage'), notification::NOTIFY_ERROR, false);
         }
 
+        return $out . $this->actions_for_state($state);
+    }
+
+    /**
+     * Render the action forms for the current wizard state.
+     *
+     * @param string $state The current wizard state.
+     * @return string HTML.
+     */
+    private function actions_for_state(string $state): string {
         switch ($state) {
             case connect_wizard::STATE_NOT_CONFIGURED:
             case connect_wizard::STATE_REGISTRATION_STARTED:
-                $out .= $this->invite_form();
-                break;
+                return $this->invite_form();
             case connect_wizard::STATE_READY:
-                $out .= $this->ip_form('finish', 'finishsetup', true);
-                break;
+                return $this->ip_form('finish', 'finishsetup', 'btn-primary');
             case connect_wizard::STATE_WAITING_APPROVAL:
-                $out .= $this->button_form('retry', 'checkagain', true);
-                $out .= $this->button_form('disconnect', 'disconnect');
-                break;
+                return $this->button_form('retry', 'checkagain', 'btn-primary')
+                    . $this->button_form('disconnect', 'disconnect');
             case connect_wizard::STATE_CONNECTED:
-                $out .= $this->ip_form('rotate', 'rotatecredentials', false);
-                $out .= $this->button_form('disconnect', 'disconnect');
-                break;
+                return $this->ip_form('rotate', 'rotatecredentials')
+                    . $this->button_form('disconnect', 'disconnect');
             default:
-                $out .= $this->button_form('retry', 'checkagain', true);
-                $out .= $this->ip_form('finish', 'finishsetup', false);
-                $out .= $this->button_form('disconnect', 'disconnect');
-                break;
+                return $this->button_form('retry', 'checkagain', 'btn-primary')
+                    . $this->ip_form('finish', 'finishsetup')
+                    . $this->button_form('disconnect', 'disconnect');
         }
-        return $out;
     }
 
     /**
@@ -145,10 +149,10 @@ class connect_page {
      *
      * @param string $action The action name.
      * @param string $labelid The button label string identifier.
-     * @param bool $primary Whether this is the primary button.
+     * @param string $buttonclass The Bootstrap button CSS class.
      * @return string HTML.
      */
-    private function ip_form(string $action, string $labelid, bool $primary): string {
+    private function ip_form(string $action, string $labelid, string $buttonclass = 'btn-secondary'): string {
         $out = html_writer::start_tag('form', ['method' => 'post', 'action' => $this->url->out(false), 'class' => 'mb-4']);
         $out .= $this->hidden($action);
         $out .= html_writer::tag('label', get_string('iprestriction', 'local_engage'), ['for' => 'local-engage-ip-' . $action]);
@@ -158,7 +162,7 @@ class connect_page {
         ]);
         $out .= html_writer::tag('p', get_string('iprestriction_desc', 'local_engage'), ['class' => 'text-muted small']);
         $out .= html_writer::empty_tag('input', [
-            'type' => 'submit', 'class' => 'btn ' . ($primary ? 'btn-primary' : 'btn-secondary'),
+            'type' => 'submit', 'class' => 'btn ' . $buttonclass,
             'value' => get_string($labelid, 'local_engage'),
         ]);
         $out .= html_writer::end_tag('form');
@@ -170,16 +174,16 @@ class connect_page {
      *
      * @param string $action The action name.
      * @param string $labelid The button label string identifier.
-     * @param bool $primary Whether this is the primary button.
+     * @param string $buttonclass The Bootstrap button CSS class.
      * @return string HTML.
      */
-    private function button_form(string $action, string $labelid, bool $primary = false): string {
+    private function button_form(string $action, string $labelid, string $buttonclass = 'btn-secondary'): string {
         $out = html_writer::start_tag('form', [
             'method' => 'post', 'action' => $this->url->out(false), 'class' => 'd-inline-block mr-2 mb-3',
         ]);
         $out .= $this->hidden($action);
         $out .= html_writer::empty_tag('input', [
-            'type' => 'submit', 'class' => 'btn ' . ($primary ? 'btn-primary' : 'btn-secondary'),
+            'type' => 'submit', 'class' => 'btn ' . $buttonclass,
             'value' => get_string($labelid, 'local_engage'),
         ]);
         $out .= html_writer::end_tag('form');

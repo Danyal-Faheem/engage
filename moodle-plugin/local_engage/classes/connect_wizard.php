@@ -87,7 +87,7 @@ class connect_wizard {
             return $stored;
         }
         $origin = engage_config::get_base_url();
-        if ($origin !== null && provisioner::find_lti_type($origin) !== null) {
+        if ($origin !== null && lti_tool_manager::find_type($origin) !== null) {
             return self::STATE_READY;
         }
         return $stored === self::STATE_REGISTRATION_STARTED ? self::STATE_REGISTRATION_STARTED : self::STATE_NOT_CONFIGURED;
@@ -142,9 +142,10 @@ class connect_wizard {
             throw new \invalid_parameter_exception('ip restriction');
         }
         $origin = engage_config::get_base_url();
-        if ($origin === null || !provisioner::finalize_lti_types($origin, true)) {
+        if ($origin === null || lti_tool_manager::find_type($origin) === null) {
             return $this->record(new push_result(push_result::NOT_READY, 0, 'no registered Engage tool'));
         }
+        lti_tool_manager::activate_and_configure_types($origin);
         return $this->provision_and_push($origin, $iprestriction);
     }
 
@@ -161,7 +162,7 @@ class connect_wizard {
             throw new \invalid_parameter_exception('ip restriction');
         }
         $origin = engage_config::get_base_url();
-        if ($origin === null || provisioner::find_lti_type($origin) === null) {
+        if ($origin === null || lti_tool_manager::find_type($origin) === null) {
             return $this->record(new push_result(push_result::NOT_READY, 0, 'no registered Engage tool'));
         }
         return $this->provision_and_push($origin, $iprestriction);
@@ -175,7 +176,21 @@ class connect_wizard {
      * @return push_result The outcome of the push.
      */
     public function retry_push(): push_result {
-        return $this->push_current();
+        $origin = engage_config::get_base_url();
+        $type = $origin !== null ? lti_tool_manager::find_type($origin) : null;
+        $token = provisioner::get_token();
+        if ($origin === null || $type === null || $token === null) {
+            return $this->record(new push_result(push_result::NOT_READY, 0, 'no tool or no token'));
+        }
+        $oauth = oauth_client_manager::read_client();
+        $result = $this->pusher->push($origin, (string) $type->clientid, $token, $oauth);
+        if ($result->is_success() && $result->loginproviderid !== null) {
+            set_config('loginproviderid', $result->loginproviderid, 'local_engage');
+            oauth_client_manager::update_redirect_uri(
+                oauth_client_manager::redirect_uri($origin, $result->loginproviderid)
+            );
+        }
+        return $this->record($result);
     }
 
     /**
@@ -204,48 +219,74 @@ class connect_wizard {
     }
 
     /**
-     * Provision the connector (a new token each time), then push.
+     * Prepare new connector credentials, push them to Engage, and promote or discard them based on the result.
      *
      * @param string $origin The Engage origin.
      * @param string $iprestriction The IP restriction for the token.
      * @return push_result
      */
     private function provision_and_push(string $origin, string $iprestriction): push_result {
+        $type = lti_tool_manager::find_type($origin);
+        if ($type === null) {
+            return $this->record(new push_result(push_result::NOT_READY, 0, 'no registered Engage tool'));
+        }
+        $hadtoken = provisioner::get_token() !== null;
+        $existingoauth = oauth_client_manager::read_client();
         try {
-            provisioner::provision(['ipRestriction' => $iprestriction]);
-            if (provisioner::oauth_available()) {
-                $providerid = engage_config::get_provider_id();
-                provisioner::provision_oauth_client(
-                    $providerid !== null
-                        ? provisioner::oauth_redirect_uri($origin, $providerid)
-                        : $origin . self::PENDING_CALLBACK_PATH
-                );
-            }
+            $setup = provisioner::ensure_connector_setup();
+            $newtoken = provisioner::create_token($setup['service'], $setup['userid'], $iprestriction);
         } catch (\moodle_exception $exception) {
             return $this->record(new push_result(push_result::PROVISION_FAILED, 0, $exception->getMessage()));
         }
-        return $this->push_current();
+
+        $oauthpayload = null;
+        $redirecturi = '';
+        if (oauth_client_manager::is_available()) {
+            $redirecturi = oauth_client_manager::redirect_uri($origin, engage_config::get_provider_id() ?? 'pending');
+            $oauthpayload = [
+                'client_id' => oauth_client_manager::OAUTH_CLIENT_ID,
+                'client_secret' => oauth_client_manager::generate_secret(),
+            ];
+        }
+
+        $result = $this->pusher->push($origin, (string) $type->clientid, $newtoken, $oauthpayload);
+        if ($result->is_success()) {
+            $this->promote_pushed_credentials($result, $setup, $origin, $newtoken, $oauthpayload);
+        } else if ($hadtoken) {
+            provisioner::revoke_token_value($newtoken);
+        } else if ($oauthpayload !== null && $existingoauth === null) {
+            oauth_client_manager::save_client($oauthpayload['client_secret'], $redirecturi);
+        }
+        return $this->record($result);
     }
 
     /**
-     * Push the token and OAuth client currently held by Moodle.
+     * Promote newly pushed credentials by revoking older tokens and saving the OAuth client config.
      *
-     * @return push_result
+     * @param push_result $result The successful push outcome.
+     * @param array $setup The connector setup containing service and userid.
+     * @param string $origin The Engage origin.
+     * @param string $newtoken The newly accepted web service token.
+     * @param array|null $oauthpayload The generated OAuth client credentials, if available.
      */
-    private function push_current(): push_result {
-        $origin = engage_config::get_base_url();
-        $type = $origin !== null ? provisioner::find_lti_type($origin) : null;
-        $token = provisioner::get_token();
-        if ($origin === null || $type === null || $token === null) {
-            return $this->record(new push_result(push_result::NOT_READY, 0, 'no tool or no token'));
-        }
-        $oauth = provisioner::read_oauth_client();
-        $result = $this->pusher->push($origin, (string) $type->clientid, $token, $oauth);
-        if ($result->is_success() && $result->loginproviderid !== null) {
+    private function promote_pushed_credentials(
+        push_result $result,
+        array $setup,
+        string $origin,
+        string $newtoken,
+        ?array $oauthpayload
+    ): void {
+        provisioner::revoke_other_tokens($setup['service'], $setup['userid'], $newtoken);
+        if ($result->loginproviderid !== null) {
             set_config('loginproviderid', $result->loginproviderid, 'local_engage');
-            provisioner::update_oauth_redirect_uri(provisioner::oauth_redirect_uri($origin, $result->loginproviderid));
         }
-        return $this->record($result);
+        if ($oauthpayload !== null) {
+            $providerid = $result->loginproviderid ?? engage_config::get_provider_id() ?? 'pending';
+            oauth_client_manager::save_client(
+                $oauthpayload['client_secret'],
+                oauth_client_manager::redirect_uri($origin, $providerid)
+            );
+        }
     }
 
     /**

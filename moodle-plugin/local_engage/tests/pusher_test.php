@@ -18,9 +18,6 @@ namespace local_engage;
 
 use local_engage\tests\fixtures\fake_http_transport;
 
-
-#[\PHPUnit\Framework\Attributes\CoversClass(pusher::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(push_result::class)]
 /**
  * Tests for the signed credential push.
  *
@@ -32,6 +29,8 @@ use local_engage\tests\fixtures\fake_http_transport;
  * @covers     \local_engage\pusher
  * @covers     \local_engage\push_result
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(pusher::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(push_result::class)]
 final class pusher_test extends \advanced_testcase {
     /**
      * Load the fake HTTP transport.

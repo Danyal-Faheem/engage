@@ -80,10 +80,8 @@ class hook_callbacks {
 
     /**
      * Load the click handler that opens the Engage link in a new tab.
-     *
-     * @param \core\hook\output\before_footer_html_generation $hook The hook.
      */
-    public static function before_footer(\core\hook\output\before_footer_html_generation $hook): void {
+    public static function before_footer(): void {
         global $PAGE;
         $link = self::get_link();
         if ($link === null) {

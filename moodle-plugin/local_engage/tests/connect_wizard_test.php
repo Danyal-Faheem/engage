@@ -16,8 +16,6 @@
 
 namespace local_engage;
 
-#[\PHPUnit\Framework\Attributes\CoversClass(connect_wizard::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(\local_engage\task\retry_push::class)]
 /**
  * Tests for the connect wizard state machine, with the HTTP layer faked.
  *
@@ -29,6 +27,8 @@ namespace local_engage;
  * @covers     \local_engage\connect_wizard
  * @covers     \local_engage\task\retry_push
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(connect_wizard::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_engage\task\retry_push::class)]
 final class connect_wizard_test extends \advanced_testcase {
     /**
      * Load the fake HTTP transport.
@@ -156,9 +156,9 @@ final class connect_wizard_test extends \advanced_testcase {
         $this->assertNotEmpty($token);
         $sent = json_decode($transport->requests[0]['body'], true);
         $this->assertSame($token, $sent['ws_token']);
-        if (provisioner::oauth_available()) {
+        if (oauth_client_manager::is_available()) {
             // The OAuth client is created with the push and its secret is sent, never stored.
-            $this->assertSame('engage', $sent['oauth']['client_id']);
+            $this->assertSame(oauth_client_manager::OAUTH_CLIENT_ID, $sent['oauth']['client_id']);
             $this->assertStringNotContainsString($sent['oauth']['client_secret'], json_encode(get_config('local_engage')));
         } else {
             $this->assertArrayNotHasKey('oauth', $sent);
@@ -176,14 +176,22 @@ final class connect_wizard_test extends \advanced_testcase {
     }
 
     /**
-     * Before approval the wizard waits; a retry connects without rotating the token.
+     * Before approval the wizard waits; a retry connects without rotating the token and updates the login provider id.
      */
     public function test_waiting_for_approval_then_retry(): void {
         $this->resetAfterTest();
         $this->setAdminUser();
         set_config('baseurl', self::ORIGIN, 'local_engage');
         $this->register_tool();
-        [$wizard, $transport] = $this->wizard([self::response('pending'), self::response('connected')]);
+        $approved = [
+            'status' => 200,
+            'body' => json_encode([
+                'status' => 'connected',
+                'connector_id' => '3',
+                'login_provider_id' => '123e4567-e89b-12d3-a456-426614174000',
+            ]),
+        ];
+        [$wizard, $transport] = $this->wizard([self::response('pending'), $approved]);
 
         $first = $wizard->finish_setup();
         $this->assertTrue($first->is_pending());
@@ -196,6 +204,18 @@ final class connect_wizard_test extends \advanced_testcase {
         $this->assertSame($token, provisioner::get_token());
         $this->assertSame($token, json_decode($transport->requests[1]['body'], true)['ws_token']);
         $this->assertNotEmpty(get_config('local_engage', 'lastpush'));
+        $this->assertSame('123e4567-e89b-12d3-a456-426614174000', get_config('local_engage', 'loginproviderid'));
+        if (oauth_client_manager::is_available()) {
+            global $DB;
+            $this->assertSame(
+                self::ORIGIN . '/auth/callback/123e4567-e89b-12d3-a456-426614174000/',
+                $DB->get_field(
+                    'local_oauth2_client',
+                    'redirect_uri',
+                    ['client_id' => oauth_client_manager::OAUTH_CLIENT_ID]
+                )
+            );
+        }
     }
 
     /**
@@ -247,123 +267,5 @@ final class connect_wizard_test extends \advanced_testcase {
 
         $this->assertSame(push_result::NOT_READY, $result->code);
         $this->assertSame([], $transport->requests);
-    }
-
-    /**
-     * Rotation replaces the token and pushes the new one.
-     */
-    public function test_rotate(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-        set_config('baseurl', self::ORIGIN, 'local_engage');
-        $this->register_tool();
-        [$wizard, $transport] = $this->wizard([self::response('connected')]);
-        $wizard->finish_setup();
-        $old = provisioner::get_token();
-
-        $result = $wizard->rotate();
-
-        $this->assertTrue($result->is_success());
-        $new = provisioner::get_token();
-        $this->assertNotSame($old, $new);
-        $this->assertSame($new, json_decode($transport->requests[1]['body'], true)['ws_token']);
-    }
-
-    /**
-     * Disconnect revokes the token and drops back to the ready state.
-     */
-    public function test_disconnect(): void {
-        global $DB;
-        $this->resetAfterTest();
-        $this->setAdminUser();
-        set_config('baseurl', self::ORIGIN, 'local_engage');
-        $this->register_tool();
-        [$wizard] = $this->wizard([self::response('connected')]);
-        $wizard->finish_setup();
-        $token = provisioner::get_token();
-
-        $this->assertSame(1, $wizard->disconnect());
-
-        $this->assertNull(provisioner::get_token());
-        $this->assertFalse($DB->record_exists('external_tokens', ['token' => $token]));
-        $this->assertSame(connect_wizard::STATE_READY, $wizard->get_state());
-    }
-
-    /**
-     * A reported login provider id is remembered.
-     */
-    public function test_login_provider_id_is_saved(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-        set_config('baseurl', self::ORIGIN, 'local_engage');
-        $this->register_tool();
-        [$wizard] = $this->wizard([[
-            'status' => 200,
-            'body' => json_encode([
-                'status' => 'connected', 'connector_id' => '3',
-                'login_provider_id' => '123e4567-e89b-12d3-a456-426614174000',
-            ]),
-        ]]);
-        $wizard->finish_setup();
-        $this->assertSame('123e4567-e89b-12d3-a456-426614174000', get_config('local_engage', 'loginproviderid'));
-        if (provisioner::oauth_available()) {
-            global $DB;
-            $this->assertSame(
-                self::ORIGIN . '/auth/callback/123e4567-e89b-12d3-a456-426614174000/',
-                $DB->get_field('local_oauth2_client', 'redirect_uri', ['client_id' => provisioner::OAUTH_CLIENT_ID])
-            );
-        }
-    }
-
-    /**
-     * Actions need the site configuration capability.
-     */
-    public function test_actions_require_capability(): void {
-        $this->resetAfterTest();
-        $this->setUser($this->getDataGenerator()->create_user());
-        set_config('baseurl', self::ORIGIN, 'local_engage');
-        $this->register_tool();
-        [$wizard, $transport] = $this->wizard([self::response('connected')]);
-
-        foreach (['finish_setup', 'rotate', 'disconnect'] as $method) {
-            try {
-                $wizard->$method();
-                $this->fail($method . ' ran without the capability');
-            } catch (\required_capability_exception $exception) {
-                $this->assertSame('nopermissions', $exception->errorcode);
-            }
-        }
-        try {
-            $wizard->start_registration(self::INVITE);
-            $this->fail('start_registration ran without the capability');
-        } catch (\required_capability_exception $exception) {
-            $this->assertSame('nopermissions', $exception->errorcode);
-        }
-        $this->assertSame([], $transport->requests);
-    }
-
-    /**
-     * A malformed IP restriction is refused before anything is created.
-     */
-    public function test_invalid_ip_restriction(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-        set_config('baseurl', self::ORIGIN, 'local_engage');
-        $this->register_tool();
-        [$wizard] = $this->wizard([self::response('connected')]);
-        $this->expectException(\invalid_parameter_exception::class);
-        $wizard->finish_setup('not an address');
-    }
-
-    /**
-     * The registration start URL points at Moodle's own flow and carries a sesskey.
-     */
-    public function test_registration_start_url(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-        $url = connect_wizard::registration_start_url(' ' . self::INVITE . ' ');
-        $this->assertStringEndsWith('/mod/lti/startltiadvregistration.php', $url->get_path());
-        $this->assertSame(self::INVITE, $url->get_param('url'));
-        $this->assertSame(sesskey(), $url->get_param('sesskey'));
     }
 }

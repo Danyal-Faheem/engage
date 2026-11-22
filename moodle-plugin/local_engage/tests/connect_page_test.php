@@ -16,7 +16,6 @@
 
 namespace local_engage;
 
-#[\PHPUnit\Framework\Attributes\CoversClass(\local_engage\output\connect_page::class)]
 /**
  * Tests that the connect page escapes the detail it shows from Engage.
  *
@@ -27,6 +26,7 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\output\connect_page
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_engage\output\connect_page::class)]
 final class connect_page_test extends \advanced_testcase {
     /** @var string A detail that would put a script on the page if it were not escaped. */
     private const SCRIPT_DETAIL = '<script>alert(1)</script>';

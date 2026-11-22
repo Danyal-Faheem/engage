@@ -19,7 +19,6 @@ namespace local_engage\privacy;
 use core_privacy\local\metadata\collection;
 use core_privacy\local\metadata\types\external_location;
 
-#[\PHPUnit\Framework\Attributes\CoversClass(provider::class)]
 /**
  * Tests for the privacy provider.
  *
@@ -30,6 +29,7 @@ use core_privacy\local\metadata\types\external_location;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\privacy\provider
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(provider::class)]
 final class provider_test extends \core_privacy\tests\provider_testcase {
     /**
      * The plugin declares the external Engage location with every field that is exported.
