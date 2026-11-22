@@ -40,8 +40,9 @@ The `tutor-contrib-engage` plugin seamlessly deploys Engage alongside Open edX (
 Install the plugin into the Python environment where Tutor is installed:
 
 ```bash
-# Install plugin from PyPI or local package
-pip install tutor-contrib-engage
+# Pre-release (0.1.0): not yet published on PyPI.
+# Install from a local repository checkout (or from the GitHub Release wheel once v0.1.0 is published):
+pip install -e ./tutor-plugin
 
 # Enable the plugin
 tutor plugins enable engage
@@ -82,7 +83,7 @@ tutor engage import-demo-course --env dev
 tutor engage import-demo-course --env local
 ```
 
-The import command dynamically unpacks the course archive in memory, templates the LTI launch and OIDC URLs using the active `ENGAGE_HOST` and scheme, streams the tar archive into the CMS modulestore without temporary files, publishes the LTI consumer blocks, and auto-enrolls default student and admin users.
+The import command dynamically unpacks the course archive in memory, templates the LTI launch and OIDC URLs using the active `ENGAGE_HOST` and scheme, streams the tar archive into the CMS modulestore without temporary files, publishes the LTI consumer blocks, and auto-enrolls default student and admin users. For plain-HTTP `tutor local` testing (`ENABLE_HTTPS=false`), run `tutor config save --set ENGAGE_INSECURE_LOCAL=true` before launching (local testing only, never production).
 
 #### Live Source Mounting (Development)
 
@@ -152,8 +153,8 @@ The `engage-init` task runs idempotently on every deployment:
 
 - **Private Database Network**: PostgreSQL is attached exclusively to the internal Compose network. Port 5432 is **not** exposed to the host network.
 - **Least-Privilege Database Role**: The runtime web service operates strictly as `ENGAGE_DB_USER` (`engage_app`), which lacks `SUPERUSER`, `CREATEDB`, or `CREATEROLE` permissions.
-- **Non-Root Container**: The application runs as unprivileged user `engage` (UID 1000) inside the container.
-- **Healthcheck Probes**: Built-in Docker `HEALTHCHECK` continually verifies `/healthz` HTTP 200 responses with automatic container restart upon prolonged failure.
+- **Non-Root Container**: The application runs as the unprivileged system user `engage` created via `useradd --system` inside the container (no hardcoded UID).
+- **Healthcheck Probes**: Built-in Docker `HEALTHCHECK` (and the Compose `healthcheck` on `engage`) continually probes `GET /healthz` and marks the container unhealthy if checks fail (`restart: unless-stopped` restarts exited containers, not unhealthy ones).
 
 #### Local Development Overlay
 
@@ -181,9 +182,10 @@ For deployment on managed virtual machines, enterprise Linux hosts, or container
 python3.11 -m venv /opt/engage/.venv
 source /opt/engage/.venv/bin/activate
 
-# 2. Install the Engage service package (or wheel)
+# 2. Install the Engage service package from the local repository
+#    (pre-release 0.1.0; not yet published on PyPI — use a GitHub Release wheel once v0.1.0 is published)
 pip install --upgrade pip setuptools wheel
-pip install ./service  # or: pip install engage-service
+pip install ./service
 
 # 3. Provision database and application role
 export DATABASE_ADMIN_URL="postgresql://postgres:admin_password@db.institution.edu:5432/postgres"
@@ -237,9 +239,11 @@ All settings are driven via environment variables.
 | `DATABASE_ADMIN_URL`| String | `""` | Superuser connection string used by `ensure_db_role.py` during initialization to create the application database and role. |
 | `APP_PUBLIC_HOSTS` | Comma-list | `localhost,127.0.0.1` | Allowed HTTP Host headers (`ALLOWED_HOSTS`). Validates request authority against host poisoning. |
 | `CSRF_TRUSTED_ORIGINS` | Comma-list | Auto-derived | Origins permitted to perform POST/PUT requests (e.g. `https://engage.institution.edu`). Automatically derived from `APP_PUBLIC_HOSTS` if omitted. |
-| `ENGAGE_TRUST_PROXY`| Boolean | `0` | Set to `1` when deployed behind a TLS-terminating reverse proxy (Caddy, Nginx, ALB). Configures `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`. |
+| `ENGAGE_TRUST_PROXY`| Boolean | `0` | Set to `1` when deployed behind a TLS-terminating reverse proxy (Caddy, Nginx, ALB). Configures `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`. `compose.yml` defaults this to `${ENGAGE_TRUST_PROXY:-1}`; set `ENGAGE_TRUST_PROXY=0` when exposing Compose directly on plain HTTP without a reverse proxy. |
 | `ENGAGE_ALLOW_INSECURE_DEV` | Boolean | `0` | Dev-only safety latch. Allows built-in placeholder secrets only when paired with `DJANGO_DEBUG=1`. Strictly blocked in production. |
+| `ENGAGE_INSECURE_LOCAL` | Boolean | `0` | Development/local-only flag letting session, CSRF, and LTI correlation cookies omit `Secure` over plain `http://` when `DJANGO_DEBUG=0` (for example, plain-HTTP local Tutor). Also adds `http://` entries to auto-generated `CSRF_TRUSTED_ORIGINS` and drops LTI correlation cookies from `SameSite=None` to `SameSite=Lax` (requiring LMS and Engage to be same-site). Refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`; warned by `engage_doctor`. |
 | `ENGAGE_SECRETS_KEY` | Fernet key(s) | `""` | Encrypts connector and login-provider secrets kept in the database (the Moodle connect wizard stores the web-service token and OAuth client secret this way). Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. A comma-separated list rotates keys: the first encrypts, all decrypt. Empty disables the wizard push (`engage_doctor` reports it). **Back it up with the database**: without it the stored secrets cannot be read. |
+| `ENGAGE_CACHE_DIR` | Path | `<tempdir>/engage-cache-<uid>` | Directory for Django's `FileBasedCache`, enabled whenever `ENGAGE_CACHE_DIR` is set or `DJANGO_DEBUG=0` (otherwise `LocMemCache` is used). |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
 
 ### Web Server & Concurrency
@@ -544,13 +548,15 @@ python service/manage.py engage_doctor
 - **Secret Entropy**: Validates `DJANGO_SECRET_KEY` length and ensures default/placeholder secrets are not deployed in production (`DJANGO_DEBUG=0`).
 - **Database Least-Privilege**: Verifies database connectivity and queries `pg_roles` to ensure the runtime application role is **not** a PostgreSQL superuser (`rolsuper = False`).
 - **Applied Migrations**: Checks Django's migration graph to confirm all database migrations are applied without unmigrated schema drift.
+- **Secrets Encryption Key**: Validates `ENGAGE_SECRETS_KEY` when set; passes if unset with no stored encrypted secrets (Moodle connect wizard disabled), and fails if malformed or missing while encrypted connector or provider secrets exist in the database.
 - **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
+- **Insecure Local Mode**: Warns when `ENGAGE_INSECURE_LOCAL` is enabled, noting that session, CSRF, and LTI cookies omit `Secure` over plain `http://` and must only be used for local testing.
 - **Dynamic Registration**: Warns when `ENGAGE_PUBLIC_BASE_URL` is plain `http://` outside `DJANGO_DEBUG` (registration needs `https`), and whenever `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` is on.
 - **LTI Tool Key**: Checks that an active LTI tool signing key exists. Without one, `/lti/jwks/` publishes no keys and Deep Linking returns 503. Fix it with `engage_rotate_tool_key --if-missing`.
 - **Static Assets Manifest**: In production, checks that `STATIC_ROOT` exists and contains a valid `staticfiles.json` manifest generated by `collectstatic`.
 - **Identity Provider Secrets**: Iterates over all enabled `LoginProvider` instances and validates that their corresponding client secret environment variables are non-empty.
 - **LMS Endpoint Reachability**: Probes upstream LMS OpenID Connect JWKS endpoints and OAuth2 token endpoints with a 3-second network timeout.
-- **Reverse Proxy SSL Headers**: Checks that `SECURE_PROXY_SSL_HEADER` is active when `ENGAGE_TRUST_PROXY=1`.
+- **Reverse Proxy SSL Headers**: Checks whether `SECURE_PROXY_SSL_HEADER` is configured when `ENGAGE_TRUST_PROXY=1`; warns when unset, except under `DJANGO_DEBUG=1` with a plain `http://` `ENGAGE_PUBLIC_BASE_URL` where no TLS proxy sits in front of `runserver`.
 
 #### Command Options:
 - `--strict`: Exits with return code 1 if any warning is encountered (ideal for CI/CD gates and deployment pipelines).
@@ -711,8 +717,10 @@ From version `0.1.0` onward, Engage enforces strict upgrade stability guarantees
 # 1. Back up database before upgrading
 docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > engage_pre_upgrade.dump
 
-# 2. Pull new container images
-docker compose pull engage engage-init
+# 2. Rebuild local image (default compose.yml uses ENGAGE_IMAGE:-engage:local)
+docker compose build engage engage-init
+# Or, when using published registry images (for example ENGAGE_IMAGE=ghcr.io/danyal-faheem/engage:<version>):
+# docker compose pull engage engage-init
 
 # 3. Apply schema migrations via the idempotent init runner
 #    Before this step, set ENGAGE_PUBLIC_BASE_URL in .env (see Environment Setup). engage-init
@@ -742,7 +750,7 @@ docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > "engage_bac
 
 #### Database Restoration (`pg_restore`)
 
-To restore from a backup onto a clean or existing database:
+To restore from a backup onto an existing database (where `engage_app` already exists):
 
 ```bash
 # 1. Ensure postgres is running
@@ -753,12 +761,13 @@ docker compose exec -T postgres pg_restore \
   -U engage_admin \
   -d engage \
   --clean \
-  --if-exists \
-  - < engage_backup.dump
+  --if-exists < engage_backup.dump
 
 # 3. Re-run init to ensure roles and migrations are aligned
 docker compose run --rm engage-init
 ```
+
+If restoring onto a brand-new empty Postgres volume (before `engage-init` has created `engage_app`), either create `engage_app` first (for example via `docker compose run --rm engage-init` or `service/scripts/ensure_db_role.py`) or pass `--no-owner --no-acl` to `pg_restore` before running `engage-init`.
 
 #### Media & File Assets
 
@@ -793,7 +802,7 @@ make typecheck
 # Run frontend Biome linting, formatting, and TypeScript check
 make frontend-qa
 
-# Run the Playwright end-to-end suite in Chromium, Firefox and WebKit (CI runs only Chromium)
+# Run the Playwright end-to-end suite in Chromium, Firefox and WebKit (CI runs Chromium, Firefox and WebKit)
 # (starts the backend with ENGAGE_TEST_FAKE_OAUTH=1 and ENGAGE_TEST_FAKE_LMS=1; DJANGO_DEBUG=1 only)
 # Ports 5173 (frontend) and 8002 (backend, ENGAGE_BACKEND_PORT) must be free; no server is reused.
 make frontend-e2e

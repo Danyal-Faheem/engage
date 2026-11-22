@@ -1,20 +1,105 @@
 # Engage handoff
 
-Last updated: 2026-11-04. Read `IMPLEMENTATION_PLAN.md` for decisions, the step-by-step plan
-and per-stage open items; this file records where work stands and how to pick it up.
+Last updated: 2026-11-22. Read `IMPLEMENTATION_PLAN.md` for decisions, the step-by-step plan
+and per-stage open items; this file records where work currently stands and how to pick it up.
 
 ## Where things are
 
-- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main`, pushed.
-- **Stages 0, 1, 4 and 6 are DONE. Stages 2, 3, 5 and 7 are PARTIAL**: the code is merged and
-  the automated suites pass, but each stage's acceptance gates are still open (see the plan).
-- **Not release-ready.** No `v0.1.0` tag, no published image, no PyPI packages, and the
-  original 5.5 release gates (clean-VM Tutor install with a working launch, clean Compose
-  install, backup/restore drill) have not been run.
+- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main`. Uncommitted
+  work on the working tree implements Stage 7 Opus review fixes (1–8), Stage 5 production
+  readiness fixes (`ENGAGE_INSECURE_LOCAL`, release workflow gating/permissions, Node 24 actions,
+  Compose/doc alignment), full `local_engage` PHPMD refactoring, Stage 3.9/Stage 6 polish
+  (per-event `.ics`, clipboard failure alerts, LTI `launch_presentation.return_url` -> `"Back to
+  course"`), and docs updates.
+- **Stages 0, 1, 4 and 6 are DONE. Stages 2, 3, 5 and 7 remain PARTIAL** until their remaining
+  remote/release/CI gates close (see open items below).
+- **Not release-ready yet:** no `v0.1.0` tag, no published GHCR image or PyPI packages, and clean
+  remote-VM Tutor install + CI release/plugin/nightly Moodle runs remain open.
 - Product direction (settled): open-source, self-hosted, one institution per install;
-  React-only product UI; "Log in with your LMS" (Open edX OAuth2 first) with every LTI launch
-  bound to the OAuth user; LTI-only fallback; launches open a new top-level tab; pre-1.0
-  installs are reset-only until v0.1 is tagged.
+  React-only product UI; "Log in with your LMS" (Open edX / Moodle OAuth2 first) with every LTI
+  launch bound to the OAuth user; LTI-only fallback; launches open a new top-level tab; pre-1.0
+  installs are reset-only until `v0.1.0` is tagged.
+
+## Pause point (2026-11-22)
+
+### Completed & verified (2026-11-21 – 2026-11-22)
+- **Stage 7 Opus findings 1–8 FIXED + reviewed:**
+  - `service/src/engage/lti/{platform_connect.py,registration.py,admin.py,views.py}` &
+    `templates/admin/lti/ltiregistration/approve_confirmation.html`: cross-site provider conflict
+    rejection, pre-POST & locked invite/provider mismatch checks, same-issuer supersession
+    migration on `approve_registration`, trusted internal JWKS fetch bypass, fixed time-bucketed
+    rate limiting using trusted-proxy IP (`FileBasedCache` via `ENGAGE_CACHE_DIR` or tempdir
+    outside `DEBUG`), JWKS caching, and `@sensitive_variables`.
+  - `service/src/engage/connectors/{admin.py,http.py,models.py}` &
+    `service/src/engage/identity/adapters/moodle.py`: pre-save `SiteGroupAdmin` / `CourseAdmin`
+    copy forwarding, exact normalized site URL matching (`http_guard.normalize_site_url` /
+    `url_is_under_site`), and `http_guard.guarded_request` routing.
+  - `moodle-plugin/local_engage`: safe credential promotion and revocation around push success.
+- **Stage 5 production readiness & Compose drill:**
+  - Added `ENGAGE_INSECURE_LOCAL` (default off; refused with HTTPS public URL; warned by
+    `engage_doctor`) in Django settings, LTI correlation cookies, and Tutor templates/commands.
+  - Hardened `.github/workflows/release.yml` (top-level `permissions: {}`, per-job least privilege,
+    `verify` gate before docker/packages publish) and upgraded all workflows to Node 24 actions.
+  - Aligned `compose.yml`, `README.md` (fixed `pg_restore` stdin command, documented
+    `ENGAGE_INSECURE_LOCAL` and `ENGAGE_CACHE_DIR`), and `tutor-plugin/README.md`.
+  - Verified clean Docker Compose install (`engage:local`, `engage-init` with non-superuser
+    `engage_app`, non-root `uid=999`, `engage_doctor --skip-network`: `9 passed, 1 warning`) and
+    `pg_dump`/`pg_restore` drill (2026-11-20).
+- **Live Open edX / Tutor acceptance (`tutor dev` Verawood):**
+  - Chromium (Flows 1–4) and WebKit (Flows 1–2) verified direct OAuth login, new-tab LTI launch,
+    LMS user switch revoking prior `LaunchGrant`, live worker course/space sync, DB secret/digest
+    hygiene, and `engage_doctor` (`15 passed, 0 warnings, 0 failures`). `tutor dev` stopped cleanly.
+- **Stage 3.9 & Stage 6 polish closed + post-review hardening:**
+  - Added `GET /api/v1/events/<id>/calendar.ics` (`EventViewSet.calendar_ics` with strict UUID
+    routing, `CalendarRenderer` + `JSONRenderer` supporting `Accept: text/calendar`,
+    `event_calendar()`, `self.get_object()` visibility check, and `Cache-Control: private,
+    no-cache, no-store, must-revalidate`) and `"Add to calendar"` download link on
+    `EventDetailView`.
+  - Extracted `copyToClipboard(text)` (`frontend/src/lib/clipboard.ts`, 3 unit tests) and wired
+    visible `role="alert"` failure feedback (`"Could not copy to clipboard."`) across `EventCard`,
+    `EventDetailView`, `EventOfficerTools`, `OfficerRosterModal`, and `MyInvolvementView` with
+    timer cleanup refs (`clearTimeout` on repeat clicks/unmount and modal state reset).
+  - Hardened and persisted LTI `launch_presentation.return_url` on `PendingLaunch` and
+    `LaunchGrant` (`lti/0009_launch_return_url.py`) via shared `_validate_issuer_return_url`
+    (reusing `engage.http_guard` to block control chars, backslashes, userinfo/`@`, scheme
+    downgrade, and subdirectory issuer escape), exposed `contexts[].return_url` in
+    `/api/v1/auth/me/` (with `"-pk"` tie-breaker), regenerated `frontend/src/types/api.gen.ts`,
+    and wired `Header.tsx` -> `CourseBar` `backUrl` (`"Back to course"`) with frontend
+    `safeHttpUrl` (`frontend/src/lib/url.ts`, 3 unit tests) and a 44×44px mobile touch target.
+  - Added unit/API/security regression tests (`test_lti_security.py`, `test_api.py`, `url.test.ts`)
+    and Playwright coverage in `shell.spec.ts` (`CourseBar` 375px tap target & `javascript:`
+    guard) and `ui-flows.spec.ts` (`"Add to calendar"` & clipboard error `role="alert"`).
+- **`local_engage` PHPMD refactoring + live Moodle 4.5 & Moodle 5.3 acceptance:**
+  - Completed PHPMD refactoring across the entire plugin (`engage_config.php`,
+    `hook_callbacks.php`, `provisioner.php`, `lti_tool_manager.php`, `oauth_client_manager.php`,
+    `connect_wizard.php`, `pusher.php`, `output/connect_page.php`, `cli/finalize_registration.php`,
+    and split unit test suites): `0` flagged files across all 34 PHP files (`WMC < 50`, `CC < 10`,
+    `<= 10` public methods, `0` boolean params; cleaned `pusher_test.php` blank-line spacing).
+  - Verified PHP 8.3 CLI smoke tests (`error_reporting=32767`) across all refactored classes inside
+    both Moodle 4.5 (`engage-moodle-dev-405-webserver-1`) and Moodle 5.3
+    (`engage-moodle-dev-503-webserver-1`) with zero errors/warnings.
+  - **Live Moodle 4.5 (`8120`) & Moodle 5.3 (`8121`):** verified full wizard Connect & approval
+    flow (on 5.3), live **Rotate credentials** (`14 -> 15` on 4.5; `4 -> 5` on 5.3) + post-rotation
+    `engage_sync --once`, `student1` LTI 1.3 launch + `contexts[0].return_url` `"Back to course"`
+    link + direct `"Sign in with Moodle"` no-duplicate check on 5.3, `SiteGroupAdmin` cohort toggle
+    (`Ops Test Cohort`, verified on 4.5), `teacher1` creating & publishing a `member`-only
+    course-space event -> `student1` `.ics` download (`200`) + RSVP + 6-digit PIN self check-in,
+    and out-of-course learner `outsider1` (`OTHER101` only) receiving `listStatus=200` (`ids=[]`),
+    `detailStatus=404`, and `icsStatus=404` on both 4.5 and 5.3. Verified Fernet `gAAAAA...`
+    encryption with zero plaintext secrets in DB/logs and clean Apache PHP logs. Both `moodle-dev`
+    stacks stopped cleanly.
+
+### Verification receipts (2026-11-22)
+- `make qa`, isolated `tutor-plugin/tests`, `makemigrations --check --dry-run`, PostgreSQL 16 (`make test-postgres`: all 1396 collected tests), `git diff --check`, PHP checks (`php -l` via `php:8.3-cli` and static PHPMD metric check across all 34 PHP files), Vitest (`7 files / 183 tests`), and Playwright E2E on Chromium (`194` specs) & WebKit (`142` non-visual/E2E specs; `52` Chromium-only visual baselines skipped) all pass after post-review fixes; Firefox remains sandbox-blocked inside macOS Seatbelt and runs on CI Ubuntu runners.
+
+### Still open
+- Run Firefox Playwright E2E outside the macOS Seatbelt sandbox / in GitHub CI.
+- Run `moodle-plugin-ci` (`phpmd`, `phpcs`, `phpdoc`, `phpunit`, `behat`) in CI on the refactored `local_engage` files, plus HTTPS Deep Linking (6.15 / 7.9 step 6).
+- Run nightly `.github/workflows/moodle-e2e.yml` twice in a row on GitHub.
+- Tag `v0.1.0`, publish GHCR image & PyPI wheels, and run the clean remote-VM Tutor install gate (5.5).
+
+### Local state
+- Both `tutor dev` and `make moodle-dev` (4.5 & 5.3) are stopped cleanly (`TUTOR_ROOT=$PWD/.tutor-root .venv-tutor/bin/tutor dev start -d` / `make moodle-dev` / `MOODLE_BRANCH=MOODLE_503_STABLE make moodle-dev` to resume; `.moodle-dev/405` and `.moodle-dev/503` retain test courses/users unless reset with `make moodle-dev-reset`).
 
 ## Fixed in the 2026-11-02 audit
 

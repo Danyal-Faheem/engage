@@ -15,12 +15,12 @@ Acceptance criteria are never edited to match results; open items stay open unti
 |---|---|---|
 | 0 | Repository housekeeping | DONE |
 | 1 | Stabilise: security, correctness, CI | DONE |
-| 2 | Identity, login and launch (backend) | PARTIAL — 2.8 real-LMS acceptance open |
-| 3 | Frontend rebuild | PARTIAL — 3.9 acceptance open |
+| 2 | Identity, login and launch (backend) | PARTIAL — 2.8 live `tutor dev` flows verified (2026-11-21); 2nd-course multi-context & review open |
+| 3 | Frontend rebuild | PARTIAL — 3.9 Chromium & WebKit Playwright suites pass locally (Firefox sandbox-blocked locally; runs in CI) |
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
-| 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status |
-| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (2026-11-03) |
+| 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
+| 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
 | R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
 
 ---
@@ -418,8 +418,8 @@ scheme for both `ENABLE_HTTPS` values.
   manual/nightly job, not in default CI.
 - Sonnet 5.5 review of the stage diff; findings dispositioned.
 
-**Status (audit 2026-11-02):** automated tests pass on SQLite and PostgreSQL. The manual
-`tutor dev` checks 1–5 and the Playwright `tutor dev` script have **not** been run. Open
+**Status (audit 2026-11-02, historical):** automated tests pass on SQLite and PostgreSQL. The manual
+`tutor dev` checks 1–5 and the Playwright `tutor dev` script had **not** been run at audit time. Open
 issues found by the audit:
 - Account takeover via username/email fallback in `resolve_provider_user` — **fixed**
   (`fix: resolve oauth accounts only by provider user id`).
@@ -427,6 +427,16 @@ issues found by the audit:
   the `/api/user/v1/me` fallback shape is unverified on Verawood. Verify during the manual run.
 - The LTI correlation cookie is always `Secure`, so a plain-http `tutor dev` launch likely loses
   it (browser-unverified).
+
+**Verification (2026-11-21 live `tutor dev` run):** Playwright against `tutor dev` (Open edX Verawood)
+passed in Chromium (Flows 1–4) and WebKit (Flows 1–2): direct `"Sign in with Open edX"` OAuth
+login, new-tab LTI 1.3 launch (`launch_landing.html`) with plain-HTTP correlation cookie (`DEBUG=1`),
+LMS user switch revoking the prior user's `LaunchGrant`, live worker syncing `"Engage Demo Course"`
+with course-space membership, `engage_doctor` (`15 passed, 0 warnings, 0 failures`), and DB hygiene
+(single `User`/`ProviderAccount` per learner, SHA-256 digests on grants/attempts/pending launches,
+no env secrets stored in DB). Still open: launching a second distinct Open edX course in the same
+browser for multi-context `/api/v1/auth/me/`, adding the live `tutor dev` script to CI/nightly, and
+the stage 2 review.
 
 ---
 
@@ -511,17 +521,44 @@ Interface bars. Components are kept and refactored; the data layer is replaced.
   every server-rendered capability has a React equivalent (checklist in the PR).
 - Sonnet 5.5 review.
 
-**Status (audit 2026-11-02):** `make qa` and the Chromium Playwright suite (13 tests, real
-Django backend, no network mocks) pass. Open:
-- Playwright runs in Chromium only; no e2e job in CI; several flows are wrapped in
-  `if (await …isVisible())` and can pass without acting; axe never scans logged-in or officer
-  screens.
-- Category / membership-policy / audience values in `frontend/src` drifted from the backend
-  choices (3 of 4 directory filters return 400). Generated `api.gen.ts` is not imported and
-  has no CI drift check.
+**Status (audit 2026-11-02, historical):** `make qa` and the Chromium Playwright suite (13 tests, real
+Django backend, no network mocks) passed. Open at that time:
+- Playwright ran in Chromium only with no e2e CI job; several flows used `isVisible()` guards; axe
+  did not scan logged-in or officer screens.
+- Choice values in `frontend/src` drifted from backend choices; `api.gen.ts` was not imported and
+  had no CI drift check.
 - Parity gaps: no course-association UI, no per-event `.ics` download, no capacity control.
 - Event times not shown in the event timezone; fonts not self-hosted; calendar subscribe
-  rotates (and breaks) existing feeds; silent clipboard failures.
+  rotates existing feeds; silent clipboard failures.
+
+**Current codebase status (2026-11-22):**
+- **Resolved:** CI `e2e` matrix runs Playwright across Chromium, Firefox and WebKit
+  (`.github/workflows/ci.yml`); zero `isVisible()` guards remain in `frontend/e2e/`; `AxeBuilder`
+  scans directory, event, course, officer manage, and theme screens (`clubs-list`, `events-list`,
+  `my-courses`, `course-spaces`, `course-context`, `deep-link`, `recommendations`, `manage`,
+  `shell`, `ui-flows`, `visual`); `frontend/src/types/index.ts` imports generated types from
+  `api.gen.ts` with `make frontend-api-check` enforced in CI; fonts are self-hosted via
+  `@fontsource-variable/inter` (plus preset fonts); event times render in `event.timezone`; event
+  `capacity` control is implemented in creation/management and status badges; per-event `.ics`
+  endpoint (`GET /api/v1/events/<id>/calendar.ics` with strict UUID routing and `CalendarRenderer`
+  supporting `Accept: text/calendar`) and `"Add to calendar"` link on `EventDetailView` shipped;
+  `copyToClipboard` (`frontend/src/lib/clipboard.ts`) surfaces an accessible `role="alert"`
+  (`"Could not copy to clipboard."`) across all five copy controls (`EventCard`, `EventDetailView`,
+  `EventOfficerTools`, `OfficerRosterModal`, `MyInvolvementView`) with `clearTimeout` / unmount
+  timer cleanup; and LTI `launch_presentation.return_url` is validated by
+  `_validate_issuer_return_url` (reusing `engage.http_guard` to reject control chars, whitespace,
+  backslashes, userinfo/`@`, invalid IDNA, zero ports, HTTPS->HTTP downgrades, and subdirectory
+  issuer escapes), stored on `PendingLaunch`/`LaunchGrant` (`lti/0009_launch_return_url.py`),
+  exposed on `/api/v1/auth/me/` `contexts[].return_url`, and rendered via `safeHttpUrl` in
+  `CourseBar` (`"Back to course"`, `min-w-11 min-h-11` mobile touch target).
+- **Local browser runs:** Chromium and WebKit Playwright suites (`194` specs in `17` files;
+  WebKit skips the `52` Chromium-only visual snapshot baselines) pass locally (2026-11-22),
+  covering `"Add to calendar"`, clipboard failure `role="alert"`, and `CourseBar` `"Back to course"`
+  touch target / protocol checks (`shell.spec.ts` enriches `return_url` on a real LTI session
+  since `fake_lms` omits `launch_presentation.return_url`); Firefox cannot launch its macOS Nightly
+  binary inside the agent Seatbelt sandbox (`Could not find profile folder`) and remains verified
+  by CI Ubuntu runners.
+- **Open (minor):** no standalone course-association UI widget, and `POST /api/v1/me/calendar-token/` rotates any existing token.
 
 ---
 
@@ -543,23 +580,17 @@ Gate: stage 3 parity checklist complete.
 
 ## Stage 5 — Installable v0.1 — PARTIAL
 
-### 5.1 Release pipeline — PARTIAL (never run)
-- Workflow on tag `v*` (`.github/workflows/release.yml`): builds multi-arch (`linux/amd64`, `linux/arm64`) Docker images pushed to `ghcr.io/danyal-faheem/engage:<version>` and `:latest` for production releases via QEMU and buildx; builds packages (`make build`) and attaches Python wheels/sdists to GitHub Releases with auto-generated release notes.
-- Tag SemVer validation script `service/scripts/verify_version_sync.py`: verifies that `pyproject.toml`, `service/pyproject.toml`, `tutor-plugin/pyproject.toml`, `frontend/package.json`, and `tutor-plugin/tutorengage/__init__.py` declare synchronized SemVer versions matching `--tag`. Full unit test coverage in `service/tests/test_deployment.py`.
-- `ENGAGE_BASE_IMAGE` in Tutor plugin defaults to versioned tag `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` rather than mutable `latest`.
-- Open: only `setup-uv@v7` is Node 24-native; the rest still target Node 20. The release
-  jobs do not depend on tests passing, and every job gets `contents: write` and
-  `packages: write`. Release notes are GitHub-generated, not from Conventional Commits.
-  `verify_version_sync.py --tag` compares strings only (never reads git).
+### 5.1 Release pipeline — PARTIAL (hardened; never run)
+- Workflow on tag `v*` (`.github/workflows/release.yml`): builds multi-arch (`linux/amd64`, `linux/arm64`) Docker images pushed to `ghcr.io/danyal-faheem/engage:<version>` and `:latest` for production releases via QEMU and buildx; builds packages (`make build`), packages `local_engage-<version>.zip`, and attaches artifacts to GitHub Releases with auto-generated release notes.
+- Tag SemVer validation script `service/scripts/verify_version_sync.py`: verifies that `pyproject.toml`, `service/pyproject.toml`, `tutor-plugin/pyproject.toml`, `frontend/package.json`, `tutor-plugin/tutorengage/__init__.py`, and `moodle-plugin/local_engage/version.php` declare synchronized SemVer versions matching `--tag`. Full unit test coverage in `service/tests/test_deployment.py`.
+- `ENGAGE_DOCKER_IMAGE` in Tutor plugin defaults to versioned tag `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` rather than mutable `latest`.
+- **Hardened (2026-11-20):** `.github/workflows/release.yml` sets top-level `permissions: {}` with least-privilege per-job permissions (`validate-tag` and `verify`: `contents: read`; `docker-release`: `contents: read`, `packages: write`; `packages-release`: `contents: write`); added a `verify` job (`needs: [validate-tag, verify]` on both release jobs) running `uv lock --check`, `make check`, migration checks, `make lint`, `make typecheck`, `make test-postgres`, `make frontend-api-check`, `make frontend-qa`, and isolated `tutor-plugin/tests`. All four workflows (`ci.yml`, `release.yml`, `moodle-plugin.yml`, `moodle-e2e.yml`) upgraded to Node 24-native action majors.
+- **Open:** workflow has not run on a pushed `v*` tag yet; release notes remain GitHub-generated (`generate_release_notes: true`); `verify_version_sync.py --tag` compares strings only (never reads git).
 
 ### 5.2 Tutor plugin — PARTIAL
-- Pull/push hooks registered in `tutor-plugin/tutorengage/plugin.py`. **Open:** `tutor images
-  build engage` does not build from source — the template is `FROM ${ENGAGE_BASE_IMAGE}`, a
-  re-tag of an image that has never been published.
-- Open: `import-demo-course` only supports Docker Compose contexts (no k8s); the
-  `ENABLE_HTTPS` requirement is a warning, not enforced; `ENGAGE_INSECURE_LOCAL` undocumented;
-  Tutor local over plain http sets `Secure` session/CSRF cookies (`DJANGO_DEBUG=0`), so login
-  likely cannot stick (browser-unverified).
+- Pull, push, and conditional build hooks registered in `tutor-plugin/tutorengage/plugin.py`: `_engage_build_from_source` builds from `service/Dockerfile` when `ENGAGE_SOURCE_DIR` is set, and otherwise uses `ENGAGE_DOCKER_IMAGE` (`ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}`, not yet published).
+- `ENGAGE_INSECURE_LOCAL` (default `False`) added to `CONFIG_DEFAULTS`, compose patches, and `commands.py::import_demo_course` (`ENABLE_HTTPS=False` can now drop `Secure` on session, CSRF, and LTI correlation cookies for local plain-HTTP testing; refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`; warned by `engage_doctor`).
+- **Open:** `import-demo-course` supports Docker Compose contexts only (no k8s); the `ENABLE_HTTPS` requirement remains a warning rather than hard-enforced; live browser login over plain-HTTP `tutor local` with `ENGAGE_INSECURE_LOCAL=true` remains unverified (Stage 5.5).
 - Dynamic demo course templating: `tutor engage import-demo-course [--env dev|local]` in `commands.py` dynamically unpacks the course archive in memory, replaces hardcoded LTI URLs with the active scheme and `ENGAGE_HOST`, sanitizes PAX headers, and streams the tar archive via standard input pipe (`_stream_tar_to_docker_compose`) directly to CMS modulestore without base64 shell argument overflow. Modulestore blocks are updated and published; default `admin` and `student` users are enrolled.
 - Idempotent platform init tasks (`tasks/engage/init` and `tasks/lms/init`): queries existing OAuth2 applications and LTI 1.3 registrations, preserving operator-disabled states (`enabled=False`) while configuring required credentials and internal/external endpoints.
 - Removed dead `engage/apps` template target.
@@ -571,17 +602,14 @@ Gate: stage 3 parity checklist complete.
 - `manage.py engage_purge_expired`: chunked (batch size 500) atomic purge command for expired transient database rows across `PendingLaunch`, `OIDCLoginAttempt`, `OAuthAttempt`, `CheckInAttempt` and expired `LaunchGrant`s. Supports `--dry-run`.
 - Least-privilege DB role provisioning via `service/scripts/ensure_db_role.py`, separating bootstrap admin credentials from runtime application credentials.
 
-### 5.4 Docs — PARTIAL
+### 5.4 Docs — DONE
 - Completely rewritten `README.md` as an authoritative, publication-grade production guide:
   - System architecture and scope overview (AGPL-3.0, clubs first, single-institution, React SPA + Django REST API).
   - 3 installation paths: Tutor plugin (`tutor-contrib-engage`), Docker Compose (`compose.yml`), and standalone pip/virtualenv.
   - Complete configuration reference covering core security, web server concurrency, email/SMTP, login providers/OAuth, and static asset/S3 storage.
   - LMS placement & security architecture explaining why LTI components must be configured to open in a new window/tab (cross-site cookie partitioning, IdP frame-busting, first-party session isolation) and how framing detection safely degrades to a correlation-protected landing card.
   - Comprehensive operations runbook (`engage_doctor`, `engage_purge_expired`, SemVer upgrade policy, backup & disaster recovery drills).
-- Open: `pip install tutor-contrib-engage` and `pip install engage-service` are documented
-  but neither package is on PyPI; README promises automatic restart on unhealthy (Compose
-  `restart: unless-stopped` does not do that) and `docker compose pull` (the default compose
-  file builds locally); the doctor's proxy check is described differently from its code.
+- **Aligned (2026-11-20):** clarified pre-release `0.1.0` PyPI status and local repo/GitHub Release install commands for Tutor and standalone installs; fixed non-root container (`useradd --system`) and `HEALTHCHECK` descriptions (`restart: unless-stopped` does not restart unhealthy containers); documented `ENGAGE_INSECURE_LOCAL` and `ENGAGE_CACHE_DIR`; aligned `engage_doctor` bullets (`check_proxy_ssl`, `ENGAGE_INSECURE_LOCAL`, `ENGAGE_SECRETS_KEY`) with code; clarified `docker compose build` vs `docker compose pull` for `ENGAGE_IMAGE:-engage:local`; updated `make frontend-e2e` CI note to Chromium, Firefox and WebKit.
 
 ### 5.5 Acceptance and release — OPEN
 
@@ -589,15 +617,12 @@ Original gates (restored; these must pass before tagging):
 - Clean VM: `pip install tutor-contrib-engage && tutor plugins enable engage && tutor local launch && tutor engage import-demo-course --env local`
   → new-tab launch and silent LMS login work, no manual steps. **Not met** (no published
   image or package; never run).
-- Clean VM: `docker compose` from `.env.example` → `engage_doctor` clean. **Unverified.**
-- Backup/restore drill per README on the Compose install. **Unverified.**
+- Clean Compose install from `.env.example` (`docker compose build`, `engage-init`, `/healthz` healthy, non-root `uid=999`, `engage_app` non-superuser, `engage_doctor --skip-network` clean apart from no providers configured): **Verified locally (2026-11-20); clean remote VM still unverified.**
+- Backup/restore drill (`pg_dump` / `pg_restore` + `engage-init`) on the Compose install: **Verified locally (2026-11-20); fixed `README.md` `pg_restore` invocation (omitting spurious `-`).**
 - Freeze identifiers and schema; tag `v0.1.0`; decide on making the repo and package public.
   **Not met.**
 
-Evidence so far (2026-11-02 audit): SQLite 261 passed / 3 skipped, PostgreSQL 255 passed,
-concurrency tests 30/30, Chromium e2e 13 passed, Docker image builds and reports healthy,
-`engage_doctor --skip-network` clean apart from "no providers configured", wheels contain the
-SPA, version sync at `0.1.0`.
+Evidence (2026-11-21): `make qa` green (`ruff check .`, `mypy` across 129 source files, SQLite `1357 passed, 19 skipped`, `frontend-api-check`, Biome across 91 files, `tsc --noEmit`, Vitest `5 files / 177 tests`, `vite build`), isolated `tutor-plugin/tests` `98 passed`, `makemigrations --check --dry-run` clean, PostgreSQL 16 `1376 passed`, Compose install + `pg_dump`/`pg_restore` drill verified locally, `docker compose config` valid, version sync at `0.1.0`.
 
 ---
 
@@ -1800,77 +1825,36 @@ Not run: the wrong-PIN lockout (only one failure), the worker-stop doctor WARN, 
 
 ---
 
-## Stage 7 — Moodle — PARTIAL (2026-11-03)
+## Stage 7 — Moodle — PARTIAL (updated 2026-11-22)
 
-**Stage 7 status (2026-11-03): PARTIAL.** Acceptance (7.9) is open.
-- **Done:** steps 7.0–7.4 and 7.6–7.8.
+**Stage 7 status (2026-11-22): PARTIAL.** Code, full `local_engage` PHPMD refactoring (all 34 PHP files below complexity/boolean-flag limits), and live Moodle 4.5 + Moodle 5.3 acceptance flows (including out-of-course invisibility, `"Back to course"`, per-event `.ics`, and direct SSO no-duplicate binding) verified; CI / HTTPS Deep Linking / v0.1.0 gates remain open.
+- **Done:** steps 7.0–7.4, 7.6–7.8, and 7.10 connect wizard.
 - **Not implemented:** 7.5 (optional Moodle change nudges).
-- **7.9 on Moodle 4.5 (moodle-docker):** steps 1, 2, 3, 5 and 7 passed. Step 4 is partial: event
-  creation and check-in were not exercised. Step 6 (Deep Linking on an HTTPS Moodle) was not
-  run. Step 8 was skipped.
-- **7.9 on Moodle 5.3 (reduced pass):** registration, approval, finalize and student launch only.
-- **Automated gate open:** the nightly Moodle e2e has never run on GitHub, so the "passes twice
-  in a row" gate is unmet.
-- **Prerequisite open:** `v0.1.0` is not met. The owner accepted this.
-- **7.10 Connect wizard (2026-11-04):** implemented and merged. Live run on local Moodle 4.5
-  (`make moodle-dev`, wizard wiring): connect, approval, encrypted connector and login provider
-  from the push, student and teacher launches, cohort space, "Log in with Moodle" with no
-  duplicate user, rotation, replay refusal, disable and re-enable all passed. Escaped error text
-  was checked against a stub server only. Moodle 5.3: wizard reached Connected and a student
-  launch passed. Open: teacher officer status needed a manually queued sync.
-- **Opus review of `5bc63c7..dca240d` (2026-11-04). Fix before Stage 7 is DONE:**
-  1. **Critical (needs a staff approval to trigger).** `lti/platform_connect.py` `_apply_provider`
-     overwrites an existing paired provider's `base_url`, `client_id` and secret with whatever the
-     push sends. An approved registration from the wrong site, or a leaked invite paired with the
-     production provider, re-points that provider at another Moodle, whose id_tokens then map to
-     existing users (account takeover, staff included). Fix: refuse `connector_conflict` when the
-     stored normalised `base_url` differs from the pushed one; refuse or flag an invite provider
-     whose origin differs from the issuer at registration time; show the provider `base_url`
-     next to the issuer on the approval page. Add regression tests.
-  2. **Major.** `connectors/admin.py` `SiteGroupAdmin.save_model`: the form has already set
-     `obj.tracked`, so `set_site_group_tracked` sees no change and saves nothing. Tracking a cohort
-     from admin, the only UI for it, is a silent no-op. Fix: pass the database copy to the service.
-     Add an admin test.
-  3. **Major.** Re-registering a Moodle site creates a second `LTIRegistration`, and the push then
-     fails with 409 `connector_conflict` because the connector belongs to the old one. Fix: move the
-     connector and LTI identities to an approved re-registration with the same issuer, or add an
-     explicit, staff-confirmed "supersede" step.
-  4. **Major.** Moodle connector and OAuth calls (`connectors/http.py`, `identity/adapters/moodle.py`)
-     use plain `requests` against the operator-chosen `base_url`: no address pinning, so DNS
-     re-pointing after approval sends the WS token to internal hosts. Meanwhile staff-set
-     `trusted_internal_jwks_url` is forced through the SSRF guard and fails on Docker/Tutor setups.
-     Fix: route pushed Moodle traffic through `http_guard`; let the staff-trusted JWKS URL bypass it.
-  5. **Minor to major.** Origin checks ignore the path, so two Moodles under one host can push for
-     each other (`test_base_url_in_subdirectory_is_accepted` asserts this). Fix: exact normalised
-     `base_url == iss`, also in the connector model check.
-  6. **Minor.** The connect rate limit keys on `REMOTE_ADDR` (the proxy behind Caddy or Tutor), and
-     no `CACHES` is configured, so limits and the Moodle JWKS cache are per process. Use the trusted
-     proxy header and a shared cache; cache platform JWKS briefly.
-  7. **Minor.** Rotate and repeated Finish setup delete the old token and overwrite the OAuth secret
-     before the push; a failed push leaves Engage with dead credentials. Create new, push, then
-     revoke old.
-  8. **Minor.** Add `@sensitive_variables` to `handle_push`, `_parse_credentials` and the view.
-  9. **Minor.** Invite and picker tokens are in URL paths, so proxy access logs record them.
-  10. **Minor.** An unverified Moodle email becomes a new Engage user's email (no takeover, but
-      notifications can be misdirected).
-  Not reviewed in depth: most of the frontend overhaul against the API, e2e, `scripts/moodle-dev/`
-  (on Linux it binds a DEBUG Engage with private hosts allowed on `0.0.0.0`). PostgreSQL suite not
-  run on the merged head.
-- **TODO (before the plugin is released): PHPMD findings in `local_engage`.** The workflow's
-  PHPMD step is `continue-on-error`, so these do not fail CI. The owner deferred them to the end.
-  - `engage_config.php` `normalise_origin` (complexity 13, NPath 320) and `validate_invite_url`
-    (complexity 17, NPath 2160): split the checks into helpers and keep their order, because the
-    order decides which error is returned. Both are security-sensitive; `engage_config_test` covers
-    them.
-  - `hook_callbacks.php` `before_footer`: drop the unused `$hook` parameter.
-  - `provisioner.php`:
-    - too many public methods (12): make the `ensure_*`, `rotate_token` and
-      `provision_oauth_client` helpers private;
-    - class complexity 57: move the OAuth and LTI helpers into their own class;
-    - boolean flag arguments in `ensure_role`, `ensure_user` and `finalize_lti_types`: change the
-      signatures together with the `--activate` and `--adopt-existing` CLI options and the tests.
-  - `tests/provisioner_test.php`: too many public methods (13); split the test class.
-  - CI never installs `local_oauth2`, so the OAuth branch of `test_oauth_client` does not run there.
+- **7.9 & 7.10 Live Moodle 4.5 & Moodle 5.3 verification (`make moodle-dev`, PHP 8.3.36, 2026-11-22):**
+  - Refactored remaining PHPMD items in `pusher.php` (split `interpret` into `connected_result` / `error_result`), `connect_page.php` (extracted `actions_for_state`, replaced `bool $primary` with `string $buttonclass`), and `provisioner.php` (`adopt_existing_user` delegates missing/marked users to `ensure_user`); verified `php -l` (`php:8.3-cli`) and PHPMD metric checks pass with `0` flagged files across all 34 PHP files (`WMC < 50`, `CC < 10`, `<= 10` public methods, zero boolean params).
+  - Ran PHP 8.3 CLI smoke tests (`error_reporting=32767`) across `connect_wizard`, `connect_page`, `pusher`, `push_result`, `provisioner`, `engage_config`, `lti_tool_manager`, `oauth_client_manager`, and `hook_callbacks` inside both `engage-moodle-dev-405-webserver-1` and `engage-moodle-dev-503-webserver-1` (`exit 0`, zero errors/warnings).
+  - **Moodle 4.5 (`MOODLE_405_STABLE`, `http://localhost:8120`):** live wizard **Rotate credentials** replaced token `14 -> 15` with post-rotation `engage_sync --once` succeeding; `student1` LTI 1.3 launch populated `contexts[0].return_url` and rendered the visible `"Back to course"` link in `CourseBar`; `SiteGroupAdmin` cohort toggle (`Ops Test Cohort`) verified in prior live run (`2026-11-21`); `teacher1` created & published a `member`-only course-space event -> `student1` downloaded `/api/v1/events/<id>/calendar.ics` (`200`, `text/calendar`), RSVPed, and self-checked in with 6-digit PIN (`"You're checked in."`); out-of-course learner `outsider1` (enrolled only in `OTHER101`) signed in via Moodle OAuth2 and received `listStatus=200` (`ids=[]`), `detailStatus=404`, `icsStatus=404` (`7.9` step 4 complete); Apache logs clean (`0` `local_engage` PHP errors) and `0` 5xx in `server.log`.
+  - **Moodle 5.3 (`MOODLE_503_STABLE`, `http://localhost:8121`, `local_oauth2 5.3.0`):** full wizard Connect -> `"waiting for approval"` -> Check again -> `"Connected."` and **Rotate credentials** (`4 -> 5` + post-rotation `engage_sync --once`); `student1` LTI 1.3 launch + `return_url` `"Back to course"` link + direct `"Sign in with Moodle"` after logout kept `accounts_user=2` and `identity_provideraccount=1` with zero duplicates; `teacher1` LTI sync promoted officer -> created & published `member`-only event -> `student1` `.ics` (`200`), RSVP, and 6-digit PIN self-check-in, while `outsider1` received `404` on `/api/v1/events/<id>/` and `/calendar.ics`; verified Fernet `gAAAAA...` ciphertexts in `.moodle-dev/503/engage/db.sqlite3`, zero plaintext secrets in logs, and clean Apache PHP logs.
+- **7.9 still open:** Step 6 (Deep Linking on an HTTPS Moodle); CI `moodle-plugin-ci` (`phpmd`, `phpcs`, `phpdoc`, `phpunit`, `behat`); nightly `.github/workflows/moodle-e2e.yml` two-in-a-row pass; Firefox E2E outside macOS Seatbelt sandbox / in CI; Stage 5.5 clean-VM / `v0.1.0` gates.
+- **Opus review of `5bc63c7..dca240d` (2026-11-04) — Findings 1–8 FIXED (2026-11-20), 9–10 deferred:**
+  - **Fixed (1–8, plus follow-up review hardening):**
+    1. `_apply_provider` refuses cross-site or conflicting provider overwrites (`connector_conflict`), invite-bound providers are checked against `issuer` pre-POST and under row lock, and `approve_confirmation.html` displays `login_provider.base_url` plus mismatch warnings.
+    2. `SiteGroupAdmin.save_model` (and `CourseAdmin`) pass the pre-save database copy to the service layer so cohort tracking saves cleanly.
+    3. `approve_registration(..., supersede_same_issuer=True)` disables older same-issuer registrations (prioritizing active/recent registrations over UUID order) and migrates compatible `login_provider`, `Connector`, and non-conflicting `LTIIdentity` rows; admin confirmation renders same-issuer previews and a supersede checkbox.
+    4. Pushed and dynamic Moodle `ConnectorHttpClient` and `MoodleOAuthAdapter` requests route through `http_guard.guarded_request`, while staff-configured `trusted_internal_jwks_url` bypasses SSRF blocking with bounded `allow_redirects=False` fetches.
+    5. Exact normalized site URL matching (`normalize_site_url` / `url_is_under_site`, rejecting `..` and `%2f` traversal) enforced across `platform_connect`, `registration`, and `Connector.clean()`.
+    6. Fixed time-bucketed rate limiting in `platform_connect` using hashed trusted-proxy client IP (`_client_address` rightmost `X-Forwarded-For` when `SECURE_PROXY_SSL_HEADER` is set), `FileBasedCache` (`<tempdir>/engage-cache-<uid>` or `ENGAGE_CACHE_DIR`) outside `DEBUG`, and 300 s platform JWKS caching.
+    7. `local_engage` `connect_wizard` promotes and revokes tokens safely around push success.
+    8. `@sensitive_variables` applied to `platform_connect_view`, `handle_push`, and `_parse_credentials`.
+  - **Intentionally deferred (9–10):**
+    9. Invite and framed-picker tokens remain in URL paths (mitigated by `README.md` reverse-proxy access-log exclusion/redaction guidance).
+    10. Unverified Moodle email on newly created Engage users (accepted; no account takeover).
+- **Targeted 2026-11-04 PHPMD items in `local_engage` — REFACTORED (2026-11-21):**
+  - `engage_config.php`: split `normalise_origin` and `validate_invite_url` into private helpers preserving exact validation order and error returns; expanded `engage_config_test.php`.
+  - `hook_callbacks.php`: dropped unused `$hook` parameter from `before_footer(): void`; updated `hook_callbacks_test.php`.
+  - Split `provisioner.php` into `provisioner.php`, `lti_tool_manager.php`, and `oauth_client_manager.php` (`WMC <= 50`, per-method `CC < 10`, `<= 10` public methods, zero boolean-flag arguments); updated `connect_wizard.php` (`WMC <= 50`, `CC < 10`) and `cli/finalize_registration.php`.
+  - Split `provisioner_test.php` and `connect_wizard_test.php` (added `lti_tool_manager_test.php`, `oauth_client_manager_test.php`, `connect_wizard_rotation_test.php`; each `<= 10` public methods).
+  - **Checks & remaining CI items:** `php -l` (`php:8.3-cli`) and static PHPMD metric checks pass across all 34 PHP files (`0` flagged; `WMC < 50`, `CC < 10`, `<= 10` public methods, zero boolean parameters) on the completed refactor (with `pusher_test.php` formatting tightened for clean diff/phpcs). Running `moodle-plugin-ci` (`phpmd`, `phpcs`, `phpdoc`, `phpunit`, where `local_oauth2` is not installed in CI and `vendor/bin/phpunit` is absent in the `moodle-dev` shallow clone) remains open in CI.
 
 **Goal:** a Moodle site can be connected to Engage with no hand-copied keys or URLs. A Moodle
 user can log in to Engage with their Moodle account and launch from a Moodle course into a new
