@@ -15,20 +15,32 @@ import hmac
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
+import requests
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 
 from engage.connectors.models import Connector
 from engage.connectors.services import request_sync, save_connector
-from engage.http_guard import GuardError, ResponseTooLarge, guarded_request, origin_of
+from engage.http_guard import (
+    STREAM_CHUNK_SIZE,
+    GuardError,
+    ResponseTooLarge,
+    check_declared_length,
+    guarded_request,
+    normalize_site_url,
+    origin_of,
+    read_capped_body,
+)
 from engage.identity.models import LoginProvider
 from engage.secret_store import SecretStoreError, encrypt, key_problem
 
@@ -44,13 +56,14 @@ RATE_LIMIT_ADDRESS_ATTEMPTS = 30
 RATE_LIMIT_WINDOW_SECONDS = 60
 JWKS_MAX_BYTES = 256 * 1024
 JWKS_TIMEOUT = (3.0, 5.0)
+JWKS_CACHE_TIMEOUT = 300
 MIN_JTI_LENGTH = 16
 MAX_SECRET_LENGTH = 512
 
 _ERRORS: dict[str, tuple[int, str]] = {
     "invalid_json": (400, "The body is not a JSON object."),
     "invalid_payload": (400, "The credentials in the body are missing or malformed."),
-    "base_url_mismatch": (400, "base_url must be on the same origin as the registered platform."),
+    "base_url_mismatch": (400, "base_url must match the registered platform's issuer URL."),
     "missing_assertion": (401, "Send the signed assertion as 'Authorization: Bearer <jwt>'."),
     "invalid_assertion": (
         401,
@@ -130,16 +143,20 @@ def _digest(value: str) -> str:
 
 
 def _rate_limit(bucket: str, limit: int) -> None:
-    """Count one attempt in a bucket and refuse past the limit.
+    """Count one attempt in a fixed-window bucket and refuse past the limit.
 
     Args:
-        bucket: Cache key suffix, for example a client address or a registration id.
+        bucket: Cache key suffix, for example a hashed client address or a registration id.
         limit: Attempts allowed per window.
 
     Raises:
         ConnectError: ``rate_limited`` past ``limit`` per window.
     """
-    key = f"lti-connect-attempts:{bucket}"
+    window = int(time.time() // RATE_LIMIT_WINDOW_SECONDS)
+    key = f"lti-connect-attempts:{bucket}:{window}"
+    existing = cache.get(key)
+    if isinstance(existing, int) and existing >= limit:
+        raise ConnectError("rate_limited")
     cache.add(key, 0, RATE_LIMIT_WINDOW_SECONDS)
     try:
         attempts = cache.incr(key)
@@ -173,39 +190,86 @@ def _peek_claims(token: str) -> tuple[str, str]:
     return issuer, audience
 
 
-def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noqa: ANN401
-    """Fetch the registration's JWKS through the SSRF guard and pick the signing key.
+def _fetch_jwks(registration: LTIRegistration) -> list[Any]:
+    """Fetch the platform's JWKS key list, bypassing the SSRF guard for staff-trusted URLs.
 
     Args:
-        registration: The registration whose ``jwks_url`` is read.
-        kid: Key id from the assertion header, if any.
+        registration: The registration whose JWKS endpoint is queried.
 
     Returns:
-        An RSA public key object.
+        The ``keys`` list from the JWKS JSON document.
 
     Raises:
-        ConnectError: ``jwks_unavailable`` if the keys cannot be fetched, ``bad_signature`` if no
-            key matches.
+        ConnectError: ``jwks_unavailable`` if the endpoint fails, redirects, is oversized, or
+            returns invalid JSON.
     """
+    if registration.trusted_internal_jwks_url:
+        try:
+            with requests.get(
+                registration.trusted_internal_jwks_url,
+                headers={"Accept": "application/json"},
+                timeout=JWKS_TIMEOUT,
+                allow_redirects=False,
+                stream=True,
+            ) as response:
+                if 300 <= response.status_code < 400 or response.status_code >= 400:
+                    raise ConnectError("jwks_unavailable")
+                check_declared_length(response.headers.get("Content-Length"), JWKS_MAX_BYTES)
+                raw = read_capped_body(
+                    response.iter_content(STREAM_CHUNK_SIZE), JWKS_MAX_BYTES
+                )
+            document = json.loads(raw)
+            if not isinstance(document, dict):
+                raise ValueError
+            keys = document.get("keys", [])
+            if not isinstance(keys, list):
+                raise ValueError
+            return keys
+        except (
+            requests.RequestException,
+            ResponseTooLarge,
+            ValueError,
+            AttributeError,
+            RecursionError,
+            TypeError,
+        ):
+            raise ConnectError("jwks_unavailable") from None
+
     allow_private = bool(settings.DEBUG) and bool(
         getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
     )
     try:
-        response = guarded_request(
+        guarded = guarded_request(
             "GET",
-            registration.jwks_url,
+            registration.platform_jwks_url,
             max_bytes=JWKS_MAX_BYTES,
             allow_http=bool(settings.DEBUG),
             allow_private=allow_private,
             timeout=JWKS_TIMEOUT,
         )
-        if response.status_code >= 400:
+        if guarded.status_code >= 400:
             raise ConnectError("jwks_unavailable")
-        keys = json.loads(response.body).get("keys", [])
+        document = json.loads(guarded.body)
+        if not isinstance(document, dict):
+            raise ValueError
+        keys = document.get("keys", [])
         if not isinstance(keys, list):
             raise ValueError
+        return keys
     except (GuardError, ResponseTooLarge, ValueError, AttributeError, RecursionError, TypeError):
         raise ConnectError("jwks_unavailable") from None
+
+
+def _matching_rsa_key(keys: list[Any], kid: str | None) -> Any | None:  # noqa: ANN401
+    """Pick the matching RSA signature key from a JWKS key list, or ``None`` if absent.
+
+    Args:
+        keys: List of JWK dictionaries from a platform JWKS response.
+        kid: Key id from the assertion header, if any.
+
+    Returns:
+        An RSA public key object, or ``None`` if no unique valid key matches.
+    """
     candidates = [
         key
         for key in keys
@@ -215,13 +279,42 @@ def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noq
         and (kid is None or key.get("kid") == kid)
     ]
     if kid is None and len(candidates) != 1:
-        raise ConnectError("bad_signature")
+        return None
     if not candidates:
-        raise ConnectError("bad_signature")
+        return None
     try:
         return jwt.PyJWK(candidates[0]).key
     except jwt.PyJWTError:
-        raise ConnectError("bad_signature") from None
+        return None
+
+
+def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noqa: ANN401
+    """Return the platform RSA signing key, using a short cache with single refetch on miss.
+
+    Args:
+        registration: The registration whose JWKS endpoint is read.
+        kid: Key id from the assertion header, if any.
+
+    Returns:
+        An RSA public key object.
+
+    Raises:
+        ConnectError: ``jwks_unavailable`` if the keys cannot be fetched, ``bad_signature`` if no
+            key matches.
+    """
+    cache_key = f"lti-connect-jwks:{_digest(registration.jwks_url.lower())}"
+    cached_keys = cache.get(cache_key)
+    if isinstance(cached_keys, list):
+        key = _matching_rsa_key(cached_keys, kid)
+        if key is not None:
+            return key
+    keys = _fetch_jwks(registration)
+    if keys:
+        cache.set(cache_key, keys, JWKS_CACHE_TIMEOUT)
+    key = _matching_rsa_key(keys, kid)
+    if key is None:
+        raise ConnectError("bad_signature")
+    return key
 
 
 def _verify_assertion(
@@ -300,12 +393,13 @@ def _text(value: object, *, max_length: int) -> str | None:
     return value if 0 < len(value) <= max_length else None
 
 
+@sensitive_variables("body", "data", "ws_token", "oauth", "csecret", "client_secret")
 def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentials:
     """Validate the body of a push.
 
     Args:
         body: The raw request body.
-        registration: The authenticated registration; ``base_url`` must match its issuer origin.
+        registration: The authenticated registration; ``base_url`` must match its issuer URL.
 
     Returns:
         The validated credentials.
@@ -324,10 +418,11 @@ def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentia
     if base_url is None or ws_token is None:
         raise ConnectError("invalid_payload")
     try:
-        same = origin_of(base_url) == origin_of(registration.issuer)
+        norm_base = normalize_site_url(base_url)
+        norm_issuer = normalize_site_url(registration.issuer)
     except ValueError:
         raise ConnectError("invalid_payload") from None
-    if not same:
+    if norm_base != norm_issuer:
         raise ConnectError("base_url_mismatch")
     site_name = _text(data.get("site_name"), max_length=100) or ""
     oauth = data.get("oauth")
@@ -340,7 +435,35 @@ def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentia
         if cid is None or csecret is None:
             raise ConnectError("invalid_payload")
         client_id, client_secret = cid, csecret
-    return _Credentials(base_url.rstrip("/"), site_name, ws_token, client_id, client_secret)
+    return _Credentials(norm_base, site_name, ws_token, client_id, client_secret)
+
+
+def _provider_has_conflicting_registration(
+    provider: LoginProvider, registration: LTIRegistration
+) -> bool:
+    """Return whether another registration already owns or conflicts with this provider.
+
+    Args:
+        provider: Candidate login provider.
+        registration: Registration being connected.
+
+    Returns:
+        True if any other registration linked to ``provider`` is enabled or belongs to a
+        different normalized site URL; False otherwise.
+    """
+    try:
+        reg_site = normalize_site_url(registration.issuer)
+    except ValueError:
+        return True
+    for other in provider.lti_registrations.exclude(pk=registration.pk):
+        if other.enabled:
+            return True
+        try:
+            if normalize_site_url(other.issuer) != reg_site:
+                return True
+        except ValueError:
+            return True
+    return False
 
 
 def _apply_provider(
@@ -357,22 +480,40 @@ def _apply_provider(
         The saved provider.
 
     Raises:
-        ConnectError: ``connector_conflict`` if the registration is paired with another kind of
-            provider or the client already belongs to a provider paired elsewhere.
+        ConnectError: ``connector_conflict`` if the registration is paired with another kind or
+            site of provider, or another conflicting registration owns the provider.
     """
     provider = registration.login_provider
-    if provider is not None and provider.kind != "moodle":
-        raise ConnectError("connector_conflict")
-    if provider is None:
+    if provider is not None:
+        if provider.kind != "moodle":
+            raise ConnectError("connector_conflict")
+        try:
+            same_site = normalize_site_url(provider.base_url) == credentials.base_url
+        except ValueError:
+            same_site = False
+        if not same_site or _provider_has_conflicting_registration(provider, registration):
+            raise ConnectError("connector_conflict")
+    else:
         provider = LoginProvider.objects.filter(
             kind="moodle", base_url=credentials.base_url, client_id=credentials.oauth_client_id
         ).first()
-        if provider is not None and provider.lti_registrations.exclude(pk=registration.pk).exists():
+        if provider is None:
+            for candidate in LoginProvider.objects.filter(
+                kind="moodle", client_id=credentials.oauth_client_id
+            ).order_by("pk"):
+                try:
+                    if normalize_site_url(candidate.base_url) == credentials.base_url:
+                        provider = candidate
+                        break
+                except ValueError:
+                    continue
+        if provider is not None and _provider_has_conflicting_registration(provider, registration):
             raise ConnectError("connector_conflict")
     if provider is None:
-        provider = LoginProvider(kind="moodle")
+        provider = LoginProvider(kind="moodle", base_url=credentials.base_url)
+    else:
+        provider.base_url = credentials.base_url
     provider.name = provider.name or name
-    provider.base_url = credentials.base_url
     provider.client_id = credentials.oauth_client_id
     if provider._state.adding:
         provider.enabled = True
@@ -422,6 +563,14 @@ def _apply_connector(
         connector = Connector.objects.filter(
             kind=Connector.Kind.MOODLE, base_url=credentials.base_url
         ).first()
+        if connector is None:
+            for candidate in Connector.objects.filter(kind=Connector.Kind.MOODLE).order_by("pk"):
+                try:
+                    if normalize_site_url(candidate.base_url) == credentials.base_url:
+                        connector = candidate
+                        break
+                except ValueError:
+                    continue
         if connector is not None and connector.registration_id not in (None, registration.pk):
             raise ConnectError("connector_conflict")
     created = connector is None
@@ -455,6 +604,7 @@ def _queue_sync(connector: Connector) -> None:
         logger.exception("Could not queue the first sync for connector %s", connector.pk)
 
 
+@sensitive_variables("authorization", "body", "token", "credentials")
 def handle_push(authorization: str, body: bytes, client_address: str = "") -> ConnectResult:
     """Authenticate a pushed credential set and store it.
 
@@ -473,7 +623,7 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
         raise ConnectError("too_large")
     # Pre-authentication limit per caller address: it bounds junk assertions and the JWKS fetches
     # they would trigger, without letting a stranger lock the real platform out.
-    _rate_limit(f"addr:{client_address or 'unknown'}", RATE_LIMIT_ADDRESS_ATTEMPTS)
+    _rate_limit(f"addr:{_digest(client_address or 'unknown')}", RATE_LIMIT_ADDRESS_ATTEMPTS)
     scheme, _, token = authorization.partition(" ")
     token = token.strip()
     if scheme.lower() != "bearer" or not token:

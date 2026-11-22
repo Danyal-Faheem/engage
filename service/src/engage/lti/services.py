@@ -24,6 +24,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.http_guard import normalize_site_url
 from engage.identity.models import LoginProvider
 
 from .models import (
@@ -710,13 +711,14 @@ def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
     )
 
     class BoundedRequestsSession(requests.Session):
-        """Requests session with strict timeouts for JWKS fetching."""
+        """Requests session with strict timeouts and disabled redirects for JWKS fetching."""
 
         def request(
             self, method: str, url: str | bytes, *args: Any, **kwargs: Any
         ) -> requests.Response:
-            """Send request with enforced timeout values."""
+            """Send request with enforced timeout values and redirects disabled."""
             kwargs["timeout"] = (JWKS_CONNECT_TIMEOUT, JWKS_READ_TIMEOUT)
+            kwargs["allow_redirects"] = False
             return super().request(method, url, *args, **kwargs)
 
     class GuardedJwksSession(requests.Session):
@@ -756,7 +758,10 @@ def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
             response.encoding = "utf-8"
             return response
 
-    if registration.source == LTIRegistration.Source.DYNAMIC:
+    if (
+        registration.source == LTIRegistration.Source.DYNAMIC
+        and not registration.trusted_internal_jwks_url
+    ):
         return GuardedJwksSession()
     return BoundedRequestsSession()
 
@@ -1256,7 +1261,7 @@ def public_base_url() -> str:
     if not settings.DEBUG:
         if base_url == PLACEHOLDER_PUBLIC_BASE_URL:
             raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is the placeholder.")
-        if not base_url.startswith("https://"):
+        if not base_url.lower().startswith("https://"):
             raise PublicUrlNotConfiguredError("ENGAGE_PUBLIC_BASE_URL must be https.")
     return base_url
 
@@ -1319,13 +1324,52 @@ def find_valid_invite(token: str) -> RegistrationInvite | None:
     """
     if not token or len(token) > INVITE_TOKEN_MAX_LENGTH:
         return None
-    invite = RegistrationInvite.objects.filter(token_hash=_digest(token)).first()
+    invite = (
+        RegistrationInvite.objects.select_related("login_provider")
+        .filter(token_hash=_digest(token))
+        .first()
+    )
     if invite is None or not invite.is_valid:
         return None
     return invite
 
 
-def approve_registration(registration: LTIRegistration, *, approved_by: User) -> bool:
+def _normalized_site(url: str) -> str:
+    """Return a canonical site URL, falling back to trimmed lowercase without trailing slashes.
+
+    Args:
+        url: Candidate site or issuer URL.
+
+    Returns:
+        Canonical site URL string.
+    """
+    try:
+        return normalize_site_url(url)
+    except ValueError:
+        return url.strip().rstrip("/").lower()
+
+
+def same_issuer_registrations(registration: LTIRegistration) -> list[LTIRegistration]:
+    """Return other registrations sharing the same normalized issuer site URL.
+
+    Args:
+        registration: The registration to match against.
+
+    Returns:
+        List of other LTIRegistration objects ordered by primary key.
+    """
+    target_site = _normalized_site(registration.issuer)
+    others = (
+        LTIRegistration.objects.select_related("login_provider")
+        .exclude(pk=registration.pk)
+        .order_by("pk")
+    )
+    return [other for other in others if _normalized_site(other.issuer) == target_site]
+
+
+def approve_registration(
+    registration: LTIRegistration, *, approved_by: User, supersede_same_issuer: bool = False
+) -> bool:
     """Enable a registration that staff have reviewed.
 
     Dynamic registrations are created disabled, so no launch from that platform is accepted until
@@ -1335,6 +1379,9 @@ def approve_registration(registration: LTIRegistration, *, approved_by: User) ->
     Args:
         registration: The registration to enable.
         approved_by: The staff user approving it.
+        supersede_same_issuer: When True, disable other registrations for the same normalized
+            issuer site and move their login provider (if compatible and unset), connectors,
+            and non-conflicting LTI identities to this registration.
 
     Returns:
         True if the registration was disabled and is now enabled, False if it already was.
@@ -1344,19 +1391,92 @@ def approve_registration(registration: LTIRegistration, *, approved_by: User) ->
     """
     if not approved_by.is_staff:
         raise PermissionDenied("Only staff can approve a registration.")
+
+    from engage.connectors.models import Connector
+
+    superseded_count = 0
     with transaction.atomic():
-        locked = LTIRegistration.objects.select_for_update().get(pk=registration.pk)
-        if locked.enabled:
-            return False
-        locked.enabled = True
-        locked.save(update_fields=["enabled", "updated_at"])
+        if supersede_same_issuer:
+            candidates = same_issuer_registrations(registration)
+            lock_ids = sorted({registration.pk, *(c.pk for c in candidates)})
+            locked_rows = list(
+                LTIRegistration.objects.select_for_update(of=("self",))
+                .select_related("login_provider")
+                .filter(pk__in=lock_ids)
+                .order_by("pk")
+            )
+            by_pk = {row.pk: row for row in locked_rows}
+            locked = by_pk[registration.pk]
+            if locked.enabled:
+                return False
+            target_site = _normalized_site(locked.issuer)
+            superseded = sorted(
+                (row for row in locked_rows if row.pk != locked.pk),
+                key=lambda row: (
+                    row.enabled,
+                    bool(row.login_provider and row.login_provider.enabled),
+                    row.updated_at,
+                    row.created_at,
+                ),
+                reverse=True,
+            )
+            for old in superseded:
+                if old.enabled:
+                    old.enabled = False
+                    old.save(update_fields=["enabled", "updated_at"])
+                if (
+                    locked.login_provider_id is None
+                    and old.login_provider_id is not None
+                    and old.login_provider is not None
+                    and _normalized_site(old.login_provider.base_url) == target_site
+                ):
+                    locked.login_provider_id = old.login_provider_id
+                    locked.login_provider = old.login_provider
+                for conn in (
+                    Connector.objects.select_for_update().filter(registration=old).order_by("pk")
+                ):
+                    conn.registration = locked
+                    conn.save(update_fields=["registration", "updated_at"])
+                existing_subjects = set(
+                    LTIIdentity.objects.filter(registration=locked).values_list(
+                        "subject", flat=True
+                    )
+                )
+                LTIIdentity.objects.filter(registration=old).exclude(
+                    subject__in=existing_subjects
+                ).update(registration=locked)
+                superseded_count += 1
+            locked.enabled = True
+            locked.save(update_fields=["enabled", "login_provider", "updated_at"])
+        else:
+            locked = (
+                LTIRegistration.objects.select_for_update(of=("self",))
+                .select_related("login_provider")
+                .get(pk=registration.pk)
+            )
+            if locked.enabled:
+                return False
+            locked.enabled = True
+            locked.save(update_fields=["enabled", "updated_at"])
+
     registration.enabled = True
-    logger.info(
-        "LTI registration approved: registration=%s family=%s by=%s",
-        locked.pk,
-        locked.platform_family or "-",
-        approved_by.pk,
-    )
+    registration.login_provider_id = locked.login_provider_id
+    registration.login_provider = locked.login_provider
+    if superseded_count:
+        logger.info(
+            "LTI registration approved: registration=%s family=%s by=%s superseded=%s",
+            locked.pk,
+            locked.platform_family or "-",
+            approved_by.pk,
+            superseded_count,
+        )
+    else:
+        logger.info(
+            "LTI registration approved: registration=%s family=%s by=%s",
+            locked.pk,
+            locked.platform_family or "-",
+            approved_by.pk,
+        )
     return True
 
 

@@ -641,3 +641,188 @@ def test_transport_error_detail_never_contains_the_url(connector: Connector) -> 
     detail = exc_info.value.detail()
     assert detail == "GET /api/user/v1/accounts (ConnectionError)"
     assert "alice-secret" not in detail
+
+
+@pytest.mark.django_db
+def test_guarded_host_refused_blocks_immediately_without_retry(
+    test_login_provider: LoginProvider,
+    allowlist: Any,
+    settings: Any,
+) -> None:
+    """Guarded mode refuses private/metadata IPs with forbidden, zero retries, zero connects."""
+    settings.DEBUG = False
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False
+    conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Metadata Target",
+        login_provider=test_login_provider,
+        base_url="https://169.254.169.254",
+        client_id="c",
+        client_secret_env="TEST_CONNECTOR_SECRET",
+    )
+    client = ConnectorHttpClient(conn, allowlist, backoff_factor=0.0, guarded=True)
+    with (
+        patch("engage.http_guard._connection_pool") as mock_pool,
+        patch("time.sleep") as mock_sleep,
+        pytest.raises(ConnectorHttpError) as exc_info,
+    ):
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "forbidden"
+    assert mock_pool.call_count == 0
+    assert mock_sleep.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected_code"),
+    [
+        ("redirect", "upstream_error"),
+        ("too_large", "too_large"),
+        ("encoding", "invalid_payload"),
+    ],
+)
+def test_guarded_terminal_guard_errors_do_not_retry(
+    connector: Connector,
+    allowlist: Any,
+    reason: str,
+    expected_code: str,
+) -> None:
+    """Redirect, too_large, and encoding GuardErrors fail immediately without retrying."""
+    from engage.http_guard import GuardError
+
+    client = ConnectorHttpClient(connector, allowlist, backoff_factor=0.0, guarded=True)
+    with (
+        patch("engage.connectors.http.guarded_request", side_effect=GuardError(reason)) as mock_req,
+        patch("time.sleep") as mock_sleep,
+        pytest.raises(ConnectorHttpError) as exc_info,
+    ):
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == expected_code
+    assert mock_req.call_count == 1
+    assert mock_sleep.call_count == 0
+
+
+@pytest.mark.parametrize("reason", ["transport", "unresolvable"])
+def test_guarded_transient_guard_errors_retry_then_fail(
+    connector: Connector,
+    allowlist: Any,
+    reason: str,
+) -> None:
+    """Transport and unresolvable GuardErrors retry up to max_attempts before failing."""
+    from engage.http_guard import GuardError
+
+    client = ConnectorHttpClient(
+        connector, allowlist, max_attempts=3, backoff_factor=0.0, guarded=True
+    )
+    with (
+        patch("engage.connectors.http.guarded_request", side_effect=GuardError(reason)) as mock_req,
+        patch("time.sleep") as mock_sleep,
+        pytest.raises(ConnectorHttpError) as exc_info,
+    ):
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "upstream_error"
+    assert mock_req.call_count == 3
+    assert mock_sleep.call_count == 2
+
+
+@pytest.mark.django_db
+def test_guarded_forwards_query_form_json_and_basic_auth(
+    test_login_provider: LoginProvider,
+    settings: Any,
+    local_server: Any,
+) -> None:
+    """Guarded mode merges query params, encodes form/JSON bodies, and forwards Basic auth."""
+    from requests.auth import HTTPBasicAuth
+
+    from local_server import RecordedRequest, StubResponse
+
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
+    srv = local_server()
+
+    def handle(_req: RecordedRequest) -> StubResponse:
+        return StubResponse(200, body=b'{"ok": true}', headers={"Content-Type": "application/json"})
+
+    srv.responder = handle
+    conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Local Guarded",
+        login_provider=test_login_provider,
+        base_url=f"http://127.0.0.1:{srv.port}",
+        client_id="c",
+        client_secret_env="TEST_CONNECTOR_SECRET",
+    )
+    rules = (
+        ("GET", re.compile(r"^/api/courses/v1/courses/.*$")),
+        ("POST", re.compile(r"^/oauth2/access_token/?$")),
+    )
+    client = ConnectorHttpClient(conn, rules, guarded=True)
+
+    get_resp = client.get(
+        "/api/courses/v1/courses/?existing=1",
+        params={"page": "2", "tag": ["a", "b"]},
+    )
+    assert get_resp.status_code == 200
+    assert get_resp.json() == {"ok": True}
+    assert srv.requests[0].path == "/api/courses/v1/courses/?existing=1&page=2&tag=a&tag=b"
+
+    form_resp = client.post(
+        "/oauth2/access_token",
+        data={"grant_type": "client_credentials"},
+        auth=HTTPBasicAuth("cid", "csec"),
+    )
+    assert form_resp.status_code == 200
+    assert srv.requests[1].headers["content-type"] == "application/x-www-form-urlencoded"
+    assert srv.requests[1].body == b"grant_type=client_credentials"
+    assert srv.requests[1].headers["authorization"] == "Basic Y2lkOmNzZWM="
+
+    json_resp = client.post(
+        "/oauth2/access_token",
+        json={"hello": "world"},
+        auth=("u", "p"),
+    )
+    assert json_resp.status_code == 200
+    assert srv.requests[2].headers["content-type"] == "application/json"
+    assert json.loads(srv.requests[2].body.decode("utf-8")) == {"hello": "world"}
+    assert srv.requests[2].headers["authorization"] == "Basic dTpw"
+
+
+@pytest.mark.django_db
+def test_guarded_redirect_and_too_large_against_local_server(
+    test_login_provider: LoginProvider,
+    allowlist: Any,
+    settings: Any,
+    local_server: Any,
+) -> None:
+    """Guarded mode refuses redirects and oversized bodies from a real server without retrying."""
+    from local_server import RecordedRequest, StubResponse
+
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
+    srv = local_server()
+    conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Local Guarded Limits",
+        login_provider=test_login_provider,
+        base_url=f"http://127.0.0.1:{srv.port}",
+        client_id="c",
+        client_secret_env="TEST_CONNECTOR_SECRET",
+    )
+    client = ConnectorHttpClient(conn, allowlist, max_bytes=64, max_attempts=3, guarded=True)
+
+    def redirect_handler(_req: RecordedRequest) -> StubResponse:
+        return StubResponse(302, headers={"Location": "https://evil.example.net/"})
+
+    srv.responder = redirect_handler
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "upstream_error"
+    assert len(srv.requests) == 1
+
+    def big_handler(_req: RecordedRequest) -> StubResponse:
+        return StubResponse(200, body=b"x" * 128)
+
+    srv.responder = big_handler
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("/api/courses/v1/courses/test")
+    assert exc_info.value.error_code == "too_large"
+    assert len(srv.requests) == 2

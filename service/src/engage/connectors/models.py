@@ -160,10 +160,10 @@ class Connector(models.Model):
         would link A's user 5 to B's roster id 5.
 
         Raises:
-            ValidationError: If the registration issuer and the base URL have different origins.
+            ValidationError: If the registration issuer and the base URL do not match.
         """
         from engage.connectors.adapters import Capability, get_adapter
-        from engage.http_guard import origin_of
+        from engage.http_guard import normalize_site_url
 
         registration = self.registration
         if registration is None or not self.base_url:
@@ -175,15 +175,15 @@ class Connector(models.Model):
         if Capability.LTI_SUBJECT_IS_USER_ID not in capabilities:
             return
         try:
-            same = origin_of(registration.issuer) == origin_of(self.base_url)
+            same = normalize_site_url(registration.issuer) == normalize_site_url(self.base_url)
         except ValueError:
             same = False
         if not same:
             raise ValidationError(
                 {
                     "registration": (
-                        "The LTI registration issuer must be on the same origin as the "
-                        "connector base URL, otherwise users of two sites would be mixed up."
+                        "The LTI registration issuer must match the connector base URL, "
+                        "otherwise users of two sites would be mixed up."
                     )
                 }
             )

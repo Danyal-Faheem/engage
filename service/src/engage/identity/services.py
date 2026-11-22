@@ -134,7 +134,7 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
     """
     with transaction.atomic():
         existing_identity = (
-            LTIIdentity.objects.select_for_update()
+            LTIIdentity.objects.select_for_update(of=("self",))
             .select_related("user")
             .filter(registration=pending.registration, subject=pending.subject)
             .first()
@@ -152,7 +152,7 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             except IntegrityError:
                 # Concurrent creation occurred; re-fetch under lock
                 existing_identity = (
-                    LTIIdentity.objects.select_for_update()
+                    LTIIdentity.objects.select_for_update(of=("self",))
                     .select_related("user")
                     .get(registration=pending.registration, subject=pending.subject)
                 )
@@ -160,8 +160,13 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
         if existing_identity.user_id == oauth_user.pk:
             return oauth_user
 
-        old_user = User.objects.select_for_update().get(pk=existing_identity.user_id)
-        locked_oauth_user = User.objects.select_for_update().get(pk=oauth_user.pk)
+        # Acquire locks in sorted primary key order to prevent deadlocks (ACT-10)
+        users_by_id = {
+            uid: User.objects.select_for_update().get(pk=uid)
+            for uid in sorted([existing_identity.user_id, oauth_user.pk])
+        }
+        old_user = users_by_id[existing_identity.user_id]
+        locked_oauth_user = users_by_id[oauth_user.pk]
 
         # Adoption safety guard: only true unlinked LTI orphans can be adopted
         is_orphan = (
@@ -170,6 +175,7 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             and not old_user.is_staff
             and not old_user.is_superuser
             and not ProviderAccount.objects.filter(user=old_user).exists()
+            and not old_user.lti_identities.exclude(pk=existing_identity.pk).exists()
         )
 
         if not is_orphan:

@@ -716,10 +716,28 @@ def register_view(request: HttpRequest, invite_token: str) -> HttpResponse:
     )
 
 
+def _client_address(request: HttpRequest) -> str:
+    """Return the caller's IP address, trusting X-Forwarded-For only behind a trusted proxy.
+
+    Args:
+        request: The incoming HTTP request.
+
+    Returns:
+        Client IP address string, or empty string if unavailable.
+    """
+    if getattr(settings, "SECURE_PROXY_SSL_HEADER", None) is not None:
+        forwarded = str(request.META.get("HTTP_X_FORWARDED_FOR", ""))
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            return parts[-1]
+    return str(request.META.get("REMOTE_ADDR", ""))
+
+
 @csrf_exempt
 @require_POST
 @sensitive_post_parameters()
 @never_cache
+@sensitive_variables("body")
 def platform_connect_view(request: HttpRequest) -> JsonResponse:
     """Accept connector credentials pushed by a registered platform, authenticated by its JWT.
 
@@ -737,7 +755,7 @@ def platform_connect_view(request: HttpRequest) -> JsonResponse:
     body = request.read(MAX_BODY_BYTES + 1)
     try:
         result = handle_push(
-            request.META.get("HTTP_AUTHORIZATION", ""), body, request.META.get("REMOTE_ADDR", "")
+            request.META.get("HTTP_AUTHORIZATION", ""), body, _client_address(request)
         )
     except ConnectError as error:
         return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)

@@ -5,7 +5,7 @@ from django.test import Client
 from django.urls import reverse
 
 from engage.accounts.models import User
-from engage.connectors.models import Connector, SyncJob
+from engage.connectors.models import Connector, SiteGroup, SyncJob
 from engage.events.models import Event
 from engage.events.services import create_event
 from engage.identity.models import LoginProvider
@@ -207,3 +207,94 @@ def test_sync_job_admin_shows_the_failure_detail(admin_client: Client) -> None:
     listing = admin_client.get(reverse("admin:connectors_syncjob_changelist"))
     assert listing.status_code == 200
     assert detail.encode() in listing.content
+
+
+def _make_moodle_connector() -> Connector:
+    """Create an enabled Moodle connector backed by a LoginProvider."""
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Moodle provider",
+        base_url="https://moodle.example.edu",
+        client_id="moodle-login",
+        client_secret_env="MOODLE_LOGIN_SECRET",
+    )
+    return Connector.objects.create(
+        kind=Connector.Kind.MOODLE,
+        name="Moodle connector",
+        login_provider=provider,
+        base_url="https://moodle.example.edu",
+        client_secret_env="ENGAGE_MOODLE_SECRET",
+        enabled=True,
+    )
+
+
+@pytest.mark.django_db
+def test_site_group_admin_enabling_tracked_persists_and_queues_catalogue_sync(
+    admin_client: Client,
+) -> None:
+    """POSTing tracked=on to SiteGroupAdmin persists tracked=True and queues a catalogue job."""
+    connector = _make_moodle_connector()
+    group = SiteGroup.objects.create(
+        connector=connector, external_id="101", name="Cohort 101", tracked=False
+    )
+
+    response = admin_client.post(
+        reverse("admin:connectors_sitegroup_change", args=[group.pk]),
+        {"tracked": "on"},
+    )
+
+    assert response.status_code == 302
+    group.refresh_from_db()
+    assert group.tracked is True
+    assert SyncJob.objects.filter(
+        connector=connector,
+        course__isnull=True,
+        program__isnull=True,
+        status=SyncJob.Status.QUEUED,
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_site_group_admin_disabling_tracked_persists_false(admin_client: Client) -> None:
+    """POSTing an unchecked form to SiteGroupAdmin persists tracked=False."""
+    connector = _make_moodle_connector()
+    group = SiteGroup.objects.create(
+        connector=connector, external_id="102", name="Cohort 102", tracked=True
+    )
+
+    response = admin_client.post(
+        reverse("admin:connectors_sitegroup_change", args=[group.pk]),
+        {},
+    )
+
+    assert response.status_code == 302
+    group.refresh_from_db()
+    assert group.tracked is False
+
+
+@pytest.mark.django_db
+def test_site_group_admin_retracking_reactivates_archived_space(
+    admin_client: Client, admin_user: User
+) -> None:
+    """Re-tracking a SiteGroup with an archived space in admin reactivates the space."""
+    connector = _make_moodle_connector()
+    space = create_organization(admin_user, slug="cohort-103", name="Cohort 103")
+    archive_organization(admin_user, space)
+    group = SiteGroup.objects.create(
+        connector=connector,
+        external_id="103",
+        name="Cohort 103",
+        tracked=False,
+        space=space,
+    )
+
+    response = admin_client.post(
+        reverse("admin:connectors_sitegroup_change", args=[group.pk]),
+        {"tracked": "on"},
+    )
+
+    assert response.status_code == 302
+    group.refresh_from_db()
+    space.refresh_from_db()
+    assert group.tracked is True
+    assert space.status == Organization.Status.ACTIVE

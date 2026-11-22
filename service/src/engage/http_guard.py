@@ -83,6 +83,105 @@ def origin_of(url: str) -> tuple[str, str, int | None]:
     return scheme, (parts.hostname or "").lower(), port
 
 
+def normalize_site_url(url: str) -> str:
+    """Canonicalize an LMS site base URL and reject malformed or unsafe inputs.
+
+    Args:
+        url: Candidate http or https site URL.
+
+    Returns:
+        Canonical URL with lower-cased scheme and IDNA-ASCII host, bracketed IPv6 literal when
+        applicable, default ports omitted, and trailing path slashes stripped.
+
+    Raises:
+        ValueError: If the URL is not a valid http or https site URL without userinfo, query
+            parameters, fragments, whitespace, control characters, or backslashes.
+    """
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(
+            ord(char) <= 0x20 or ord(char) == 0x7F or char.isspace() or char in {"\\", "#", "?"}
+            for char in url
+        )
+    ):
+        raise ValueError("Invalid site URL.")
+    parts = urllib.parse.urlsplit(url)
+    port = parts.port
+    scheme = parts.scheme.lower()
+    if scheme not in _DEFAULT_PORTS:
+        raise ValueError("Site URL must use http or https.")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("Site URL must not contain userinfo.")
+    if not parts.hostname or port == 0:
+        raise ValueError("Site URL must include a valid host and non-zero port.")
+    if parts.query or parts.fragment:
+        raise ValueError("Site URL must not contain a query or fragment.")
+    if any(seg == ".." for seg in urllib.parse.unquote(parts.path).split("/")):
+        raise ValueError("Site URL must not contain path traversal.")
+    try:
+        host = parts.hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise ValueError("Site URL contains an invalid hostname.") from exc
+    formatted_host = f"[{host}]" if ":" in host else host
+    if port is None or port == _DEFAULT_PORTS[scheme]:
+        host_port = formatted_host
+    else:
+        host_port = f"{formatted_host}:{port}"
+    path = parts.path.rstrip("/")
+    return f"{scheme}://{host_port}{path}"
+
+
+def url_is_under_site(url: str, site_url: str) -> bool:
+    """Check whether a URL matches a site's origin and resides under its path prefix.
+
+    Args:
+        url: Candidate URL to check.
+        site_url: Configured site base URL (root or subdirectory deployment).
+
+    Returns:
+        True when ``url`` is a valid http/https URL matching ``site_url``'s origin and residing
+        at or beneath ``site_url``'s path prefix; False otherwise.
+    """
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(
+            ord(char) <= 0x20 or ord(char) == 0x7F or char.isspace() or char == "\\" for char in url
+        )
+    ):
+        return False
+    try:
+        normalized_site = normalize_site_url(site_url)
+        url_parts = urllib.parse.urlsplit(url)
+        url_port = url_parts.port
+        url_scheme = url_parts.scheme.lower()
+        if url_scheme not in _DEFAULT_PORTS:
+            return False
+        if (
+            url_parts.username is not None
+            or url_parts.password is not None
+            or "@" in url_parts.netloc
+        ):
+            return False
+        if not url_parts.hostname or url_port == 0:
+            return False
+        url_host = url_parts.hostname.encode("idna").decode("ascii").lower()
+        url_origin = (url_scheme, url_host, url_port or _DEFAULT_PORTS[url_scheme])
+        if url_origin != origin_of(normalized_site):
+            return False
+    except ValueError:
+        return False
+
+    site_path = urllib.parse.urlsplit(normalized_site).path
+    url_path = url_parts.path
+    if any(seg == ".." for seg in urllib.parse.unquote(url_path).split("/")):
+        return False
+    if site_path == "":
+        return True
+    return url_path == site_path or url_path.startswith(site_path + "/")
+
+
 def check_declared_length(content_length: str | None, max_bytes: int) -> None:
     """Refuse a response whose Content-Length announces a body over the cap.
 
@@ -409,6 +508,7 @@ def guarded_request(
     allow_http: bool = False,
     allow_private: bool = False,
     timeout: tuple[float, float] = (DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT),
+    total_deadline: float | None = None,
 ) -> GuardedResponse:
     """Send one HTTP request to a URL a remote party supplied, without trusting it.
 
@@ -427,6 +527,8 @@ def guarded_request(
         allow_http: Accept plain http (development only).
         allow_private: Accept loopback and private addresses (development only).
         timeout: (connect, read) timeouts in seconds.
+        total_deadline: Overall deadline in seconds for reading the response. Defaults to
+            ``TOTAL_DEADLINE_SECONDS`` when ``None``.
 
     Returns:
         The status, headers and bounded body. The body of an error status that is over
@@ -445,7 +547,8 @@ def guarded_request(
         **(headers or {}),
         "Host": target.host_header,
     }
-    deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
+    effective_deadline = TOTAL_DEADLINE_SECONDS if total_deadline is None else total_deadline
+    deadline = time.monotonic() + effective_deadline
     last_error: BaseException | None = None
     for address in addresses:
         pool = _connection_pool(

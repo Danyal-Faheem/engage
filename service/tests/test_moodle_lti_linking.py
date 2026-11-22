@@ -246,6 +246,38 @@ def test_connector_clean_refuses_a_registration_from_another_site(
 
 
 @pytest.mark.django_db
+def test_connector_clean_rejects_subdirectory_mismatch() -> None:
+    """Two Moodle installs under different path prefixes on one host must not be linked."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://moodle.example.edu/dept-a",
+        client_id="lti-dept-a",
+        auth_login_url="https://moodle.example.edu/dept-a/mod/lti/auth.php",
+        auth_token_url="https://moodle.example.edu/dept-a/mod/lti/token.php",
+        platform_jwks_url="https://moodle.example.edu/dept-a/mod/lti/certs.php",
+    )
+    mismatch = Connector(
+        kind=Connector.Kind.MOODLE,
+        name="Dept B",
+        base_url="https://moodle.example.edu/dept-b",
+        registration=reg,
+        client_secret_env="X_TOKEN",
+    )
+    with pytest.raises(ValidationError) as excinfo:
+        mismatch.full_clean()
+    assert "registration" in excinfo.value.message_dict
+    assert "must match the connector base URL" in excinfo.value.message_dict["registration"][0]
+
+    matching = Connector(
+        kind=Connector.Kind.MOODLE,
+        name="Dept A",
+        base_url="https://moodle.example.edu/dept-a/",
+        registration=reg,
+        client_secret_env="X_TOKEN",
+    )
+    matching.full_clean()
+
+
+@pytest.mark.django_db
 def test_moodle_connector_requires_https_outside_debug(
     registration: LTIRegistration, settings: Any
 ) -> None:

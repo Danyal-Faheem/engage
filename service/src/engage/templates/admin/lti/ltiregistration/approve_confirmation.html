@@ -30,7 +30,22 @@
   {% for row in rows %}
     <tr>
       <td>{{ row.registration.platform_family|default:"unknown" }} {{ row.registration.platform_version }} ({{ row.registration.get_source_display }})</td>
-      <td>{{ row.registration.issuer }}</td>
+      <td>
+        {{ row.registration.issuer }}
+        {% if row.same_issuer %}
+        <br><strong>Existing registrations for this issuer:</strong>
+        <ul>
+          {% for old in row.same_issuer %}
+          <li>
+            <code>{{ old.registration.client_id }}</code>
+            ({% if old.registration.enabled %}enabled{% else %}disabled{% endif %},
+            {{ old.connector_count }} connector(s),
+            {{ old.identity_count }} identity(ies))
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </td>
       <td>{{ row.registration.client_id }}</td>
       <td>{{ row.registration.auth_login_url }}<br>{{ row.registration.auth_token_url }}<br>{{ row.registration.platform_jwks_url }}
         {% if row.foreign_endpoints %}
@@ -43,7 +58,16 @@
         <strong>None.</strong> Launches will fail until you add the platform's deployment ID.
         {% endif %}
       </td>
-      <td>{{ row.registration.login_provider|default:"none (LTI-only users)" }}</td>
+      <td>
+        {% if row.registration.login_provider %}
+          {{ row.registration.login_provider }}<br><code>{{ row.registration.login_provider.base_url }}</code>
+          {% if row.provider_site_mismatch %}
+          <br><strong>Warning:</strong> login provider address does not match the issuer.
+          {% endif %}
+        {% else %}
+          none (LTI-only users)
+        {% endif %}
+      </td>
     </tr>
   {% endfor %}
   </tbody>
@@ -55,6 +79,14 @@
   {% endfor %}
   <input type="hidden" name="action" value="approve_and_enable">
   <input type="hidden" name="post" value="yes">
+  {% if has_same_issuer %}
+  <p>
+    <label for="id_supersede_same_issuer">
+      <input type="checkbox" id="id_supersede_same_issuer" name="supersede_same_issuer" value="yes" checked>
+      Supersede existing registrations for the same issuer (disable them and move connectors and LTI identities to the newly approved registration)
+    </label>
+  </p>
+  {% endif %}
   <div class="submit-row">
     <input type="submit" class="default" value="Approve and enable">
     <a href="{% url 'admin:lti_ltiregistration_changelist' %}" class="button cancel-link">Cancel</a>

@@ -479,3 +479,106 @@ def test_sync_query_count_is_constant_for_moodle_rosters(
     with CaptureQueriesContext(connection) as second:
         _run_sync(connector, large, _fresh(connector, site), monkeypatch)
     assert len(first) == len(second)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("target_ip", ["127.0.0.1", "10.0.0.5", "169.254.169.254"])
+@pytest.mark.parametrize("mode", ["pushed", "dynamic"])
+def test_pushed_or_dynamic_moodle_connector_refuses_internal_ips(
+    settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    target_ip: str,
+    mode: str,
+) -> None:
+    """Pushed/dynamic Moodle connectors route through SSRF guard and refuse internal IPs."""
+    from unittest.mock import patch
+
+    from engage.lti.models import LTIRegistration
+    from engage.secret_store import encrypt, generate_key
+
+    settings.DEBUG = False
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False
+    settings.ENGAGE_SECRETS_KEYS = [generate_key()]
+    base = f"https://{target_ip}"
+
+    reg = LTIRegistration.objects.create(
+        issuer=base,
+        client_id=f"lti-{mode}-{target_ip}",
+        auth_login_url=f"{base}/mod/lti/auth.php",
+        auth_token_url=f"{base}/mod/lti/token.php",
+        platform_jwks_url=f"{base}/mod/lti/certs.php",
+        source=(
+            LTIRegistration.Source.DYNAMIC
+            if mode == "dynamic"
+            else LTIRegistration.Source.MANUAL
+        ),
+    )
+    if mode == "pushed":
+        conn = Connector.objects.create(
+            kind=Connector.Kind.MOODLE,
+            name=f"Moodle {mode}",
+            registration=reg,
+            base_url=base,
+            client_secret_encrypted=encrypt(TOKEN),
+        )
+    else:
+        monkeypatch.setenv("TEST_MOODLE_WS_TOKEN", TOKEN)
+        conn = Connector.objects.create(
+            kind=Connector.Kind.MOODLE,
+            name=f"Moodle {mode}",
+            registration=reg,
+            base_url=base,
+            client_secret_env="TEST_MOODLE_WS_TOKEN",
+        )
+
+    built = MoodleConnectorAdapter(conn)
+    assert built.client._use_guard is True
+    with (
+        patch("engage.http_guard._connection_pool") as mock_pool,
+        pytest.raises(ConnectorHttpError) as exc_info,
+    ):
+        built.get_course("2")
+    assert exc_info.value.error_code == "forbidden"
+    assert mock_pool.call_count == 0
+
+
+@pytest.mark.django_db
+def test_moodle_connector_with_internal_base_url_bypasses_guard(settings: Any) -> None:
+    """Explicit internal_base_url bypasses guarded_request even for pushed Moodle connectors."""
+    from unittest.mock import patch
+
+    from engage.lti.models import LTIRegistration
+    from engage.secret_store import encrypt, generate_key
+    from moodle_support import response
+
+    settings.ENGAGE_SECRETS_KEYS = [generate_key()]
+    reg = LTIRegistration.objects.create(
+        issuer="https://moodle.example.edu",
+        client_id="lti-internal",
+        auth_login_url="https://moodle.example.edu/mod/lti/auth.php",
+        auth_token_url="https://moodle.example.edu/mod/lti/token.php",
+        platform_jwks_url="https://moodle.example.edu/mod/lti/certs.php",
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    conn = Connector.objects.create(
+        kind=Connector.Kind.MOODLE,
+        name="Moodle Internal",
+        registration=reg,
+        base_url="https://moodle.example.edu",
+        internal_base_url="https://moodle.internal",
+        client_secret_encrypted=encrypt(TOKEN),
+    )
+    built = MoodleConnectorAdapter(conn)
+    assert built.client._use_guard is False
+    with (
+        patch("engage.connectors.http.guarded_request") as mock_guard,
+        patch.object(
+            built.client.session,
+            "request",
+            return_value=response({"courses": []}),
+        ) as mock_session,
+    ):
+        assert built.get_course("2") is None
+    assert mock_guard.call_count == 0
+    assert mock_session.call_count == 1
+    assert mock_session.call_args.kwargs["url"] == "https://moodle.internal/webservice/rest/server.php"

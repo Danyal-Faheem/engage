@@ -443,3 +443,150 @@ def test_callback_refuses_a_moodle_account_that_is_not_the_launching_user(
     assert not LTIIdentity.objects.exists()
     pending.refresh_from_db()
     assert pending.consumed_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("target_ip", ["127.0.0.1", "10.0.0.5", "169.254.169.254"])
+@pytest.mark.parametrize("mode", ["pushed", "dynamic"])
+def test_pushed_or_dynamic_moodle_login_refuses_internal_ips(
+    settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    target_ip: str,
+    mode: str,
+) -> None:
+    """Pushed/dynamic Moodle LoginProviders refuse internal IPs on token, JWKS, and userinfo."""
+    from engage.identity.adapters.moodle import _http
+    from engage.secret_store import encrypt, generate_key
+
+    settings.DEBUG = False
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False
+    settings.ENGAGE_SECRETS_KEYS = [generate_key()]
+    base = f"https://{target_ip}"
+
+    if mode == "pushed":
+        lp = LoginProvider.objects.create(
+            kind="moodle",
+            name=f"Moodle {mode}",
+            base_url=base,
+            client_id=f"cid-{mode}-{target_ip}",
+            client_secret_encrypted=encrypt("s3cret-value"),
+        )
+    else:
+        monkeypatch.setenv("TEST_MOODLE_SECRET", "s3cret-value")
+        lp = LoginProvider.objects.create(
+            kind="moodle",
+            name=f"Moodle {mode}",
+            base_url=base,
+            client_id=f"cid-{mode}-{target_ip}",
+            client_secret_env="TEST_MOODLE_SECRET",
+        )
+        LTIRegistration.objects.create(
+            issuer=base,
+            client_id=f"lti-{mode}-{target_ip}",
+            auth_login_url=f"{base}/mod/lti/auth.php",
+            auth_token_url=f"{base}/mod/lti/token.php",
+            platform_jwks_url=f"{base}/mod/lti/certs.php",
+            login_provider=lp,
+            source=LTIRegistration.Source.DYNAMIC,
+        )
+
+    adapter = MoodleOAuthAdapter(lp)
+    assert adapter._use_guard is True
+
+    with patch("engage.http_guard._connection_pool") as mock_pool:
+        with pytest.raises(MoodleOAuthError, match="host_refused"):
+            adapter.exchange("code", VERIFIER, REDIRECT)
+        with pytest.raises(MoodleOAuthError, match="host_refused"):
+            _http("GET", adapter.jwks_endpoint, guarded=adapter._use_guard)
+        with pytest.raises(MoodleOAuthError, match="host_refused"):
+            _http(
+                "GET",
+                adapter.userinfo_endpoint,
+                headers={"Authorization": "Bearer tok"},
+                guarded=adapter._use_guard,
+            )
+        assert adapter._fetch_jwks() == {"keys": []}
+        assert adapter._fetch_userinfo("tok", "4") == {}
+        assert mock_pool.call_count == 0
+
+
+@pytest.mark.django_db
+def test_moodle_login_with_internal_base_url_bypasses_guard(
+    settings: Any,
+    signing_key: rsa.RSAPrivateKey,
+    jwks: dict[str, Any],
+) -> None:
+    """Explicit internal_base_url bypasses guarded_request for pushed/dynamic LoginProviders."""
+    from unittest.mock import MagicMock
+
+    from engage.secret_store import encrypt, generate_key
+
+    settings.ENGAGE_SECRETS_KEYS = [generate_key()]
+    lp = LoginProvider.objects.create(
+        kind="moodle",
+        name="Moodle Internal",
+        base_url=BASE,
+        internal_base_url="https://moodle.internal",
+        client_id=CLIENT_ID,
+        client_secret_encrypted=encrypt("s3cret-value"),
+    )
+    LTIRegistration.objects.create(
+        issuer=BASE,
+        client_id="lti-internal",
+        auth_login_url=f"{BASE}/mod/lti/auth.php",
+        auth_token_url=f"{BASE}/mod/lti/token.php",
+        platform_jwks_url=f"{BASE}/mod/lti/certs.php",
+        login_provider=lp,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    adapter = MoodleOAuthAdapter(lp)
+    assert adapter._use_guard is False
+
+    token_body = json.dumps(
+        {
+            "access_token": "opaque",
+            "token_type": "Bearer",
+            "id_token": make_id_token(signing_key),
+        }
+    ).encode()
+    jwks_body = json.dumps(jwks).encode()
+    userinfo_body = json.dumps(
+        {
+            "sub": "4",
+            "name": "Learner Four",
+            "preferred_username": "learner4",
+            "email": "learner4@example.edu",
+        }
+    ).encode()
+
+    def fake_requests_request(method: str, url: str, **_kwargs: Any) -> MagicMock:
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        resp.status_code = 200
+        if url.endswith("/token.php"):
+            resp.iter_content.return_value = [token_body]
+        elif url.endswith("/jwks.php"):
+            resp.iter_content.return_value = [jwks_body]
+        elif url.endswith("/userinfo.php"):
+            resp.iter_content.return_value = [userinfo_body]
+        else:
+            raise AssertionError(f"Unexpected URL: {url}")
+        return resp
+
+    with (
+        patch("engage.identity.adapters.moodle.guarded_request") as mock_guard,
+        patch(
+            "engage.identity.adapters.moodle.requests.request",
+            side_effect=fake_requests_request,
+        ) as mock_req,
+    ):
+        profile = adapter.exchange("code", VERIFIER, REDIRECT)
+
+    assert profile.external_user_id == "4"
+    assert mock_guard.call_count == 0
+    assert [call.args[1] for call in mock_req.call_args_list] == [
+        "https://moodle.internal/local/oauth2/token.php",
+        "https://moodle.internal/local/oauth2/jwks.php",
+        "https://moodle.internal/local/oauth2/userinfo.php",
+    ]

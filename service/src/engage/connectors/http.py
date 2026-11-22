@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import email.utils
+import json as json_lib
 import logging
 import re
 import time
@@ -12,15 +14,26 @@ from datetime import UTC, datetime
 from typing import Any
 
 import requests
+from django.conf import settings
 from django.core.cache import cache
 from requests.auth import HTTPBasicAuth
 
 from engage.connectors.models import Connector
 from engage.http_guard import (
     DEFAULT_CONNECT_TIMEOUT,
+    REASON_ENCODING,
+    REASON_HOST_REFUSED,
+    REASON_REDIRECT,
+    REASON_TOO_LARGE,
+    REASON_TRANSPORT,
+    REASON_UNRESOLVABLE,
+    REASON_URL,
     STREAM_CHUNK_SIZE,
+    TOTAL_DEADLINE_SECONDS,
+    GuardError,
     ResponseTooLarge,
     check_declared_length,
+    guarded_request,
     read_capped_body,
 )
 from engage.http_guard import origin_of as _origin_of
@@ -191,6 +204,7 @@ class ConnectorHttpClient:
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
         session: requests.Session | None = None,
+        guarded: bool = False,
     ) -> None:
         """Initialize ConnectorHttpClient.
 
@@ -207,6 +221,8 @@ class ConnectorHttpClient:
             max_attempts: Maximum retry attempts for transient errors.
             backoff_factor: Base factor for exponential backoff calculations.
             session: Optional pre-configured requests.Session.
+            guarded: When True and no custom session is injected, route outbound requests through
+                ``engage.http_guard.guarded_request``.
         """
         self.connector = connector
         self.allowlist = tuple(allowlist)
@@ -220,6 +236,7 @@ class ConnectorHttpClient:
         self.max_attempts = max_attempts
         self.backoff_factor = backoff_factor
         self.session = session or requests.Session()
+        self._use_guard = bool(guarded) and session is None
 
     def __repr__(self) -> str:
         """Return safe debug representation without secrets."""
@@ -462,6 +479,107 @@ class ConnectorHttpClient:
         response._content = content_bytes
         return content_bytes
 
+    def _send_guarded(
+        self,
+        method: str,
+        full_url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        data: Any = None,
+        json: Any = None,
+        headers: Mapping[str, str] | None = None,
+        auth: Any = None,
+    ) -> requests.Response:
+        """Send one HTTP request through the SSRF guard and wrap it as a requests.Response.
+
+        Args:
+            method: HTTP method.
+            full_url: Resolved absolute target URL.
+            params: Optional query parameters to merge onto the URL.
+            data: Optional form mapping, bytes, or string body.
+            json: Optional JSON-serializable payload.
+            headers: Optional request headers.
+            auth: Optional HTTPBasicAuth or (username, password) tuple.
+
+        Returns:
+            Buffered requests.Response built from the GuardedResponse.
+        """
+        target_url = full_url
+        if params:
+            parts = urllib.parse.urlsplit(full_url)
+            query_items: list[tuple[str, Any]] = list(
+                urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+            )
+            for key, value in params.items():
+                if value is not None:
+                    query_items.append((str(key), value))
+            target_url = urllib.parse.urlunsplit(
+                (
+                    parts.scheme,
+                    parts.netloc,
+                    parts.path,
+                    urllib.parse.urlencode(query_items, doseq=True),
+                    parts.fragment,
+                )
+            )
+
+        send_headers = dict(headers or {})
+        if auth is not None and not any(k.lower() == "authorization" for k in send_headers):
+            username: str | bytes | None = None
+            password: str | bytes | None = None
+            if isinstance(auth, HTTPBasicAuth):
+                username, password = auth.username, auth.password
+            elif isinstance(auth, tuple) and len(auth) == 2:
+                username, password = auth
+            if username is not None and password is not None:
+                user_str = (
+                    username.decode("utf-8") if isinstance(username, bytes) else str(username)
+                )
+                pass_str = (
+                    password.decode("utf-8") if isinstance(password, bytes) else str(password)
+                )
+                encoded = base64.b64encode(f"{user_str}:{pass_str}".encode()).decode("ascii")
+                send_headers["Authorization"] = f"Basic {encoded}"
+
+        body_bytes: bytes | None
+        if json is not None:
+            body_bytes = json_lib.dumps(json).encode("utf-8")
+            if not any(k.lower() == "content-type" for k in send_headers):
+                send_headers["Content-Type"] = "application/json"
+        elif isinstance(data, Mapping):
+            body_bytes = urllib.parse.urlencode(data, doseq=True).encode("utf-8")
+            if not any(k.lower() == "content-type" for k in send_headers):
+                send_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif isinstance(data, bytes):
+            body_bytes = data
+        elif isinstance(data, str):
+            body_bytes = data.encode("utf-8")
+        else:
+            body_bytes = None
+
+        allow_private = bool(settings.DEBUG) and bool(
+            getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
+        )
+        deadline = max(TOTAL_DEADLINE_SECONDS, self.timeout[0] + self.timeout[1] + 10.0)
+        guarded_resp = guarded_request(
+            method.upper(),
+            target_url,
+            max_bytes=self.max_bytes,
+            headers=send_headers,
+            body=body_bytes,
+            allow_http=bool(settings.DEBUG),
+            allow_private=allow_private,
+            timeout=self.timeout,
+            total_deadline=deadline,
+        )
+        resp = requests.Response()
+        resp.status_code = guarded_resp.status_code
+        resp.headers = requests.structures.CaseInsensitiveDict(guarded_resp.headers)
+        resp._content = guarded_resp.body
+        resp.url = target_url
+        resp.encoding = "utf-8"
+        return resp
+
     def request(
         self,
         method: str,
@@ -534,18 +652,76 @@ class ConnectorHttpClient:
             )
 
             try:
-                resp = self.session.request(
-                    method=method.upper(),
-                    url=full_url,
-                    params=params,
-                    data=data,
-                    json=json,
-                    headers=dict(req_headers),
-                    auth=auth,
-                    timeout=self.timeout,
-                    stream=True,
-                    allow_redirects=False,
-                )
+                if self._use_guard:
+                    resp = self._send_guarded(
+                        method=method.upper(),
+                        full_url=full_url,
+                        params=params,
+                        data=data,
+                        json=json,
+                        headers=req_headers,
+                        auth=auth,
+                    )
+                else:
+                    resp = self.session.request(
+                        method=method.upper(),
+                        url=full_url,
+                        params=params,
+                        data=data,
+                        json=json,
+                        headers=dict(req_headers),
+                        auth=auth,
+                        timeout=self.timeout,
+                        stream=True,
+                        allow_redirects=False,
+                    )
+            except GuardError as err:
+                if err.reason in (REASON_HOST_REFUSED, REASON_URL):
+                    raise ConnectorHttpError(
+                        "forbidden",
+                        message="Upstream host refused by SSRF guard",
+                        endpoint=endpoint,
+                    ) from err
+                if err.reason == REASON_REDIRECT:
+                    raise ConnectorHttpError(
+                        "upstream_error",
+                        message="Upstream redirect refused; redirects are not followed",
+                        endpoint=endpoint,
+                    ) from err
+                if err.reason == REASON_TOO_LARGE:
+                    raise ConnectorHttpError(
+                        "too_large",
+                        message=f"Response size exceeded maximum limit of {self.max_bytes} bytes",
+                        endpoint=endpoint,
+                    ) from err
+                if err.reason == REASON_ENCODING:
+                    raise ConnectorHttpError(
+                        "invalid_payload",
+                        message="Upstream returned an unsupported content encoding",
+                        endpoint=endpoint,
+                    ) from err
+                if err.reason in (REASON_TRANSPORT, REASON_UNRESOLVABLE):
+                    logger.warning(
+                        "Guarded network error on %s %s: %s (attempt %d/%d)",
+                        method.upper(),
+                        _log_target(full_url),
+                        err.reason,
+                        attempt,
+                        self.max_attempts,
+                    )
+                    if attempt < self.max_attempts:
+                        time.sleep(self._calculate_backoff(attempt))
+                        continue
+                    raise ConnectorHttpError(
+                        "upstream_error",
+                        message="Upstream connection error",
+                        endpoint=endpoint,
+                    ) from err
+                raise ConnectorHttpError(
+                    "upstream_error",
+                    message="Upstream request failed",
+                    endpoint=endpoint,
+                ) from err
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
                 logger.warning(
                     "Network error on %s %s: %s (attempt %d/%d)",

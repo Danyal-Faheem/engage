@@ -197,7 +197,7 @@ class CourseAdmin(ServiceErrorAdminMixin):
         previous = Course.objects.get(pk=obj.pk)
         if previous.tracked == obj.tracked:
             return
-        updated = set_course_tracked(obj, tracked=obj.tracked, actor=cast(User, request.user))
+        updated = set_course_tracked(previous, tracked=obj.tracked, actor=cast(User, request.user))
         obj.__dict__.update(updated.__dict__)
 
 
@@ -256,7 +256,9 @@ class SiteGroupAdmin(ServiceErrorAdminMixin):
         previous = SiteGroup.objects.get(pk=obj.pk)
         if previous.tracked == obj.tracked:
             return
-        updated = set_site_group_tracked(obj, tracked=obj.tracked, actor=cast(User, request.user))
+        updated = set_site_group_tracked(
+            previous, tracked=obj.tracked, actor=cast(User, request.user)
+        )
         obj.__dict__.update(updated.__dict__)
 
 

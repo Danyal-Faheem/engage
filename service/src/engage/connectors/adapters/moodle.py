@@ -69,6 +69,7 @@ from django.conf import settings
 
 from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
 from engage.connectors.models import Connector, Course
+from engage.lti.models import LTIRegistration
 
 from .base import (
     Capability,
@@ -169,8 +170,19 @@ class MoodleConnectorAdapter(ConnectorAdapter):
         """
         self.connector = connector
         if client is None:
+            use_guard = not bool(connector.internal_base_url) and (
+                bool(connector.client_secret_encrypted)
+                or (
+                    connector.registration_id is not None
+                    and connector.registration is not None
+                    and connector.registration.source == LTIRegistration.Source.DYNAMIC
+                )
+            )
             client = ConnectorHttpClient(
-                connector=connector, allowlist=MOODLE_ALLOWLIST, max_bytes=DEFAULT_RESPONSE_BYTES
+                connector=connector,
+                allowlist=MOODLE_ALLOWLIST,
+                max_bytes=DEFAULT_RESPONSE_BYTES,
+                guarded=use_guard,
             )
         self.client = client
         self._rosters: dict[str, tuple[list[dict[str, Any]], set[str]]] = {}

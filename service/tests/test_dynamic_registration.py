@@ -8,6 +8,7 @@ import logging
 import re
 import socket
 import threading
+import uuid
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -35,7 +36,7 @@ from engage.http_guard import (
     GuardError,
 )
 from engage.identity.models import LoginProvider
-from engage.lti.models import LTIDeployment, LTIRegistration, RegistrationInvite
+from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, RegistrationInvite
 from engage.lti.registration import (
     CONFIG_MAX_BYTES,
     ERROR_CATALOG,
@@ -1817,3 +1818,272 @@ def test_stored_endpoints_may_be_private_under_the_dev_override(
         mock.Mock(side_effect=GuardError(http_guard.REASON_HOST_REFUSED)),
     )
     assert go(moodle, token).source == "dynamic"
+
+
+def test_provider_bound_invite_rejects_mismatched_issuer_before_post(
+    moodle: FakePlatform, staff: User
+) -> None:
+    """An invite bound to one site refuses registration from another issuer before POST."""
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Prod LMS",
+        client_id="c",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://prod.example.edu",
+    )
+    _, bound_token = create_registration_invite(staff, login_provider=provider)
+
+    assert code_of(moodle, bound_token) == "issuer_mismatch"
+    assert moodle.posts == []
+    assert_nothing_registered_and_invite_reusable(bound_token)
+
+
+def test_subdirectory_issuer_accepts_under_site_and_rejects_sibling_or_root(
+    monkeypatch: pytest.MonkeyPatch, staff: User
+) -> None:
+    """Subdirectory issuers accept endpoints under their path and reject sibling or root URLs."""
+    sub_root = "https://lms.example.edu/moodle"
+    platform = FakePlatform(fixture("moodle"))
+    platform.fixture.config = json.loads(
+        json.dumps(platform.fixture.config).replace("https://lms.example.edu", sub_root)
+    )
+    platform.fixture.config_url = f"{sub_root}/mod/lti/openid-configuration.php"
+    monkeypatch.setattr("engage.lti.registration.guarded_request", platform)
+
+    _, ok_token = create_registration_invite(staff)
+    reg = go(platform, ok_token)
+    assert reg.issuer == sub_root
+
+    platform.calls.clear()
+    _, sibling_token = create_registration_invite(staff)
+    platform.fixture.config["registration_endpoint"] = (
+        "https://lms.example.edu/other/mod/lti/openid-registration.php"
+    )
+    assert code_of(platform, sibling_token) == "issuer_mismatch"
+    assert platform.posts == []
+    assert find_valid_invite(sibling_token) is not None
+
+    platform.calls.clear()
+    _, root_config_token = create_registration_invite(staff)
+    platform.fixture.config["registration_endpoint"] = f"{sub_root}/mod/lti/openid-registration.php"
+    platform.fixture.config_url = "https://lms.example.edu/mod/lti/openid-configuration.php"
+    assert code_of(platform, root_config_token) == "issuer_mismatch"
+    assert platform.posts == []
+
+
+def test_approval_confirmation_shows_provider_url_and_warns_on_mismatch(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Approval preview renders the paired provider's base_url and warns when it differs."""
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Other LMS",
+        client_id="c",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://other.example.edu",
+    )
+    pending_registration.login_provider = provider
+    pending_registration.save(update_fields=["login_provider"])
+
+    html = _approve_post(admin_client, [pending_registration]).content.decode()
+    assert f"<code>{provider.base_url}</code>" in html
+    assert "Warning:" in html
+    assert "login provider address does not match the issuer." in html
+
+
+def test_approval_confirmation_shows_same_issuer_and_supersede_flow(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Approval preview shows existing same-issuer registrations and supersede moves state."""
+    from django.test import override_settings
+
+    from engage.accounts.models import User as AccountUser
+    from engage.connectors.models import Connector
+    from engage.lti.models import LTIIdentity
+    from engage.secret_store import encrypt, generate_key
+
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Campus Moodle",
+        client_id="c",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url=pending_registration.issuer,
+    )
+    old_reg = LTIRegistration.objects.create(
+        issuer=f"{pending_registration.issuer}/",
+        client_id="old-client-id",
+        auth_login_url=pending_registration.auth_login_url,
+        auth_token_url=pending_registration.auth_token_url,
+        platform_jwks_url=pending_registration.platform_jwks_url,
+        login_provider=provider,
+        enabled=True,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    with override_settings(ENGAGE_SECRETS_KEYS=(generate_key(),)):
+        connector = Connector.objects.create(
+            kind=Connector.Kind.MOODLE,
+            name="Campus Moodle",
+            base_url=pending_registration.issuer,
+            registration=old_reg,
+            login_provider=provider,
+            client_secret_encrypted=encrypt("ws-tok"),
+        )
+    learner = AccountUser.objects.create_user(email="learner@campus.edu")
+    identity = LTIIdentity.objects.create(
+        registration=old_reg, subject="sub-1", user=learner
+    )
+
+    preview = _approve_post(admin_client, [pending_registration])
+    html = preview.content.decode()
+    assert preview.status_code == 200
+    assert old_reg.client_id in html
+    assert "enabled" in html
+    assert "1 connector(s)" in html
+    assert "1 identity(ies)" in html
+    assert 'id="id_supersede_same_issuer"' in html
+    assert "checked" in html
+
+    # Confirming without supersede_same_issuer leaves old_reg enabled and keeps connector on it.
+    other_pending = LTIRegistration.objects.create(
+        issuer=pending_registration.issuer,
+        client_id="pending-no-supersede",
+        auth_login_url=pending_registration.auth_login_url,
+        auth_token_url=pending_registration.auth_token_url,
+        platform_jwks_url=pending_registration.platform_jwks_url,
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    res_no_sup = _approve_post(admin_client, [other_pending], post="yes")
+    assert res_no_sup.status_code == 302
+    old_reg.refresh_from_db()
+    other_pending.refresh_from_db()
+    connector.refresh_from_db()
+    assert old_reg.enabled is True
+    assert other_pending.enabled is True
+    assert connector.registration == old_reg
+
+    # Confirming with supersede_same_issuer=yes disables old registrations and moves assets.
+    res_sup = _approve_post(
+        admin_client, [pending_registration], post="yes", supersede_same_issuer="yes"
+    )
+    assert res_sup.status_code == 302
+    old_reg.refresh_from_db()
+    other_pending.refresh_from_db()
+    pending_registration.refresh_from_db()
+    connector.refresh_from_db()
+    identity.refresh_from_db()
+    assert old_reg.enabled is False
+    assert other_pending.enabled is False
+    assert pending_registration.enabled is True
+    assert pending_registration.login_provider == provider
+    assert connector.registration == pending_registration
+    assert identity.registration == pending_registration
+
+
+def test_approval_refuses_two_pending_same_issuer_when_superseding(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Confirming two pending registrations for the same issuer with supersede warns and stops."""
+    second_pending = LTIRegistration.objects.create(
+        issuer=f"{pending_registration.issuer}/",
+        client_id="second-pending",
+        auth_login_url=pending_registration.auth_login_url,
+        auth_token_url=pending_registration.auth_token_url,
+        platform_jwks_url=pending_registration.platform_jwks_url,
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+
+    response = admin_client.post(
+        reverse("admin:lti_ltiregistration_changelist"),
+        {
+            "action": "approve_and_enable",
+            "_selected_action": [str(pending_registration.pk), str(second_pending.pk)],
+            "post": "yes",
+            "supersede_same_issuer": "yes",
+        },
+        follow=True,
+    )
+
+    assert response.status_code == 200
+    assert (
+        "Select only one pending registration per issuer when superseding previous registrations."
+        in response.content.decode()
+    )
+    pending_registration.refresh_from_db()
+    second_pending.refresh_from_db()
+    assert pending_registration.enabled is False
+    assert second_pending.enabled is False
+
+
+def test_supersede_prioritizes_enabled_registration_over_older_disabled_uuid(
+    staff: User,
+) -> None:
+    """Superseding inherits the enabled registration's provider and identity regardless of UUID."""
+    issuer = "https://lms.example.edu"
+    stale_user = User.objects.create_user(email="stale@campus.edu")
+    real_user = User.objects.create_user(email="real@campus.edu")
+
+    p0 = LoginProvider.objects.create(
+        kind="moodle",
+        name="Obsolete Moodle",
+        client_id="p0-client",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url=issuer,
+        enabled=False,
+    )
+    p1 = LoginProvider.objects.create(
+        kind="moodle",
+        name="Active Moodle",
+        client_id="p1-client",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url=issuer,
+        enabled=True,
+    )
+
+    r0 = LTIRegistration.objects.create(
+        pk=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        issuer=issuer,
+        client_id="stale-client",
+        auth_login_url=f"{issuer}/mod/lti/auth.php",
+        auth_token_url=f"{issuer}/mod/lti/token.php",
+        platform_jwks_url=f"{issuer}/mod/lti/certs.php",
+        login_provider=p0,
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    r1 = LTIRegistration.objects.create(
+        pk=uuid.UUID("ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        issuer=issuer,
+        client_id="active-client",
+        auth_login_url=f"{issuer}/mod/lti/auth.php",
+        auth_token_url=f"{issuer}/mod/lti/token.php",
+        platform_jwks_url=f"{issuer}/mod/lti/certs.php",
+        login_provider=p1,
+        enabled=True,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    LTIIdentity.objects.create(registration=r0, subject="4", user=stale_user)
+    LTIIdentity.objects.create(registration=r1, subject="4", user=real_user)
+
+    r2 = LTIRegistration.objects.create(
+        issuer=issuer,
+        client_id="new-client",
+        auth_login_url=f"{issuer}/mod/lti/auth.php",
+        auth_token_url=f"{issuer}/mod/lti/token.php",
+        platform_jwks_url=f"{issuer}/mod/lti/certs.php",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+
+    assert approve_registration(r2, approved_by=staff, supersede_same_issuer=True) is True
+
+    r0.refresh_from_db()
+    r1.refresh_from_db()
+    r2.refresh_from_db()
+    assert r0.enabled is False
+    assert r1.enabled is False
+    assert r2.enabled is True
+    assert r2.login_provider == p1
+    assert LTIIdentity.objects.get(registration=r2, subject="4").user == real_user
+    assert LTIIdentity.objects.get(registration=r0, subject="4").user == stale_user

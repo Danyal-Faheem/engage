@@ -8,14 +8,15 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied
-from django.db.models import QuerySet
+from django.db.models import Count, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
-from engage.http_guard import origin_of
+from engage.connectors.models import Connector
+from engage.http_guard import normalize_site_url, origin_of
 from engage.identity.models import LoginProvider
 
 from .models import (
@@ -32,6 +33,7 @@ from .models import (
 from .services import (
     INVITE_TTL,
     PublicUrlNotConfiguredError,
+    _normalized_site,
     approve_registration,
     create_registration_invite,
     registration_invite_url,
@@ -126,6 +128,26 @@ def _foreign_endpoints(registration: LTIRegistration) -> list[str]:
     return foreign
 
 
+def _provider_site_mismatch(registration: LTIRegistration) -> bool:
+    """Return whether a registration's paired login provider points to a different site URL.
+
+    Args:
+        registration: The registration awaiting approval.
+
+    Returns:
+        True when ``login_provider`` is set and its normalized ``base_url`` differs from
+        the normalized ``issuer`` (or either URL is invalid).
+    """
+    if registration.login_provider is None:
+        return False
+    try:
+        return normalize_site_url(registration.login_provider.base_url) != normalize_site_url(
+            registration.issuer
+        )
+    except ValueError:
+        return True
+
+
 @admin.register(LTIRegistration)
 class LTIRegistrationAdmin(admin.ModelAdmin):
     """Admin configuration for LTIRegistration."""
@@ -168,12 +190,28 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
         Returns:
             The confirmation page, or None once the registrations are approved.
         """
-        pending = queryset.filter(enabled=False).select_related("login_provider")
+        pending = list(queryset.filter(enabled=False).select_related("login_provider"))
         if request.POST.get("post"):
             approver: User = request.user  # type: ignore[assignment]
+            supersede = bool(request.POST.get("supersede_same_issuer"))
+            if supersede:
+                seen_sites: set[str] = set()
+                for registration in pending:
+                    site = _normalized_site(registration.issuer)
+                    if site in seen_sites:
+                        self.message_user(
+                            request,
+                            "Select only one pending registration per issuer when superseding "
+                            "previous registrations.",
+                            messages.WARNING,
+                        )
+                        return None
+                    seen_sites.add(site)
             approved = 0
             for registration in pending:
-                if approve_registration(registration, approved_by=approver):
+                if approve_registration(
+                    registration, approved_by=approver, supersede_same_issuer=supersede
+                ):
                     approved += 1
             skipped = queryset.count() - approved
             self.message_user(
@@ -188,14 +226,56 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
                 request, "The selected registrations are already enabled.", messages.WARNING
             )
             return None
-        rows = [
-            {
-                "registration": registration,
-                "deployments": registration.deployments.count(),
-                "foreign_endpoints": _foreign_endpoints(registration),
-            }
+        pending_ids = [registration.pk for registration in pending]
+        deployment_counts = dict(
+            LTIDeployment.objects.filter(registration_id__in=pending_ids)
+            .values_list("registration_id")
+            .annotate(total=Count("id"))
+        )
+        all_regs = list(LTIRegistration.objects.select_related("login_provider").order_by("pk"))
+        regs_by_site: dict[str, list[LTIRegistration]] = {}
+        for reg in all_regs:
+            regs_by_site.setdefault(_normalized_site(reg.issuer), []).append(reg)
+        same_issuer_ids = {
+            other.pk
             for registration in pending
-        ]
+            for other in regs_by_site.get(_normalized_site(registration.issuer), [])
+            if other.pk != registration.pk
+        }
+        connector_counts: dict[Any, int] = {}
+        identity_counts: dict[Any, int] = {}
+        if same_issuer_ids:
+            connector_counts = dict(
+                Connector.objects.filter(registration_id__in=same_issuer_ids)
+                .values_list("registration_id")
+                .annotate(total=Count("id"))
+            )
+            identity_counts = dict(
+                LTIIdentity.objects.filter(registration_id__in=same_issuer_ids)
+                .values_list("registration_id")
+                .annotate(total=Count("id"))
+            )
+        rows = []
+        for registration in pending:
+            same_issuer = [
+                {
+                    "registration": other,
+                    "connector_count": connector_counts.get(other.pk, 0),
+                    "identity_count": identity_counts.get(other.pk, 0),
+                }
+                for other in regs_by_site.get(_normalized_site(registration.issuer), [])
+                if other.pk != registration.pk
+            ]
+            rows.append(
+                {
+                    "registration": registration,
+                    "deployments": deployment_counts.get(registration.pk, 0),
+                    "foreign_endpoints": _foreign_endpoints(registration),
+                    "provider_site_mismatch": _provider_site_mismatch(registration),
+                    "same_issuer": same_issuer,
+                }
+            )
+        has_same_issuer = any(row["same_issuer"] for row in rows)
         return TemplateResponse(
             request,
             "admin/lti/ltiregistration/approve_confirmation.html",
@@ -204,6 +284,7 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
                 "title": "Approve and enable registrations",
                 "opts": self.model._meta,
                 "rows": rows,
+                "has_same_issuer": has_same_issuer,
                 "queryset": queryset,
                 "action_checkbox_name": ACTION_CHECKBOX_NAME,
                 "already_enabled": queryset.count() - len(rows),

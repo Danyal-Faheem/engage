@@ -673,6 +673,25 @@ def test_continue_view_rejects_when_both_stale_cookie_and_wrong_param_present(
 
 
 @pytest.mark.django_db
+def test_continue_view_accepts_valid_cookie_when_stale_param_present(
+    client, registration, deployment
+):
+    token = "test-token-cookie-valid-param-stale"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest("valid-cookie-corr"),
+        registration=registration,
+        deployment=deployment,
+        subject="subject-1",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = "valid-cookie-corr"
+    response = client.get(f"/lti/continue/{token}/?c=stale-or-wrong-param")
+    assert response.status_code == 302
+    assert response["Location"] == "/"
+
+
+@pytest.mark.django_db
 def test_launch_view_iframe_target_includes_correlation_param(
     client, monkeypatch, registration, deployment
 ):
@@ -763,6 +782,9 @@ def test_continue_view_deactivated_session_user_with_login_provider_returns_403(
     response = client.get(f"/lti/continue/{token}/")
     assert response.status_code == 403
     assert b"Your account has been deactivated." in response.content
+    assert LaunchGrant.objects.filter(user=deactivated_user).count() == 0
+    pending_record = PendingLaunch.objects.get(token_hash=_digest(token))
+    assert pending_record.consumed_at is None
 
 
 @pytest.mark.django_db

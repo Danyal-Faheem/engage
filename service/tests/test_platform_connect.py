@@ -6,23 +6,29 @@ import hashlib
 import json
 import time
 import uuid
+import warnings
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from django.core.cache import CacheKeyWarning
+from django.core.cache.backends.filebased import FileBasedCache
 from django.core.management import call_command
 from django.test import Client, override_settings
 from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
 
 from engage import secret_store
+from engage.accounts.models import User
 from engage.connectors.models import Connector, SyncJob
 from engage.http_guard import GuardedResponse, GuardError
 from engage.identity.models import LoginProvider
-from engage.lti import platform_connect
-from engage.lti.models import ConnectAssertion, LTIRegistration
+from engage.lti import platform_connect, views
+from engage.lti.models import ConnectAssertion, LTIIdentity, LTIRegistration
+from engage.lti.services import approve_registration
 
 ISSUER = "https://lms.example.edu"
 CLIENT_ID = "Tq3rLm7vPbX9sKd"
@@ -274,10 +280,35 @@ def test_base_url_origin_mismatch(registration: LTIRegistration) -> None:
     assert Connector.objects.count() == 0
 
 
-def test_base_url_in_subdirectory_is_accepted(registration: LTIRegistration) -> None:
+def test_root_issuer_rejects_subdirectory_base_url(registration: LTIRegistration) -> None:
+    """A root issuer rejects a subdirectory base_url with 400 base_url_mismatch."""
     body = _body(base_url=f"{ISSUER}/moodle/")
-    assert _post(body, _token(body)).status_code == 200
-    assert Connector.objects.get().base_url == f"{ISSUER}/moodle"
+    response = _post(body, _token(body))
+    assert (response.status_code, _error(response)) == (400, "base_url_mismatch")
+    assert Connector.objects.count() == 0
+
+
+def test_subdirectory_issuer_accepts_matching_base_url_and_rejects_others(db: None) -> None:
+    """A subdirectory issuer accepts its normalized path and rejects sibling paths or root."""
+    sub_issuer = f"{ISSUER}/moodle"
+    sub_reg = LTIRegistration.objects.create(
+        issuer=sub_issuer,
+        client_id="sub-client",
+        auth_login_url=f"{sub_issuer}/mod/lti/auth.php",
+        auth_token_url=f"{sub_issuer}/mod/lti/token.php",
+        platform_jwks_url=f"{sub_issuer}/mod/lti/certs.php",
+        source=LTIRegistration.Source.DYNAMIC,
+        enabled=True,
+    )
+    ok_body = _body(base_url=f"{sub_issuer}/")
+    ok_resp = _post(ok_body, _token(ok_body, iss=sub_issuer, aud=sub_reg.client_id))
+    assert ok_resp.status_code == 200
+    assert Connector.objects.get().base_url == sub_issuer
+
+    for bad_base in (f"{ISSUER}/other/", ISSUER):
+        bad_body = _body(base_url=bad_base)
+        bad_resp = _post(bad_body, _token(bad_body, iss=sub_issuer, aud=sub_reg.client_id))
+        assert (bad_resp.status_code, _error(bad_resp)) == (400, "base_url_mismatch")
 
 
 def test_invalid_json_and_payload(registration: LTIRegistration) -> None:
@@ -320,20 +351,70 @@ def test_junk_cannot_lock_the_real_platform_out(registration: LTIRegistration) -
     assert _post(body, _token(body)).status_code == 200
 
 
-def test_authenticated_pushes_are_rate_limited(registration: LTIRegistration) -> None:
+def test_authenticated_pushes_are_rate_limited(
+    registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = int(time.time())
+    monkeypatch.setattr(platform_connect.time, "time", lambda: 1_700_000_000.0)
     for _ in range(platform_connect.RATE_LIMIT_ATTEMPTS):
         body = _body()
-        assert _post(body, _token(body)).status_code == 200
+        assert _post(body, _token(body, iat=now, exp=now + 120)).status_code == 200
     body = _body()
-    response = _post(body, _token(body))
+    response = _post(body, _token(body, iat=now, exp=now + 120))
     assert (response.status_code, _error(response)) == (429, "rate_limited")
 
 
-def test_address_limit_applies_before_authentication(registration: LTIRegistration) -> None:
+def test_address_limit_applies_before_authentication(
+    registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(platform_connect.time, "time", lambda: 1_700_000_000.0)
     for _ in range(platform_connect.RATE_LIMIT_ADDRESS_ATTEMPTS):
         _post(_body(), "bad.token.here")
     response = _post(_body(), "bad.token.here")
     assert (response.status_code, _error(response)) == (429, "rate_limited")
+
+
+def test_rate_limit_file_based_cache_does_not_extend_blocked_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blocked calls must not rewrite FileBasedCache or delay recovery in the next window."""
+    fb_cache = FileBasedCache(str(tmp_path), params={"OPTIONS": {"MAX_ENTRIES": 100}})
+    monkeypatch.setattr(platform_connect, "cache", fb_cache)
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(platform_connect.time, "time", lambda: now[0])
+
+    for _ in range(platform_connect.RATE_LIMIT_ATTEMPTS):
+        platform_connect._rate_limit("reg:test-fb", platform_connect.RATE_LIMIT_ATTEMPTS)
+
+    window = int(now[0] // platform_connect.RATE_LIMIT_WINDOW_SECONDS)
+    for _ in range(5):
+        with pytest.raises(platform_connect.ConnectError) as exc_info:
+            platform_connect._rate_limit("reg:test-fb", platform_connect.RATE_LIMIT_ATTEMPTS)
+        assert exc_info.value.code == "rate_limited"
+    assert (
+        fb_cache.get(f"lti-connect-attempts:reg:test-fb:{window}")
+        == platform_connect.RATE_LIMIT_ATTEMPTS
+    )
+
+    now[0] += platform_connect.RATE_LIMIT_WINDOW_SECONDS
+    platform_connect._rate_limit("reg:test-fb", platform_connect.RATE_LIMIT_ATTEMPTS)
+
+
+def test_forwarded_for_with_whitespace_and_control_chars_avoids_cache_key_warning(
+    registration: LTIRegistration, settings: Any
+) -> None:
+    """Hashed IP cache keys avoid CacheKeyWarning when X-Forwarded-For has dirty characters."""
+    settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    client = Client()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", CacheKeyWarning)
+        response = client.post(
+            URL,
+            data=_body(),
+            content_type="application/json",
+            HTTP_X_FORWARDED_FOR="198.51.100.1, 198.51.100.2\t \x07bad",
+        )
+    assert response.status_code == 401
 
 
 def test_jwks_unavailable(registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,6 +447,32 @@ def test_connector_owned_by_another_registration(registration: LTIRegistration) 
     body = _body(oauth=None)
     response = _post(body, _token(body))
     assert (response.status_code, _error(response)) == (409, "connector_conflict")
+
+
+def test_connector_conflict_matches_unnormalized_base_url(
+    registration: LTIRegistration,
+) -> None:
+    """An existing Moodle connector with unnormalized base_url owned by another reg conflicts."""
+    other = LTIRegistration.objects.create(
+        issuer="https://other.example.edu",
+        client_id="other-client",
+        auth_login_url="https://other.example.edu/a",
+        auth_token_url="https://other.example.edu/t",
+        platform_jwks_url="https://other.example.edu/j",
+        source="dynamic",
+        enabled=True,
+    )
+    Connector.objects.create(
+        kind="moodle",
+        name="Existing Moodle",
+        base_url="https://LMS.example.edu:443",
+        registration=other,
+        client_secret_encrypted="t",
+    )
+    body = _body(oauth=None)
+    response = _post(body, _token(body))
+    assert (response.status_code, _error(response)) == (409, "connector_conflict")
+    assert Connector.objects.count() == 1
 
 
 def test_get_not_allowed(registration: LTIRegistration) -> None:
@@ -402,3 +509,292 @@ def test_concurrent_pushes_leave_one_connector(
     assert errors == [None, None]
     assert Connector.objects.count() == 1
     assert LoginProvider.objects.count() == 1
+
+
+def test_paired_provider_refuses_push_from_different_site(db: None) -> None:
+    """A registration paired with another site's provider cannot overwrite that provider."""
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Prod Moodle",
+        base_url="https://prod.example.edu",
+        client_id="prod-oauth-client",
+        client_secret_encrypted=secret_store.encrypt("prod-oauth-secret"),
+    )
+    attacker_issuer = "https://attacker-moodle.example.edu"
+    attacker_reg = LTIRegistration.objects.create(
+        issuer=attacker_issuer,
+        client_id="attacker-client",
+        auth_login_url=f"{attacker_issuer}/mod/lti/auth.php",
+        auth_token_url=f"{attacker_issuer}/mod/lti/token.php",
+        platform_jwks_url=f"{attacker_issuer}/mod/lti/certs.php",
+        login_provider=provider,
+        source=LTIRegistration.Source.DYNAMIC,
+        enabled=True,
+    )
+    body = _body(
+        base_url=attacker_issuer,
+        oauth={"client_id": "attacker-oauth", "client_secret": "attacker-secret"},
+    )
+    response = _post(body, _token(body, iss=attacker_issuer, aud=attacker_reg.client_id))
+    assert (response.status_code, _error(response)) == (409, "connector_conflict")
+    provider.refresh_from_db()
+    assert provider.base_url == "https://prod.example.edu"
+    assert provider.client_id == "prod-oauth-client"
+    assert provider.client_secret == "prod-oauth-secret"
+
+
+def test_unpaired_registration_refuses_provider_owned_by_enabled_registration(
+    registration: LTIRegistration,
+) -> None:
+    """An unpaired registration cannot take over a provider linked to an enabled registration."""
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Existing Moodle",
+        base_url=ISSUER,
+        client_id="oauth-client",
+        client_secret_encrypted=secret_store.encrypt("orig-secret"),
+    )
+    LTIRegistration.objects.create(
+        issuer=ISSUER,
+        client_id="other-enabled-client",
+        auth_login_url=f"{ISSUER}/mod/lti/auth.php",
+        auth_token_url=f"{ISSUER}/mod/lti/token.php",
+        platform_jwks_url=f"{ISSUER}/mod/lti/certs.php",
+        login_provider=provider,
+        source=LTIRegistration.Source.DYNAMIC,
+        enabled=True,
+    )
+    body = _body()
+    response = _post(body, _token(body))
+    assert (response.status_code, _error(response)) == (409, "connector_conflict")
+    provider.refresh_from_db()
+    assert provider.client_secret == "orig-secret"
+
+
+def test_reregistration_supersede_rotates_secrets_and_moves_identities(
+    registration: LTIRegistration,
+) -> None:
+    """Superseding an earlier registration moves connector/provider/identities and rotates."""
+    staff = User.objects.create_user(email="staff@campus.edu", is_staff=True)
+    learner = User.objects.create_user(email="learner@campus.edu")
+    identity = LTIIdentity.objects.create(registration=registration, subject="sub-42", user=learner)
+
+    first = _body()
+    assert _post(first, _token(first)).status_code == 200
+
+    r2 = LTIRegistration.objects.create(
+        issuer=f"{ISSUER}/",
+        client_id="new-client-id",
+        auth_login_url=f"{ISSUER}/mod/lti/auth.php",
+        auth_token_url=f"{ISSUER}/mod/lti/token.php",
+        platform_jwks_url=f"{ISSUER}/mod/lti/certs.php",
+        source=LTIRegistration.Source.DYNAMIC,
+        enabled=False,
+    )
+    assert approve_registration(r2, approved_by=staff, supersede_same_issuer=True) is True
+
+    registration.refresh_from_db()
+    r2.refresh_from_db()
+    identity.refresh_from_db()
+    assert registration.enabled is False
+    assert r2.enabled is True
+    assert identity.registration == r2
+
+    second = _body(
+        ws_token="rotated-ws-token-0123456789",
+        oauth={"client_id": "oauth-client", "client_secret": "rotated-oauth-0123456789"},
+    )
+    response = _post(second, _token(second, iss=r2.issuer, aud=r2.client_id))
+    assert response.status_code == 200
+    assert Connector.objects.count() == 1
+    assert LoginProvider.objects.count() == 1
+    connector = Connector.objects.get()
+    provider = LoginProvider.objects.get()
+    assert connector.registration == r2
+    assert connector.client_secret == "rotated-ws-token-0123456789"
+    assert provider.client_secret == "rotated-oauth-0123456789"
+
+
+def test_trusted_internal_jwks_url_bypasses_guarded_request(
+    registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    """Staff-configured trusted_internal_jwks_url bypasses guarded_request even in prod."""
+    settings.DEBUG = False
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False
+    registration.trusted_internal_jwks_url = "http://moodle.internal/mod/lti/certs.php"
+    registration.save(update_fields=["trusted_internal_jwks_url"])
+
+    def fail_guard(*args: Any, **kwargs: Any) -> GuardedResponse:
+        raise AssertionError("guarded_request must not be called")
+
+    class FakeResponse:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def __enter__(self) -> FakeResponse:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+            yield _jwks()
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_get(url: str, **kwargs: Any) -> FakeResponse:
+        calls.append((url, kwargs))
+        return FakeResponse()
+
+    monkeypatch.setattr(platform_connect, "guarded_request", fail_guard)
+    monkeypatch.setattr(platform_connect.requests, "get", fake_get)
+
+    body = _body()
+    response = _post(body, _token(body))
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert calls[0][0] == "http://moodle.internal/mod/lti/certs.php"
+    assert calls[0][1]["allow_redirects"] is False
+
+
+def test_client_address_respects_trusted_proxy_setting(
+    registration: LTIRegistration, settings: Any
+) -> None:
+    """X-Forwarded-For is ignored without SECURE_PROXY_SSL_HEADER and uses rightmost entry with."""
+    client = Client()
+    settings.SECURE_PROXY_SSL_HEADER = None
+    for idx in range(platform_connect.RATE_LIMIT_ADDRESS_ATTEMPTS):
+        res = client.post(
+            URL,
+            data=_body(),
+            content_type="application/json",
+            REMOTE_ADDR="192.0.2.10",
+            HTTP_X_FORWARDED_FOR=f"198.51.100.{idx + 1}",
+        )
+        assert res.status_code == 401
+    limited = client.post(
+        URL,
+        data=_body(),
+        content_type="application/json",
+        REMOTE_ADDR="192.0.2.10",
+        HTTP_X_FORWARDED_FOR="198.51.100.250",
+    )
+    assert (limited.status_code, _error(limited)) == (429, "rate_limited")
+
+    settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    for idx in range(platform_connect.RATE_LIMIT_ADDRESS_ATTEMPTS):
+        res = client.post(
+            URL,
+            data=_body(),
+            content_type="application/json",
+            REMOTE_ADDR="10.0.0.1",
+            HTTP_X_FORWARDED_FOR=f"203.0.113.{idx + 1}, 198.51.100.99",
+        )
+        assert res.status_code == 401
+    spoof_blocked = client.post(
+        URL,
+        data=_body(),
+        content_type="application/json",
+        REMOTE_ADDR="10.0.0.1",
+        HTTP_X_FORWARDED_FOR="203.0.113.200, 198.51.100.99",
+    )
+    assert (spoof_blocked.status_code, _error(spoof_blocked)) == (429, "rate_limited")
+    other_proxy_client = client.post(
+        URL,
+        data=_body(),
+        content_type="application/json",
+        REMOTE_ADDR="10.0.0.1",
+        HTTP_X_FORWARDED_FOR="203.0.113.200, 198.51.100.100",
+    )
+    assert other_proxy_client.status_code == 401
+
+
+def test_jwks_cache_hits_and_refetches_once_on_rotated_kid(
+    registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JWKS is cached across pushes and refetched once when an unknown kid arrives."""
+    current_jwks = [_jwks(_PRIVATE, kid="k1")]
+    fetch_count = 0
+
+    def counting_guard(*args: Any, **kwargs: Any) -> GuardedResponse:
+        nonlocal fetch_count
+        fetch_count += 1
+        return GuardedResponse(status_code=200, body=current_jwks[0], headers={})
+
+    monkeypatch.setattr(platform_connect, "guarded_request", counting_guard)
+
+    b1 = _body()
+    assert _post(b1, _token(b1)).status_code == 200
+    assert fetch_count == 1
+
+    b2 = _body()
+    assert _post(b2, _token(b2)).status_code == 200
+    assert fetch_count == 1
+
+    # Rotate key on the platform: cache misses on k2 and triggers exactly one refetch.
+    current_jwks[0] = _jwks(_OTHER, kid="k2")
+    now = int(time.time())
+    b3 = _body()
+    rotated_tok = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": CLIENT_ID,
+            "iat": now,
+            "exp": now + 120,
+            "jti": uuid.uuid4().hex,
+            "bsh": hashlib.sha256(b3).hexdigest(),
+        },
+        _OTHER,
+        algorithm="RS256",
+        headers={"kid": "k2"},
+    )
+    assert _post(b3, rotated_tok).status_code == 200
+    assert fetch_count == 2
+
+    # An unknown kid that is still absent after refetch fails with bad_signature.
+    b4 = _body()
+    unknown_tok = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": CLIENT_ID,
+            "iat": now,
+            "exp": now + 120,
+            "jti": uuid.uuid4().hex,
+            "bsh": hashlib.sha256(b4).hexdigest(),
+        },
+        _OTHER,
+        algorithm="RS256",
+        headers={"kid": "missing-kid"},
+    )
+    miss_resp = _post(b4, unknown_tok)
+    assert (miss_resp.status_code, _error(miss_resp)) == (401, "bad_signature")
+    assert fetch_count == 3
+
+
+def test_sensitive_variables_decorators_present(registration: LTIRegistration) -> None:
+    """Secret-bearing connect functions carry Django @sensitive_variables metadata."""
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+
+    assert getattr(platform_connect.handle_push, "sensitive_variables", None) == (
+        "authorization",
+        "body",
+        "token",
+        "credentials",
+    )
+    assert getattr(platform_connect._parse_credentials, "sensitive_variables", None) == (
+        "body",
+        "data",
+        "ws_token",
+        "oauth",
+        "csecret",
+        "client_secret",
+    )
+    fn: Any = views.platform_connect_view
+    found_view_vars = None
+    while fn is not None:
+        if getattr(fn, "sensitive_variables", None) is not None:
+            found_view_vars = fn.sensitive_variables
+            break
+        fn = getattr(fn, "__wrapped__", None)
+    assert found_view_vars == ("body",)

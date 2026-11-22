@@ -33,10 +33,12 @@ from urllib.parse import urlencode
 
 import jwt
 import requests
+from django.conf import settings
 from django.core.cache import cache
 
-from engage.http_guard import ResponseTooLarge, read_capped_body
+from engage.http_guard import GuardError, ResponseTooLarge, guarded_request, read_capped_body
 from engage.identity.models import LoginProvider
+from engage.lti.models import LTIRegistration
 
 from .base import OAuthExchangeError, Profile
 
@@ -60,6 +62,7 @@ def _http(
     *,
     data: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
+    guarded: bool = False,
 ) -> tuple[int, bytes]:
     """Send one request with timeouts, no redirects and a response size cap.
 
@@ -68,6 +71,7 @@ def _http(
         url: Absolute URL.
         data: Form fields for a POST body.
         headers: Extra request headers.
+        guarded: When True, route the request through ``engage.http_guard.guarded_request``.
 
     Returns:
         The status code and the capped body.
@@ -75,6 +79,30 @@ def _http(
     Raises:
         MoodleOAuthError: If the request fails or the body is too large.
     """
+    if guarded:
+        req_headers = dict(headers or {})
+        body_bytes: bytes | None = None
+        if data is not None:
+            body_bytes = urlencode(data).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        allow_private = bool(settings.DEBUG) and bool(
+            getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
+        )
+        try:
+            guarded_resp = guarded_request(
+                method,
+                url,
+                max_bytes=MAX_BODY_BYTES,
+                headers=req_headers,
+                body=body_bytes,
+                allow_http=bool(settings.DEBUG),
+                allow_private=allow_private,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            )
+        except GuardError as exc:
+            raise MoodleOAuthError(f"Moodle request failed: {exc.reason}") from exc
+        return guarded_resp.status_code, guarded_resp.body
+
     try:
         with requests.request(
             method,
@@ -125,6 +153,17 @@ class MoodleOAuthAdapter:
         """
         self.provider = provider
         self.base_url = provider.base_url.rstrip("/")
+        if provider.internal_base_url:
+            self._use_guard = False
+        elif provider.client_secret_encrypted:
+            self._use_guard = True
+        else:
+            self._use_guard = (
+                not provider._state.adding
+                and provider.lti_registrations.filter(
+                    source=LTIRegistration.Source.DYNAMIC
+                ).exists()
+            )
 
     @property
     def backend_base_url(self) -> str:
@@ -207,6 +246,7 @@ class MoodleOAuthAdapter:
                 "code_verifier": code_verifier,
             },
             headers={"Accept": "application/json"},
+            guarded=self._use_guard,
         )
         if status != 200:
             logger.warning("Moodle token endpoint returned status %s", status)
@@ -246,7 +286,7 @@ class MoodleOAuthAdapter:
             JWKS dictionary, possibly with no keys.
         """
         try:
-            status, body = _http("GET", self.jwks_endpoint)
+            status, body = _http("GET", self.jwks_endpoint, guarded=self._use_guard)
             data = _json_object(body) if status == 200 else {}
         except MoodleOAuthError:
             data = {}
@@ -336,7 +376,10 @@ class MoodleOAuthAdapter:
         """
         try:
             status, body = _http(
-                "GET", self.userinfo_endpoint, headers={"Authorization": f"Bearer {access_token}"}
+                "GET",
+                self.userinfo_endpoint,
+                headers={"Authorization": f"Bearer {access_token}"},
+                guarded=self._use_guard,
             )
             data = _json_object(body) if status == 200 else {}
         except MoodleOAuthError:

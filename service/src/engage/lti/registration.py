@@ -41,9 +41,10 @@ from engage.http_guard import (
     GuardedResponse,
     GuardError,
     guarded_request,
-    origin_of,
+    normalize_site_url,
     parse_target,
     resolve_pinned,
+    url_is_under_site,
 )
 
 from .models import LTIDeployment, LTIRegistration, RegistrationInvite
@@ -307,16 +308,12 @@ def validate_platform_configuration(
         The fields Engage keeps.
 
     Raises:
-        RegistrationError: With issuer_mismatch if the issuer is not on the origin the document
-            was fetched from, or the registration endpoint is on another origin. With
-            config_invalid for anything else that does not meet LTI Advantage's needs.
+        RegistrationError: With issuer_mismatch if the configuration URL or registration endpoint
+            is not under the issuer site, or config_invalid for anything else that does not meet
+            LTI Advantage's needs.
     """
     issuer = _endpoint(document, "issuer", max_length=500)
-    try:
-        issuer_matches = origin_of(issuer) == origin_of(openid_configuration_url)
-    except ValueError:
-        issuer_matches = False
-    if not issuer_matches:
+    if not url_is_under_site(openid_configuration_url, issuer):
         raise RegistrationError(
             "issuer_mismatch", "The issuer must be on the same host as the configuration URL."
         )
@@ -325,9 +322,9 @@ def validate_platform_configuration(
     token_endpoint = _endpoint(document, "token_endpoint")
     jwks_uri = _endpoint(document, "jwks_uri")
     registration_endpoint = _endpoint(document, "registration_endpoint")
-    if origin_of(registration_endpoint) != origin_of(issuer):
+    if not url_is_under_site(registration_endpoint, issuer):
         # An Engage rule beyond the specification: the registration token must not leave the
-        # host that issued it.
+        # site that issued it.
         raise RegistrationError(
             "issuer_mismatch", "The registration endpoint must be on the issuer's host."
         )
@@ -536,6 +533,30 @@ def _post_registration(
     return document
 
 
+def _check_invite_provider_matches_issuer(invite: RegistrationInvite, issuer: str) -> None:
+    """Verify that a provider-bound invite is used only by that provider's platform site.
+
+    Args:
+        invite: The registration invite.
+        issuer: The registering platform's issuer URL.
+
+    Raises:
+        RegistrationError: With ``issuer_mismatch`` if the invite has a login provider whose
+            normalized base URL differs from the normalized issuer.
+    """
+    if invite.login_provider is None:
+        return
+    try:
+        matches = normalize_site_url(invite.login_provider.base_url) == normalize_site_url(issuer)
+    except ValueError:
+        matches = False
+    if not matches:
+        raise RegistrationError(
+            "issuer_mismatch",
+            "The registering platform does not match the invite's login provider.",
+        )
+
+
 def _store_registration(
     invite: RegistrationInvite, configuration: PlatformConfiguration, reply: dict[str, Any]
 ) -> LTIRegistration:
@@ -554,8 +575,9 @@ def _store_registration(
 
     Raises:
         RegistrationError: With registration_rejected if the reply has no client_id, with
-            invite_invalid if the invite was used or expired meanwhile, or with
-            duplicate_registration if the (issuer, client_id) pair already exists.
+            invite_invalid if the invite was used or expired meanwhile, with issuer_mismatch if
+            a bound login provider does not match the issuer, or with duplicate_registration if
+            the (issuer, client_id) pair already exists.
     """
     client_id = _scalar_id(reply.get("client_id"))
     if not client_id:
@@ -576,9 +598,14 @@ def _store_registration(
 
     now = timezone.now()
     with transaction.atomic():
-        locked = RegistrationInvite.objects.select_for_update().get(pk=invite.pk)
+        locked = (
+            RegistrationInvite.objects.select_for_update(of=("self",))
+            .select_related("login_provider")
+            .get(pk=invite.pk)
+        )
         if locked.consumed_at is not None or locked.expires_at <= now:
             raise RegistrationError("invite_invalid")
+        _check_invite_provider_matches_issuer(locked, configuration.issuer)
         if LTIRegistration.objects.filter(
             issuer=configuration.issuer, client_id=client_id
         ).exists():
@@ -651,6 +678,7 @@ def register_platform(
         validated = frame_origin_for(openid_configuration_url) is not None
 
         configuration = _fetch_configuration(openid_configuration_url)
+        _check_invite_provider_matches_issuer(invite, configuration.issuer)
         reply = _post_registration(configuration, base_url, registration_token)
         registration = _store_registration(invite, configuration, reply)
     except RegistrationError as err:

@@ -20,7 +20,7 @@ registration = (
 )
 assert registration is not None, "Moodle did not complete the dynamic registration"
 if not registration.enabled:
-    approve_registration(registration, approved_by=staff)
+    approve_registration(registration, approved_by=staff, supersede_same_issuer=True)
     registration.refresh_from_db()
 assert registration.enabled is True
 print("approved")

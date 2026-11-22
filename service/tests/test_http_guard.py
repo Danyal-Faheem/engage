@@ -16,10 +16,12 @@ from engage.http_guard import (
     check_declared_length,
     guarded_request,
     is_public_address,
+    normalize_site_url,
     origin_of,
     parse_target,
     read_capped_body,
     resolve_pinned,
+    url_is_under_site,
 )
 from local_server import RecordedRequest, StubResponse
 
@@ -69,6 +71,115 @@ def test_origin_of_compares_parsed_components_not_prefixes() -> None:
     assert origin_of("https://lms.example.edu") != origin_of("https://sub.lms.example.edu")
     assert origin_of("https://lms.example.edu") != origin_of("https://lms.example.edu:8443")
     assert origin_of("https://lms.example.edu") != origin_of("http://lms.example.edu")
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        ("HTTPS://LMS.EXAMPLE.EDU", "https://lms.example.edu"),
+        ("https://lms.example.edu/", "https://lms.example.edu"),
+        ("https://lms.example.edu///", "https://lms.example.edu"),
+        ("https://lms.example.edu:443/", "https://lms.example.edu"),
+        ("http://lms.example.edu:80/", "http://lms.example.edu"),
+        ("https://lms.example.edu:8443/", "https://lms.example.edu:8443"),
+        ("http://lms.example.edu:8080/Moodle/", "http://lms.example.edu:8080/Moodle"),
+        ("https://lms.example.edu:80/moodle/", "https://lms.example.edu:80/moodle"),
+        ("http://lms.example.edu:443/moodle", "http://lms.example.edu:443/moodle"),
+        ("https://lms.example.edu/moodle/", "https://lms.example.edu/moodle"),
+        ("https://lms.example.edu/sub/moodle///", "https://lms.example.edu/sub/moodle"),
+        ("https://[2001:DB8::1]:443/moodle/", "https://[2001:db8::1]/moodle"),
+        ("https://[2001:DB8::1]:9443/", "https://[2001:db8::1]:9443"),
+        ("https://Bücher.example/moodle/", "https://xn--bcher-kva.example/moodle"),
+    ],
+)
+def test_normalize_site_url_canonicalizes_valid_urls(raw_url: str, expected: str) -> None:
+    """Case, default ports, trailing slashes, IPv6 brackets and IDNA hosts are normalized."""
+    assert normalize_site_url(raw_url) == expected
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        None,
+        123,
+        "",
+        "   ",
+        " https://lms.example.edu",
+        "https://lms.example.edu ",
+        "https://lms.example.edu/moodle\t",
+        "https://lms.example.edu/moodle\n",
+        "https://lms.example.edu/moodle\x7f",
+        "https://lms.example.edu\\moodle",
+        "https://lms.example.edu/moodle?a=1",
+        "https://lms.example.edu/moodle?",
+        "https://lms.example.edu/moodle#frag",
+        "https://lms.example.edu/moodle#",
+        "https://user@lms.example.edu/moodle",
+        "https://user:pw@lms.example.edu/moodle",
+        "https://@lms.example.edu/moodle",
+        "https://lms.example.edu@attacker.io/moodle",
+        "ftp://lms.example.edu/moodle",
+        "javascript:alert(1)",
+        "//lms.example.edu/moodle",
+        "/moodle",
+        "https://",
+        "https:///moodle",
+        "https://lms.example.edu:0/moodle",
+        "https://lms.example.edu:99999/moodle",
+        "https://lms.example.edu:abc/moodle",
+        "https://[::1/moodle",
+        "https://bad..host.example/moodle",
+        "https://lms.example.edu/a/../b",
+        "https://lms.example.edu/a/..%2fb",
+    ],
+)
+def test_normalize_site_url_rejects_invalid_inputs(bad_url: Any) -> None:
+    """Malformed, non-http(s), userinfo, query, fragment, whitespace and port-0 URLs raise."""
+    with pytest.raises(ValueError):
+        normalize_site_url(bad_url)
+
+
+@pytest.mark.parametrize(
+    ("url", "site_url", "expected"),
+    [
+        ("https://lms.example.edu", "https://lms.example.edu", True),
+        ("https://lms.example.edu/login", "https://lms.example.edu/", True),
+        ("https://LMS.example.edu:443/a/b?x=1", "https://lms.example.edu", True),
+        ("https://lms.example.edu/moodle", "https://lms.example.edu/moodle/", True),
+        ("https://lms.example.edu/moodle/", "https://lms.example.edu/moodle", True),
+        (
+            "https://lms.example.edu/moodle/mod/lti/auth.php?id=5",
+            "https://lms.example.edu/moodle/",
+            True,
+        ),
+        ("https://lms.example.edu/moodle2", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/moodle2/auth", "https://lms.example.edu/moodle/", False),
+        ("https://lms.example.edu/", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/other", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/moodle/../other", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/dept-a/..%2fdept-b", "https://lms.example.edu/dept-a", False),
+        ("https://lms.example.edu/dept-a/%2e%2e%2fdept-b", "https://lms.example.edu/dept-a", False),
+        ("https://lms.example.edu.attacker.io/moodle", "https://lms.example.edu/moodle", False),
+        ("https://sub.lms.example.edu/moodle", "https://lms.example.edu/moodle", False),
+        ("http://lms.example.edu/moodle", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu:8443/moodle", "https://lms.example.edu/moodle", False),
+        ("https://user@lms.example.edu/moodle", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/moodle\\sub", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/moodle sub", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu:0/moodle", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu:99999/moodle", "https://lms.example.edu/moodle", False),
+        ("not-a-url", "https://lms.example.edu/moodle", False),
+        ("", "https://lms.example.edu/moodle", False),
+        ("https://lms.example.edu/moodle", "https://lms.example.edu/moodle?x=1", False),
+        ("https://[2001:db8::1]/moodle/launch", "https://[2001:DB8::1]:443/moodle/", True),
+        ("https://bücher.example/moodle/launch", "https://xn--bcher-kva.example/moodle", True),
+    ],
+)
+def test_url_is_under_site_enforces_origin_and_path_boundary(
+    url: str, site_url: str, expected: bool
+) -> None:
+    """Site containment validates origin, scheme, port and segment boundary without prefix bugs."""
+    assert url_is_under_site(url, site_url) is expected
 
 
 def test_declared_length_and_streamed_cap() -> None:
@@ -435,6 +546,24 @@ def test_a_slow_reply_hits_the_read_timeout(
         _get(server, timeout=(1.0, 0.3))
 
     assert error.value.reason == http_guard.REASON_TRANSPORT
+
+
+def test_total_deadline_overrides_module_default_and_preserves_monkeypatch(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """Explicit total_deadline caps slow responses; None still honors TOTAL_DEADLINE_SECONDS."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(200, b"{}", delay=0.25)
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(GuardError) as explicit_error:
+        _get(server, timeout=(1.0, 2.0), total_deadline=0.1)
+    assert explicit_error.value.reason == http_guard.REASON_TRANSPORT
+
+    monkeypatch.setattr(http_guard, "TOTAL_DEADLINE_SECONDS", 0.1)
+    with pytest.raises(GuardError) as default_error:
+        _get(server, timeout=(1.0, 2.0))
+    assert default_error.value.reason == http_guard.REASON_TRANSPORT
 
 
 def test_post_sends_the_body_and_only_the_headers_it_was_given(

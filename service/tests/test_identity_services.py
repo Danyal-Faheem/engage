@@ -1,6 +1,7 @@
 """Unit tests for identity services and Open edX OAuth2 adapter."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import jwt
@@ -1075,3 +1076,96 @@ def test_attach_lti_identity_concurrent_integrity_error_inactive_orphan_rejected
     with patch.object(QuerySet, "first", mock_first):
         with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
             attach_lti_identity(pending_launch, oauth_user)
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_locks_users_in_primary_key_order(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify attach_lti_identity acquires user row locks in strictly sorted primary key order."""
+    import uuid
+
+    uuid_1 = uuid.UUID("11111111-1111-1111-1111-111111111111")
+    uuid_2 = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+    # Test case 1: orphan has lower PK (uuid_1), oauth_user has higher PK (uuid_2)
+    orphan_1 = User.objects.create_user(id=uuid_1, email=None, display_name="Orphan 1")
+    adopter_1 = User.objects.create_user(
+        id=uuid_2, email="adopter1@example.edu", display_name="Adopter 1"
+    )
+
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=orphan_1,
+    )
+
+    locked_pks: list[Any] = []
+    real_get = QuerySet.get
+
+    def tracking_get(self: QuerySet[User], *args: Any, **kwargs: Any) -> Any:
+        if self.model == User and "pk" in kwargs:
+            locked_pks.append(kwargs["pk"])
+        return real_get(self, *args, **kwargs)
+
+    with patch.object(QuerySet, "get", tracking_get):
+        attach_lti_identity(pending_launch, adopter_1)
+
+    # Must be locked in sorted primary key order: [uuid_1, uuid_2]
+    assert locked_pks == [uuid_1, uuid_2]
+
+    # Test case 2: orphan has higher PK (uuid_2), oauth_user has lower PK (uuid_1)
+    LTIIdentity.objects.all().delete()
+    User.objects.all().delete()
+
+    adopter_2 = User.objects.create_user(
+        id=uuid_1, email="adopter2@example.edu", display_name="Adopter 2"
+    )
+    orphan_2 = User.objects.create_user(id=uuid_2, email=None, display_name="Orphan 2")
+
+    LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=orphan_2,
+    )
+
+    locked_pks.clear()
+    with patch.object(QuerySet, "get", tracking_get):
+        attach_lti_identity(pending_launch, adopter_2)
+
+    # Must STILL be locked in sorted primary key order: [uuid_1, uuid_2]
+    assert locked_pks == [uuid_1, uuid_2]
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_refuses_adoption_when_orphan_has_multiple_lti_identities(
+    pending_launch: PendingLaunch,
+) -> None:
+    """Verify orphan adoption is refused if the user possesses other LTI identities (ACT-16)."""
+    orphan_user = User.objects.create_user(email=None, display_name="Multi-LTI Orphan")
+    primary_identity = LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject=pending_launch.subject,
+        user=orphan_user,
+    )
+    second_identity = LTIIdentity.objects.create(
+        registration=pending_launch.registration,
+        subject="another-subject-456",
+        user=orphan_user,
+    )
+
+    oauth_user = User.objects.create_user(
+        email="adopter@example.edu",
+        display_name="Adopter User",
+    )
+
+    with pytest.raises(IdentityConflictError, match="bound to an active registered account"):
+        attach_lti_identity(pending_launch, oauth_user)
+
+    # Orphan must NOT have been deactivated and identities must remain intact
+    orphan_user.refresh_from_db()
+    assert orphan_user.is_active is True
+    primary_identity.refresh_from_db()
+    assert primary_identity.user == orphan_user
+    second_identity.refresh_from_db()
+    assert second_identity.user == orphan_user
