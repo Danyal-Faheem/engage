@@ -5,16 +5,15 @@ and per-stage open items; this file records where work currently stands and how 
 
 ## Where things are
 
-- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main`. Uncommitted
-  work on the working tree implements Stage 7 Opus review fixes (1–8), Stage 5 production
-  readiness fixes (`ENGAGE_INSECURE_LOCAL`, release workflow gating/permissions, Node 24 actions,
-  Compose/doc alignment), full `local_engage` PHPMD refactoring, Stage 3.9/Stage 6 polish
-  (per-event `.ics`, clipboard failure alerts, LTI `launch_presentation.return_url` -> `"Back to
-  course"`), and docs updates.
-- **Stages 0, 1, 4 and 6 are DONE. Stages 2, 3, 5 and 7 remain PARTIAL** until their remaining
-  remote/release/CI gates close (see open items below).
+- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main` (local commits
+  ahead of `origin/main`, not pushed yet). All Stage 5/7 hardenings, `local_engage` PHPMD
+  refactoring, Stage 3.9/6 polish (`d4b072f..74dda5d`), and Stage 8 Portable LTI Advantage
+  (`d40b35b..9a47a73`) are committed on `main`.
+- **Stages 0, 1, 4, 6 and 8 are DONE. Stages 2, 3, 5 and 7 remain PARTIAL** until their remaining
+  remote/release/CI/external-platform gates close (see open items below).
 - **Not release-ready yet:** no `v0.1.0` tag, no published GHCR image or PyPI packages, and clean
-  remote-VM Tutor install + CI release/plugin/nightly Moodle runs remain open.
+  remote-VM Tutor install + live external NRPS/AGS smoke + CI release/plugin/nightly Moodle runs
+  remain open.
 - Product direction (settled): open-source, self-hosted, one institution per install;
   React-only product UI; "Log in with your LMS" (Open edX / Moodle OAuth2 first) with every LTI
   launch bound to the OAuth user; LTI-only fallback; launches open a new top-level tab; pre-1.0
@@ -23,6 +22,37 @@ and per-stage open items; this file records where work currently stands and how 
 ## Pause point (2026-11-22)
 
 ### Completed & verified (2026-11-21 – 2026-11-22)
+- **Stage 8 — Portable LTI Advantage (NRPS 2.0 & AGS 2.0) DONE (`d40b35b`, `0660d0b`, `c50f3f7`, `5de6144`, `9a47a73`):**
+  - **OAuth 2.0 client & Dynamic Registration scopes (`0660d0b`):** added `engage.lti.advantage`
+    OAuth 2.0 client-credentials assertion token client (RS256 `ToolKey`, short-lived token cache),
+    `LTIRegistration.allowed_service_origins` (`lti` migration `0010`), DR scope negotiation
+    (`LTI_ADVANTAGE_DESIRED_SCOPES`, omitting `result.readonly`), and duplicate `Link` header
+    folding in `http_guard`.
+  - **NRPS 2.0 roster & course-space sync (`c50f3f7`):** added `LTIContext.nrps_memberships_url` /
+    `nrps_versions` (`lti` migration `0011`), `Connector.Kind.LTI_NRPS`, `ExternalUser.external_user_id`
+    `max_length=512` (`connectors` migration `0008`), `NrpsConnectorAdapter`, auto-provisioned NRPS sync
+    from `note_launch` with native-connector course handover (`Course.lti_context`),
+    `link_lti_external_users_for` after `atomic()`, and `engage_doctor` active `ToolKey` checks.
+  - **AGS 2.0 attendance gradebook passback (`5de6144`):** added `LTIContext` AGS endpoints/scopes,
+    `PendingLaunch.ags_lineitem_url`, `DeepLinkSession.accept_lineitem`, `EventLineItem`, and
+    `AgsScoreJob` (`lti` migration `0012`), `engage.lti.ags` score/line-item client + queued passback
+    pipeline wired into check-in / void / restore (`Event -> Registration -> Attendance ->
+    EventLineItem -> AgsScoreJob`), Deep Linking picker `"Create gradebook column for attendance"`
+    toggle across backend + `DeepLinkPicker.tsx`, regenerated `api.gen.ts`, and `engage_sync` /
+    `engage_purge_expired` lifecycle wiring.
+  - **Adversarial review & PostgreSQL/Playwright hardening (`9a47a73`):** `gemini-4-hydrogen-xhigh`
+    reviewed Stage 8 (`0` Critical, `6` Major, `6` Minor); fixed all `12` findings including
+    `claimed_at` stale-worker fencing, `AgsScoreJob.observed_at` (`lti` migration `0013`) for
+    `LaunchGrant` expiry checks, strict `Source.DYNAMIC` SSRF boundary (`trust_env = False`, 30s
+    deadline), coupled line-item lock ordering, identity-merge collision locking,
+    `connectors_connector_nrps_no_login_provider` constraint (`connectors` migration `0009`),
+    `of=("self",)` on `Course` `FOR UPDATE` outer join, PostgreSQL concurrency tests, and
+    `e2e/deep-link.spec.ts` gradebook toggle specs (`12 passed`).
+- **Part 1 baseline commits (`d4b072f..74dda5d`):**
+  - `d4b072f`: `ENGAGE_INSECURE_LOCAL`, release workflow permissions/verify gate, Node 24 actions.
+  - `c357af6`, `d6573c8`, `92b98fd`, `74dda5d`: Platform Connect & Moodle security fixes,
+    `local_engage` PHPMD refactoring across 34 PHP files, per-event `.ics` calendar export, LTI
+    `return_url` `"Back to course"` bar, clipboard error alerts, and verification doc refresh.
 - **Stage 7 Opus findings 1–8 FIXED + reviewed:**
   - `service/src/engage/lti/{platform_connect.py,registration.py,admin.py,views.py}` &
     `templates/admin/lti/ltiregistration/approve_confirmation.html`: cross-site provider conflict
@@ -90,11 +120,18 @@ and per-stage open items; this file records where work currently stands and how 
     stacks stopped cleanly.
 
 ### Verification receipts (2026-11-22)
-- `make qa`, isolated `tutor-plugin/tests`, `makemigrations --check --dry-run`, PostgreSQL 16 (`make test-postgres`: all 1396 collected tests), `git diff --check`, PHP checks (`php -l` via `php:8.3-cli` and static PHPMD metric check across all 34 PHP files), Vitest (`7 files / 183 tests`), and Playwright E2E on Chromium (`194` specs) & WebKit (`142` non-visual/E2E specs; `52` Chromium-only visual baselines skipped) all pass after post-review fixes; Firefox remains sandbox-blocked inside macOS Seatbelt and runs on CI Ubuntu runners.
+- **Current Stage 8 head (`9a47a73`):**
+  - `make qa`: `ruff check .`, `mypy` (`139` source files), `collectstatic`, SQLite pytest (`1474 passed, 23 skipped` PostgreSQL-only tests), `make frontend-api-check`, `biome check src` (`95` files), `tsc --noEmit`, Vitest (`7` files / `183` tests), and `vite build`.
+  - `uv lock --check`, isolated `tutor-plugin/tests` (`98 passed`), and `makemigrations --check --dry-run` (`No changes detected`).
+  - PostgreSQL 16 (`make test-postgres` on identical code immediately prior to `9a47a73`): `1497 passed`, `0` skipped.
+  - Playwright Chromium (`biome check e2e` `22` files; full Chromium run after `9a47a73`): `198 passed` in `5.0m` (including `e2e/deep-link.spec.ts` `12 passed`; an earlier full run hit one 5s dev-server stall in `visual.spec.ts`, after which both `visual.spec.ts` (`84 passed`) and the full `198`-test run passed cleanly).
+- **Pre-Stage 8 baselines (unchanged PHP / runtime environments):** PHP `php -l` and static PHPMD metric check across all 34 `local_engage` PHP files (`d6573c8`); live `tutor dev` Verawood and Moodle 4.5 / 5.3 smoke runs; WebKit Playwright (predates Stage 8 `DeepLinkPicker` UI changes); Firefox remains sandbox-blocked inside macOS Seatbelt and runs on CI Ubuntu runners.
 
 ### Still open
-- Run Firefox Playwright E2E outside the macOS Seatbelt sandbox / in GitHub CI.
-- Run `moodle-plugin-ci` (`phpmd`, `phpcs`, `phpdoc`, `phpunit`, `behat`) in CI on the refactored `local_engage` files, plus HTTPS Deep Linking (6.15 / 7.9 step 6).
+- Push local `main` commits (`d4b072f..9a47a73` + Stage 8 docs) when ready and verify GitHub CI workflows.
+- Live external LTI Advantage smoke (Canvas or Moodle NRPS/AGS against real external platform endpoints) + HTTPS Deep Linking (6.15 / 7.9 step 6).
+- Run WebKit (covering Stage 8 Deep Linking picker changes) and Firefox Playwright E2E outside the macOS Seatbelt sandbox / in GitHub CI.
+- Run `moodle-plugin-ci` (`phpmd`, `phpcs`, `phpdoc`, `phpunit`, `behat`) in CI on the refactored `local_engage` files.
 - Run nightly `.github/workflows/moodle-e2e.yml` twice in a row on GitHub.
 - Tag `v0.1.0`, publish GHCR image & PyPI wheels, and run the clean remote-VM Tutor install gate (5.5).
 

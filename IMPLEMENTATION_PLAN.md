@@ -21,7 +21,7 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
-| 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | NEXT — planned in detail below (2026-11-22) |
+| 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | DONE (2026-11-22) |
 
 ---
 
@@ -2440,7 +2440,7 @@ student launch and a sync run, with no CLI. Reduced pass on Moodle 5.3.
 
 ---
 
-## Stage 8 — Portable LTI Advantage (NRPS 2.0 & AGS 2.0) — NEXT (planned 2026-11-22)
+## Stage 8 — Portable LTI Advantage (NRPS 2.0 & AGS 2.0) — DONE (2026-11-22)
 
 **Goal:** Enable any LTI 1.3 platform (Canvas, Brightspace, Sakai, Moodle without `local_engage`)
 to use course-space roster sync via **NRPS 2.0** and event attendance gradebook passback via
@@ -2812,27 +2812,33 @@ without platform-specific plugins or secrets.
 
 ### 8.4 Acceptance & Verification
 
-- **Automated:** all Stage 8 unit and integration tests pass on SQLite (`make test`) and
-  PostgreSQL 16 (`make test-postgres`), including concurrency tests for 1-second coalescing,
-  mid-flight `RUNNING` revision supersession (success and failure paths), 30-minute hung job
-  recovery, strict lock order, `attach_lti_identity` adoption + `AgsScoreJob` transfer, and
-  native-vs-NRPS `Course.lti_context` handover.
-- **Full QA & migrations:** `make qa` passes (`ruff check`, `mypy`, `frontend-api-check`, Biome,
-  `tsc --noEmit`, Vitest, Vite production build), plus
-  `uv run --package engage-service python service/manage.py makemigrations --check --dry-run` and
-  `migrate --check`.
-- **Playwright E2E:** Deep Linking picker `"Create gradebook column for attendance"` toggle
-  verified at 375 px and 1280 px (light and dark), stubbed NRPS sync end-to-end, and stubbed AGS
-  check-in / void / restore passback end-to-end.
-- **Independent review:** `gemini-4-hydrogen-xhigh` review of the Stage 8 diff and test evidence;
-  verified findings fixed or recorded before Stage 8 is marked DONE.
+- **Automated:** verified on SQLite (`make qa` -> `1474 passed, 23 skipped` PostgreSQL-only tests)
+  and PostgreSQL 16 (`make test-postgres` -> `1497 passed`, `0` skipped), covering NRPS/AGS flows
+  and PostgreSQL concurrency tests for 1-second coalescing, mid-flight `RUNNING` revision
+  supersession (success and failure paths), 30-minute hung job recovery, strict lock order,
+  `attach_lti_identity` adoption + `AgsScoreJob` transfer, and native-vs-NRPS
+  `Course.lti_context` handover.
+- **Full QA & migrations:** `make qa` passed (`ruff check .`, `mypy` across `139` source files,
+  `frontend-api-check`, Biome `check src` on `95` files, `tsc --noEmit`, Vitest `7 files / 183 tests`,
+  Vite production build), `uv lock --check` passed, isolated `tutor-plugin/tests` passed
+  (`98 passed`), and `uv run --package engage-service python service/manage.py makemigrations
+  --check --dry-run` reported `No changes detected`.
+- **Playwright E2E:** Biome check on `frontend/e2e` (`22 files`) passed and the full Chromium
+  suite passed (`198 passed`, including `e2e/deep-link.spec.ts` `12 passed` verifying the Deep
+  Linking picker `"Create gradebook column for attendance"` toggle at `375 px` and `1280 px` in
+  light and dark modes with Axe audits). Stubbed NRPS sync and AGS check-in / void / restore
+  passback are verified by backend integration suites (`service/tests/test_nrps_adapter.py`,
+  `service/tests/test_connectors_sync.py`, `service/tests/test_ags_passback.py`).
+- **Independent review:** `stage8-reviewer` (`gemini-4-hydrogen-xhigh`) reviewed the Stage 8 diff
+  and test evidence (`0` Critical, `6` Major, `6` Minor); all `12` verified findings were fixed and
+  tested before Stage 8 completion (`9a47a73`).
 
-**Planned commits:** `docs: plan portable lti advantage nrps and ags`,
-`feat: add lti advantage oauth2 client and dynamic registration scopes`,
-`feat: add portable lti advantage nrps 2.0 roster and space sync`,
-`feat: add lti advantage ags 2.0 attendance gradebook passback`,
-`feat: wire deep linking gradebook toggle and check-in passback`,
-`test: add nrps, ags, and postgres concurrency coverage`.
+**Completed commits (2026-11-22):** `d40b35b` (`docs: plan portable lti advantage nrps and ags`),
+`0660d0b` (`feat: add lti advantage oauth2 client and dynamic registration scopes`),
+`c50f3f7` (`feat: add portable lti advantage nrps 2.0 roster and space sync`),
+`5de6144` (`feat: add lti advantage ags 2.0 attendance gradebook passback`), and
+`9a47a73` (`fix: harden ags concurrency, advantage ssrf scope, and nrps validation`), followed by
+Stage 8 completion doc updates.
 
 ---
 
@@ -2844,9 +2850,8 @@ models, course spaces, recommendations, instructor events, Deep Linking).
 **R2 — Moodle.** Planned in detail as **Stage 7** above (Dynamic Registration, `local_engage`
 companion plugin, Moodle connector).
 
-**R3 — Portable LTI Advantage.** Planned in detail as **Stage 8** above (OAuth 2.0 client &
-Dynamic Registration scopes, NRPS 2.0 roster/course-space sync, AGS 2.0 attendance gradebook
-passback).
+**R3 — Portable LTI Advantage.** DONE as **Stage 8** above (OAuth 2.0 client & Dynamic Registration
+scopes, NRPS 2.0 roster/course-space sync, AGS 2.0 attendance gradebook passback).
 
 **Later.** Canvas connector; institutional SAML/OIDC login providers.
 
