@@ -52,7 +52,8 @@ FAKE_LMS_PATH = "/fake_lms"
 # under the same origins as the fake LTI platform (see engage.fake_lms.openedx).
 FAKE_OPENEDX_PATH = f"{FAKE_LMS_PATH}/openedx"
 # Password of the demo admin in fake mode, so the end-to-end suite can sign in to the admin site.
-FAKE_ADMIN_PASSWORD = "fake-admin-password"
+FAKE_ADMIN_PASSWORD = "admin"
+FAKE_LEARNER_PASSWORD = "student"
 DEMO_COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
 # Fixed id, so the picker can be opened directly and the e2e suite can name it.
 DEMO_DEEP_LINK_SESSION_ID = uuid.UUID("e3a1c5d7-2b4f-4c6e-8a9b-0d1e2f3a4b5c")
@@ -168,6 +169,8 @@ class Command(BaseCommand):
                 # password alone.
                 admin.set_password(FAKE_ADMIN_PASSWORD)
                 admin.save(update_fields=["password"])
+                learner.set_password(FAKE_LEARNER_PASSWORD)
+                learner.save(update_fields=["password"])
 
             self.stdout.write("2. Seeding Fake OAuth LoginProvider & ProviderAccounts...")
             os.environ["FAKE_OAUTH_CLIENT_SECRET"] = "fake-client-secret"

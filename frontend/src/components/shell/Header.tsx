@@ -69,6 +69,7 @@ export const Header: React.FC = () => {
         <CourseBar
           title={course?.title || course?.label || "Course"}
           code={course?.title ? course.label : null}
+          backUrl={course?.return_url ?? null}
         />
       )}
       <div className="border-b border-border bg-surface">

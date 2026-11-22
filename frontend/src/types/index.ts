@@ -22,6 +22,8 @@ export interface UserContext {
   elevated_until: string | null;
   /** Course space of this context's course, present only when the viewer can see it (plan 6.7). */
   course_space?: CourseSpaceLink | null;
+  /** Safe LMS return URL from launch_presentation, when present. */
+  return_url?: string | null;
 }
 
 /**

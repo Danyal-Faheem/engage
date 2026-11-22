@@ -45,6 +45,11 @@ urlpatterns = [
         name="event-attendance-csv",
     ),
     re_path(
+        r"^events/(?P<pk>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/calendar\.ics/?$",
+        EventViewSet.as_view({"get": "calendar_ics"}),
+        name="event-calendar-ics",
+    ),
+    re_path(
         r"^courses/(?P<id>[0-9a-fA-F-]+)/attendance-summary/?$",
         CourseAttendanceSummaryView.as_view(),
         name="course-attendance-summary",
@@ -68,5 +73,14 @@ urlpatterns = [
         ),
         name="swagger-ui",
     ),
-    path("", include(router.urls)),
+    path(
+        "",
+        include(
+            [
+                p
+                for p in router.urls
+                if not (getattr(p, "name", None) or "").startswith("event-calendar-ics")
+            ]
+        ),
+    ),
 ]

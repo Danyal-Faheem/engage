@@ -5,8 +5,9 @@
 
 import { Ban, Check, ChevronDown, Copy, Radio, RotateCw, Users } from "lucide-react";
 import type React from "react";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useCancelEvent, usePublishEvent, useRotatePin } from "../../hooks/useEvents";
+import { copyToClipboard } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
@@ -30,22 +31,52 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const panelId = useId();
   const [isOpen, setIsOpen] = useState(event.status === "draft");
   const [copiedPin, setCopiedPin] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
+  const isMountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
 
   const rotatePinMutation = useRotatePin();
   const publishMutation = usePublishEvent();
   const cancelMutation = useCancelEvent();
 
-  const handleCopyPin = () => {
+  const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
-    navigator.clipboard
-      .writeText(event.checkin_pin)
-      .then(() => {
-        setCopiedPin(true);
-        setTimeout(() => setCopiedPin(false), 2000);
-      })
-      .catch(() => {});
+    clearCopyTimer();
+    setCopyFailed(false);
+    const ok = await copyToClipboard(event.checkin_pin);
+    if (!isMountedRef.current) return;
+    clearCopyTimer();
+    if (ok) {
+      setCopiedPin(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedPin(false);
+      }, 2000);
+    } else {
+      setCopiedPin(false);
+      setCopyFailed(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyFailed(false);
+      }, 4000);
+    }
   };
 
   const closeCancel = () => {
@@ -83,7 +114,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
               </p>
               <div className="flex items-center gap-1">
                 {event.checkin_pin && (
-                  <Button size="sm" variant="outline" onClick={handleCopyPin}>
+                  <Button size="sm" variant="outline" onClick={() => void handleCopyPin()}>
                     {copiedPin ? (
                       <Check className="size-4" aria-hidden="true" />
                     ) : (
@@ -105,6 +136,11 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                 </Button>
               </div>
             </div>
+            {copyFailed && (
+              <p role="alert" className="mt-1 text-small text-danger-text">
+                Could not copy to clipboard.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-2">

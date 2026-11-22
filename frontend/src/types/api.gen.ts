@@ -264,6 +264,32 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/calendar.ics/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return a single event serialized as an iCalendar (.ics) attachment.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         HttpResponse with RFC 5545 iCalendar payload and attachment headers.
+     */
+    get: operations["events_calendar.ics_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/{id}/cancel/": {
     parameters: {
       query?: never;
@@ -1878,6 +1904,7 @@ export interface components {
       /** Format: date-time */
       readonly elevated_until: string | null;
       readonly course_space: components["schemas"]["CourseSpaceLink"] | null;
+      readonly return_url: string | null;
     };
     /** @description Serializer for current authenticated user profile. */
     UserMe: {
@@ -2258,6 +2285,29 @@ export interface operations {
       };
     };
   };
+  "events_calendar.ics_retrieve": {
+    parameters: {
+      query?: {
+        format?: "ics" | "json";
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/calendar": string;
+        };
+      };
+    };
+  };
   events_cancel_create: {
     parameters: {
       query?: never;
@@ -2554,6 +2604,7 @@ export interface operations {
   "me_calendar.ics_retrieve": {
     parameters: {
       query: {
+        format?: "ics" | "json";
         /** @description User calendar feed token */
         token: string;
       };

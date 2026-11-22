@@ -5,10 +5,11 @@ from __future__ import annotations
 import copy
 import csv
 import hashlib
+import json
 import logging
 import secrets
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
+from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -37,7 +39,7 @@ from engage.accounts.models import User
 from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
 from engage.connectors.services import course_data_for
-from engage.events.calendar import events_calendar
+from engage.events.calendar import event_calendar, events_calendar
 from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
 from engage.events.services import (
     _require_event_manager,
@@ -111,6 +113,40 @@ from .serializers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class CalendarRenderer(BaseRenderer):
+    """DRF renderer for RFC 5545 iCalendar (``text/calendar``) responses."""
+
+    media_type = "text/calendar"
+    format = "ics"
+    charset = "utf-8"
+
+    def render(
+        self,
+        data: Any,
+        accepted_media_type: str | None = None,
+        renderer_context: Mapping[str, Any] | None = None,
+    ) -> bytes:
+        """Encode iCalendar payloads or fallback error bodies as UTF-8 bytes.
+
+        Args:
+            data: Response payload (bytes, str, or mapping).
+            accepted_media_type: Negotiated media type, if any.
+            renderer_context: Optional DRF renderer context.
+
+        Returns:
+            UTF-8 encoded bytes for the response body.
+        """
+        if data is None:
+            return b""
+        if isinstance(data, bytes):
+            return data
+        if isinstance(data, str):
+            return data.encode(self.charset)
+        if isinstance(data, Mapping) and "detail" in data:
+            return str(data["detail"]).encode(self.charset)
+        return json.dumps(data).encode(self.charset)
 
 
 class SchemaAccessPermission(BasePermission):
@@ -198,7 +234,7 @@ class AuthMeView(APIView):
                     registration__enabled=True,
                 )
                 .select_related("context")
-                .order_by("-issued_at")
+                .order_by("-issued_at", "-pk")
             )
             seen_context_ids: set[uuid.UUID] = set()
             for grant in grants:
@@ -216,6 +252,7 @@ class AuthMeView(APIView):
                         "title": grant.context.title,
                         "label": grant.context.label,
                         "elevated_until": elevated_until,
+                        "return_url": grant.return_url or None,
                     }
                 )
 
@@ -329,6 +366,7 @@ class UserCalendarFeedView(APIView):
     # Calendar clients send no session; the per-user feed token is the only credential.
     authentication_classes = []
     permission_classes = [AllowAny]
+    renderer_classes = [CalendarRenderer, JSONRenderer]
 
     @extend_schema(
         parameters=[
@@ -1045,7 +1083,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         org = get_object_or_404(visible_organizations_for(user), self._lookup_filter(pk))
         self.check_object_permissions(request, org)
-        data_context = request.data.get("context") if isinstance(request.data, dict) else None
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
+        data_context = request.data.get("context")
         context_val = (
             data_context
             or request.query_params.get("context")
@@ -1201,6 +1241,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             ValidationError: If neither membership_id nor user_id is provided.
             NotFound: If no such membership exists in the organization.
         """
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
         membership_id = request.data.get("membership_id")
         user_id = request.data.get("user_id")
         if membership_id:
@@ -1266,6 +1308,8 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
             Response with updated membership record.
         """
         user = cast(User, request.user)
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
         membership = self.get_object()
         title = request.data.get("officer_title", "")
         updated = appoint_officer(user, membership, title=title)
@@ -1328,6 +1372,16 @@ class EventViewSet(viewsets.ModelViewSet):
     ordering_fields = ["starts_at", "title", "ends_at"]
     ordering = ["starts_at"]
     throttle_scope = None
+
+    def get_renderers(self) -> list[BaseRenderer]:
+        """Use iCalendar and JSON renderers for ``calendar_ics``; defaults otherwise.
+
+        Returns:
+            List of instantiated DRF renderer objects for the current action.
+        """
+        if self.action == "calendar_ics":
+            return [CalendarRenderer(), JSONRenderer()]
+        return super().get_renderers()
 
     def get_queryset(self) -> QuerySet[Event]:
         """Return visible events annotated with active registration counts.
@@ -1503,6 +1557,8 @@ class EventViewSet(viewsets.ModelViewSet):
             Response containing registration record.
         """
         user = cast(User, request.user)
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
         event = self.get_object()
         reg = register_for_event(event, user)
         return Response(
@@ -1577,6 +1633,8 @@ class EventViewSet(viewsets.ModelViewSet):
         Returns:
             Response containing attendance record.
         """
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
         user = cast(User, request.user)
         event = self.get_object()
         pin = request.data.get("pin", "")
@@ -1598,6 +1656,8 @@ class EventViewSet(viewsets.ModelViewSet):
             ValidationError: If neither pin, registration_id, nor user_id is provided.
             NotFound: If specified registration cannot be found.
         """
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
         user = cast(User, request.user)
         pin = request.data.get("pin")
         if pin is not None:
@@ -1668,6 +1728,8 @@ class EventViewSet(viewsets.ModelViewSet):
         Raises:
             NotFound: If no attendance exists for the registration.
         """
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
         registration_id = request.data.get("registration_id") or request.data.get("registrationId")
         attendance_id = request.data.get("attendance_id") or request.data.get("attendanceId")
         attendance = None
@@ -1728,7 +1790,9 @@ class EventViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         event = get_object_or_404(visible_events_for(user).select_related("organization"), pk=pk)
         self.check_object_permissions(request, event)
-        data_context = request.data.get("context") if isinstance(request.data, dict) else None
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
+        data_context = request.data.get("context")
         context_val = (
             data_context
             or request.query_params.get("context")
@@ -1802,6 +1866,30 @@ class EventViewSet(viewsets.ModelViewSet):
         return Response(
             AttendanceSerializer(attendances, many=True, context={"request": request}).data
         )
+
+    @extend_schema(responses={(200, "text/calendar"): bytes})
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="calendar.ics",
+        renderer_classes=[CalendarRenderer, JSONRenderer],
+    )
+    def calendar_ics(self, request: Request, pk: str | None = None) -> HttpResponse:
+        """Return a single event serialized as an iCalendar (.ics) attachment.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            HttpResponse with RFC 5545 iCalendar payload and attachment headers.
+        """
+        event = self.get_object()
+        ics_bytes = event_calendar(event)
+        response = HttpResponse(ics_bytes, content_type="text/calendar; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="event-{event.pk}.ics"'
+        response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        return response
 
 
 class DeepLinkUnavailable(APIException):

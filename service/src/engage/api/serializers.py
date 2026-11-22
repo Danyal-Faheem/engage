@@ -49,6 +49,7 @@ class UserContextSerializer(serializers.Serializer):
     label = serializers.CharField(read_only=True)  # type: ignore[assignment]
     elevated_until = serializers.DateTimeField(read_only=True, allow_null=True)
     course_space = CourseSpaceLinkSerializer(read_only=True, allow_null=True)
+    return_url = serializers.CharField(read_only=True, allow_null=True)
 
 
 class AuthMeSerializer(UserMeSerializer):

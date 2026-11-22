@@ -636,13 +636,26 @@ def test_associate_context_with_query_param(
     )
     headers = auth_header_for_user(instructor, grant=instructor_grant, context=context)
 
-    # Passing context via query param (?context=...) must not 404
+    # Prior to association, catalog filtered by ?context= does not list the organization
+    catalog_res = client.get(f"/api/v1/organizations/?context={context.pk}", **headers)
+    assert catalog_res.status_code == 200
+    org_ids = [item["id"] for item in catalog_res.json()["results"]]
+    assert str(org.pk) not in org_ids
+
+    # Passing context via query param (?context=...) must not 404 even though org
+    # is not yet in context.
     res_org = client.post(
         f"/api/v1/organizations/{org.pk}/associate-context/?context={context.pk}",
         **headers,
     )
     assert res_org.status_code == 200
     assert res_org.json()["context_id"] == str(context.pk)
+
+    # After association, the organization appears in the context-filtered catalog
+    catalog_res_after = client.get(f"/api/v1/organizations/?context={context.pk}", **headers)
+    assert catalog_res_after.status_code == 200
+    org_ids_after = [item["id"] for item in catalog_res_after.json()["results"]]
+    assert str(org.pk) in org_ids_after
 
     res_evt = client.post(
         f"/api/v1/events/{event.pk}/associate-context/?context={context.pk}",
@@ -651,14 +664,14 @@ def test_associate_context_with_query_param(
     assert res_evt.status_code == 200
     assert res_evt.json()["context_id"] == str(context.pk)
 
-    # Passing non-dict JSON payload with query param context must not crash with 500
+    # Passing a non-dict JSON payload with ?context=... returns 400 ValidationError, not 500
     res_list_body = client.post(
         f"/api/v1/organizations/{org.pk}/associate-context/?context={context.pk}",
         data=[],
         content_type="application/json",
         **headers,
     )
-    assert res_list_body.status_code == 200
+    assert res_list_body.status_code == 400
 
     # Passing non-dict JSON payload without query param must return 400 ValidationError, not 500
     res_list_no_param = client.post(
@@ -694,7 +707,15 @@ def test_session_auth_csrf_enforcement_and_bootstrap(staff_user: User, learner_u
     assert "csrftoken" in csrf_client.cookies
     csrf_token = csrf_client.cookies["csrftoken"].value
 
-    # 3. Subsequent POST with HTTP_X_CSRFTOKEN succeeds
+    # 3. Unsafe POST with invalid CSRF token is rejected with 403 Forbidden
+    bad_token_res = csrf_client.post(
+        f"/api/v1/organizations/{org.pk}/join/",
+        HTTP_X_CSRFTOKEN="invalid-csrf-token-12345",
+    )
+    assert bad_token_res.status_code == 403
+    assert "CSRF" in str(bad_token_res.content)
+
+    # 4. Subsequent POST with valid HTTP_X_CSRFTOKEN succeeds
     join_res = csrf_client.post(
         f"/api/v1/organizations/{org.pk}/join/",
         HTTP_X_CSRFTOKEN=csrf_token,
@@ -2223,3 +2244,190 @@ def test_anonymous_requests_are_refused_for_product_data(
 
     # Provider discovery stays public so the login page can render.
     assert api_client.get("/auth/providers/").status_code == 200
+
+
+@pytest.mark.django_db
+def test_self_check_in_action_rate_throttled_at_limit(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    """Verify that self-check-in enforces checkin throttle scope after 10 attempts (ACT-11)."""
+    org = create_organization(
+        staff_user,
+        slug="throttle-org",
+        name="Throttle Org",
+        visibility=Organization.Visibility.LISTED,
+    )
+    now = timezone.now()
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="Throttle Event",
+            starts_at=now + timedelta(minutes=10),
+            ends_at=now + timedelta(hours=2),
+        ),
+    )
+    wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    headers = auth_header_for_user(learner_user)
+    statuses = [
+        api_client.post(
+            f"/api/v1/events/{event.pk}/self-check-in/", {"pin": wrong}, format="json", **headers
+        ).status_code
+        for _ in range(11)
+    ]
+    assert statuses == [400] * 10 + [429]
+
+
+@pytest.mark.django_db
+def test_custom_actions_reject_non_dict_json_payload(
+    api_client: APIClient, staff_user: User, learner_user: User
+) -> None:
+    """Verify custom action endpoints reject non-dict JSON bodies with 400 Bad Request (ACT-12)."""
+    org = create_organization(
+        staff_user,
+        slug="json-guard-org",
+        name="JSON Guard Org",
+        visibility=Organization.Visibility.LISTED,
+    )
+    now = timezone.now()
+    event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            org,
+            title="JSON Guard Event",
+            starts_at=now + timedelta(minutes=10),
+            ends_at=now + timedelta(hours=2),
+        ),
+    )
+    learner_headers = auth_header_for_user(learner_user)
+    staff_headers = auth_header_for_user(staff_user)
+
+    endpoints = [
+        (f"/api/v1/events/{event.pk}/self-check-in/", learner_headers),
+        (f"/api/v1/events/{event.pk}/check-in/", staff_headers),
+        (f"/api/v1/events/{event.pk}/rsvp/", learner_headers),
+        (f"/api/v1/events/{event.pk}/associate-context/", staff_headers),
+        (f"/api/v1/organizations/{org.slug}/associate-context/", staff_headers),
+        (f"/api/v1/organizations/{org.slug}/appoint-officer/", staff_headers),
+    ]
+
+    for url, headers in endpoints:
+        res = api_client.post(url, [1, 2], format="json", **headers)
+        assert res.status_code == 400, f"Expected 400 for {url}, got {res.status_code}"
+        assert "Expected a JSON object in request body." in str(res.json()), (
+            f"Unexpected error for {url}: {res.json()}"
+        )
+
+
+@pytest.mark.django_db
+def test_event_calendar_ics_download_and_visibility(
+    api_client: APIClient,
+    staff_user: User,
+    learner_user: User,
+    second_learner: User,
+) -> None:
+    """Verify per-event .ics download enforces event visibility and returns RFC 5545 payload."""
+    campus_org = create_organization(
+        staff_user,
+        slug="ics-campus-club",
+        name="ICS Campus Club",
+        visibility=Organization.Visibility.LISTED,
+    )
+    course_space = create_organization(
+        staff_user,
+        slug="ics-course-space",
+        name="ICS Course Space",
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    create_membership_for_staff(staff_user, campus_org, learner_user, role=Membership.Role.MEMBER)
+    create_membership_for_staff(staff_user, course_space, learner_user, role=Membership.Role.MEMBER)
+
+    now = timezone.now()
+    campus_event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            campus_org,
+            title="Campus Robotics Expo",
+            starts_at=now + timedelta(days=1),
+            ends_at=now + timedelta(days=1, hours=2),
+            audience=Event.Audience.CAMPUS,
+        ),
+    )
+    draft_event = create_event(
+        staff_user,
+        campus_org,
+        title="Unpublished Draft Meetup",
+        starts_at=now + timedelta(days=2),
+        ends_at=now + timedelta(days=2, hours=2),
+        audience=Event.Audience.CAMPUS,
+    )
+    members_only_event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            campus_org,
+            title="Club Members Workshop",
+            starts_at=now + timedelta(days=3),
+            ends_at=now + timedelta(days=3, hours=2),
+            audience=Event.Audience.MEMBER,
+        ),
+    )
+    course_event = publish_event(
+        staff_user,
+        create_event(
+            staff_user,
+            course_space,
+            title="CS101 Lab Session",
+            starts_at=now + timedelta(days=4),
+            ends_at=now + timedelta(days=4, hours=2),
+            audience=Event.Audience.MEMBER,
+        ),
+    )
+
+    # Unauthenticated caller gets 403
+    anon_res = api_client.get(f"/api/v1/events/{campus_event.pk}/calendar.ics")
+    assert anon_res.status_code == 403
+
+    # Authorized viewer receives 200 and valid iCalendar attachment
+    member_headers = auth_header_for_user(learner_user)
+    res = api_client.get(f"/api/v1/events/{campus_event.pk}/calendar.ics", **member_headers)
+    assert res.status_code == 200
+    assert res.headers["Content-Type"].startswith("text/calendar")
+    expected_disposition = f'attachment; filename="event-{campus_event.pk}.ics"'
+    assert res.headers["Content-Disposition"] == expected_disposition
+    assert res.headers["Cache-Control"] == "private, no-cache, no-store, must-revalidate"
+    body = res.content.decode("utf-8")
+    assert "BEGIN:VCALENDAR" in body
+    assert f"UID:event-{campus_event.pk}@engage" in body
+    assert f"SUMMARY:{campus_event.title}" in body
+
+    # Course member can also download the course-space event .ics
+    course_res = api_client.get(f"/api/v1/events/{course_event.pk}/calendar.ics", **member_headers)
+    assert course_res.status_code == 200
+    assert f"UID:event-{course_event.pk}@engage" in course_res.content.decode("utf-8")
+
+    # Authenticated outsider receives 404 for draft, members-only, and course-space events
+    outsider_headers = auth_header_for_user(second_learner)
+    for restricted in (draft_event, members_only_event, course_event):
+        restricted_res = api_client.get(
+            f"/api/v1/events/{restricted.pk}/calendar.ics", **outsider_headers
+        )
+        assert restricted_res.status_code == 404
+
+    # Explicit Accept: text/calendar header succeeds (not 406 Not Acceptable)
+    accept_res = api_client.get(
+        f"/api/v1/events/{campus_event.pk}/calendar.ics",
+        HTTP_ACCEPT="text/calendar",
+        **member_headers,
+    )
+    assert accept_res.status_code == 200
+    assert accept_res.headers["Content-Type"].startswith("text/calendar")
+    assert f"SUMMARY:{campus_event.title}" in accept_res.content.decode("utf-8")
+
+    # Non-UUID event primary key returns 404 (not 400)
+    non_uuid_res = api_client.get("/api/v1/events/1234/calendar.ics", **member_headers)
+    assert non_uuid_res.status_code == 404

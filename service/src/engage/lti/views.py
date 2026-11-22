@@ -35,6 +35,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from engage.connectors.services import note_launch
+from engage.http_guard import _DEFAULT_PORTS, _HOST_PATTERN, _is_ip_literal
 from engage.identity.adapters import get_adapter
 from engage.identity.models import OAuthAttempt
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
@@ -112,17 +113,89 @@ def _parameter(request: HttpRequest, name: str) -> str:
     return request.POST.get(name) or request.GET.get(name) or ""
 
 
+def _safe_origin(url: str) -> str | None:
+    """Return a normalized ``scheme://netloc`` CSP origin for a valid http/https URL.
+
+    Args:
+        url: Candidate URL string.
+
+    Returns:
+        Normalized ``scheme://netloc`` string, or ``None`` if blank or malformed.
+    """
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if (
+        scheme not in _DEFAULT_PORTS
+        or not parts.netloc
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or "@" in parts.netloc
+        or port == 0
+        or any(
+            ord(char) <= 0x20 or ord(char) == 0x7F or char.isspace() or char == "\\"
+            for char in parts.netloc
+        )
+    ):
+        return None
+    try:
+        host = parts.hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+    if not host or (not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host)):
+        return None
+    formatted_host = f"[{host}]" if ":" in host else host
+    default_port = _DEFAULT_PORTS[scheme]
+    netloc = formatted_host if port is None or port == default_port else f"{formatted_host}:{port}"
+    return f"{scheme}://{netloc}"
+
+
+def _registration_frame_origins(registration: LTIRegistration) -> list[str]:
+    """Return deduplicated ``scheme://netloc`` origins for a registration's platform URLs.
+
+    Args:
+        registration: The LTIRegistration whose issuer, auth login URL, and optional login
+            provider base URL may frame Engage LTI responses.
+
+    Returns:
+        Deduplicated list of normalized ``scheme://netloc`` origin strings.
+    """
+    candidates = [registration.issuer, registration.auth_login_url]
+    if (
+        getattr(registration, "login_provider_id", None) is not None
+        and registration.login_provider is not None
+    ):
+        candidates.append(registration.login_provider.base_url)
+    origins: list[str] = []
+    for candidate in candidates:
+        origin = _safe_origin(candidate)
+        if origin and origin not in origins:
+            origins.append(origin)
+    return origins
+
+
 def _lms_frame_policy() -> str:
     """Build the frame-ancestors policy that lets registered LMS platforms frame LTI responses.
 
     Returns:
-        A CSP ``frame-ancestors`` directive listing static and enabled issuer origins.
+        A CSP ``frame-ancestors`` directive listing static and enabled registration origins.
     """
-    sources = [
-        *settings.LTI_FRAME_ANCESTORS,
-        *LTIRegistration.objects.filter(enabled=True).values_list("issuer", flat=True),
-    ]
-    unique = list(dict.fromkeys(source.rstrip("/") for source in sources if source))
+    sources = [source.rstrip("/") for source in settings.LTI_FRAME_ANCESTORS if source]
+    for issuer, auth_login_url, provider_base_url in LTIRegistration.objects.filter(
+        enabled=True
+    ).values_list("issuer", "auth_login_url", "login_provider__base_url"):
+        for url in (issuer, auth_login_url, provider_base_url):
+            if url:
+                origin = _safe_origin(url)
+                if origin:
+                    sources.append(origin)
+    unique = list(dict.fromkeys(sources))
     return f"frame-ancestors {' '.join(unique)}" if unique else "frame-ancestors 'none'"
 
 
@@ -212,9 +285,9 @@ def launch_view(request: HttpRequest) -> HttpResponse:
         if not state or not request.POST.get("id_token"):
             raise LTIValidationError
 
-        attempt = OIDCLoginAttempt.objects.select_related("registration").get(
-            state_hash=_digest(state)
-        )
+        attempt = OIDCLoginAttempt.objects.select_related(
+            "registration", "registration__login_provider"
+        ).get(state_hash=_digest(state))
         if not attempt.registration.enabled or not correlation_matches(
             raw_cookie, attempt.browser_binding_hash
         ):
@@ -297,6 +370,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                 message_type=launch.message_type,
                 engage_target=launch.engage_target,
                 deep_linking=launch.deep_linking,
+                return_url=launch.return_url,
             )
 
         continue_url = reverse("lti:continue", kwargs={"token": token})
@@ -506,7 +580,10 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
         HttpResponse rendering the protocol auto-submission form with strict CSP.
     """
     session = get_object_or_404(
-        DeepLinkSession.objects.select_related("registration", "user"), pk=session_id
+        DeepLinkSession.objects.select_related(
+            "registration", "registration__login_provider", "user"
+        ),
+        pk=session_id,
     )
 
     if not (getattr(request.user, "is_authenticated", False) and request.user == session.user):
@@ -527,7 +604,16 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
         return HttpResponseBadRequest("Invalid origin host.")
 
     return_origin = f"{parsed.scheme}://{parsed.netloc}"
-    issuer_origin = f"{issuer_parsed.scheme}://{issuer_parsed.netloc}"
+    validated_return_origin = _safe_origin(session.return_url)
+    frame_ancestors = list(
+        dict.fromkeys(
+            [
+                *_registration_frame_origins(session.registration),
+                *([validated_return_origin] if validated_return_origin else []),
+            ]
+        )
+    )
+    frame_policy = " ".join(frame_ancestors) if frame_ancestors else "'none'"
     script_nonce = secrets.token_urlsafe(16)
 
     escaped_return_url = escape(session.return_url)
@@ -554,23 +640,10 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
     )
     response = HttpResponse(html, content_type="text/html; charset=utf-8")
     response["Content-Security-Policy"] = (
-        f"default-src 'none'; frame-ancestors {issuer_origin}; "
+        f"default-src 'none'; frame-ancestors {frame_policy}; "
         f"script-src 'nonce-{script_nonce}'; form-action {return_origin};"
     )
     return response
-
-
-def _origin_of(url: str) -> str:
-    """Return the ``scheme://netloc`` origin of an absolute URL.
-
-    Args:
-        url: Absolute URL.
-
-    Returns:
-        The origin string.
-    """
-    parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}"
 
 
 @require_GET
@@ -581,8 +654,8 @@ def deep_link_picker_view(request: HttpRequest, token: str) -> HttpResponse:
     """Serve the SPA shell for the framed Deep Linking picker (stage 7.6).
 
     The single-use token in the path identifies a framed ``DeepLinkSession``. The page is
-    frameable only by that registration's issuer origin and may submit forms only to itself and
-    to the platform's return URL. No session or CSRF cookie is written, and the Referer is
+    frameable only by that registration's platform origins and may submit forms only to itself
+    and to the platform's return URL. No session or CSRF cookie is written, and the Referer is
     suppressed so the token never leaves this origin.
 
     Args:
@@ -593,7 +666,7 @@ def deep_link_picker_view(request: HttpRequest, token: str) -> HttpResponse:
         The SPA index page, or a bare 404 that cannot be framed.
     """
     session = (
-        DeepLinkSession.objects.select_related("registration")
+        DeepLinkSession.objects.select_related("registration", "registration__login_provider")
         .filter(token_hash=_digest(token), framed=True)
         .first()
     )
@@ -604,9 +677,19 @@ def deep_link_picker_view(request: HttpRequest, token: str) -> HttpResponse:
         vars(denied)["_has_been_logged"] = True
         return denied
     response = render(request, "index.html")
+    return_origin = _safe_origin(session.return_url)
+    frame_ancestors = list(
+        dict.fromkeys(
+            [
+                *_registration_frame_origins(session.registration),
+                *([return_origin] if return_origin else []),
+            ]
+        )
+    )
+    frame_policy = " ".join(frame_ancestors) if frame_ancestors else "'none'"
+    form_policy = f"'self' {return_origin}" if return_origin else "'self'"
     response["Content-Security-Policy"] = (
-        f"frame-ancestors {_origin_of(session.registration.issuer)}; "
-        f"form-action 'self' {_origin_of(session.return_url)}"
+        f"frame-ancestors {frame_policy}; form-action {form_policy}"
     )
     response["Referrer-Policy"] = "no-referrer"
     return response

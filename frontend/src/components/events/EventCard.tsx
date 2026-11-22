@@ -1,9 +1,10 @@
 import { Check, Copy, Users } from "lucide-react";
 import type React from "react";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
+import { copyToClipboard } from "../../lib/clipboard";
 import { deriveEventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventTimeRange } from "../../lib/eventTime";
 import type { CampusEvent } from "../../types";
@@ -45,23 +46,52 @@ export const EventCard: React.FC<EventCardProps> = ({
   const { user } = useAuth();
   const contextId = useCourseContext() ?? undefined;
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const isMountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
   const rsvpMutation = useRsvpMutation();
   const cancelRsvpMutation = useCancelRsvpMutation();
   const reasonId = useId();
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
 
   const state = deriveEventRowState(event, checkedIn, now ?? new Date());
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
   const targetPath = contextId ? `/c/${contextId}/events/${event.id}` : `/events/${event.id}`;
 
-  const handleCopyPin = () => {
-    if (event.checkin_pin) {
-      navigator.clipboard
-        .writeText(event.checkin_pin)
-        .then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        })
-        .catch(() => {});
+  const handleCopyPin = async () => {
+    if (!event.checkin_pin) return;
+    clearCopyTimer();
+    setCopyFailed(false);
+    const ok = await copyToClipboard(event.checkin_pin);
+    if (!isMountedRef.current) return;
+    clearCopyTimer();
+    if (ok) {
+      setCopied(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
+    } else {
+      setCopied(false);
+      setCopyFailed(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyFailed(false);
+      }, 4000);
     }
   };
 
@@ -143,28 +173,40 @@ export const EventCard: React.FC<EventCardProps> = ({
       action={hasActions ? actions : undefined}
       footer={
         isOfficerOrAdmin ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-control bg-surface-subtle px-3 py-2 text-small">
-            <span className="font-semibold text-text">Event PIN</span>
-            <span className="font-mono font-semibold tracking-widest text-text">
-              {event.checkin_pin ?? "----"}
-            </span>
-            <Button size="sm" variant="tertiary" onClick={handleCopyPin} className="ml-auto">
-              {copied ? (
-                <>
-                  <Check className="size-4" aria-hidden="true" />
-                  <span>Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="size-4" aria-hidden="true" />
-                  <span>Copy PIN</span>
-                </>
-              )}
-            </Button>
-            <Button size="sm" variant="tertiary" onClick={() => onOpenOfficerRoster(event)}>
-              <Users className="size-4" aria-hidden="true" />
-              <span>Roster</span>
-            </Button>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 rounded-control bg-surface-subtle px-3 py-2 text-small">
+              <span className="font-semibold text-text">Event PIN</span>
+              <span className="font-mono font-semibold tracking-widest text-text">
+                {event.checkin_pin ?? "----"}
+              </span>
+              <Button
+                size="sm"
+                variant="tertiary"
+                onClick={() => void handleCopyPin()}
+                className="ml-auto"
+              >
+                {copied ? (
+                  <>
+                    <Check className="size-4" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-4" aria-hidden="true" />
+                    <span>Copy PIN</span>
+                  </>
+                )}
+              </Button>
+              <Button size="sm" variant="tertiary" onClick={() => onOpenOfficerRoster(event)}>
+                <Users className="size-4" aria-hidden="true" />
+                <span>Roster</span>
+              </Button>
+            </div>
+            {copyFailed && (
+              <p role="alert" className="text-small text-danger-text">
+                Could not copy to clipboard.
+              </p>
+            )}
           </div>
         ) : undefined
       }

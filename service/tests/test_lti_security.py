@@ -8,8 +8,11 @@ import pytest
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.identity.models import LoginProvider
 from engage.lti.models import (
+    DeepLinkSession,
     LaunchGrant,
+    LTIContext,
     LTIDeployment,
     LTIIdentity,
     LTIRegistration,
@@ -835,3 +838,560 @@ def test_grant_for_context_requires_authenticated_user(client, registration, dep
     anon_req.user = AnonymousUser()
 
     assert grant_for_context(anon_req, "00000000-0000-0000-0000-000000000000") is None
+
+
+@pytest.mark.django_db
+def test_e2e_plain_http_launch_to_oauth_callback_under_insecure_local(
+    client, monkeypatch, settings
+):
+    """Plain HTTP login -> launch -> continue -> OAuth callback works end to end."""
+    from engage.identity.adapters.base import Profile
+    from engage.identity.models import LoginProvider
+    from engage.lti.models import LTIContext
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = True
+    settings.SESSION_COOKIE_SECURE = False
+    settings.CSRF_COOKIE_SECURE = False
+    monkeypatch.setenv("E2E_OAUTH_SECRET", "e2e-oauth-secret")
+
+    provider = LoginProvider.objects.create(
+        name="Plain HTTP LMS",
+        kind="openedx",
+        base_url="http://lms.example.test",
+        client_id="oauth-client",
+        client_secret_env="E2E_OAUTH_SECRET",
+        enabled=True,
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="http://lms.example.test",
+        client_id="engage-client",
+        auth_login_url="http://lms.example.test/oidc/auth",
+        auth_token_url="http://lms.example.test/oauth/token",
+        platform_jwks_url="http://lms.example.test/.well-known/jwks.json",
+        login_provider=provider,
+        enabled=True,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="deployment-1")
+
+    login_res = client.get(
+        "/lti/login/",
+        {
+            "iss": reg.issuer,
+            "client_id": reg.client_id,
+            "target_link_uri": "http://testserver/lti/launch/",
+            "login_hint": "platform-user",
+        },
+        secure=False,
+    )
+    assert login_res.status_code == 302
+    _assert_correlation_cookie(login_res.cookies[CORRELATION_COOKIE], False)
+    login_query = parse_qs(urlsplit(login_res["Location"]).query)
+    oidc_state = login_query["state"][0]
+    oidc_nonce = login_query["nonce"][0]
+
+    attempt = OIDCLoginAttempt.objects.get(state_hash=_digest(oidc_state))
+    claims = _claims(attempt=attempt, deployment=dep, subject="e2e-subject-1")
+    claims["nonce"] = oidc_nonce
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    launch_res = client.post(
+        "/lti/launch/",
+        {"state": oidc_state, "id_token": "opaque"},
+        secure=False,
+    )
+    assert launch_res.status_code == 303
+    assert launch_res["Location"].startswith("/lti/continue/")
+    _assert_correlation_cookie(launch_res.cookies[CORRELATION_COOKIE], False)
+
+    continue_res = client.get(launch_res["Location"], secure=False)
+    assert continue_res.status_code == 302
+    assert continue_res["Location"].startswith("http://lms.example.test/oauth2/authorize")
+    assert "sessionid" in continue_res.cookies
+    assert not continue_res.cookies["sessionid"]["secure"]
+    oauth_state = parse_qs(urlsplit(continue_res["Location"]).query)["state"][0]
+
+    class _StubAdapter:
+        def exchange(self, code: str, code_verifier: str, redirect_uri: str) -> Profile:
+            return Profile(
+                external_user_id="ext-e2e-1",
+                username="e2e_learner",
+                email="e2e.learner@example.test",
+                name="E2E Learner",
+            )
+
+    monkeypatch.setattr("engage.identity.views.get_adapter", lambda p: _StubAdapter())
+
+    callback_res = client.get(
+        f"/auth/callback/{provider.id}/",
+        {"code": "auth-code", "state": oauth_state},
+        secure=False,
+    )
+    context = LTIContext.objects.get(deployment=dep, context_id="context-1")
+    assert callback_res.status_code == 302
+    assert callback_res["Location"] == f"/c/{context.id}/"
+    assert LTIIdentity.objects.filter(registration=reg, subject="e2e-subject-1").exists()
+    assert LaunchGrant.objects.filter(context=context, revoked_at__isnull=True).exists()
+
+
+@pytest.mark.django_db
+def test_launch_presentation_return_url_persisted_and_exposed_in_auth_me(
+    client, monkeypatch, registration, deployment, settings
+):
+    """Valid same-origin launch_presentation.return_url flows into Grant and /api/v1/auth/me/."""
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    settings.SESSION_COOKIE_SECURE = False
+
+    expected_return_url = "https://lms.example.test/mod/lti/return.php?course=2&id=1"
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment, subject="subject-return-ok")
+    claims[LAUNCH_PRESENTATION_CLAIM] = {
+        "document_target": "window",
+        "return_url": expected_return_url,
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    launch_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert launch_res.status_code == 303
+    pending = PendingLaunch.objects.get(subject="subject-return-ok")
+    assert pending.return_url == expected_return_url
+
+    continue_res = client.get(launch_res["Location"])
+    assert continue_res.status_code == 302
+
+    grant = LaunchGrant.objects.get(registration=registration, revoked_at__isnull=True)
+    assert grant.return_url == expected_return_url
+
+    me_res = client.get("/api/v1/auth/me/")
+    assert me_res.status_code == 200
+    assert me_res.json()["contexts"][0]["return_url"] == expected_return_url
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "bad_return_url",
+    [
+        "https://evil.example.net/return",
+        "https://evil-lms.example.test/return",
+        "javascript:alert(1)",
+        "http://lms.example.test/return",
+        "https://user:pass@lms.example.test/return",
+    ],
+)
+def test_launch_presentation_disallowed_return_url_cleared_without_failing_launch(
+    client, monkeypatch, registration, deployment, settings, bad_return_url
+):
+    """Disallowed return_url values do not fail the launch and expose None in /api/v1/auth/me/."""
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    settings.SESSION_COOKIE_SECURE = False
+
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment, subject="subject-return-bad")
+    claims[LAUNCH_PRESENTATION_CLAIM] = {
+        "document_target": "window",
+        "return_url": bad_return_url,
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    launch_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert launch_res.status_code == 303
+    pending = PendingLaunch.objects.get(subject="subject-return-bad")
+    assert pending.return_url == ""
+
+    continue_res = client.get(launch_res["Location"])
+    assert continue_res.status_code == 302
+
+    grant = LaunchGrant.objects.get(registration=registration, revoked_at__isnull=True)
+    assert grant.return_url == ""
+
+    me_res = client.get("/api/v1/auth/me/")
+    assert me_res.status_code == 200
+    assert me_res.json()["contexts"][0]["return_url"] is None
+
+
+@pytest.mark.django_db
+def test_launch_presentation_http_return_url_allowed_under_insecure_local(
+    client, monkeypatch, settings
+):
+    """Plain HTTP return_url on matching origin is kept when ENGAGE_INSECURE_LOCAL is enabled."""
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = True
+    settings.SESSION_COOKIE_SECURE = False
+
+    reg = LTIRegistration.objects.create(
+        issuer="http://localhost:8100",
+        client_id="moodle-client",
+        auth_login_url="http://localhost:8100/mod/lti/auth.php",
+        auth_token_url="http://localhost:8100/mod/lti/token.php",
+        platform_jwks_url="http://localhost:8100/mod/lti/certs.php",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-local")
+    attempt = _attempt(reg)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    local_return_url = "http://localhost:8100/mod/lti/return.php?course=2"
+    claims = _claims(attempt=attempt, deployment=dep, subject="subject-http-local")
+    claims[LAUNCH_PRESENTATION_CLAIM] = {
+        "document_target": "window",
+        "return_url": local_return_url,
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    launch_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert launch_res.status_code == 303
+    continue_res = client.get(launch_res["Location"])
+    assert continue_res.status_code == 302
+
+    me_res = client.get("/api/v1/auth/me/")
+    assert me_res.status_code == 200
+    assert me_res.json()["contexts"][0]["return_url"] == local_return_url
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "bad_return_url",
+    [
+        "https://evil.com\\.lms.example.test/x",
+        "https://evil.com@lms.example.test/x",
+        "https://lms.example.test/re turn",
+        "https://lms.example.test/return\x00",
+        "https://lms.example.test/return\x7f",
+        "https://lms.example.test/return\n",
+        " https://lms.example.test/return",
+        "https://lms.example.test:0/return",
+        "https://lms.example.test:8443/return",
+        "https://evil<script>.lms.example.test/return",
+    ],
+)
+def test_extract_safe_return_url_rejects_malformed_and_bypass_urls(
+    registration: LTIRegistration, bad_return_url: str
+) -> None:
+    """Reject backslash, userinfo, control/space, invalid port, and invalid host URLs."""
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM, _extract_safe_return_url
+
+    claims = {LAUNCH_PRESENTATION_CLAIM: {"return_url": bad_return_url}}
+    assert _extract_safe_return_url(claims, registration) == ""
+
+
+@pytest.mark.django_db
+def test_extract_safe_return_url_rejects_https_to_http_downgrade_even_when_insecure_local(
+    registration: LTIRegistration, settings
+) -> None:
+    """An https issuer never accepts an http return_url, even with ENGAGE_INSECURE_LOCAL/DEBUG."""
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM, _extract_safe_return_url
+
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    claims = {LAUNCH_PRESENTATION_CLAIM: {"return_url": "http://lms.example.test/return"}}
+    assert _extract_safe_return_url(claims, registration) == ""
+
+
+@pytest.mark.django_db
+def test_extract_safe_return_url_port_normalization_ip_literal_and_subpath(settings) -> None:
+    """Verify port normalization, exact IP-literal matching, and issuer path prefix checks."""
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM, _extract_safe_return_url
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+
+    # Explicit :443 matches implicit 443 on https issuer
+    https_reg = LTIRegistration(issuer="https://lms.example.test")
+    assert (
+        _extract_safe_return_url(
+            {LAUNCH_PRESENTATION_CLAIM: {"return_url": "https://lms.example.test:443/return"}},
+            https_reg,
+        )
+        == "https://lms.example.test:443/return"
+    )
+
+    # IP-literal issuer requires exact host match (no subdomain/suffix match)
+    ip_reg = LTIRegistration(issuer="https://192.0.2.10")
+    assert (
+        _extract_safe_return_url(
+            {LAUNCH_PRESENTATION_CLAIM: {"return_url": "https://192.0.2.10/return"}},
+            ip_reg,
+        )
+        == "https://192.0.2.10/return"
+    )
+    assert (
+        _extract_safe_return_url(
+            {LAUNCH_PRESENTATION_CLAIM: {"return_url": "https://evil.192.0.2.10/return"}},
+            ip_reg,
+        )
+        == ""
+    )
+
+    # Subdirectory issuer enforces path prefix on exact-host match
+    subpath_reg = LTIRegistration(issuer="https://lms.example.edu/siteA")
+    assert (
+        _extract_safe_return_url(
+            {LAUNCH_PRESENTATION_CLAIM: {"return_url": "https://lms.example.edu/siteA/return"}},
+            subpath_reg,
+        )
+        == "https://lms.example.edu/siteA/return"
+    )
+    assert (
+        _extract_safe_return_url(
+            {LAUNCH_PRESENTATION_CLAIM: {"return_url": "https://lms.example.edu/siteB/return"}},
+            subpath_reg,
+        )
+        == ""
+    )
+    assert (
+        _extract_safe_return_url(
+            {
+                LAUNCH_PRESENTATION_CLAIM: {
+                    "return_url": "https://lms.example.edu/siteA/../siteB/return"
+                }
+            },
+            subpath_reg,
+        )
+        == ""
+    )
+
+
+@pytest.mark.django_db
+def test_split_issuer_accepts_exact_auth_login_origin_and_rejects_siblings_or_downgrade(
+    settings,
+) -> None:
+    """Canvas-style split issuer accepts exact auth_login_url origin, never siblings or HTTP."""
+    from engage.lti.services import (
+        LAUNCH_PRESENTATION_CLAIM,
+        _extract_safe_return_url,
+        _validate_issuer_return_url,
+    )
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-client",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+    )
+
+    accepted = "https://school.instructure.com/courses/1/external_tools/2"
+    assert (
+        _extract_safe_return_url({LAUNCH_PRESENTATION_CLAIM: {"return_url": accepted}}, reg)
+        == accepted
+    )
+    assert _validate_issuer_return_url(accepted, reg, allow_http=False) is None
+
+    # Sibling tenant on the same shared domain must be rejected
+    sibling = "https://other.instructure.com/courses/1/external_tools/2"
+    assert _extract_safe_return_url({LAUNCH_PRESENTATION_CLAIM: {"return_url": sibling}}, reg) == ""
+    assert _validate_issuer_return_url(sibling, reg, allow_http=False) == "origin"
+
+    # Subdomain of auth_login_url must also be rejected (exact origin only)
+    subdomain = "https://sub.school.instructure.com/courses/1"
+    assert _validate_issuer_return_url(subdomain, reg, allow_http=False) == "origin"
+
+    # HTTP downgrade on split tenant origin must be rejected even when ENGAGE_INSECURE_LOCAL=True
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    downgrade = "http://school.instructure.com/courses/1/external_tools/2"
+    assert (
+        _extract_safe_return_url({LAUNCH_PRESENTATION_CLAIM: {"return_url": downgrade}}, reg) == ""
+    )
+    assert _validate_issuer_return_url(downgrade, reg, allow_http=True) == "https"
+
+
+@pytest.mark.django_db
+def test_vanity_login_provider_and_no_auth_login_wildcard_subdomain(settings) -> None:
+    """login_provider.base_url allows exact domain + subpath; auth_login_url has no wildcard."""
+    from engage.lti.services import (
+        LAUNCH_PRESENTATION_CLAIM,
+        _extract_safe_return_url,
+        _validate_issuer_return_url,
+    )
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = True
+
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="University LMS",
+        base_url="https://lms.university.edu",
+        client_id="oauth-client",
+        client_secret_env="TEST_SECRET",
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-vanity",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider,
+    )
+
+    vanity_url = "https://lms.university.edu/courses/1"
+    assert (
+        _extract_safe_return_url({LAUNCH_PRESENTATION_CLAIM: {"return_url": vanity_url}}, reg)
+        == vanity_url
+    )
+
+    # auth_login_url does NOT allow wildcard subdomain matching
+    evil_sub = "https://sub.sso.canvaslms.com/evil"
+    assert (
+        _extract_safe_return_url({LAUNCH_PRESENTATION_CLAIM: {"return_url": evil_sub}}, reg) == ""
+    )
+    assert _validate_issuer_return_url(evil_sub, reg, allow_http=False) == "origin"
+
+    # HTTP downgrade on vanity domain is still rejected even with ENGAGE_INSECURE_LOCAL=True
+    assert (
+        _extract_safe_return_url(
+            {LAUNCH_PRESENTATION_CLAIM: {"return_url": "http://lms.university.edu/courses/1"}}, reg
+        )
+        == ""
+    )
+
+    # Subpath enforcement on login_provider.base_url
+    subpath_provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="University Portal A",
+        base_url="https://lms.university.edu/portalA",
+        client_id="oauth-client-sub",
+        client_secret_env="TEST_SECRET_SUB",
+    )
+    subpath_reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-vanity-subpath",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=subpath_provider,
+    )
+    assert (
+        _validate_issuer_return_url(
+            "https://lms.university.edu/portalA/courses/1", subpath_reg, allow_http=False
+        )
+        is None
+    )
+    assert (
+        _validate_issuer_return_url(
+            "https://lms.university.edu/portalB/courses/1", subpath_reg, allow_http=False
+        )
+        == "origin"
+    )
+
+
+@pytest.mark.django_db
+def test_subpath_issuer_with_matching_auth_login_origin_preserves_subpath_isolation() -> None:
+    """Subpath issuer does not bypass subpath isolation via same-origin auth_login_url."""
+    from engage.lti.services import _validate_issuer_return_url
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.edu/siteA",
+        client_id="moodle-site-a",
+        auth_login_url="https://lms.edu/siteA/mod/lti/auth.php",
+        auth_token_url="https://lms.edu/siteA/mod/lti/token.php",
+        platform_jwks_url="https://lms.edu/siteA/mod/lti/certs.php",
+    )
+
+    assert (
+        _validate_issuer_return_url("https://lms.edu/siteA/course/view.php", reg, allow_http=False)
+        is None
+    )
+    assert (
+        _validate_issuer_return_url("https://lms.edu/siteB/course/view.php", reg, allow_http=False)
+        == "origin"
+    )
+
+
+@pytest.mark.django_db
+def test_split_issuer_csp_frame_ancestors_across_lti_views(client, settings) -> None:
+    """Split tenant origin is included in frame-ancestors on login, deep-link return, and picker."""
+    settings.LTI_FRAME_ANCESTORS = []
+
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Vanity Portal",
+        base_url="https://lms.university.edu",
+        client_id="oauth-client-csp",
+        client_secret_env="TEST_SECRET_CSP",
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-csp",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-csp")
+    ctx = LTIContext.objects.create(deployment=dep, context_id="ctx-csp", title="Course")
+    instructor = User.objects.create_user(email="dl-instructor@university.edu")
+
+    # 1. /lti/login/ includes issuer, split auth_login_url origin, and login_provider origin
+    login_res = client.get(
+        "/lti/login/",
+        {
+            "iss": reg.issuer,
+            "client_id": reg.client_id,
+            "target_link_uri": "http://testserver/lti/launch/",
+        },
+    )
+    assert login_res.status_code == 302
+    login_csp = login_res["Content-Security-Policy"]
+    assert "https://canvas.instructure.com" in login_csp
+    assert "https://school.instructure.com" in login_csp
+    assert "https://lms.university.edu" in login_csp
+
+    # 2. deep_link_return_view includes split tenant origin and vanity origin in frame-ancestors
+    return_session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=reg,
+        deployment=dep,
+        context=ctx,
+        return_url="https://school.instructure.com/courses/1/deep_linking_response",
+        signed_jwt="signed-jwt",
+        consumed_at=timezone.now(),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    client.force_login(instructor)
+    return_res = client.get(f"/lti/deep-link/{return_session.id}/return/")
+    assert return_res.status_code == 200
+    expected_ancestors = (
+        "frame-ancestors https://canvas.instructure.com "
+        "https://school.instructure.com https://lms.university.edu;"
+    )
+    return_csp = return_res["Content-Security-Policy"]
+    assert expected_ancestors in return_csp
+
+    # 3. deep_link_picker_view includes split tenant origin and vanity origin in frame-ancestors
+    raw_picker_token = "framed-split-issuer-token"
+    DeepLinkSession.objects.create(
+        user=instructor,
+        registration=reg,
+        deployment=dep,
+        context=ctx,
+        return_url="https://school.instructure.com/courses/1/deep_linking_response",
+        framed=True,
+        token_hash=_digest(raw_picker_token),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    picker_res = client.get(f"/lti/deep-link/{raw_picker_token}/picker")
+    assert picker_res.status_code == 200
+    picker_csp = picker_res["Content-Security-Policy"]
+    assert expected_ancestors in picker_csp
+    assert "form-action 'self' https://school.instructure.com" in picker_csp

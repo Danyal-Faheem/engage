@@ -9,6 +9,7 @@ import logging
 import math
 import secrets
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -24,7 +25,14 @@ from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.http_guard import normalize_site_url
+from engage.http_guard import (
+    _DEFAULT_PORTS,
+    _HOST_PATTERN,
+    _is_ip_literal,
+    normalize_site_url,
+    origin_of,
+    url_is_under_site,
+)
 from engage.identity.models import LoginProvider
 
 from .models import (
@@ -62,6 +70,7 @@ LTI_TARGET_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/target_link_uri"
 LTI_ROLES_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/roles"
 LTI_CONTEXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/context"
 LTI_CUSTOM_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/custom"
+LAUNCH_PRESENTATION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/launch_presentation"
 RESOURCE_LAUNCH_MESSAGE = "LtiResourceLinkRequest"
 DEEP_LINKING_REQUEST_MESSAGE = "LtiDeepLinkingRequest"
 DEEP_LINKING_RESPONSE_MESSAGE = "LtiDeepLinkingResponse"
@@ -335,6 +344,7 @@ class ValidatedLaunch:
     message_type: str = RESOURCE_LAUNCH_MESSAGE
     engage_target: str = ""
     deep_linking: dict[str, Any] | None = None
+    return_url: str = ""
 
 
 def _digest(value: str) -> str:
@@ -869,6 +879,260 @@ def _number_claim(claims: dict[str, Any], key: str) -> float:
     return number
 
 
+def _parse_url_origin(url: str) -> tuple[str, str, int] | None:
+    """Parse an http/https URL into a validated ``(scheme, ascii_host, port)`` origin.
+
+    Args:
+        url: Candidate URL string.
+
+    Returns:
+        Normalized ``(scheme, host, port)`` tuple, or ``None`` if blank or malformed.
+    """
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(
+            ord(char) <= 0x20 or ord(char) == 0x7F or char.isspace() or char == "\\" for char in url
+        )
+    ):
+        return None
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if (
+        scheme not in _DEFAULT_PORTS
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or not parsed.hostname
+        or port == 0
+    ):
+        return None
+    try:
+        host = parsed.hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+    if not host or (not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host)):
+        return None
+    return scheme, host, port or _DEFAULT_PORTS[scheme]
+
+
+def _matches_issuer_site(
+    raw: str,
+    *,
+    ret_scheme: str,
+    ret_host: str,
+    ret_port: int,
+    normalized_issuer: str,
+    iss_origin: tuple[str, str, int | None],
+    allow_http: bool,
+) -> str | None:
+    """Check whether ``raw`` matches the registration issuer site rules.
+
+    Args:
+        raw: Validated return URL string.
+        ret_scheme: Lower-cased scheme of ``raw``.
+        ret_host: ASCII lower-cased host of ``raw``.
+        ret_port: Effective integer port of ``raw``.
+        normalized_issuer: Canonicalized registration issuer URL.
+        iss_origin: ``(scheme, host, port)`` tuple for ``normalized_issuer``.
+        allow_http: Whether plain HTTP is allowed when the issuer uses HTTP.
+
+    Returns:
+        ``None`` if matched, or ``"https"`` / ``"origin"`` failure category.
+    """
+    iss_scheme, iss_host, iss_port = iss_origin
+    if ret_scheme == "http" and not (allow_http and iss_scheme == "http"):
+        return "https"
+    if ret_scheme != iss_scheme or ret_port != iss_port:
+        return "origin"
+    if _is_ip_literal(iss_host):
+        if ret_host != iss_host:
+            return "origin"
+    elif ret_host != iss_host and not ret_host.endswith(f".{iss_host}"):
+        return "origin"
+    issuer_path = urlsplit(normalized_issuer).path
+    if ret_host == iss_host and issuer_path and not url_is_under_site(raw, normalized_issuer):
+        return "origin"
+    return None
+
+
+def _matches_exact_origin(
+    raw: str,
+    *,
+    ret_scheme: str,
+    ret_host: str,
+    ret_port: int,
+    candidate_url: str,
+    issuer_origin: tuple[str, str, int | None],
+    allow_http: bool,
+    enforce_subpath: bool,
+) -> tuple[str | None, bool]:
+    """Check whether ``raw`` matches a distinct alternate candidate's exact origin.
+
+    Args:
+        raw: Validated return URL string.
+        ret_scheme: Lower-cased scheme of ``raw``.
+        ret_host: ASCII lower-cased host of ``raw``.
+        ret_port: Effective integer port of ``raw``.
+        candidate_url: Alternate platform URL (``auth_login_url`` or ``login_provider.base_url``).
+        issuer_origin: ``(scheme, host, port)`` tuple of the registration issuer.
+        allow_http: Whether plain HTTP is allowed when the candidate itself uses HTTP.
+        enforce_subpath: Whether ``raw`` must also lie under ``candidate_url``'s path prefix.
+
+    Returns:
+        Tuple of ``(error_or_none, candidate_allows_http)`` where ``error_or_none`` is ``None``
+        on match, ``"https"`` on protocol downgrade for matching host, or ``"origin"`` otherwise.
+    """
+    cand_origin = _parse_url_origin(candidate_url)
+    if cand_origin is None or cand_origin == issuer_origin:
+        return "origin", False
+    cand_scheme, cand_host, _cand_port = cand_origin
+    cand_allows_http = allow_http and cand_scheme == "http"
+    if ret_scheme == "http" and not cand_allows_http:
+        return ("https" if ret_host == cand_host else "origin"), cand_allows_http
+    if (ret_scheme, ret_host, ret_port) != cand_origin:
+        return "origin", cand_allows_http
+    if enforce_subpath and not url_is_under_site(raw, candidate_url):
+        return "origin", cand_allows_http
+    return None, cand_allows_http
+
+
+def _validate_issuer_return_url(
+    raw: str,
+    registration: LTIRegistration,
+    *,
+    allow_http: bool,
+) -> str | None:
+    """Validate that a return URL is well-formed and matches the registration's allowed origins.
+
+    Args:
+        raw: Candidate return URL string.
+        registration: The LTIRegistration whose issuer, auth login URL, and optional login
+            provider base URL constrain the allowed return origins.
+        allow_http: Whether plain HTTP is allowed when the matched site itself uses HTTP.
+
+    Returns:
+        ``None`` when the URL is valid, or an error category (``"absolute"``,
+        ``"https"``, or ``"origin"``) describing why it was rejected.
+    """
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or any(
+            ord(char) <= 0x20 or ord(char) == 0x7F or char.isspace() or char == "\\" for char in raw
+        )
+    ):
+        return "absolute"
+    try:
+        parsed = urlsplit(raw)
+        ret_port = parsed.port
+    except ValueError:
+        return "absolute"
+    ret_scheme = parsed.scheme.lower()
+    if not ret_scheme or not parsed.netloc:
+        return "absolute"
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or not parsed.hostname
+        or ret_port == 0
+    ):
+        return "absolute"
+    try:
+        ret_host = parsed.hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return "absolute"
+    if not ret_host or (not _HOST_PATTERN.fullmatch(ret_host) and not _is_ip_literal(ret_host)):
+        return "absolute"
+
+    try:
+        normalized_issuer = normalize_site_url(registration.issuer)
+        iss_origin = origin_of(normalized_issuer)
+    except ValueError:
+        return "origin"
+
+    if ret_scheme not in _DEFAULT_PORTS:
+        return "https"
+    effective_ret_port = ret_port or _DEFAULT_PORTS[ret_scheme]
+
+    issuer_err = _matches_issuer_site(
+        raw,
+        ret_scheme=ret_scheme,
+        ret_host=ret_host,
+        ret_port=effective_ret_port,
+        normalized_issuer=normalized_issuer,
+        iss_origin=iss_origin,
+        allow_http=allow_http,
+    )
+    if issuer_err is None:
+        return None
+
+    candidates: list[tuple[str, bool]] = []
+    if registration.auth_login_url:
+        candidates.append((registration.auth_login_url, False))
+    if (
+        getattr(registration, "login_provider_id", None) is not None
+        and registration.login_provider is not None
+    ):
+        base_url = registration.login_provider.base_url
+        if base_url:
+            candidates.append((base_url, True))
+
+    saw_https_downgrade = False
+    any_http_candidate = bool(allow_http and iss_origin[0] == "http")
+    for candidate_url, enforce_subpath in candidates:
+        cand_err, cand_allows_http = _matches_exact_origin(
+            raw,
+            ret_scheme=ret_scheme,
+            ret_host=ret_host,
+            ret_port=effective_ret_port,
+            candidate_url=candidate_url,
+            issuer_origin=iss_origin,
+            allow_http=allow_http,
+            enforce_subpath=enforce_subpath,
+        )
+        if cand_err is None:
+            return None
+        any_http_candidate = any_http_candidate or cand_allows_http
+        if cand_err == "https":
+            saw_https_downgrade = True
+
+    if ret_scheme == "http" and (saw_https_downgrade or not any_http_candidate):
+        return "https"
+    return issuer_err if issuer_err != "https" else "origin"
+
+
+def _extract_safe_return_url(
+    claims: Mapping[str, Any],
+    registration: LTIRegistration,
+) -> str:
+    """Extract and validate an optional launch_presentation.return_url claim.
+
+    Args:
+        claims: Raw verified JWT claims mapping.
+        registration: The LTIRegistration whose issuer constrains the allowed origin.
+
+    Returns:
+        The validated return_url string, or an empty string when missing or disallowed.
+    """
+    lp = claims.get(LAUNCH_PRESENTATION_CLAIM)
+    if not isinstance(lp, dict):
+        return ""
+    raw_value = lp.get("return_url")
+    if not isinstance(raw_value, str) or not raw_value or len(raw_value) > 2048:
+        return ""
+    allow_http = bool(settings.DEBUG or getattr(settings, "ENGAGE_INSECURE_LOCAL", False))
+    if _validate_issuer_return_url(raw_value, registration, allow_http=allow_http) is not None:
+        return ""
+    return raw_value
+
+
 def validate_launch_claims(
     claims: dict[str, Any],
     registration: LTIRegistration,
@@ -972,20 +1236,18 @@ def validate_launch_claims(
             raise LTIValidationError("Missing deep linking settings.")
 
         return_url = _required_string(dl_settings, "deep_link_return_url", max_length=1000)
-        parsed_url = urlsplit(return_url)
-        if not parsed_url.scheme or not parsed_url.netloc:
-            raise LTIValidationError("deep_link_return_url must be an absolute URL.")
-        # HTTPS is waived only under DEBUG. The origin check is never waived: a return URL
-        # outside the issuer would receive the signed response.
-        if parsed_url.scheme != "https" and not settings.DEBUG:
-            raise LTIValidationError("deep_link_return_url must use HTTPS.")
-
-        issuer_netloc = urlsplit(registration.issuer).netloc.lower()
-        return_netloc = parsed_url.netloc.lower()
-        origin_matches = return_netloc == issuer_netloc or return_netloc.endswith(
-            f".{issuer_netloc}"
+        # HTTPS is waived only under DEBUG (and never for an https issuer). The origin check is
+        # never waived: a return URL outside the issuer would receive the signed response.
+        return_url_error = _validate_issuer_return_url(
+            return_url,
+            registration,
+            allow_http=bool(settings.DEBUG),
         )
-        if not origin_matches:
+        if return_url_error == "absolute":
+            raise LTIValidationError("deep_link_return_url must be an absolute URL.")
+        if return_url_error == "https":
+            raise LTIValidationError("deep_link_return_url must use HTTPS.")
+        if return_url_error == "origin":
             raise LTIValidationError("deep_link_return_url origin must match registration issuer.")
 
         accept_types = dl_settings.get("accept_types")
@@ -1061,6 +1323,7 @@ def validate_launch_claims(
         message_type=str(message_type),
         engage_target=engage_target,
         deep_linking=deep_linking,
+        return_url=_extract_safe_return_url(claims, registration),
     )
 
 
@@ -1123,6 +1386,7 @@ def issue_launch_grant(
         context=pending.context,
         resource_link_id=pending.resource_link_id,
         recognized_roles=list(pending.recognized_roles),
+        return_url=pending.return_url,
         expires_at=now + SESSION_TTL,
         elevated_role_expires_at=elevated_expiry,
     )

@@ -5,6 +5,7 @@
 
 import { ArrowLeft } from "lucide-react";
 import type React from "react";
+import { safeHttpUrl } from "../../lib/url";
 
 /** Props for {@link CourseBar}. */
 export interface CourseBarProps {
@@ -29,16 +30,17 @@ export interface CourseBarProps {
  */
 export const CourseBar: React.FC<CourseBarProps> = ({ title, code, backUrl }) => {
   const name = code && code !== title ? `${title} (${code})` : title;
+  const safeBackUrl = safeHttpUrl(backUrl);
   return (
     <div
       data-testid="course-bar"
       className="border-b border-border bg-surface-tint text-small text-text"
     >
       <div className="mx-auto flex min-h-10 max-w-7xl items-center gap-2 px-4 sm:px-6 lg:px-8">
-        {backUrl && (
+        {safeBackUrl && (
           <a
-            href={backUrl}
-            className="inline-flex min-h-11 flex-shrink-0 items-center gap-1.5 font-semibold text-link hover:underline sm:order-last sm:ml-auto"
+            href={safeBackUrl}
+            className="inline-flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center gap-1.5 px-2 -ml-2 font-semibold text-link hover:underline sm:order-last sm:ml-auto sm:min-w-0 sm:justify-start sm:px-0"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span className="sr-only sm:not-sr-only">Back to course</span>

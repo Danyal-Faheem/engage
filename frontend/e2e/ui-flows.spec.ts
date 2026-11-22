@@ -436,4 +436,44 @@ test.describe("Engage E2E Automation Suite", () => {
     await close.click();
     await expect(dialog).toHaveCount(0);
   });
+
+  test("Flow 21: Add to calendar link serves valid ICS from the backend", async ({ page }) => {
+    await signInAsLearner(page, "/events");
+
+    await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Autonomous Rover Showcase" }),
+    ).toBeVisible();
+
+    const calLink = page.getByRole("link", { name: "Add to calendar" });
+    await expect(calLink).toBeVisible();
+    const href = await calLink.getAttribute("href");
+    expect(href).toMatch(/^\/api\/v1\/events\/[0-9a-f-]+\/calendar\.ics$/);
+
+    const response = await page.request.get(href as string);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toContain("text/calendar");
+    const body = await response.text();
+    expect(body).toContain("Autonomous Rover Showcase");
+  });
+
+  test("Flow 22: Clipboard failure shows an alert on Copy link", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: () => Promise.reject(new Error("Clipboard access denied")),
+        },
+      });
+    });
+
+    await signInAsLearner(page, "/events");
+    await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Autonomous Rover Showcase" }),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Copy link" }).click();
+    await expect(page.getByRole("alert")).toHaveText("Could not copy to clipboard.");
+  });
 });

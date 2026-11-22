@@ -1,12 +1,13 @@
 import { Calendar, Check, Copy, ExternalLink, RotateCw } from "lucide-react";
 import type React from "react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
 import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
+import { copyToClipboard } from "../../lib/clipboard";
 import { pickNextUp } from "../../lib/eventList";
 import { pluralize } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
@@ -55,7 +56,25 @@ export const MyInvolvementView: React.FC = () => {
 
   const [calendarToken, setCalendarToken] = useState<string | null>(null);
   const [copiedCalendar, setCopiedCalendar] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const isMountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
   const rotateCalendarTokenMutation = useRotateCalendarToken();
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
 
   const handleGetCalendarToken = () => {
     rotateCalendarTokenMutation.mutate(undefined, {
@@ -65,15 +84,25 @@ export const MyInvolvementView: React.FC = () => {
     });
   };
 
-  const handleCopyCalendarUrl = (url: string) => {
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard
-        .writeText(url)
-        .then(() => {
-          setCopiedCalendar(true);
-          setTimeout(() => setCopiedCalendar(false), 2000);
-        })
-        .catch(() => {});
+  const handleCopyCalendarUrl = async (url: string) => {
+    clearCopyTimer();
+    setCopyFailed(false);
+    const ok = await copyToClipboard(url);
+    if (!isMountedRef.current) return;
+    clearCopyTimer();
+    if (ok) {
+      setCopiedCalendar(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedCalendar(false);
+      }, 2000);
+    } else {
+      setCopiedCalendar(false);
+      setCopyFailed(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyFailed(false);
+      }, 4000);
     }
   };
 
@@ -259,7 +288,10 @@ export const MyInvolvementView: React.FC = () => {
               {httpsCalendarUrl}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" onClick={() => handleCopyCalendarUrl(httpsCalendarUrl)}>
+              <Button
+                variant="outline"
+                onClick={() => void handleCopyCalendarUrl(httpsCalendarUrl)}
+              >
                 {copiedCalendar ? (
                   <>
                     <Check className="mr-1.5 size-4 text-success-text" aria-hidden="true" />
@@ -287,6 +319,11 @@ export const MyInvolvementView: React.FC = () => {
                 <span className="sr-only"> for the calendar feed</span>
               </Button>
             </div>
+            {copyFailed && (
+              <p role="alert" className="text-small text-danger-text">
+                Could not copy to clipboard.
+              </p>
+            )}
             <p className="text-small text-muted">
               Anyone with this link can see your RSVPs. Reset it to stop the old link working.
             </p>

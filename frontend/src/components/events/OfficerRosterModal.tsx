@@ -1,6 +1,6 @@
 import { Ban, Check, CheckCircle2, Copy, Download, RotateCcw } from "lucide-react";
 import type React from "react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   useEventAttendances,
   useEventRegistrations,
@@ -9,6 +9,7 @@ import {
 } from "../../hooks/useEvents";
 import { fetchAttendanceCsv } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
+import { copyToClipboard } from "../../lib/clipboard";
 import { saveBlob } from "../../lib/download";
 import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Alert } from "../common/Alert";
@@ -45,9 +46,38 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
   const [isDownloadingCsv, setIsDownloadingCsv] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+  const eventId = event?.id ?? null;
+  const prevEventIdRef = useRef<string | null>(eventId);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
+
+  useEffect(() => {
+    if (!isOpen || prevEventIdRef.current !== eventId) {
+      prevEventIdRef.current = eventId;
+      clearCopyTimer();
+      setCopied(false);
+      setCopyFailed(false);
+    }
+  }, [isOpen, eventId, clearCopyTimer]);
 
   const { data: attendees, isLoading: isLoadingAttendees } = useEventRegistrations(
     event?.id ?? null,
@@ -61,15 +91,26 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
 
   if (!event) return null;
 
-  const handleCopyPin = () => {
-    if (event.checkin_pin) {
-      navigator.clipboard
-        .writeText(event.checkin_pin)
-        .then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        })
-        .catch(() => {});
+  const handleCopyPin = async () => {
+    if (!event.checkin_pin) return;
+    clearCopyTimer();
+    setCopyFailed(false);
+    const ok = await copyToClipboard(event.checkin_pin);
+    if (!isMountedRef.current) return;
+    clearCopyTimer();
+    if (ok) {
+      setCopied(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
+    } else {
+      setCopied(false);
+      setCopyFailed(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyFailed(false);
+      }, 4000);
     }
   };
 
@@ -243,35 +284,42 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
       maxWidth="2xl"
     >
       <div className="space-y-6">
-        <div className="flex flex-col gap-3 rounded-card border border-border bg-surface-subtle p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h4 className="text-subheading text-text">Check-in code</h4>
-            <p className="max-w-sm text-small text-muted">
-              Show this {CHECKIN_PIN_LENGTH}-digit code on the projector or whiteboard so attendees
-              can check in themselves.
+        <div className="space-y-2">
+          <div className="flex flex-col gap-3 rounded-card border border-border bg-surface-subtle p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h4 className="text-subheading text-text">Check-in code</h4>
+              <p className="max-w-sm text-small text-muted">
+                Show this {CHECKIN_PIN_LENGTH}-digit code on the projector or whiteboard so
+                attendees can check in themselves.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="rounded-control border border-border bg-surface px-3 py-1.5 font-mono text-title font-semibold tabular-nums tracking-widest text-text">
+                {event.checkin_pin || "----"}
+              </span>
+              {event.checkin_pin && (
+                <Button variant="outline" size="sm" onClick={() => void handleCopyPin()}>
+                  {copied ? (
+                    <>
+                      <Check className="size-4 text-success-text" aria-hidden="true" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-4" aria-hidden="true" />
+                      Copy
+                    </>
+                  )}
+                  <span className="sr-only"> check-in code</span>
+                </Button>
+              )}
+            </div>
+          </div>
+          {copyFailed && (
+            <p role="alert" className="text-small text-danger-text">
+              Could not copy to clipboard.
             </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="rounded-control border border-border bg-surface px-3 py-1.5 font-mono text-title font-semibold tabular-nums tracking-widest text-text">
-              {event.checkin_pin || "----"}
-            </span>
-            {event.checkin_pin && (
-              <Button variant="outline" size="sm" onClick={handleCopyPin}>
-                {copied ? (
-                  <>
-                    <Check className="size-4 text-success-text" aria-hidden="true" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="size-4" aria-hidden="true" />
-                    Copy
-                  </>
-                )}
-                <span className="sr-only"> check-in code</span>
-              </Button>
-            )}
-          </div>
+          )}
         </div>
 
         <div className="space-y-3">

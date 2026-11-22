@@ -8,13 +8,14 @@
 
 import { Calendar, CalendarClock, Link2, MapPin, Users } from "lucide-react";
 import type React from "react";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { useCancelRsvpEvent, useEvent, useRsvpEvent } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
+import { copyToClipboard } from "../../lib/clipboard";
 import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
@@ -132,7 +133,25 @@ export const EventDetailView: React.FC = () => {
   const now = useNow();
 
   const [copiedShare, setCopiedShare] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
+  const isMountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
 
   const { data: event, isLoading, isError } = useEvent(id, contextId);
   const { data: involvement } = useInvolvement();
@@ -142,14 +161,26 @@ export const EventDetailView: React.FC = () => {
 
   const backPath = contextId ? `/c/${contextId}/events` : "/events";
 
-  const handleCopyShare = () => {
-    navigator.clipboard
-      .writeText(window.location.href)
-      .then(() => {
-        setCopiedShare(true);
-        setTimeout(() => setCopiedShare(false), 2000);
-      })
-      .catch(() => {});
+  const handleCopyShare = async () => {
+    clearCopyTimer();
+    setCopyFailed(false);
+    const ok = await copyToClipboard(window.location.href);
+    if (!isMountedRef.current) return;
+    clearCopyTimer();
+    if (ok) {
+      setCopiedShare(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedShare(false);
+      }, 2000);
+    } else {
+      setCopiedShare(false);
+      setCopyFailed(true);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyFailed(false);
+      }, 4000);
+    }
   };
 
   if (isLoading) {
@@ -261,10 +292,25 @@ export const EventDetailView: React.FC = () => {
             Details
           </h2>
           <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
-          <Button variant="tertiary" onClick={handleCopyShare}>
-            <Link2 className="size-4" aria-hidden="true" />
-            <span>{copiedShare ? "Link copied" : "Copy link"}</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="tertiary" onClick={() => void handleCopyShare()}>
+              <Link2 className="size-4" aria-hidden="true" />
+              <span>{copiedShare ? "Link copied" : "Copy link"}</span>
+            </Button>
+            <a
+              href={`/api/v1/events/${event.id}/calendar.ics`}
+              download={`event-${event.id}.ics`}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-control px-3 text-small font-semibold text-link hover:bg-surface-subtle hover:underline"
+            >
+              <Calendar className="size-4" aria-hidden="true" />
+              <span>Add to calendar</span>
+            </a>
+          </div>
+          {copyFailed && (
+            <p role="alert" className="text-small text-danger-text">
+              Could not copy to clipboard.
+            </p>
+          )}
         </section>
 
         <aside className="min-w-0 space-y-4 md:order-last">

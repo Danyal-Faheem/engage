@@ -10,7 +10,9 @@ import { BACKEND_URL } from "./demo";
 /** Global staff account of the demo seed. Its password is set only by the fake-LMS seed. */
 export const ADMIN_EMAIL = "admin@campus.edu";
 /** Password the fake-LMS seed sets for the global staff account. */
-export const ADMIN_PASSWORD = "fake-admin-password";
+export const ADMIN_PASSWORD = "admin";
+/** Password the fake-LMS seed sets for the learner/student account. */
+export const LEARNER_PASSWORD = "student";
 /** Title of the demo course row in the Course admin. */
 export const DEMO_COURSE_TITLE = "Intro to Robotics";
 
