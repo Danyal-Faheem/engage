@@ -320,6 +320,8 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                         "title": launch.context_title,
                         "label": launch.context_label,
                         "context_type": list(launch.context_type),
+                        "nrps_memberships_url": launch.nrps_memberships_url,
+                        "nrps_versions": list(launch.nrps_versions),
                     },
                 )
                 if not created:
@@ -328,6 +330,8 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                         ("title", launch.context_title),
                         ("label", launch.context_label),
                         ("context_type", list(launch.context_type)),
+                        ("nrps_memberships_url", launch.nrps_memberships_url),
+                        ("nrps_versions", list(launch.nrps_versions)),
                     ):
                         if value and getattr(context, field) != value:
                             setattr(context, field, value)

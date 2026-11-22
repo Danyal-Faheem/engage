@@ -70,6 +70,7 @@ LTI_TARGET_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/target_link_uri"
 LTI_ROLES_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/roles"
 LTI_CONTEXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/context"
 LTI_CUSTOM_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/custom"
+LTI_NRPS_CLAIM = "https://purl.imsglobal.org/spec/lti-nrps/claim/namesroleservice"
 LAUNCH_PRESENTATION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/launch_presentation"
 RESOURCE_LAUNCH_MESSAGE = "LtiResourceLinkRequest"
 DEEP_LINKING_REQUEST_MESSAGE = "LtiDeepLinkingRequest"
@@ -345,6 +346,8 @@ class ValidatedLaunch:
     engage_target: str = ""
     deep_linking: dict[str, Any] | None = None
     return_url: str = ""
+    nrps_memberships_url: str = ""
+    nrps_versions: tuple[str, ...] = ()
 
 
 def _digest(value: str) -> str:
@@ -1133,6 +1136,42 @@ def _extract_safe_return_url(
     return raw_value
 
 
+def _extract_nrps_claim(
+    claims: Mapping[str, Any],
+    registration: LTIRegistration,
+) -> tuple[str, tuple[str, ...]]:
+    """Extract and validate an optional LTI NRPS 2.0 namesroleservice claim.
+
+    Invalid, unsupported, or off-origin claims are discarded cleanly without failing
+    the launch.
+
+    Args:
+        claims: Raw verified JWT claims mapping.
+        registration: The LTIRegistration constraining allowed service origins.
+
+    Returns:
+        Tuple of ``(context_memberships_url, service_versions)``.
+    """
+    from .advantage import is_allowed_service_url
+
+    claim = claims.get(LTI_NRPS_CLAIM)
+    if not isinstance(claim, dict):
+        return "", ()
+
+    raw_versions = claim.get("service_versions")
+    versions: tuple[str, ...] = ()
+    if raw_versions is not None:
+        if not isinstance(raw_versions, list) or "2.0" not in raw_versions:
+            return "", ()
+        versions = tuple(v for v in raw_versions if isinstance(v, str) and v)
+
+    raw_url = claim.get("context_memberships_url")
+    if not isinstance(raw_url, str) or not is_allowed_service_url(raw_url, registration):
+        return "", ()
+
+    return raw_url, versions
+
+
 def validate_launch_claims(
     claims: dict[str, Any],
     registration: LTIRegistration,
@@ -1308,6 +1347,9 @@ def validate_launch_claims(
     display_name = _optional_string(name, max_length=255) or "LTI user"
     subject = _required_string(claims, "sub", max_length=512)
     email = _optional_string(claims.get("email"), max_length=254) or None
+    nrps_memberships_url, nrps_versions = (
+        _extract_nrps_claim(claims, registration) if context_id else ("", ())
+    )
     return ValidatedLaunch(
         subject=subject,
         deployment_id=deployment_id,
@@ -1324,6 +1366,8 @@ def validate_launch_claims(
         engage_target=engage_target,
         deep_linking=deep_linking,
         return_url=_extract_safe_return_url(claims, registration),
+        nrps_memberships_url=nrps_memberships_url,
+        nrps_versions=nrps_versions,
     )
 
 

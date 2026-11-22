@@ -384,3 +384,132 @@ def test_mirror_admins_refuse_delete_and_sync_now_queues_tracked_courses(
     assert SyncJob.objects.filter(
         connector=connector, course=course, reason=SyncJob.Reason.MANUAL, status="queued"
     ).exists()
+
+
+@pytest.mark.django_db
+def test_lti_nrps_connector_validation_constraints_and_external_user_length() -> None:
+    """LTI_NRPS validation: defaults blank base_url, allows shared base_url, rejects provider."""
+    from engage.lti.models import LTIRegistration
+
+    reg1 = LTIRegistration.objects.create(
+        issuer="https://canvas.example.edu",
+        client_id="client-1",
+        auth_login_url="https://canvas.example.edu/auth",
+        auth_token_url="https://canvas.example.edu/token",
+        platform_jwks_url="https://canvas.example.edu/jwks",
+    )
+    reg2 = LTIRegistration.objects.create(
+        issuer="https://canvas.example.edu",
+        client_id="client-2",
+        auth_login_url="https://canvas.example.edu/auth",
+        auth_token_url="https://canvas.example.edu/token",
+        platform_jwks_url="https://canvas.example.edu/jwks",
+    )
+
+    # Defaults blank base_url from issuer and needs no secret
+    c1 = Connector(kind=Connector.Kind.LTI_NRPS, name="NRPS 1", registration=reg1)
+    c1.full_clean()
+    assert c1.base_url == "https://canvas.example.edu"
+    c1.save()
+
+    # Multiple LTI_NRPS connectors on the same base_url (different registrations) are allowed
+    c2 = Connector(kind=Connector.Kind.LTI_NRPS, name="NRPS 2", registration=reg2)
+    c2.full_clean()
+    c2.save()
+
+    # Duplicate (LTI_NRPS, registration) rejected
+    with transaction.atomic():
+        with pytest.raises(IntegrityError):
+            Connector.objects.create(
+                kind=Connector.Kind.LTI_NRPS,
+                name="NRPS 1 dup",
+                registration=reg1,
+                base_url="https://canvas.example.edu",
+            )
+
+    # Missing registration rejected by clean() and DB CheckConstraint
+    no_reg = Connector(kind=Connector.Kind.LTI_NRPS, name="Missing reg")
+    with pytest.raises(ValidationError) as exc_info:
+        no_reg.full_clean()
+    assert "registration" in exc_info.value.message_dict
+    with transaction.atomic():
+        with pytest.raises(IntegrityError):
+            Connector.objects.create(kind=Connector.Kind.LTI_NRPS, name="DB no reg")
+
+    # login_provider rejected on LTI_NRPS
+    lp = LoginProvider.objects.create(
+        kind="openedx",
+        name="LP",
+        base_url="https://canvas.example.edu",
+        client_id="lp-id",
+        client_secret_env="LP_SECRET",
+    )
+    with_lp = Connector(
+        kind=Connector.Kind.LTI_NRPS, name="With LP", registration=reg1, login_provider=lp
+    )
+    with pytest.raises(ValidationError) as lp_exc:
+        with_lp.full_clean()
+    assert "login_provider" in lp_exc.value.message_dict
+
+    # Non-NRPS requires non-blank base_url
+    no_url = Connector(
+        kind=Connector.Kind.OPENEDX,
+        name="Missing URL",
+        login_provider=lp,
+        client_id="c",
+        client_secret_env="X_SECRET",
+    )
+    with pytest.raises(ValidationError) as url_exc:
+        no_url.full_clean()
+    assert "base_url" in url_exc.value.message_dict
+
+    # ExternalUser.external_user_id accepts 512 chars
+    long_id = "u" * 512
+    ext = ExternalUser.objects.create(connector=c1, external_user_id=long_id)
+    ext.refresh_from_db()
+    assert ext.external_user_id == long_id
+
+
+@pytest.mark.django_db
+def test_engage_doctor_lti_nrps_health_and_missing_tool_key(
+    settings: Any,
+) -> None:
+    """engage_doctor skips secret check for LTI_NRPS and verifies ToolKey/auth_token_url."""
+    import io
+
+    from django.core.management import CommandError, call_command
+
+    from engage.lti.models import LTIRegistration, ToolKey
+    from engage.lti.tool_keys import rotate_tool_key
+
+    settings.DEBUG = True
+    settings.ENGAGE_PUBLIC_BASE_URL = "https://engage.example.edu"
+    reg = LTIRegistration.objects.create(
+        issuer="https://nrps-doc.example.edu",
+        client_id="doc-client",
+        auth_login_url="https://nrps-doc.example.edu/auth",
+        auth_token_url="https://nrps-doc.example.edu/token",
+        platform_jwks_url="https://nrps-doc.example.edu/jwks",
+    )
+    Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="Doc NRPS",
+        registration=reg,
+        base_url="https://nrps-doc.example.edu",
+        enabled=True,
+    )
+
+    rotate_tool_key()
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+    assert (
+        "[OK]   Connector 'Doc NRPS': LTI Advantage signing key and token URL configured." in output
+    )
+    assert "missing or empty environment secret" not in output
+
+    ToolKey.objects.all().delete()
+    out_fail = io.StringIO()
+    with pytest.raises(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_fail)
+    assert "no active LTI tool signing key is configured" in out_fail.getvalue()

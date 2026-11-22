@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import uuid
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.services import link_external_users_for
+from engage.connectors.services import link_external_users_for, link_lti_external_users_for
 from engage.events.models import Registration
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
@@ -132,6 +133,7 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
     Raises:
         IdentityConflictError: If the LTI identity cannot be safely attached.
     """
+    adopted_from_user_id: uuid.UUID | None = None
     with transaction.atomic():
         existing_identity = (
             LTIIdentity.objects.select_for_update(of=("self",))
@@ -148,7 +150,6 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
                         subject=pending.subject,
                         user=oauth_user,
                     )
-                    return oauth_user
             except IntegrityError:
                 # Concurrent creation occurred; re-fetch under lock
                 existing_identity = (
@@ -157,78 +158,88 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
                     .get(registration=pending.registration, subject=pending.subject)
                 )
 
-        if existing_identity.user_id == oauth_user.pk:
-            return oauth_user
+        if existing_identity is not None and existing_identity.user_id != oauth_user.pk:
+            # Acquire locks in sorted primary key order to prevent deadlocks (ACT-10)
+            users_by_id = {
+                uid: User.objects.select_for_update().get(pk=uid)
+                for uid in sorted([existing_identity.user_id, oauth_user.pk])
+            }
+            old_user = users_by_id[existing_identity.user_id]
+            locked_oauth_user = users_by_id[oauth_user.pk]
 
-        # Acquire locks in sorted primary key order to prevent deadlocks (ACT-10)
-        users_by_id = {
-            uid: User.objects.select_for_update().get(pk=uid)
-            for uid in sorted([existing_identity.user_id, oauth_user.pk])
-        }
-        old_user = users_by_id[existing_identity.user_id]
-        locked_oauth_user = users_by_id[oauth_user.pk]
-
-        # Adoption safety guard: only true unlinked LTI orphans can be adopted
-        is_orphan = (
-            old_user.is_active is True
-            and old_user.email is None
-            and not old_user.is_staff
-            and not old_user.is_superuser
-            and not ProviderAccount.objects.filter(user=old_user).exists()
-            and not old_user.lti_identities.exclude(pk=existing_identity.pk).exists()
-        )
-
-        if not is_orphan:
-            logger.warning(
-                "Refusing adoption: registration=%s, token_hash=%s, user=%s is not an orphan",
-                pending.registration_id,
-                pending.token_hash[:16],
-                old_user.pk,
-            )
-            raise IdentityConflictError("LTI identity is bound to an active registered account.")
-
-        # Check for overlapping memberships or registrations
-        old_org_ids = set(
-            Membership.objects.select_for_update()
-            .filter(user=old_user)
-            .values_list("organization_id", flat=True)
-        )
-        new_org_ids = set(
-            Membership.objects.filter(user=locked_oauth_user).values_list(
-                "organization_id", flat=True
-            )
-        )
-        if old_org_ids & new_org_ids:
-            raise IdentityConflictError(
-                "Conflicting organization memberships exist between LTI identity and OAuth account."
+            # Adoption safety guard: only true unlinked LTI orphans can be adopted
+            is_orphan = (
+                old_user.is_active is True
+                and old_user.email is None
+                and not old_user.is_staff
+                and not old_user.is_superuser
+                and not ProviderAccount.objects.filter(user=old_user).exists()
+                and not old_user.lti_identities.exclude(pk=existing_identity.pk).exists()
             )
 
-        old_reg_ids = set(
-            Registration.objects.select_for_update()
-            .filter(user=old_user)
-            .values_list("event_id", flat=True)
-        )
-        new_reg_ids = set(
-            Registration.objects.filter(user=locked_oauth_user).values_list("event_id", flat=True)
-        )
-        if old_reg_ids & new_reg_ids:
-            raise IdentityConflictError(
-                "Conflicting event registrations exist between LTI identity and OAuth account."
+            if not is_orphan:
+                logger.warning(
+                    "Refusing adoption: registration=%s, token_hash=%s, user=%s is not an orphan",
+                    pending.registration_id,
+                    pending.token_hash[:16],
+                    old_user.pk,
+                )
+                raise IdentityConflictError(
+                    "LTI identity is bound to an active registered account."
+                )
+
+            # Check for overlapping memberships or registrations
+            old_org_ids = set(
+                Membership.objects.select_for_update()
+                .filter(user=old_user)
+                .values_list("organization_id", flat=True)
             )
+            new_org_ids = set(
+                Membership.objects.filter(user=locked_oauth_user).values_list(
+                    "organization_id", flat=True
+                )
+            )
+            if old_org_ids & new_org_ids:
+                raise IdentityConflictError(
+                    "Conflicting organization memberships exist between LTI identity and "
+                    "OAuth account."
+                )
 
-        # Transfer associations to the OAuth user
-        Membership.objects.filter(user=old_user).update(user=locked_oauth_user)
-        Registration.objects.filter(user=old_user).update(user=locked_oauth_user)
-        LaunchGrant.objects.filter(user=old_user).update(user=locked_oauth_user)
+            old_reg_ids = set(
+                Registration.objects.select_for_update()
+                .filter(user=old_user)
+                .values_list("event_id", flat=True)
+            )
+            new_reg_ids = set(
+                Registration.objects.filter(user=locked_oauth_user).values_list(
+                    "event_id", flat=True
+                )
+            )
+            if old_reg_ids & new_reg_ids:
+                raise IdentityConflictError(
+                    "Conflicting event registrations exist between LTI identity and OAuth account."
+                )
 
-        # Rebind identity
-        existing_identity.user = locked_oauth_user
-        existing_identity.save(update_fields=["user"])
+            # Transfer associations to the OAuth user
+            Membership.objects.filter(user=old_user).update(user=locked_oauth_user)
+            Registration.objects.filter(user=old_user).update(user=locked_oauth_user)
+            LaunchGrant.objects.filter(user=old_user).update(user=locked_oauth_user)
 
-        # Deactivate orphan user for auditability
-        old_user.is_active = False
-        old_user.save(update_fields=["is_active"])
+            # Rebind identity
+            existing_identity.user = locked_oauth_user
+            existing_identity.save(update_fields=["user"])
 
+            # Deactivate orphan user for auditability
+            old_user.is_active = False
+            old_user.save(update_fields=["is_active"])
+            adopted_from_user_id = old_user.pk
+
+    # Run after the adoption transaction commits so Membership <-> ExternalUser locks never invert.
+    link_lti_external_users_for(
+        pending,
+        oauth_user,
+        adopted_from_user_id=adopted_from_user_id,
+    )
     return oauth_user
 
 

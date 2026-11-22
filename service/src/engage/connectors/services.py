@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
 import uuid
 from collections.abc import Collection
@@ -16,7 +17,13 @@ from django.db.models import Case, Exists, OuterRef, QuerySet, Subquery, When
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.adapters import Capability, RemoteGroup, SiteGroupAdapter, get_adapter
+from engage.connectors.adapters import (
+    Capability,
+    RemoteCourse,
+    RemoteGroup,
+    SiteGroupAdapter,
+    get_adapter,
+)
 from engage.connectors.http import ConnectorHttpError
 from engage.connectors.models import (
     Connector,
@@ -30,8 +37,9 @@ from engage.connectors.models import (
     SiteGroupMembership,
     SyncJob,
 )
+from engage.http_guard import normalize_site_url
 from engage.identity.models import ProviderAccount
-from engage.lti.models import LTIContext, LTIIdentity
+from engage.lti.models import LTIContext, LTIDeployment, LTIIdentity, PendingLaunch
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import SpaceChanges, ensure_space, reconcile_space_memberships
 
@@ -53,6 +61,64 @@ class SyncResult:
     error_code: str = ""
     counters: dict[str, Any] = field(default_factory=dict)
     error_detail: str = ""
+
+
+def _hand_over_lti_context(native_course: Course, context: LTIContext) -> None:
+    """Bind ``context`` to a native course, detaching any LTI_NRPS course that held it.
+
+    Must be called inside an active ``transaction.atomic()`` block. Preserves
+    ``OneToOneField`` uniqueness on both ``Course.lti_context`` and ``Course.space``.
+
+    Args:
+        native_course: Native (OPENEDX/MOODLE) Course claiming ``context``.
+        context: Target LTIContext to transfer.
+    """
+    if native_course.connector.kind == Connector.Kind.LTI_NRPS:
+        return
+    locked_native = (
+        Course.objects.select_for_update().select_related("space").get(pk=native_course.pk)
+    )
+    nrps_course = (
+        Course.objects.select_for_update()
+        .select_related("space")
+        .filter(lti_context=context, connector__kind=Connector.Kind.LTI_NRPS)
+        .exclude(pk=locked_native.pk)
+        .first()
+    )
+    transferred_space: Organization | None = None
+    if nrps_course is not None:
+        nrps_space = nrps_course.space
+        nrps_course.lti_context = None
+        nrps_course.tracked = False
+        nrps_update_fields = ["lti_context", "tracked", "updated_at"]
+        if nrps_space is not None:
+            nrps_course.space = None
+            nrps_update_fields.append("space")
+        nrps_course.save(update_fields=nrps_update_fields)
+
+        if nrps_space is not None:
+            if locked_native.space_id is None:
+                locked_native.space = nrps_space
+                transferred_space = nrps_space
+            else:
+                locked_space = Organization.objects.select_for_update().get(pk=nrps_space.pk)
+                if locked_space.status == Organization.Status.ACTIVE:
+                    locked_space.status = Organization.Status.ARCHIVED
+                    locked_space.save(update_fields=["status", "updated_at"])
+
+    native_update_fields: list[str] = []
+    if locked_native.lti_context_id != context.id:
+        locked_native.lti_context = context
+        native_update_fields.append("lti_context")
+    if transferred_space is not None:
+        native_update_fields.append("space")
+    if native_update_fields:
+        locked_native.save(update_fields=[*native_update_fields, "updated_at"])
+        native_course.lti_context = context
+        native_course.lti_context_id = context.id
+        if transferred_space is not None:
+            native_course.space = transferred_space
+            native_course.space_id = transferred_space.pk
 
 
 @transaction.atomic
@@ -104,19 +170,29 @@ def reconcile_spaces(course: Course, *, reactivate: bool = False) -> SpaceChange
         return SpaceChanges()
 
     # Course ↔ LTIContext link
-    if course.lti_context_id is None and course.connector.registration_id is not None:
-        ctx = LTIContext.objects.filter(
-            deployment__registration=course.connector.registration,
-            context_id=course.external_id,
-            course__isnull=True,
-        ).first()
+    if (
+        course.lti_context_id is None
+        and course.connector.registration_id is not None
+        and course.connector.kind != Connector.Kind.LTI_NRPS
+    ):
+        ctx = (
+            LTIContext.objects.filter(
+                deployment__registration=course.connector.registration,
+                context_id=course.external_id,
+            )
+            .filter(
+                models.Q(course__isnull=True)
+                | models.Q(course__connector__kind=Connector.Kind.LTI_NRPS)
+            )
+            .first()
+        )
         if ctx is not None:
-            course.lti_context = ctx
             try:
                 with transaction.atomic():
-                    course.save(update_fields=["lti_context", "updated_at"])
+                    _hand_over_lti_context(course, ctx)
             except IntegrityError:
                 course.lti_context = None
+                course.lti_context_id = None
 
     # Space creation
     if course.connector.create_course_spaces:
@@ -601,7 +677,8 @@ def link_external_users(
         )
         if pks:
             linked += ExternalUser.objects.filter(pk__in=pks).update(user=Subquery(pa_subquery))
-    if lti_subject_is_user_id and connector.registration_id is not None:
+    use_lti_identity = lti_subject_is_user_id or connector.kind == Connector.Kind.LTI_NRPS
+    if use_lti_identity and connector.registration_id is not None:
         identity_user = LTIIdentity.objects.filter(
             registration_id=connector.registration_id,
             subject=OuterRef("external_user_id"),
@@ -684,6 +761,8 @@ def discover_courses(connector: Connector) -> list[Course]:
         List of created or updated Course instances.
     """
     adapter = get_adapter(connector)
+    if Capability.COURSE_CATALOGUE not in adapter.capabilities():
+        return []
     discovered: list[Course] = []
     for remote in adapter.iter_courses():
         course, _ = Course.objects.update_or_create(
@@ -1153,6 +1232,43 @@ def _group_memberships_drained(
     return any(key in listed and key not in resolvable for key in had_members)
 
 
+def _handle_missing_course(job: SyncJob, course: Course) -> SyncResult:
+    """Apply the missing/archived lifecycle when an upstream course or NRPS roster is absent."""
+    now = timezone.now()
+    if course.status == Course.Status.ARCHIVED:
+        # An archived course stays archived and keeps its updated_at, so retention can fire.
+        with transaction.atomic():
+            if not _claim_is_current(job):
+                return _abandon_stale_claim(job)
+            Course.objects.filter(pk=course.pk).update(synced_at=now)
+            job.status = SyncJob.Status.SUCCEEDED
+            job.finished_at = now
+            job.counters = {"missing": 1}
+            job.save(update_fields=["status", "finished_at", "counters"])
+        return SyncResult(status="succeeded", counters={"missing": 1})
+    # Archived only after a second miss over 7 days: a successful sync clears missing_since.
+    if course.missing_since is None:
+        course.missing_since = now
+        course.status = Course.Status.MISSING
+    elif (now - course.missing_since).days >= 7:
+        course.status = Course.Status.ARCHIVED
+    else:
+        course.status = Course.Status.MISSING
+    course.synced_at = now
+
+    with transaction.atomic():
+        if not _claim_is_current(job):
+            return _abandon_stale_claim(job)
+        course.save(update_fields=["status", "missing_since", "synced_at", "updated_at"])
+        if course.status == Course.Status.ARCHIVED:
+            reconcile_spaces(course)
+        job.status = SyncJob.Status.SUCCEEDED
+        job.finished_at = now
+        job.counters = {"missing": 1}
+        job.save(update_fields=["status", "finished_at", "counters"])
+    return SyncResult(status="succeeded", counters={"missing": 1})
+
+
 def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     """Synchronize course metadata, enrollments, and groups from upstream LMS.
 
@@ -1197,14 +1313,17 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 job.finished_at = timezone.now()
                 job.save(update_fields=["status", "finished_at"])
             return SyncResult(status="succeeded")
-        try:
-            discover_courses(job.connector)
-        except ConnectorHttpError as exc:
-            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
-        except Exception as exc:
-            logger.exception("Unexpected error discovering courses for %s", job.connector_id)
-            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
-        if Capability.SITE_GROUPS in get_adapter(job.connector).capabilities():
+        adapter = get_adapter(job.connector)
+        caps = adapter.capabilities()
+        if Capability.COURSE_CATALOGUE in caps:
+            try:
+                discover_courses(job.connector)
+            except ConnectorHttpError as exc:
+                return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+            except Exception as exc:
+                logger.exception("Unexpected error discovering courses for %s", job.connector_id)
+                return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+        if Capability.SITE_GROUPS in caps:
             return sync_site_groups(job, allow_shrink=allow_shrink)
         with transaction.atomic():
             if not _claim_is_current(job):
@@ -1217,49 +1336,40 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     # 1. Fetch phase (no database writes)
     course = job.course
     adapter = get_adapter(job.connector)
+    caps = adapter.capabilities()
 
-    try:
-        remote_course = adapter.get_course(course.external_id)
-    except ConnectorHttpError as exc:
-        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
-    except Exception as exc:
-        logger.exception("Unexpected error fetching course metadata: %s", course.external_id)
-        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+    if Capability.COURSE_CATALOGUE in caps:
+        try:
+            remote_course = adapter.get_course(course.external_id)
+        except ConnectorHttpError as exc:
+            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+        except Exception as exc:
+            logger.exception("Unexpected error fetching course metadata: %s", course.external_id)
+            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
 
-    if remote_course is None:
-        now = timezone.now()
-        if course.status == Course.Status.ARCHIVED:
-            # An archived course stays archived and keeps its updated_at, so retention can fire.
+        if remote_course is None:
+            return _handle_missing_course(job, course)
+    else:
+        lti_ctx = course.lti_context
+        if job.connector.kind == Connector.Kind.LTI_NRPS and (
+            lti_ctx is None or not lti_ctx.nrps_memberships_url
+        ):
             with transaction.atomic():
                 if not _claim_is_current(job):
                     return _abandon_stale_claim(job)
-                Course.objects.filter(pk=course.pk).update(synced_at=now)
-                job.status = SyncJob.Status.SUCCEEDED
-                job.finished_at = now
-                job.counters = {"missing": 1}
-                job.save(update_fields=["status", "finished_at", "counters"])
-            return SyncResult(status="succeeded", counters={"missing": 1})
-        # Archived only after a second miss over 7 days: a successful sync clears missing_since.
-        if course.missing_since is None:
-            course.missing_since = now
-            course.status = Course.Status.MISSING
-        elif (now - course.missing_since).days >= 7:
-            course.status = Course.Status.ARCHIVED
-        else:
-            course.status = Course.Status.MISSING
-        course.synced_at = now
-
-        with transaction.atomic():
-            if not _claim_is_current(job):
-                return _abandon_stale_claim(job)
-            course.save(update_fields=["status", "missing_since", "synced_at", "updated_at"])
-            if course.status == Course.Status.ARCHIVED:
-                reconcile_spaces(course)
-            job.status = SyncJob.Status.SUCCEEDED
-            job.finished_at = now
-            job.counters = {"missing": 1}
-            job.save(update_fields=["status", "finished_at", "counters"])
-        return SyncResult(status="succeeded", counters={"missing": 1})
+                job.status = SyncJob.Status.SKIPPED
+                job.error_code = "nrps_not_configured"
+                job.error_detail = ""
+                job.finished_at = timezone.now()
+                job.save(update_fields=["status", "error_code", "error_detail", "finished_at"])
+            return SyncResult(status="skipped", error_code="nrps_not_configured")
+        remote_course = RemoteCourse(
+            external_id=course.external_id,
+            title=(lti_ctx.title if lti_ctx is not None else "") or course.title,
+            short_code=(lti_ctx.label[:64] if lti_ctx is not None else "") or course.short_code,
+            starts_at=course.starts_at,
+            ends_at=course.ends_at,
+        )
 
     max_enrollments = int(getattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 50000))
     try:
@@ -1268,6 +1378,8 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             islice(adapter.iter_enrollments(course.external_id), max_enrollments + 1)
         )
     except ConnectorHttpError as exc:
+        if Capability.COURSE_CATALOGUE not in caps and exc.error_code == "not_found":
+            return _handle_missing_course(job, course)
         return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
     except Exception as exc:
         logger.exception("Unexpected error fetching enrollments for %s", course.external_id)
@@ -1281,13 +1393,16 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             error_detail=f"more than {max_enrollments} enrollments",
         )
 
-    try:
-        raw_groups = list(adapter.iter_groups(course.external_id))
-    except ConnectorHttpError as exc:
-        return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
-    except Exception as exc:
-        logger.exception("Unexpected error fetching groups for %s", course.external_id)
-        return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+    if Capability.GROUPS in caps:
+        try:
+            raw_groups = list(adapter.iter_groups(course.external_id))
+        except ConnectorHttpError as exc:
+            return _handle_job_failure(job, exc.error_code, error_detail=_failure_detail(exc))
+        except Exception as exc:
+            logger.exception("Unexpected error fetching groups for %s", course.external_id)
+            return _handle_job_failure(job, "upstream_error", error_detail=_failure_detail(exc))
+    else:
+        raw_groups = []
 
     # Username resolution
     roster_usernames: set[str] = {e.member.username for e in raw_enrollments if e.member.username}
@@ -1307,7 +1422,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         job.connector, roster_usernames - known_ids, now=timezone.now()
     )
     unresolved = sorted(u for u in roster_usernames - known_ids if u not in trusted)
-    can_resolve = Capability.USER_IDS_IN_ROSTER not in adapter.capabilities()
+    can_resolve = Capability.USER_IDS_IN_ROSTER not in caps
     resolved: dict[str, str] = {}
     try:
         if unresolved and can_resolve:
@@ -1378,7 +1493,11 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             counters={"current_active": current_active_count, "snapshot_active": 0},
         )
 
-    if not allow_shrink and _group_memberships_drained(course, raw_groups, user_id_map):
+    if (
+        Capability.GROUPS in caps
+        and not allow_shrink
+        and _group_memberships_drained(course, raw_groups, user_id_map)
+    ):
         return _handle_job_failure(
             job,
             "suspicious_empty",
@@ -1409,6 +1528,19 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             if not _claim_is_current(job):
                 return _abandon_stale_claim(job)
             _serialize_connector_apply(job.connector)
+            locked_course = Course.objects.select_for_update().get(pk=course.pk)
+            course.tracked = locked_course.tracked
+            course.lti_context_id = locked_course.lti_context_id
+            course.space_id = locked_course.space_id
+            if job.connector.kind == Connector.Kind.LTI_NRPS and (
+                not locked_course.tracked or locked_course.lti_context_id is None
+            ):
+                job.status = SyncJob.Status.SKIPPED
+                job.error_code = "nrps_detached"
+                job.error_detail = ""
+                job.finished_at = timezone.now()
+                job.save(update_fields=["status", "error_code", "error_detail", "finished_at"])
+                return SyncResult(status="skipped", error_code="nrps_detached")
             # Lock every space this course owns before any write, in ascending pk order. The
             # stale-group archive below writes a space, and Organization rows come first in the
             # documented lock order.
@@ -1592,103 +1724,104 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 ).update(is_active=False, ended_at=now)
 
             # CourseGroup: write new and renamed groups only
-            seen_group_keys: set[tuple[str, str]] = set()
-            deduped_raw_groups = []
-            for rg in raw_groups:
-                group_key = (rg.kind, rg.external_id)
-                if group_key not in seen_group_keys:
-                    seen_group_keys.add(group_key)
-                    deduped_raw_groups.append(rg)
+            deduped_raw_groups: list[RemoteGroup] = []
+            if Capability.GROUPS in caps:
+                seen_group_keys: set[tuple[str, str]] = set()
+                for rg in raw_groups:
+                    group_key = (rg.kind, rg.external_id)
+                    if group_key not in seen_group_keys:
+                        seen_group_keys.add(group_key)
+                        deduped_raw_groups.append(rg)
 
-            existing_groups = {
-                (g.kind, g.external_id): g for g in CourseGroup.objects.filter(course=course)
-            }
-            groups_to_upsert = []
-            for rg in deduped_raw_groups:
-                prior_group = existing_groups.get((rg.kind, rg.external_id))
-                if prior_group is not None and prior_group.name == rg.name:
-                    continue
-                groups_to_upsert.append(
-                    CourseGroup(
-                        id=prior_group.id if prior_group is not None else uuid.uuid4(),
-                        course=course,
-                        kind=rg.kind,
-                        external_id=rg.external_id,
-                        name=rg.name,
-                        synced_at=now,
+                existing_groups = {
+                    (g.kind, g.external_id): g for g in CourseGroup.objects.filter(course=course)
+                }
+                groups_to_upsert = []
+                for rg in deduped_raw_groups:
+                    prior_group = existing_groups.get((rg.kind, rg.external_id))
+                    if prior_group is not None and prior_group.name == rg.name:
+                        continue
+                    groups_to_upsert.append(
+                        CourseGroup(
+                            id=prior_group.id if prior_group is not None else uuid.uuid4(),
+                            course=course,
+                            kind=rg.kind,
+                            external_id=rg.external_id,
+                            name=rg.name,
+                            synced_at=now,
+                        )
+                    )
+                if groups_to_upsert:
+                    CourseGroup.objects.bulk_create(
+                        groups_to_upsert,
+                        update_conflicts=True,
+                        unique_fields=["course", "kind", "external_id"],
+                        update_fields=["name", "synced_at"],
+                    )
+
+                seen_keys = {(rg.kind, rg.external_id) for rg in deduped_raw_groups}
+                all_groups = list(CourseGroup.objects.filter(course=course).select_related("space"))
+                stale_groups = [g for g in all_groups if (g.kind, g.external_id) not in seen_keys]
+                for group in stale_groups:
+                    if group.space:
+                        group.space.status = Organization.Status.ARCHIVED
+                        group.space.save(update_fields=["status", "updated_at"])
+                        group.space = None
+                        group.save(update_fields=["space"])
+                    group.delete()
+
+                groups_map: dict[tuple[str, str], Any] = {
+                    (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
+                }
+                course_enrollments_map: dict[str, Any] = dict(
+                    Enrollment.objects.filter(course=course).values_list(
+                        "external_user__external_user_id", "id"
                     )
                 )
-            if groups_to_upsert:
-                CourseGroup.objects.bulk_create(
-                    groups_to_upsert,
-                    update_conflicts=True,
-                    unique_fields=["course", "kind", "external_id"],
-                    update_fields=["name", "synced_at"],
-                )
 
-            seen_keys = {(rg.kind, rg.external_id) for rg in deduped_raw_groups}
-            all_groups = list(CourseGroup.objects.filter(course=course).select_related("space"))
-            stale_groups = [g for g in all_groups if (g.kind, g.external_id) not in seen_keys]
-            for group in stale_groups:
-                if group.space:
-                    group.space.status = Organization.Status.ARCHIVED
-                    group.space.save(update_fields=["status", "updated_at"])
-                    group.space = None
-                    group.save(update_fields=["space"])
-                group.delete()
-
-            groups_map: dict[tuple[str, str], Any] = {
-                (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
-            }
-            course_enrollments_map: dict[str, Any] = dict(
-                Enrollment.objects.filter(course=course).values_list(
-                    "external_user__external_user_id", "id"
-                )
-            )
-
-            # CourseGroupMembership: create the missing pairs, delete the stale ones
-            snapshot_pairs: set[tuple[Any, Any]] = set()
-            for rg in raw_groups:
-                group_pk = groups_map.get((rg.kind, rg.external_id))
-                if not group_pk:
-                    continue
-                for m in rg.members:
-                    m_ext_id = m.external_user_id or user_id_map.get(m.username)
-                    if not m_ext_id:
+                # CourseGroupMembership: create the missing pairs, delete the stale ones
+                snapshot_pairs: set[tuple[Any, Any]] = set()
+                for rg in raw_groups:
+                    group_pk = groups_map.get((rg.kind, rg.external_id))
+                    if not group_pk:
                         continue
-                    enrollment_pk = course_enrollments_map.get(str(m_ext_id))
-                    if not enrollment_pk:
-                        continue
-                    snapshot_pairs.add((group_pk, enrollment_pk))
+                    for m in rg.members:
+                        m_ext_id = m.external_user_id or user_id_map.get(m.username)
+                        if not m_ext_id:
+                            continue
+                        enrollment_pk = course_enrollments_map.get(str(m_ext_id))
+                        if not enrollment_pk:
+                            continue
+                        snapshot_pairs.add((group_pk, enrollment_pk))
 
-            current_memberships = list(
-                CourseGroupMembership.objects.filter(group__course=course).values_list(
-                    "id", "group_id", "enrollment_id"
+                current_memberships = list(
+                    CourseGroupMembership.objects.filter(group__course=course).values_list(
+                        "id", "group_id", "enrollment_id"
+                    )
                 )
-            )
-            current_pairs = {(g_id, e_id) for _, g_id, e_id in current_memberships}
-            memberships_to_create = [
-                CourseGroupMembership(group_id=g_id, enrollment_id=e_id)
-                for g_id, e_id in snapshot_pairs - current_pairs
-            ]
-            if memberships_to_create:
-                CourseGroupMembership.objects.bulk_create(
-                    memberships_to_create, ignore_conflicts=True
-                )
-            stale_membership_ids = [
-                m_id
-                for m_id, g_id, e_id in current_memberships
-                if (g_id, e_id) not in snapshot_pairs
-            ]
-            if stale_membership_ids:
-                CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
+                current_pairs = {(g_id, e_id) for _, g_id, e_id in current_memberships}
+                memberships_to_create = [
+                    CourseGroupMembership(group_id=g_id, enrollment_id=e_id)
+                    for g_id, e_id in snapshot_pairs - current_pairs
+                ]
+                if memberships_to_create:
+                    CourseGroupMembership.objects.bulk_create(
+                        memberships_to_create, ignore_conflicts=True
+                    )
+                stale_membership_ids = [
+                    m_id
+                    for m_id, g_id, e_id in current_memberships
+                    if (g_id, e_id) not in snapshot_pairs
+                ]
+                if stale_membership_ids:
+                    CourseGroupMembership.objects.filter(id__in=stale_membership_ids).delete()
 
             # Link ExternalUser.user (ProviderAccount first, then LTIIdentity where the adapter
             # declares the LTI subject is the user id), scoped to this course's snapshot only
             link_external_users(
                 job.connector,
                 all_external_users,
-                lti_subject_is_user_id=Capability.LTI_SUBJECT_IS_USER_ID in adapter.capabilities(),
+                lti_subject_is_user_id=Capability.LTI_SUBJECT_IS_USER_ID in caps,
             )
 
             # Active enrolments whose person has no Engage login yet. They are mirrored but give
@@ -1757,6 +1890,44 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         return _handle_job_failure(
             job, "apply_error", counters={}, error_detail=_failure_detail(exc)
         )
+
+
+def link_lti_external_users_for(
+    pending: PendingLaunch,
+    user: User,
+    *,
+    adopted_from_user_id: uuid.UUID | None = None,
+) -> int:
+    """Link LTI-keyed ExternalUser rows (e.g. LTI_NRPS) after LTI identity attachment.
+
+    Runs outside the identity adoption transaction so Membership <-> ExternalUser locks
+    never invert. Enqueues a LAUNCH SyncJob for ``pending.context`` when due.
+
+    Args:
+        pending: PendingLaunch whose registration, subject, and optional context apply.
+        user: Authenticated Engage user bound to the LTIIdentity.
+        adopted_from_user_id: Optional orphan user ID whose ExternalUser rows should transfer.
+
+    Returns:
+        The number of ExternalUser records updated.
+    """
+    user_filter = models.Q(user__isnull=True)
+    if adopted_from_user_id is not None:
+        user_filter |= models.Q(user_id=adopted_from_user_id)
+    with transaction.atomic():
+        pks = _lock_rows_in_sync_order(
+            ExternalUser.objects.filter(
+                connector__registration_id=pending.registration_id,
+                connector__login_provider__isnull=True,
+                external_user_id=pending.subject,
+            ).filter(user_filter)
+        )
+        updated_count = ExternalUser.objects.filter(pk__in=pks).update(user=user) if pks else 0
+
+    if pending.context_id is not None and pending.context is not None:
+        note_launch(pending.context, user=user)
+
+    return updated_count
 
 
 def link_external_users_for(account: ProviderAccount) -> int:
@@ -2063,20 +2234,22 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
 USER_LAUNCH_RETRY_WINDOW = datetime.timedelta(minutes=5)
 
 
+def _nrps_course_external_id(deployment_id: str, context_id: str) -> str:
+    """Build a bounded unique ``Course.external_id`` for an NRPS course."""
+    raw = f"{deployment_id}:{context_id}"
+    if len(raw) <= 255:
+        return raw
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return f"{raw[:190]}:{digest}"
+
+
 def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     """Process an LTI launch event and ensure course tracking and synchronization.
 
-    If a matching enabled Connector with auto_track_launched_courses=True is configured
-    for this registration, tracks the course and enqueues a launch-reason sync job when the
-    course has not synced in 15 minutes. It also does so for a launching user who has a
-    ProviderAccount on the connector's login provider and either no active mirror row or no
-    membership in the course space (a login can link a learner after the last sync, and only
-    a sync creates the membership). Such a user is skipped when a successful sync that ran
-    after the account was created finished within USER_LAUNCH_RETRY_WINDOW, because that sync
-    already tried to map them. A learner with no account on that provider never triggers
-    one, since a sync can map a learner only through it. A sync that failed in the last 15
-    minutes blocks every rule. A steady-state launch costs one query, the checks included.
-    Creating a course costs a savepoint around the insert. No HTTP.
+    Prefers native connectors (Open edX, Moodle) ahead of LTI_NRPS. When no connector exists
+    on the registration at all and the context carries an ``nrps_memberships_url`` alongside
+    a registration ``auth_token_url``, auto-provisions an ``LTI_NRPS`` connector and tracked
+    course, then enqueues a launch-reason sync job under the existing staleness/debounce rules.
 
     Args:
         context: LTIContext instance from the launch.
@@ -2103,7 +2276,7 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
         # The learner's link time on the connector's login provider, or None when there is no
         # such account. A value doubles as the linked gate. Sync maps through this provider only.
         # A connector with no login provider links through the LTI identity of its registration
-        # (Capability.LTI_SUBJECT_IS_USER_ID), so that identity's creation time is used instead.
+        # (Capability.LTI_SUBJECT_IS_USER_ID or LTI_NRPS), so that identity's creation time is used.
         annotations["linked_since"] = Case(
             When(
                 connector__login_provider__isnull=True,
@@ -2140,50 +2313,200 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             connector__registration__deployments=context.deployment_id,
             connector__auto_track_launched_courses=True,
             connector__enabled=True,
-            external_id=context.context_id,
+        )
+        .filter(
+            models.Q(external_id=context.context_id)
+            | models.Q(connector__kind=Connector.Kind.LTI_NRPS, lti_context=context)
+        )
+        .annotate(
+            _is_native=Case(
+                When(connector__kind=Connector.Kind.LTI_NRPS, then=models.Value(1)),
+                default=models.Value(0),
+                output_field=models.IntegerField(),
+            ),
+            **annotations,
         )
         .select_related("connector")
-        .annotate(**annotations)
+        .order_by("_is_native", "created_at")
         .first()
     )
 
-    if course is None:
-        connector = Connector.objects.filter(
-            registration__deployments=context.deployment_id,
-            auto_track_launched_courses=True,
-            enabled=True,
-        ).first()
-        if connector is None:
-            return
-        try:
-            with transaction.atomic():
-                course = Course.objects.create(
-                    connector=connector,
-                    external_id=context.context_id,
-                    title=context.title,
-                    short_code=context.label,
-                    tracked=True,
-                    lti_context=context,
-                )
-        except IntegrityError:
-            # Another launch created the course first, or the context is linked to another course.
-            course = (
-                Course.objects.filter(connector=connector, external_id=context.context_id)
-                .select_related("connector")
-                .first()
+    if course is not None and course.connector.kind == Connector.Kind.LTI_NRPS:
+        native_connector = (
+            Connector.objects.filter(
+                registration__deployments=context.deployment_id,
+                enabled=True,
+                auto_track_launched_courses=True,
             )
-            if course is None:
-                return
+            .exclude(kind=Connector.Kind.LTI_NRPS)
+            .order_by("created_at")
+            .first()
+        )
+        if native_connector is not None:
+            try:
+                with transaction.atomic():
+                    native_course = Course.objects.create(
+                        connector=native_connector,
+                        external_id=context.context_id,
+                        title=context.title,
+                        short_code=context.label,
+                        tracked=True,
+                        lti_context=None,
+                    )
+                    _hand_over_lti_context(native_course, context)
+                course = native_course
+            except IntegrityError:
+                existing_native = (
+                    Course.objects.filter(
+                        connector=native_connector, external_id=context.context_id
+                    )
+                    .select_related("connector")
+                    .first()
+                )
+                if existing_native is not None:
+                    course = existing_native
 
-    update_fields: list[str] = []
+    if course is None:
+        connectors = list(
+            Connector.objects.filter(registration__deployments=context.deployment_id)
+            .select_related("registration")
+            .order_by(
+                Case(
+                    When(kind=Connector.Kind.LTI_NRPS, then=models.Value(1)),
+                    default=models.Value(0),
+                    output_field=models.IntegerField(),
+                ),
+                "created_at",
+            )
+        )
+        if connectors:
+            eligible = [c for c in connectors if c.enabled and c.auto_track_launched_courses]
+            if not eligible:
+                return
+            connector = eligible[0]
+            if connector.kind == Connector.Kind.LTI_NRPS:
+                reg = connector.registration
+                if not context.nrps_memberships_url or reg is None or not reg.auth_token_url:
+                    return
+                ext_id = _nrps_course_external_id(
+                    context.deployment.deployment_id, context.context_id
+                )
+                course_title = (context.title or context.label or context.context_id)[:500]
+                course_short_code = context.label[:64]
+            else:
+                ext_id = context.context_id
+                course_title = context.title
+                course_short_code = context.label
+
+            try:
+                with transaction.atomic():
+                    course = Course.objects.create(
+                        connector=connector,
+                        external_id=ext_id,
+                        title=course_title,
+                        short_code=course_short_code,
+                        tracked=True,
+                        lti_context=context,
+                    )
+            except IntegrityError:
+                course = (
+                    Course.objects.filter(connector=connector, external_id=ext_id)
+                    .select_related("connector")
+                    .first()
+                )
+                if course is None:
+                    if (
+                        connector.kind != Connector.Kind.LTI_NRPS
+                        and Course.objects.filter(
+                            lti_context=context, connector__kind=Connector.Kind.LTI_NRPS
+                        ).exists()
+                    ):
+                        try:
+                            with transaction.atomic():
+                                course = Course.objects.create(
+                                    connector=connector,
+                                    external_id=ext_id,
+                                    title=course_title,
+                                    short_code=course_short_code,
+                                    tracked=True,
+                                    lti_context=None,
+                                )
+                                _hand_over_lti_context(course, context)
+                        except IntegrityError:
+                            return
+                    else:
+                        return
+        else:
+            deployment = LTIDeployment.objects.select_related("registration").get(
+                pk=context.deployment_id
+            )
+            registration = deployment.registration
+            if not context.nrps_memberships_url or not registration.auth_token_url:
+                return
+            try:
+                base_url = normalize_site_url(registration.issuer)
+            except ValueError:
+                base_url = registration.issuer.rstrip("/") or context.nrps_memberships_url.rstrip(
+                    "/"
+                )
+            connector_name = f"{registration.platform_family or registration.issuer} (NRPS)"[:120]
+            try:
+                with transaction.atomic():
+                    connector = Connector.objects.create(
+                        kind=Connector.Kind.LTI_NRPS,
+                        name=connector_name,
+                        registration=registration,
+                        base_url=base_url[:500],
+                        enabled=True,
+                        auto_track_launched_courses=True,
+                    )
+            except IntegrityError:
+                existing_connector = (
+                    Connector.objects.filter(
+                        registration=registration,
+                        kind=Connector.Kind.LTI_NRPS,
+                        enabled=True,
+                        auto_track_launched_courses=True,
+                    )
+                    .select_related("registration")
+                    .first()
+                )
+                if existing_connector is None:
+                    return
+                connector = existing_connector
+            ext_id = _nrps_course_external_id(deployment.deployment_id, context.context_id)
+            try:
+                with transaction.atomic():
+                    course = Course.objects.create(
+                        connector=connector,
+                        external_id=ext_id,
+                        title=(context.title or context.label or context.context_id)[:500],
+                        short_code=context.label[:64],
+                        tracked=True,
+                        lti_context=context,
+                    )
+            except IntegrityError:
+                course = (
+                    Course.objects.filter(connector=connector, external_id=ext_id)
+                    .select_related("connector")
+                    .first()
+                )
+                if course is None:
+                    return
+
     if not course.tracked:
         course.tracked = True
-        update_fields.append("tracked")
+        course.save(update_fields=["tracked"])
     if course.lti_context_id != context.id:
-        course.lti_context = context
-        update_fields.append("lti_context")
-    if update_fields:
-        course.save(update_fields=update_fields)
+        if course.connector.kind != Connector.Kind.LTI_NRPS:
+            try:
+                with transaction.atomic():
+                    _hand_over_lti_context(course, context)
+            except IntegrityError:
+                return
+        else:
+            course.lti_context = context
+            course.save(update_fields=["lti_context"])
 
     recent_failure = bool(getattr(course, "recent_failure", False))
     # A course created or re-read by this launch has no annotation. It counts as mirrored and as
@@ -2374,6 +2697,7 @@ __all__ = [
     "enqueue_due",
     "fail_job_after_exception",
     "link_external_users_for",
+    "link_lti_external_users_for",
     "note_launch",
     "reconcile_program_space",
     "reconcile_spaces",

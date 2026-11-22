@@ -250,6 +250,8 @@ class LTIContext(models.Model):
     title = models.CharField(max_length=500, blank=True)
     label = models.CharField(max_length=255, blank=True)
     context_type = models.JSONField(default=list, blank=True)
+    nrps_memberships_url = models.URLField(max_length=1000, blank=True, default="")
+    nrps_versions = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

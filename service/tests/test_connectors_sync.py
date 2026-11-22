@@ -3604,3 +3604,156 @@ def test_postgres_stale_group_archive_locks_the_space_before_writing_it(
         f"organization lock (statement {org_locks[0] if org_locks else None})"
     )
     assert Organization.objects.get(pk=space_pk).status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_note_launch_auto_provisions_lti_nrps_and_enqueues_sync() -> None:
+    """When no connector exists on registration and NRPS URL is set, note_launch provisions it."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.nrps.edu",
+        client_id="nrps-client",
+        auth_login_url="https://canvas.nrps.edu/auth",
+        auth_token_url="https://canvas.nrps.edu/token",
+        platform_jwks_url="https://canvas.nrps.edu/jwks",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-99",
+        title="Auto NRPS Course",
+        label="ANC99",
+        nrps_memberships_url="https://canvas.nrps.edu/api/lti/courses/99/names_and_roles",
+        nrps_versions=["2.0"],
+    )
+
+    note_launch(ctx)
+
+    conn = Connector.objects.get(registration=reg, kind=Connector.Kind.LTI_NRPS)
+    course = Course.objects.get(connector=conn, lti_context=ctx)
+    assert course.external_id == "dep-1:course-99"
+    assert course.tracked is True
+    assert course.title == "Auto NRPS Course"
+    assert course.short_code == "ANC99"
+    assert SyncJob.objects.filter(
+        connector=conn, course=course, reason=SyncJob.Reason.LAUNCH, status=SyncJob.Status.QUEUED
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_note_launch_skips_nrps_auto_provision_when_disabled_native_connector_exists(
+    test_login_provider: LoginProvider,
+) -> None:
+    """A disabled native connector on the registration blocks LTI_NRPS auto-provisioning."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://disabled-native.edu",
+        client_id="client-dn",
+        auth_login_url="https://disabled-native.edu/auth",
+        auth_token_url="https://disabled-native.edu/token",
+        platform_jwks_url="https://disabled-native.edu/jwks",
+    )
+    Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Disabled Native",
+        login_provider=test_login_provider,
+        registration=reg,
+        base_url="https://disabled-native.edu",
+        client_id="c1",
+        client_secret_env="SECRET_DN",
+        enabled=False,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-1",
+        nrps_memberships_url="https://disabled-native.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+
+    note_launch(ctx)
+
+    assert not Connector.objects.filter(kind=Connector.Kind.LTI_NRPS).exists()
+    assert not Course.objects.exists()
+
+
+@pytest.mark.django_db
+def test_native_connector_handover_transfers_lti_context_and_space_from_nrps(
+    test_login_provider: LoginProvider,
+) -> None:
+    """Native course launch or reconcile detaches LTI_NRPS course and adopts its space."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://handover.edu",
+        client_id="client-ho",
+        auth_login_url="https://handover.edu/auth",
+        auth_token_url="https://handover.edu/token",
+        platform_jwks_url="https://handover.edu/jwks",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx1 = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-ho-1",
+        title="Handover Course 1",
+        label="HO1",
+        nrps_memberships_url="https://handover.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+    ctx2 = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-ho-2",
+        title="Handover Course 2",
+        label="HO2",
+        nrps_memberships_url="https://handover.edu/nrps/2",
+        nrps_versions=["2.0"],
+    )
+    nrps_conn = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="NRPS",
+        registration=reg,
+        base_url="https://handover.edu",
+    )
+    nrps_c1 = Course.objects.create(
+        connector=nrps_conn, external_id="dep-1:course-ho-1", lti_context=ctx1, tracked=True
+    )
+    space1 = ensure_space(nrps_c1)
+
+    nrps_c2 = Course.objects.create(
+        connector=nrps_conn, external_id="dep-1:course-ho-2", lti_context=ctx2, tracked=True
+    )
+    space2 = ensure_space(nrps_c2)
+
+    native_conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Native Open edX",
+        login_provider=test_login_provider,
+        registration=reg,
+        base_url="https://handover.edu",
+        client_id="native-c",
+        client_secret_env="NATIVE_SECRET",
+        enabled=True,
+    )
+
+    # Case 1: handover via note_launch (native course created on launch, adopts space1)
+    note_launch(ctx1)
+    nrps_c1.refresh_from_db()
+    native_c1 = Course.objects.get(connector=native_conn, external_id="course-ho-1")
+    assert nrps_c1.lti_context is None
+    assert nrps_c1.tracked is False
+    assert nrps_c1.space is None
+    assert native_c1.lti_context == ctx1
+    assert native_c1.space == space1
+
+    # Case 2: handover via reconcile_spaces when native course already has its own space
+    native_c2 = Course.objects.create(
+        connector=native_conn, external_id="course-ho-2", tracked=True
+    )
+    native_space2 = ensure_space(native_c2)
+    reconcile_spaces(native_c2)
+
+    nrps_c2.refresh_from_db()
+    native_c2.refresh_from_db()
+    space2.refresh_from_db()
+    assert nrps_c2.lti_context is None
+    assert nrps_c2.tracked is False
+    assert nrps_c2.space is None
+    assert native_c2.lti_context == ctx2
+    assert native_c2.space == native_space2
+    assert space2.status == Organization.Status.ARCHIVED

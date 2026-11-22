@@ -476,6 +476,7 @@ class LTIContextAdmin(admin.ModelAdmin):
     list_display = ("title", "label", "context_id", "deployment", "updated_at")
     list_select_related = ("deployment",)
     search_fields = ("context_id", "title", "label")
+    readonly_fields = ("nrps_memberships_url", "nrps_versions", "created_at", "updated_at")
 
 
 @admin.register(LaunchGrant)

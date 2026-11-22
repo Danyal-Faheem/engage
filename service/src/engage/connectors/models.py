@@ -22,6 +22,7 @@ class Connector(models.Model):
 
         OPENEDX = "openedx", "Open edX"
         MOODLE = "moodle", "Moodle"
+        LTI_NRPS = "lti_nrps", "LTI Advantage (NRPS)"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=32, choices=Kind.choices, default=Kind.OPENEDX)
@@ -45,7 +46,12 @@ class Connector(models.Model):
         related_name="connectors",
         help_text="Associated LTI registration for course context linking.",
     )
-    base_url = models.URLField(max_length=500, help_text="Public LMS base URL.")
+    base_url = models.URLField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Public LMS base URL.",
+    )
     internal_base_url = models.URLField(
         max_length=500,
         blank=True,
@@ -96,8 +102,18 @@ class Connector(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=("kind", "base_url"),
+                condition=~models.Q(kind="lti_nrps"),
                 name="connectors_connector_kind_base_url_uniq",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=("kind", "registration"),
+                condition=models.Q(kind="lti_nrps", registration__isnull=False),
+                name="connectors_connector_nrps_reg_uniq",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(kind="lti_nrps") | models.Q(registration__isnull=False),
+                name="connectors_connector_nrps_requires_reg",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -109,12 +125,38 @@ class Connector(models.Model):
         return f"<Connector: {self.name} [{self.kind}] ({self.id})>"
 
     def clean(self) -> None:
-        """Normalize URLs and validate secret environment variable name.
+        """Normalize URLs and validate connector linking and secret configuration.
 
         Raises:
-            ValidationError: If client_secret_env contains invalid characters or forbidden names.
+            ValidationError: If connector configuration or secret env name is invalid.
         """
         super().clean()
+        if self.kind == self.Kind.LTI_NRPS:
+            if self.registration_id is None:
+                raise ValidationError(
+                    {"registration": "An LTI registration is required for an LTI NRPS connector."}
+                )
+            if self.login_provider_id is not None:
+                raise ValidationError(
+                    {
+                        "login_provider": (
+                            "An LTI NRPS connector cannot use a login provider; "
+                            "users are linked via LTI identity."
+                        )
+                    }
+                )
+            if not self.base_url and self.registration is not None and self.registration.issuer:
+                self.base_url = self.registration.issuer.rstrip("/")
+            if self.base_url:
+                self.base_url = self.base_url.rstrip("/")
+            if self.internal_base_url:
+                self.internal_base_url = self.internal_base_url.rstrip("/")
+            if self.client_secret_env:
+                self.client_secret_env = validate_secret_env_name(self.client_secret_env)
+            return
+
+        if not self.base_url:
+            raise ValidationError({"base_url": "A base URL is required for this kind of LMS."})
         if self.login_provider_id is None:
             self._require_lti_linking()
         self._require_https_for_moodle()
@@ -399,7 +441,7 @@ class ExternalUser(models.Model):
         related_name="external_users",
     )
     external_user_id = models.CharField(
-        max_length=255,
+        max_length=512,
         help_text="Opaque LMS user identifier.",
     )
     username = models.CharField(

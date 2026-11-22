@@ -1169,3 +1169,77 @@ def test_attach_lti_identity_refuses_adoption_when_orphan_has_multiple_lti_ident
     assert primary_identity.user == orphan_user
     second_identity.refresh_from_db()
     assert second_identity.user == orphan_user
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["new", "same_user", "adopt_orphan"])
+def test_attach_lti_identity_links_nrps_external_users_and_queues_sync_across_all_paths(
+    lti_registration: LTIRegistration,
+    lti_deployment: LTIDeployment,
+    mode: str,
+) -> None:
+    """All 3 attach_lti_identity return paths link LTI_NRPS ExternalUsers and enqueue due sync."""
+    from engage.connectors.models import Connector, Course, ExternalUser, SyncJob
+    from engage.lti.models import LTIContext
+
+    ctx = LTIContext.objects.create(
+        deployment=lti_deployment,
+        context_id="nrps-ctx-1",
+        title="NRPS Course",
+        label="NC1",
+        nrps_memberships_url="https://lms.example.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+    nrps_conn = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="NRPS",
+        registration=lti_registration,
+        base_url="https://lms.example.edu",
+        enabled=True,
+    )
+    course = Course.objects.create(
+        connector=nrps_conn,
+        external_id="1:nrps-ctx-1",
+        lti_context=ctx,
+        tracked=True,
+    )
+    subject = f"sub-nrps-{mode}"
+    oauth_user = User.objects.create_user(
+        email=f"oauth-{mode}@example.edu", display_name="OAuth User"
+    )
+
+    initial_ext_user: User | None = None
+    if mode == "same_user":
+        LTIIdentity.objects.create(registration=lti_registration, subject=subject, user=oauth_user)
+    elif mode == "adopt_orphan":
+        orphan = User.objects.create_user(email=None, display_name="Orphan")
+        LTIIdentity.objects.create(registration=lti_registration, subject=subject, user=orphan)
+        initial_ext_user = orphan
+
+    ext = ExternalUser.objects.create(
+        connector=nrps_conn,
+        external_user_id=subject,
+        user=initial_ext_user,
+    )
+    pending = PendingLaunch.objects.create(
+        token_hash=f"tok-{mode}".ljust(64, "0"),
+        correlation_hash="c" * 64,
+        registration=lti_registration,
+        deployment=lti_deployment,
+        subject=subject,
+        context=ctx,
+        resource_link_id="rl-1",
+        expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+    )
+
+    attached = attach_lti_identity(pending, oauth_user)
+    assert attached == oauth_user
+
+    ext.refresh_from_db()
+    assert ext.user == oauth_user
+    assert SyncJob.objects.filter(
+        connector=nrps_conn,
+        course=course,
+        reason=SyncJob.Reason.LAUNCH,
+        status=SyncJob.Status.QUEUED,
+    ).exists()

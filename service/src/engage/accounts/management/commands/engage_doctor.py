@@ -21,6 +21,7 @@ from engage.connectors.models import Connector, SyncJob
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
+from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
 from engage.secret_store import CODE_KEY_MISSING, key_problem
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
@@ -330,7 +331,9 @@ class Command(BaseCommand):
         """
         providers = list(LoginProvider.objects.filter(enabled=True))
         registrations = list(LTIRegistration.objects.filter(enabled=True))
-        connectors = list(Connector.objects.filter(enabled=True).select_related("login_provider"))
+        connectors = list(
+            Connector.objects.filter(enabled=True).select_related("login_provider", "registration")
+        )
 
         if not providers and not registrations:
             self._warn("No enabled login providers or LTI tools are configured.")
@@ -363,13 +366,45 @@ class Command(BaseCommand):
                     )
 
         for connector in connectors:
-            self._check_stored_secret(
-                f"Connector '{connector.name}' ({connector.pk})",
-                connector.client_secret_env,
-                connector.secret_source,
-                connector.client_secret,
-                connector.client_secret_encrypted,
-            )
+            if connector.kind == Connector.Kind.LTI_NRPS:
+                conn_reg: LTIRegistration | None = connector.registration
+                if conn_reg is None:
+                    self._fail(
+                        f"Connector '{connector.name}' ({connector.pk}): missing LTI registration."
+                    )
+                elif not conn_reg.enabled:
+                    self._warn(
+                        f"Connector '{connector.name}' ({connector.pk}): "
+                        f"LTI registration '{conn_reg}' is disabled."
+                    )
+                elif not (
+                    isinstance(conn_reg.auth_token_url, str) and conn_reg.auth_token_url.strip()
+                ):
+                    self._fail(
+                        f"Connector '{connector.name}' ({connector.pk}): "
+                        "LTI registration has no auth_token_url."
+                    )
+                else:
+                    try:
+                        get_active_tool_key()
+                    except MissingToolKeyError:
+                        self._fail(
+                            f"Connector '{connector.name}' ({connector.pk}): "
+                            "no active LTI tool signing key is configured."
+                        )
+                    else:
+                        self._ok(
+                            f"Connector '{connector.name}': "
+                            "LTI Advantage signing key and token URL configured."
+                        )
+            else:
+                self._check_stored_secret(
+                    f"Connector '{connector.name}' ({connector.pk})",
+                    connector.client_secret_env,
+                    connector.secret_source,
+                    connector.client_secret,
+                    connector.client_secret_encrypted,
+                )
 
             connector_provider = connector.login_provider
             if (
