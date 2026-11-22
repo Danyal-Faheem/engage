@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import secrets
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
@@ -13,6 +15,7 @@ import jwt
 import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import close_old_connections, connection, transaction
 from django.test import Client
 from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
@@ -37,6 +40,7 @@ from engage.lti.ags import (
     LINEITEM_CONTAINER_MEDIA_TYPE,
     LINEITEM_MEDIA_TYPE,
     SCORE_MEDIA_TYPE,
+    bind_coupled_event_line_item,
     build_scores_url,
     claim_next_ags_score_job,
     process_ags_score_job,
@@ -783,17 +787,25 @@ def test_lineitem_discovery_preserves_query_and_creates_when_active(
         return AdvantageResponse(status_code=200, headers={}, body=b"[]")
 
     # While PENDING_LINK, lookup miss must NOT POST to avoid duplicates during DL linking
+    # Queries by resource_link_id first, then falls back to (resource_id, tag) separately.
     with patch("engage.lti.ags.advantage_request", side_effect=fake_request_pending):
         processed = process_next_ags_score_job(now=now)
 
     assert processed is not None
     assert processed.status == AgsScoreJob.Status.SKIPPED
     assert processed.error_code == "missing_lineitem"
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert calls[0][0] == "GET"
     assert "type_id=5" in calls[0][1]
     assert "resource_link_id=rl-moodle" in calls[0][1]
+    assert "resource_id=" not in calls[0][1]
+    assert "tag=" not in calls[0][1]
     assert calls[0][2]["Accept"] == LINEITEM_CONTAINER_MEDIA_TYPE
+    assert calls[1][0] == "GET"
+    assert "type_id=5" in calls[1][1]
+    assert "resource_link_id=" not in calls[1][1]
+    assert f"resource_id=engage%3Aevent%3A{event.id}" in calls[1][1]
+    assert "tag=attendance" in calls[1][1]
 
     # Once ACTIVE, lookup miss falls back to POST and delivers score
     li.status = EventLineItem.Status.ACTIVE
@@ -838,14 +850,76 @@ def test_lineitem_discovery_preserves_query_and_creates_when_active(
         li.lineitem_url
         == "https://lms.example.test/mod/lti/services.php/2/lineitems/77/lineitem?type_id=5"
     )
-    assert [c[0] for c in calls] == ["GET", "POST", "POST"]
-    assert calls[1][2]["Content-Type"] == LINEITEM_MEDIA_TYPE
-    assert calls[1][2]["Accept"] == LINEITEM_MEDIA_TYPE
+    assert [c[0] for c in calls] == ["GET", "GET", "POST", "POST"]
+    assert calls[2][2]["Content-Type"] == LINEITEM_MEDIA_TYPE
+    assert calls[2][2]["Accept"] == LINEITEM_MEDIA_TYPE
     assert (
-        calls[2][1]
+        calls[3][1]
         == "https://lms.example.test/mod/lti/services.php/2/lineitems/77/lineitem/scores?type_id=5"
     )
-    assert calls[2][2]["Content-Type"] == SCORE_MEDIA_TYPE
+    assert calls[3][2]["Content-Type"] == SCORE_MEDIA_TYPE
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status_code", [403, 404])
+def test_lineitem_resolution_terminal_4xx_skips_with_http_code_instead_of_missing_lineitem(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    event: Event,
+    learner: User,
+    status_code: int,
+) -> None:
+    """Non-retryable 403/404 during lineitem GET/POST marks job SKIPPED with http_403/http_404."""
+    ctx = LTIContext.objects.create(
+        deployment=deployment,
+        context_id=f"ctx-term-{status_code}",
+        ags_lineitems_url="https://lms.example.test/api/ags/term/lineitems",
+        ags_scopes=[AGS_LINEITEM_SCOPE, AGS_SCORE_SCOPE],
+    )
+    _enroll_user(ctx, learner, "sub-term")
+    li = EventLineItem.objects.create(
+        event=event,
+        context=ctx,
+        resource_link_id="rl-term",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    now = timezone.now()
+    job = AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=2),
+        not_before=now - timedelta(seconds=1),
+    )
+
+    with patch(
+        "engage.lti.ags.advantage_request",
+        return_value=AdvantageResponse(status_code=status_code, headers={}, body=b""),
+    ):
+        res = process_next_ags_score_job(now=now)
+    assert res is not None
+    assert res.status == AgsScoreJob.Status.SKIPPED
+    assert res.error_code == f"http_{status_code}"
+
+    # Also test 403/404 on POST create after GET returns []
+    job.status = AgsScoreJob.Status.QUEUED
+    job.not_before = now - timedelta(seconds=1)
+    job.save(update_fields=["status", "not_before"])
+
+    def get_empty_post_error(
+        reg: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        if method == "GET":
+            return AdvantageResponse(status_code=200, headers={}, body=b"[]")
+        return AdvantageResponse(status_code=status_code, headers={}, body=b"")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=get_empty_post_error):
+        res_post = process_next_ags_score_job(now=now)
+    assert res_post is not None
+    assert res_post.status == AgsScoreJob.Status.SKIPPED
+    assert res_post.error_code == f"http_{status_code}"
 
 
 @pytest.mark.django_db
@@ -1313,3 +1387,501 @@ def test_engage_sync_once_drains_ags_and_purge_expired_cleans_terminal_jobs(
     call_command("engage_purge_expired", stdout=purge_out)
     assert not AgsScoreJob.objects.filter(pk=due_job.pk).exists()
     assert "AgsScoreJob: 1 row(s) purged." in purge_out.getvalue()
+
+
+@pytest.mark.django_db
+def test_stale_claim_after_hung_recovery_does_not_clobber_recovered_outcome(
+    context: LTIContext,
+    event: Event,
+    learner: User,
+) -> None:
+    """Late completion of a hung worker must never overwrite W2's recovered state or timestamps."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/5",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bob")
+    t0 = timezone.now().replace(microsecond=0)
+    AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=t0 - timedelta(seconds=5),
+        not_before=t0 - timedelta(seconds=1),
+    )
+
+    worker1_job = claim_next_ags_score_job(now=t0)
+    assert worker1_job is not None
+    assert worker1_job.claimed_at == t0
+
+    # 31 minutes later, W2 recovers the hung job, claims it, and completes SUCCEEDED
+    t_recover = t0 + timedelta(minutes=31)
+    with patch(
+        "engage.lti.ags.advantage_request",
+        return_value=AdvantageResponse(status_code=200, headers={}, body=b"{}"),
+    ):
+        worker2_res = process_next_ags_score_job(now=t_recover)
+    assert worker2_res is not None
+    assert worker2_res.status == AgsScoreJob.Status.SUCCEEDED
+    expected_finished = worker2_res.finished_at
+    expected_sent = worker2_res.last_sent_timestamp
+
+    # Now original W1 finishes late across 503 (retry), 401 (fail), 422 (skip), and 200 (success):
+    # none of them may clobber W2's SUCCEEDED status or timestamps.
+    for code in (503, 401, 422, 200):
+        with patch(
+            "engage.lti.ags.advantage_request",
+            return_value=AdvantageResponse(status_code=code, headers={}, body=b"{}"),
+        ):
+            late = process_ags_score_job(worker1_job, now=t_recover + timedelta(seconds=5))
+        assert late is not None
+        assert late.status == AgsScoreJob.Status.SUCCEEDED
+        assert late.finished_at == expected_finished
+        assert late.last_sent_timestamp == expected_sent
+        assert late.attempts == 1
+
+
+@pytest.mark.django_db
+def test_launch_grant_logout_during_1s_coalesce_still_posts_both_scores(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Check-in + same-second void + LaunchGrant logout before not_before posts BOTH scores."""
+    EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/9",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    LTIIdentity.objects.create(registration=registration, subject="sub-bob", user=learner)
+
+    base = timezone.now().replace(microsecond=100_000)
+    grant = LaunchGrant.objects.create(
+        user=learner,
+        session_key="sess-hash-1",
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        resource_link_id="rl-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=base + timedelta(hours=1),
+    )
+    LaunchGrant.objects.filter(pk=grant.pk).update(issued_at=base - timedelta(seconds=10))
+
+    reg = register_for_event(event, learner)
+    posted_scores: list[float] = []
+
+    def capture_score(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        posted_scores.append(float(kwargs["json_body"]["scoreGiven"]))
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    # 1. Learner checks in at base, and PRESENT (1.0) is delivered at base + 1.1s
+    with patch("engage.events.services.timezone.now", return_value=base):
+        att = check_in_registration(instructor, reg)
+    with patch("engage.lti.ags.advantage_request", side_effect=capture_score):
+        first_res = process_next_ags_score_job(now=base + timedelta(seconds=1, milliseconds=100))
+    assert first_res is not None
+    assert first_res.status == AgsScoreJob.Status.SUCCEEDED
+
+    # 2. Restore & deliver at base+3.1s so last_sent_timestamp is sec+3s, then void in same sec
+    with patch("engage.events.services.timezone.now", return_value=base + timedelta(seconds=2)):
+        att = void_attendance(instructor, att)
+    with patch(
+        "engage.events.services.timezone.now",
+        return_value=base + timedelta(seconds=2, milliseconds=100),
+    ):
+        att = restore_attendance(instructor, att)
+    # Restore pushed event_timestamp to sec+3s; not_before is sec3 + 200ms.
+    sec3 = base.replace(microsecond=0) + timedelta(seconds=3)
+    posted_scores.clear()
+    with patch("engage.lti.ags.advantage_request", side_effect=capture_score):
+        restored_res = process_next_ags_score_job(now=sec3 + timedelta(milliseconds=300))
+    assert restored_res is not None
+    assert restored_res.status == AgsScoreJob.Status.SUCCEEDED
+    assert restored_res.last_sent_timestamp == sec3
+
+    # At sec3 + 0.4s (same second as last_sent_timestamp = sec3), officer voids:
+    # event_timestamp becomes sec3 + 1s, not_before = sec3 + 1.4s, observed_at = sec3 + 0.4s.
+    with patch(
+        "engage.events.services.timezone.now",
+        return_value=sec3 + timedelta(milliseconds=400),
+    ):
+        void_attendance(instructor, att)
+
+    # Learner logs out at sec3 + 0.6s (after observed_at, before event_timestamp and not_before)
+    grant.revoked_at = sec3 + timedelta(milliseconds=600)
+    grant.save(update_fields=["revoked_at"])
+
+    with patch("engage.lti.ags.advantage_request", side_effect=capture_score):
+        void_res = process_next_ags_score_job(now=sec3 + timedelta(seconds=2))
+
+    assert void_res is not None
+    assert void_res.status == AgsScoreJob.Status.SUCCEEDED
+    assert posted_scores == [1.0, 0.0]
+
+    # Also verify direct check-in + same-second void + immediate LaunchGrant logout coalesces to 0.0
+    learner2 = User.objects.create_user(email="learner2@example.edu", display_name="Learner 2")
+    LTIIdentity.objects.create(registration=registration, subject="sub-l2", user=learner2)
+    t0 = sec3 + timedelta(seconds=10)
+    grant2 = LaunchGrant.objects.create(
+        user=learner2,
+        session_key="sess-hash-2",
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        resource_link_id="rl-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=t0 + timedelta(hours=1),
+    )
+    LaunchGrant.objects.filter(pk=grant2.pk).update(issued_at=t0 - timedelta(seconds=10))
+    reg2 = register_for_event(event, learner2)
+    with patch("engage.events.services.timezone.now", return_value=t0):
+        att2 = check_in_registration(instructor, reg2)
+    with patch(
+        "engage.events.services.timezone.now",
+        return_value=t0 + timedelta(milliseconds=200),
+    ):
+        void_attendance(instructor, att2)
+    grant2.revoked_at = t0 + timedelta(milliseconds=500)
+    grant2.save(update_fields=["revoked_at"])
+
+    coalesced_scores: list[float] = []
+
+    def capture_coalesced(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        coalesced_scores.append(float(kwargs["json_body"]["scoreGiven"]))
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=capture_coalesced):
+        c_res = process_next_ags_score_job(now=t0 + timedelta(seconds=2))
+    assert c_res is not None
+    assert c_res.status == AgsScoreJob.Status.SUCCEEDED
+    assert coalesced_scores == [0.0]
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_deletes_running_old_job_cleanly_without_does_not_exist(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+) -> None:
+    """Deleting a RUNNING old_job on orphan adoption never crashes the active AGS worker."""
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Campus OAuth Adopt",
+        base_url="https://lms.example.test",
+        client_id="cid-adopt",
+        client_secret_env="SECRET_ADOPT",
+    )
+    orphan = User.objects.create_user(email=None, display_name="Orphan Running")
+    oauth_user = User.objects.create_user(email="real-adopt@example.edu", display_name="Real User")
+    ProviderAccount.objects.create(provider=provider, external_user_id="ext-adopt", user=oauth_user)
+    LTIIdentity.objects.create(registration=registration, subject="sub-running-old", user=orphan)
+    now = timezone.now()
+    grant = LaunchGrant.objects.create(
+        user=orphan,
+        session_key="sess-orphan-running",
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        resource_link_id="rl-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=now + timedelta(hours=1),
+    )
+    LaunchGrant.objects.filter(pk=grant.pk).update(issued_at=now - timedelta(seconds=10))
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/55",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    old_job = AgsScoreJob.objects.create(
+        line_item=li,
+        user=orphan,
+        target_state=AgsScoreJob.TargetState.VOIDED,
+        event_timestamp=now,
+        observed_at=now,
+        status=AgsScoreJob.Status.RUNNING,
+        claimed_at=now - timedelta(seconds=1),
+        revision=2,
+    )
+    target_job = AgsScoreJob.objects.create(
+        line_item=li,
+        user=oauth_user,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=10),
+        observed_at=now - timedelta(seconds=10),
+        last_sent_timestamp=now - timedelta(seconds=10),
+        status=AgsScoreJob.Status.SUCCEEDED,
+        finished_at=now - timedelta(seconds=9),
+        revision=1,
+    )
+    pending = PendingLaunch.objects.create(
+        token_hash=_digest("adopt-running-old"),
+        correlation_hash=_digest("adopt-running-corr"),
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        subject="sub-running-old",
+        resource_link_id="rl-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=now + timedelta(minutes=5),
+    )
+
+    def adopt_during_http(*args: Any, **kwargs: Any) -> AdvantageResponse:
+        attach_lti_identity(pending, oauth_user)
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=adopt_during_http):
+        res = process_ags_score_job(old_job, now=now)
+
+    assert res is None
+    assert not AgsScoreJob.objects.filter(pk=old_job.pk).exists()
+    target_job.refresh_from_db()
+    assert target_job.status == AgsScoreJob.Status.QUEUED
+    assert target_job.target_state == AgsScoreJob.TargetState.VOIDED
+    assert target_job.event_timestamp == now
+    assert target_job.observed_at == now
+    assert target_job.revision == 3
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_claim_next_ags_score_job_skip_locked_claims_distinct_jobs(
+    context: LTIContext,
+    event: Event,
+    second_event: Event,
+    learner: User,
+) -> None:
+    """PostgreSQL: SKIP LOCKED claims distinct queued jobs across 2 threads without overlap."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+
+    li1 = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/1",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    li2 = EventLineItem.objects.create(
+        event=second_event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/2",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    now = timezone.now()
+    j1 = AgsScoreJob.objects.create(
+        line_item=li1,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=5),
+        not_before=now - timedelta(seconds=2),
+    )
+    j2 = AgsScoreJob.objects.create(
+        line_item=li2,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=4),
+        not_before=now - timedelta(seconds=1),
+    )
+
+    barrier = threading.Barrier(2, timeout=5.0)
+
+    def claim_worker(_idx: int) -> Any:
+        close_old_connections()
+        try:
+            barrier.wait()
+            job = claim_next_ags_score_job(now=now)
+            return job.pk if job is not None else None
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        claimed_ids = list(executor.map(claim_worker, range(2)))
+
+    assert set(claimed_ids) == {j1.pk, j2.pk}
+    assert claim_next_ags_score_job(now=now) is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_enqueue_while_running_triggers_post_http_supersession_requeue(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """PostgreSQL: concurrent void_attendance while RUNNING triggers post-HTTP requeue."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/10",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-pg-super")
+    reg = register_for_event(event, learner)
+    att = check_in_registration(instructor, reg)
+
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+    claimed = claim_next_ags_score_job(now=job.not_before + timedelta(seconds=1))
+    assert claimed is not None
+
+    http_entered = threading.Event()
+    void_finished = threading.Event()
+
+    def slow_http(*args: Any, **kwargs: Any) -> AdvantageResponse:
+        http_entered.set()
+        assert void_finished.wait(timeout=5.0)
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    def worker_process() -> AgsScoreJob | None:
+        close_old_connections()
+        try:
+            with patch("engage.lti.ags.advantage_request", side_effect=slow_http):
+                return process_ags_score_job(claimed, now=timezone.now())
+        finally:
+            close_old_connections()
+
+    def officer_void() -> None:
+        close_old_connections()
+        try:
+            assert http_entered.wait(timeout=5.0)
+            void_attendance(instructor, att)
+        finally:
+            void_finished.set()
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        f_proc = executor.submit(worker_process)
+        f_void = executor.submit(officer_void)
+        res = f_proc.result(timeout=10.0)
+        f_void.result(timeout=10.0)
+
+    assert res is not None
+    assert res.status == AgsScoreJob.Status.QUEUED
+    assert res.target_state == AgsScoreJob.TargetState.VOIDED
+    assert res.revision == 2
+    assert res.last_sent_timestamp == claimed.event_timestamp
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_attendance_bind_and_identity_adoption_no_deadlocks_or_does_not_exist(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+) -> None:
+    """PostgreSQL: concurrent void/restore, bind_coupled_event_line_item, and adoption."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="PG Adopt OAuth",
+        base_url="https://lms.example.test",
+        client_id="cid-pg-adopt",
+        client_secret_env="SECRET_PG_ADOPT",
+    )
+    orphan = User.objects.create_user(email=None, display_name="PG Orphan")
+    oauth_user = User.objects.create_user(email="pg-oauth@example.edu", display_name="PG OAuth")
+    ProviderAccount.objects.create(provider=provider, external_user_id="ext-pg", user=oauth_user)
+    LTIIdentity.objects.create(registration=registration, subject="sub-pg-adopt", user=orphan)
+    _enroll_user(context, oauth_user, "sub-pg-adopt")
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        status=EventLineItem.Status.PENDING_LINK,
+    )
+    reg = register_for_event(event, orphan)
+    att = check_in_registration(instructor, reg)
+    AgsScoreJob.objects.filter(line_item=li, user=orphan).update(
+        status=AgsScoreJob.Status.SKIPPED,
+        error_code="missing_lineitem",
+    )
+    AgsScoreJob.objects.create(
+        line_item=li,
+        user=oauth_user,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=timezone.now() - timedelta(seconds=30),
+        status=AgsScoreJob.Status.SUCCEEDED,
+        finished_at=timezone.now() - timedelta(seconds=25),
+    )
+
+    pending = PendingLaunch.objects.create(
+        token_hash=_digest("pg-adopt-tok"),
+        correlation_hash=_digest("pg-adopt-corr"),
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        subject="sub-pg-adopt",
+        resource_link_id="rl-pg",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+
+    barrier = threading.Barrier(3, timeout=5.0)
+
+    def t_attendance() -> None:
+        close_old_connections()
+        try:
+            barrier.wait()
+            locked_att = void_attendance(instructor, att)
+            restore_attendance(instructor, locked_att)
+        finally:
+            close_old_connections()
+
+    def t_bind() -> None:
+        close_old_connections()
+        try:
+            barrier.wait()
+            with transaction.atomic():
+                bind_coupled_event_line_item(
+                    context=LTIContext.objects.get(pk=context.pk),
+                    engage_target=f"event:{event.id}",
+                    resource_link_id="rl-pg",
+                    ags_lineitem_url="https://lms.example.test/api/ags/101/lineitems/88",
+                    recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+                )
+        finally:
+            close_old_connections()
+
+    def t_adopt() -> None:
+        close_old_connections()
+        try:
+            barrier.wait()
+            attach_lti_identity(PendingLaunch.objects.get(pk=pending.pk), oauth_user)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = [
+            executor.submit(t_attendance),
+            executor.submit(t_bind),
+            executor.submit(t_adopt),
+        ]
+        for fut in futures:
+            fut.result(timeout=10.0)
+
+    li.refresh_from_db()
+    assert li.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/88"
+    assert li.status == EventLineItem.Status.ACTIVE
+    assert LTIIdentity.objects.get(registration=registration, subject="sub-pg-adopt").user_id == (
+        oauth_user.pk
+    )
+    assert not AgsScoreJob.objects.filter(line_item=li, user=orphan).exists()
+    merged = AgsScoreJob.objects.get(line_item=li, user=oauth_user)
+    assert merged.status == AgsScoreJob.Status.QUEUED

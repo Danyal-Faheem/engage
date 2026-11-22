@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlencode, urlsplit
@@ -29,6 +30,7 @@ from engage.http_guard import (
     normalize_site_url,
     origin_of,
     read_capped_body,
+    url_is_under_site,
 )
 
 from .models import LTIRegistration, ToolKey
@@ -41,7 +43,12 @@ DEFAULT_SERVICE_MAX_BYTES = 2 * 1024 * 1024
 MAX_SERVICE_URL_LENGTH = 1000
 TOKEN_TIMEOUT: tuple[float, float] = (5.0, 10.0)
 SERVICE_TIMEOUT: tuple[float, float] = (5.0, 15.0)
+TOTAL_MANUAL_DEADLINE_SECONDS = 30.0
 CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+
+class _ManualDeadlineExceededError(Exception):
+    """Internal signal that a manual requests.Session call exceeded the wall-clock deadline."""
 
 
 class LTIAdvantageError(Exception):
@@ -95,10 +102,7 @@ def _allow_private() -> bool:
 
 def _uses_guarded_transport(registration: LTIRegistration) -> bool:
     """Return whether outbound calls for ``registration`` must go through the SSRF guard."""
-    return (
-        registration.source == LTIRegistration.Source.DYNAMIC
-        and not registration.trusted_internal_jwks_url
-    )
+    return registration.source == LTIRegistration.Source.DYNAMIC
 
 
 def _fold_headers(raw_items: Any) -> dict[str, str]:
@@ -248,19 +252,19 @@ def is_allowed_service_url(url: str, registration: LTIRegistration) -> bool:
         if issuer_err is None:
             return True
 
-    candidate_urls: list[str] = [
-        registration.auth_login_url,
-        registration.auth_token_url,
-        registration.platform_jwks_url,
+    candidate_sites: list[tuple[str, bool]] = [
+        (registration.auth_login_url, False),
+        (registration.auth_token_url, False),
+        (registration.platform_jwks_url, False),
     ]
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
         and registration.login_provider.base_url
     ):
-        candidate_urls.append(registration.login_provider.base_url)
+        candidate_sites.append((registration.login_provider.base_url, True))
 
-    for candidate in candidate_urls:
+    for candidate, enforce_subpath in candidate_sites:
         if not candidate:
             continue
         cand_origin = _parse_url_origin(candidate)
@@ -269,6 +273,8 @@ def is_allowed_service_url(url: str, registration: LTIRegistration) -> bool:
         if scheme == "http" and not (allow_http and cand_origin[0] == "http"):
             continue
         if (scheme, host, effective_port) == cand_origin:
+            if enforce_subpath and not url_is_under_site(url, candidate):
+                continue
             return True
 
     raw_origins = getattr(registration, "allowed_service_origins", None)
@@ -346,6 +352,7 @@ def _validate_granted_scope(data: dict[str, Any], sorted_scopes: tuple[str, ...]
         )
 
 
+@sensitive_variables("headers", "body", "url")
 def _send_manual_request(
     method: str,
     url: str,
@@ -354,17 +361,18 @@ def _send_manual_request(
     body: bytes | None,
     max_bytes: int,
     timeout: tuple[float, float],
-    allow_http_override: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
     """Send one bounded, non-redirecting request through a ``requests.Session``."""
     parsed = urlsplit(url)
     scheme = parsed.scheme.lower()
     if scheme not in _DEFAULT_PORTS or not parsed.netloc:
         raise LTIAdvantageError("invalid_url", detail="Target URL is invalid.")
-    if scheme == "http" and not (_allow_http() or allow_http_override):
+    if scheme == "http" and not _allow_http():
         raise LTIAdvantageError("invalid_url", detail="Target URL must use HTTPS.")
 
+    deadline = time.monotonic() + TOTAL_MANUAL_DEADLINE_SECONDS
     with requests.Session() as session:
+        session.trust_env = False
         try:
             response = session.request(
                 method,
@@ -381,6 +389,11 @@ def _send_manual_request(
             ) from None
 
         try:
+            if time.monotonic() > deadline:
+                raise LTIAdvantageError(
+                    "service_request_failed",
+                    detail="Outbound LTI service request exceeded deadline.",
+                )
             status_code = int(response.status_code)
             if 300 <= status_code < 400:
                 raise LTIAdvantageError(
@@ -389,6 +402,13 @@ def _send_manual_request(
                     detail="LTI service endpoint attempted a redirect.",
                 )
             resp_headers = _requests_response_headers(response)
+
+            def _timed_chunks() -> Iterator[bytes]:
+                for chunk in response.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                    if time.monotonic() > deadline:
+                        raise _ManualDeadlineExceededError()
+                    yield chunk
+
             try:
                 check_declared_length(resp_headers.get("content-length"), max_bytes)
                 if response._content is not False and response._content is not None:
@@ -398,9 +418,12 @@ def _send_manual_request(
                 elif response.raw is None:
                     resp_body = b""
                 else:
-                    resp_body = read_capped_body(
-                        response.iter_content(chunk_size=STREAM_CHUNK_SIZE), max_bytes
-                    )
+                    resp_body = read_capped_body(_timed_chunks(), max_bytes)
+            except _ManualDeadlineExceededError:
+                raise LTIAdvantageError(
+                    "service_request_failed",
+                    detail="Reading LTI service response exceeded deadline.",
+                ) from None
             except ResponseTooLarge:
                 if status_code >= 400:
                     resp_body = b""
@@ -502,7 +525,6 @@ def fetch_service_token(
                 body=encoded_body,
                 max_bytes=TOKEN_RESPONSE_MAX_BYTES,
                 timeout=TOKEN_TIMEOUT,
-                allow_http_override=bool(registration.trusted_internal_jwks_url),
             )
         except LTIAdvantageError as err:
             raise LTIAdvantageTokenError(
@@ -604,6 +626,7 @@ def advantage_request(
         if not any(k.lower() == "content-type" for k in base_headers):
             base_headers["Content-Type"] = "application/json"
 
+    @sensitive_variables("bearer_token", "req_headers")
     def _dispatch(bearer_token: str) -> AdvantageResponse:
         req_headers = {**base_headers, "Authorization": f"Bearer {bearer_token}"}
         if _uses_guarded_transport(registration):

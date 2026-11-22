@@ -641,6 +641,7 @@ class AgsScoreJob(models.Model):
     revision = models.PositiveIntegerField(default=1)
     target_state = models.CharField(max_length=16, choices=TargetState.choices)
     event_timestamp = models.DateTimeField()
+    observed_at = models.DateTimeField(default=timezone.now)
     last_sent_timestamp = models.DateTimeField(null=True, blank=True)
     status = models.CharField(
         max_length=16,

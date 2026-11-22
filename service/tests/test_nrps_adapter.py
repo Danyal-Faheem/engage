@@ -242,6 +242,7 @@ def test_launch_persists_valid_nrps_claim_and_preserves_on_missing_claim(
         {"context_memberships_url": f"{ISSUER}/" + ("a" * 1000), "service_versions": ["2.0"]},
         {"context_memberships_url": f"{ISSUER}/nrps", "service_versions": "2.0"},
         {"context_memberships_url": f"{ISSUER}/nrps", "service_versions": ["1.0"]},
+        {"context_memberships_url": f"{ISSUER}/nrps"},
         {"service_versions": ["2.0"]},
     ],
 )
@@ -347,7 +348,7 @@ def test_nrps_adapter_pagination_preserves_query_and_strips_pii(
                         },
                     ]
                 },
-                headers={"link": f'<{page1_url}>; rel="self", <{page2_url}>; rel="next"'},
+                headers={"link": f'<{page1_url}>; rel="self", <{page2_url}>; REL="next"'},
             )
         if url == page2_url:
             return _json_response(
@@ -439,6 +440,22 @@ def test_nrps_adapter_role_filtering_ignores_system_and_institution_roles(
                 "user_id": "",
                 "roles": ["Learner"],
             },
+            {
+                "user_id": 4242,
+                "roles": ["Learner"],
+            },
+            {
+                "user_id": True,
+                "roles": ["Learner"],
+            },
+            {
+                "user_id": {"id": "dict-uid"},
+                "roles": ["Learner"],
+            },
+            {
+                "user_id": ["list-uid"],
+                "roles": ["Learner"],
+            },
         ]
     }
     adapter = NrpsConnectorAdapter(nrps_connector)
@@ -453,6 +470,7 @@ def test_nrps_adapter_role_filtering_ignores_system_and_institution_roles(
         ("ctx-admin", "teaching_staff"),
         ("bare-member", "learner"),
         ("x" * 512, "teaching_staff"),
+        ("4242", "learner"),
     ]
 
 

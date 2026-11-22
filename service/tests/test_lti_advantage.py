@@ -284,6 +284,24 @@ def test_is_allowed_service_url_enforces_subpath_and_ip_literal_rules() -> None:
     assert is_allowed_service_url("https://192.0.2.10/nrps", ip_reg) is True
     assert is_allowed_service_url("https://sub.192.0.2.10/nrps", ip_reg) is False
 
+    lp = LoginProvider.objects.create(
+        kind="openedx",
+        name="Subpath Portal",
+        base_url="https://portal.edu/campusA",
+        client_id="lp-subpath",
+        client_secret_env="LP_SUBPATH_SECRET",
+    )
+    lp_reg = _make_registration(
+        issuer="https://canvas.example.edu",
+        client_id="lp-subpath-client",
+        auth_login_url="https://canvas.example.edu/auth",
+        auth_token_url="https://canvas.example.edu/token",
+        platform_jwks_url="https://canvas.example.edu/jwks",
+        login_provider=lp,
+    )
+    assert is_allowed_service_url("https://portal.edu/campusA/api/lti/nrps", lp_reg) is True
+    assert is_allowed_service_url("https://portal.edu/campusB/api/lti/nrps", lp_reg) is False
+
 
 # ---------------------------------------------------------------------------------------------
 # fetch_service_token
@@ -499,24 +517,49 @@ def test_fetch_service_token_validates_granted_scopes_and_redacts_secrets(
 @pytest.mark.django_db
 def test_fetch_service_token_dynamic_ssrf_vs_manual_session(
     monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
 ) -> None:
-    """Dynamic registrations go through guarded_request; manual uses bounded requests.Session."""
+    """Dynamic registrations (even with trusted_internal_jwks_url) always use guarded_request."""
     rotate_tool_key()
 
     dyn_reg = _make_registration(
         client_id="dyn-ssrf",
         auth_token_url="https://127.0.0.1/token",
+        trusted_internal_jwks_url="http://moodle.internal/jwks",
         source=LTIRegistration.Source.DYNAMIC,
     )
-    monkeypatch.setattr(
-        "engage.lti.advantage.guarded_request",
-        mock.Mock(side_effect=GuardError(http_guard.REASON_HOST_REFUSED)),
-    )
+    guarded_mock = mock.Mock(side_effect=GuardError(http_guard.REASON_HOST_REFUSED))
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", guarded_mock)
     with pytest.raises(LTIAdvantageTokenError) as dyn_err:
         fetch_service_token(dyn_reg, [NRPS_SCOPE])
     assert dyn_err.value.code == "token_request_failed"
+    assert guarded_mock.call_count == 1
 
-    # Manual registration uses bounded requests.Session with allow_redirects=False
+    # Also verify advantage_request routes both token and NRPS/AGS calls through guarded_request
+    # when trusted_internal_jwks_url is set on a dynamic registration.
+    guarded_urls: list[str] = []
+
+    def fake_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        guarded_urls.append(url)
+        if url == dyn_reg.auth_token_url:
+            return GuardedResponse(
+                200, json.dumps({"access_token": "dyn-tok", "expires_in": 300}).encode(), {}
+            )
+        return GuardedResponse(200, b'{"members": []}', {})
+
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", fake_guarded)
+    resp = advantage_request(
+        dyn_reg,
+        "GET",
+        "https://lms.example.edu/nrps",
+        scopes=[NRPS_SCOPE],
+    )
+    assert resp.status_code == 200
+    assert guarded_urls == ["https://127.0.0.1/token", "https://lms.example.edu/nrps"]
+
+    # Manual registration uses bounded requests.Session with trust_env=False and no redirects
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
     manual_reg = _make_registration(
         client_id="manual-1",
         issuer="http://intranet.local",
@@ -527,20 +570,77 @@ def test_fetch_service_token_dynamic_ssrf_vs_manual_session(
         source=LTIRegistration.Source.MANUAL,
     )
     captured: dict[str, Any] = {}
+    trust_env_values: list[bool] = []
 
     def fake_request(
         self: requests.Session, method: str, url: str | bytes, **kwargs: Any
     ) -> requests.Response:
+        trust_env_values.append(self.trust_env)
         captured.update(kwargs)
-        resp = requests.Response()
-        resp.status_code = 200
-        resp._content = json.dumps({"access_token": "manual-tok", "expires_in": 120}).encode()
-        return resp
+        resp_obj = requests.Response()
+        resp_obj.status_code = 200
+        resp_obj._content = json.dumps({"access_token": "manual-tok", "expires_in": 120}).encode()
+        return resp_obj
 
     monkeypatch.setattr(requests.Session, "request", fake_request)
     assert fetch_service_token(manual_reg, [NRPS_SCOPE]) == "manual-tok"
+    assert trust_env_values == [False]
     assert captured["allow_redirects"] is False
     assert captured["timeout"] == (5.0, 10.0)
+
+
+@pytest.mark.django_db
+def test_manual_session_enforces_https_in_prod_and_total_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
+) -> None:
+    """Manual session rejects HTTP in prod (even with trusted_internal_jwks_url) and times out."""
+    rotate_tool_key()
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+
+    manual_http_reg = _make_registration(
+        client_id="manual-http-prod",
+        issuer="http://intranet.local",
+        auth_login_url="http://intranet.local/auth",
+        auth_token_url="http://intranet.local/token",
+        platform_jwks_url="http://intranet.local/jwks",
+        trusted_internal_jwks_url="http://intranet.local/jwks",
+        source=LTIRegistration.Source.MANUAL,
+    )
+    with pytest.raises(LTIAdvantageTokenError) as http_err:
+        fetch_service_token(manual_http_reg, [NRPS_SCOPE])
+    assert http_err.value.code == "invalid_url"
+
+    # Total wall-clock deadline aborts slow streaming manual responses
+    manual_https_reg = _make_registration(
+        client_id="manual-deadline",
+        source=LTIRegistration.Source.MANUAL,
+    )
+
+    class _SlowRawResponse:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def close(self) -> None:
+            return None
+
+    def slow_request(
+        self: requests.Session, method: str, url: str | bytes, **kwargs: Any
+    ) -> requests.Response:
+        resp_obj = requests.Response()
+        resp_obj.status_code = 200
+        resp_obj.raw = _SlowRawResponse()
+        resp_obj.iter_content = lambda chunk_size=1: iter([b"part1", b"part2"])  # type: ignore[method-assign]
+        return resp_obj
+
+    monkeypatch.setattr(requests.Session, "request", slow_request)
+    monotonic_ticks = iter([100.0, 101.0, 102.0, 131.0])
+    monkeypatch.setattr("engage.lti.advantage.time.monotonic", lambda: next(monotonic_ticks))
+
+    with pytest.raises(LTIAdvantageTokenError) as deadline_err:
+        fetch_service_token(manual_https_reg, [NRPS_SCOPE])
+    assert deadline_err.value.code == "token_request_failed"
 
 
 # ---------------------------------------------------------------------------------------------

@@ -140,7 +140,11 @@ def _extract_next_link(link_header: str) -> str | None:
     for link in requests.utils.parse_header_links(link_header):
         if not isinstance(link, dict):
             continue
-        rels = str(link.get("rel", "")).lower().split()
+        rel_val = next(
+            (v for k, v in link.items() if isinstance(k, str) and k.lower() == "rel"),
+            "",
+        )
+        rels = str(rel_val).lower().split()
         if "next" in rels:
             url = link.get("url")
             if isinstance(url, str) and url.strip():
@@ -364,7 +368,9 @@ class NrpsConnectorAdapter(ConnectorAdapter):
                 if not isinstance(member, dict):
                     continue
                 raw_uid = member.get("user_id")
-                user_id = "" if raw_uid is None else str(raw_uid).strip()
+                if not isinstance(raw_uid, str | int) or isinstance(raw_uid, bool):
+                    continue
+                user_id = str(raw_uid).strip()
                 if not user_id or len(user_id) > MAX_EXTERNAL_USER_ID_LENGTH:
                     continue
 

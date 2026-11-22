@@ -114,6 +114,10 @@ class Connector(models.Model):
                 condition=~models.Q(kind="lti_nrps") | models.Q(registration__isnull=False),
                 name="connectors_connector_nrps_requires_reg",
             ),
+            models.CheckConstraint(
+                condition=~models.Q(kind="lti_nrps") | models.Q(login_provider__isnull=True),
+                name="connectors_connector_nrps_no_login_provider",
+            ),
         ]
 
     def __str__(self) -> str:

@@ -3757,3 +3757,141 @@ def test_native_connector_handover_transfers_lti_context_and_space_from_nrps(
     assert native_c2.lti_context == ctx2
     assert native_c2.space == native_space2
     assert space2.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_note_launch_detached_nrps_course_with_disabled_native_holder_does_not_crash(
+    test_login_provider: LoginProvider,
+) -> None:
+    """Detached NRPS course when a disabled native course holds context never 500s."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://conflict-nrps.edu",
+        client_id="client-cn",
+        auth_login_url="https://conflict-nrps.edu/auth",
+        auth_token_url="https://conflict-nrps.edu/token",
+        platform_jwks_url="https://conflict-nrps.edu/jwks",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-cn-1",
+        title="Conflict Course",
+        label="CN1",
+        nrps_memberships_url="https://conflict-nrps.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+    disabled_native = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Disabled Native Holder",
+        login_provider=test_login_provider,
+        registration=reg,
+        base_url="https://conflict-nrps.edu",
+        client_id="c-dn",
+        client_secret_env="SECRET_DN_CN",
+        enabled=False,
+    )
+    native_course = Course.objects.create(
+        connector=disabled_native,
+        external_id="course-cn-1",
+        lti_context=ctx,
+        tracked=True,
+    )
+    nrps_conn = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="Active NRPS",
+        registration=reg,
+        base_url="https://conflict-nrps.edu",
+        enabled=True,
+        auto_track_launched_courses=True,
+    )
+    detached_nrps_course = Course.objects.create(
+        connector=nrps_conn,
+        external_id=ctx.context_id,
+        lti_context=None,
+        tracked=True,
+    )
+
+    note_launch(ctx)
+
+    native_course.refresh_from_db()
+    detached_nrps_course.refresh_from_db()
+    assert native_course.lti_context == ctx
+    assert detached_nrps_course.lti_context is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_native_vs_nrps_note_launch_handover(
+    test_login_provider: LoginProvider,
+) -> None:
+    """PostgreSQL: concurrent note_launch calls hand over lti_context and space cleanly."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from django.db import close_old_connections
+
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://pg-handover.edu",
+        client_id="client-pg-ho",
+        auth_login_url="https://pg-handover.edu/auth",
+        auth_token_url="https://pg-handover.edu/token",
+        platform_jwks_url="https://pg-handover.edu/jwks",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-pg")
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-pg-ho",
+        title="PG Handover",
+        label="PGHO",
+        nrps_memberships_url="https://pg-handover.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+    nrps_conn = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="NRPS PG",
+        registration=reg,
+        base_url="https://pg-handover.edu",
+        enabled=True,
+    )
+    nrps_course = Course.objects.create(
+        connector=nrps_conn,
+        external_id="dep-pg:course-pg-ho",
+        lti_context=ctx,
+        tracked=True,
+    )
+    nrps_space = ensure_space(nrps_course)
+
+    native_conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Native PG",
+        login_provider=test_login_provider,
+        registration=reg,
+        base_url="https://pg-handover.edu",
+        client_id="native-pg",
+        client_secret_env="NATIVE_PG_SECRET",
+        enabled=True,
+        auto_track_launched_courses=True,
+    )
+
+    barrier = threading.Barrier(2, timeout=5.0)
+
+    def run_launch(_idx: int) -> None:
+        close_old_connections()
+        try:
+            barrier.wait()
+            note_launch(LTIContext.objects.get(pk=ctx.pk))
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(run_launch, range(2)))
+
+    nrps_course.refresh_from_db()
+    native_courses = list(Course.objects.filter(connector=native_conn, external_id="course-pg-ho"))
+    assert len(native_courses) == 1
+    assert nrps_course.lti_context is None
+    assert nrps_course.tracked is False
+    assert nrps_course.space is None
+    assert native_courses[0].lti_context_id == ctx.pk
+    assert native_courses[0].space_id == nrps_space.pk

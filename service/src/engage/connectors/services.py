@@ -76,10 +76,12 @@ def _hand_over_lti_context(native_course: Course, context: LTIContext) -> None:
     if native_course.connector.kind == Connector.Kind.LTI_NRPS:
         return
     locked_native = (
-        Course.objects.select_for_update().select_related("space").get(pk=native_course.pk)
+        Course.objects.select_for_update(of=("self",))
+        .select_related("space")
+        .get(pk=native_course.pk)
     )
     nrps_course = (
-        Course.objects.select_for_update()
+        Course.objects.select_for_update(of=("self",))
         .select_related("space")
         .filter(lti_context=context, connector__kind=Connector.Kind.LTI_NRPS)
         .exclude(pk=locked_native.pk)
@@ -2505,8 +2507,14 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             except IntegrityError:
                 return
         else:
-            course.lti_context = context
-            course.save(update_fields=["lti_context"])
+            try:
+                with transaction.atomic():
+                    if Course.objects.filter(lti_context=context).exclude(pk=course.pk).exists():
+                        return
+                    course.lti_context = context
+                    course.save(update_fields=["lti_context"])
+            except IntegrityError:
+                return
 
     recent_failure = bool(getattr(course, "recent_failure", False))
     # A course created or re-read by this launch has no annotation. It counts as mirrored and as

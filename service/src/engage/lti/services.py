@@ -1163,11 +1163,9 @@ def _extract_nrps_claim(
         return "", ()
 
     raw_versions = claim.get("service_versions")
-    versions: tuple[str, ...] = ()
-    if raw_versions is not None:
-        if not isinstance(raw_versions, list) or "2.0" not in raw_versions:
-            return "", ()
-        versions = tuple(v for v in raw_versions if isinstance(v, str) and v)
+    if not isinstance(raw_versions, list) or "2.0" not in raw_versions:
+        return "", ()
+    versions = tuple(v for v in raw_versions if isinstance(v, str) and v)
 
     raw_url = claim.get("context_memberships_url")
     if not isinstance(raw_url, str) or not is_allowed_service_url(raw_url, registration):

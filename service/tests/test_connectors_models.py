@@ -450,6 +450,15 @@ def test_lti_nrps_connector_validation_constraints_and_external_user_length() ->
     with pytest.raises(ValidationError) as lp_exc:
         with_lp.full_clean()
     assert "login_provider" in lp_exc.value.message_dict
+    with transaction.atomic():
+        with pytest.raises(IntegrityError):
+            Connector.objects.create(
+                kind=Connector.Kind.LTI_NRPS,
+                name="DB with LP",
+                registration=reg2,
+                login_provider=lp,
+                base_url="https://canvas.example.edu",
+            )
 
     # Non-NRPS requires non-blank base_url
     no_url = Connector(

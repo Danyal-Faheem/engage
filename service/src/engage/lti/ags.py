@@ -51,12 +51,20 @@ RETRYABLE_STATUS_CODES = frozenset({408, 409, 429})
 TERMINAL_SKIP_STATUS_CODES = frozenset({400, 403, 404, 415, 422})
 
 
-class _LineItemResolutionRetryError(Exception):
-    """Internal signal that lineitem discovery/creation hit a transient failure."""
+class _LineItemResolutionError(Exception):
+    """Internal signal that lineitem discovery/creation hit a transient, auth, or terminal error."""
 
-    def __init__(self, code: str, detail: str, *, auth_failed: bool = False) -> None:
+    def __init__(
+        self,
+        code: str,
+        detail: str,
+        *,
+        retryable: bool = True,
+        auth_failed: bool = False,
+    ) -> None:
         self.code = code
         self.detail = detail[:MAX_ERROR_DETAIL_LEN]
+        self.retryable = retryable
         self.auth_failed = auth_failed
         super().__init__(self.detail)
 
@@ -258,20 +266,27 @@ def bind_coupled_event_line_item(
 
     if line_item.lineitem_url and (became_non_empty or ags_lineitem_url):
         now = timezone.now()
-        AgsScoreJob.objects.select_for_update().filter(
-            line_item=line_item,
-            status=AgsScoreJob.Status.SKIPPED,
-            error_code="missing_lineitem",
-        ).update(
-            status=AgsScoreJob.Status.QUEUED,
-            attempts=0,
-            claimed_at=None,
-            finished_at=None,
-            error_code="",
-            error_detail="",
-            not_before=now,
-            updated_at=now,
+        skip_pks = list(
+            AgsScoreJob.objects.select_for_update(of=("self",))
+            .filter(
+                line_item=line_item,
+                status=AgsScoreJob.Status.SKIPPED,
+                error_code="missing_lineitem",
+            )
+            .order_by("pk")
+            .values_list("pk", flat=True)
         )
+        if skip_pks:
+            AgsScoreJob.objects.filter(pk__in=skip_pks).update(
+                status=AgsScoreJob.Status.QUEUED,
+                attempts=0,
+                claimed_at=None,
+                finished_at=None,
+                error_code="",
+                error_detail="",
+                not_before=now,
+                updated_at=now,
+            )
 
     return line_item
 
@@ -343,6 +358,7 @@ def enqueue_attendance_score_sync(
                         revision=1,
                         target_state=target_state,
                         event_timestamp=event_ts,
+                        observed_at=ref_now,
                         status=AgsScoreJob.Status.QUEUED,
                         not_before=not_before,
                     )
@@ -364,6 +380,7 @@ def enqueue_attendance_score_sync(
         job.revision += 1
         job.target_state = target_state
         job.event_timestamp = event_ts
+        job.observed_at = ref_now
         job.not_before = not_before
         if job.status == AgsScoreJob.Status.RUNNING:
             job.save(
@@ -371,6 +388,7 @@ def enqueue_attendance_score_sync(
                     "revision",
                     "target_state",
                     "event_timestamp",
+                    "observed_at",
                     "not_before",
                     "updated_at",
                 ]
@@ -387,6 +405,7 @@ def enqueue_attendance_score_sync(
                     "revision",
                     "target_state",
                     "event_timestamp",
+                    "observed_at",
                     "not_before",
                     "status",
                     "attempts",
@@ -503,6 +522,59 @@ def _handle_advantage_exception(exc: BaseException) -> tuple[bool, bool, str, st
     )
 
 
+def _query_lineitems_and_match(
+    registration: LTIRegistration,
+    query_url: str,
+    *,
+    read_scope: str,
+    line_item: EventLineItem,
+) -> str:
+    """Query an AGS lineitems endpoint and return a matching validated lineitem URL or ``""``."""
+    try:
+        resp = advantage_request(
+            registration,
+            "GET",
+            query_url,
+            scopes=[read_scope],
+            headers={"Accept": LINEITEM_CONTAINER_MEDIA_TYPE},
+        )
+    except Exception as exc:
+        retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
+        raise _LineItemResolutionError(
+            code,
+            detail,
+            retryable=retryable and not auth_failed,
+            auth_failed=auth_failed,
+        ) from exc
+
+    if resp.status_code == 401:
+        raise _LineItemResolutionError(
+            "auth_failed",
+            "Platform rejected service token on lineitems lookup (HTTP 401).",
+            retryable=False,
+            auth_failed=True,
+        )
+    if resp.status_code in RETRYABLE_STATUS_CODES or resp.status_code >= 500:
+        raise _LineItemResolutionError(
+            f"http_{resp.status_code}",
+            f"Platform returned transient HTTP {resp.status_code} on lineitems lookup.",
+            retryable=True,
+        )
+    if not (200 <= resp.status_code < 300):
+        raise _LineItemResolutionError(
+            f"http_{resp.status_code}",
+            f"Platform returned non-retryable HTTP {resp.status_code} on lineitems lookup.",
+            retryable=False,
+        )
+    try:
+        payload = json.loads(resp.body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        payload = None
+    if isinstance(payload, list):
+        return _match_lineitem_candidate(payload, line_item, registration)
+    return ""
+
+
 def _resolve_lineitem_url(line_item: EventLineItem) -> str:
     """Resolve and persist ``line_item.lineitem_url`` without holding ``AgsScoreJob`` locks.
 
@@ -513,7 +585,8 @@ def _resolve_lineitem_url(line_item: EventLineItem) -> str:
         Validated ``lineitem_url`` string, or ``""`` when unavailable.
 
     Raises:
-        _LineItemResolutionRetryError: If lineitem lookup/creation hits a transient or auth error.
+        _LineItemResolutionError: If lineitem lookup/creation hits a transient, auth, or terminal
+            HTTP error.
     """
     if line_item.lineitem_url:
         return line_item.lineitem_url
@@ -534,45 +607,34 @@ def _resolve_lineitem_url(line_item: EventLineItem) -> str:
     if not read_scope:
         return ""
 
-    query_url = _build_lineitems_query_url(
-        context.ags_lineitems_url,
-        resource_link_id=line_item.resource_link_id,
-        resource_id=line_item.resource_id,
-        tag=line_item.tag,
-    )
-    try:
-        resp = advantage_request(
-            registration,
-            "GET",
-            query_url,
-            scopes=[read_scope],
-            headers={"Accept": LINEITEM_CONTAINER_MEDIA_TYPE},
-        )
-    except Exception as exc:
-        retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
-        if auth_failed or retryable:
-            raise _LineItemResolutionRetryError(code, detail, auth_failed=auth_failed) from exc
-        return ""
-
     resolved_url = ""
-    if resp.status_code == 401:
-        raise _LineItemResolutionRetryError(
-            "auth_failed",
-            "Platform rejected service token on lineitems lookup (HTTP 401).",
-            auth_failed=True,
+    if line_item.resource_link_id:
+        by_link_url = _build_lineitems_query_url(
+            context.ags_lineitems_url,
+            resource_link_id=line_item.resource_link_id,
+            resource_id="",
+            tag="",
         )
-    if resp.status_code in RETRYABLE_STATUS_CODES or resp.status_code >= 500:
-        raise _LineItemResolutionRetryError(
-            f"http_{resp.status_code}",
-            f"Platform returned transient HTTP {resp.status_code} on lineitems lookup.",
+        resolved_url = _query_lineitems_and_match(
+            registration,
+            by_link_url,
+            read_scope=read_scope,
+            line_item=line_item,
         )
-    if 200 <= resp.status_code < 300:
-        try:
-            payload = json.loads(resp.body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            payload = None
-        if isinstance(payload, list):
-            resolved_url = _match_lineitem_candidate(payload, line_item, registration)
+
+    if not resolved_url and (line_item.resource_id or line_item.tag):
+        by_resource_url = _build_lineitems_query_url(
+            context.ags_lineitems_url,
+            resource_link_id="",
+            resource_id=line_item.resource_id,
+            tag=line_item.tag,
+        )
+        resolved_url = _query_lineitems_and_match(
+            registration,
+            by_resource_url,
+            read_scope=read_scope,
+            line_item=line_item,
+        )
 
     if (
         not resolved_url
@@ -602,38 +664,49 @@ def _resolve_lineitem_url(line_item: EventLineItem) -> str:
             )
         except Exception as exc:
             retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
-            if auth_failed or retryable:
-                raise _LineItemResolutionRetryError(code, detail, auth_failed=auth_failed) from exc
-            return ""
+            raise _LineItemResolutionError(
+                code,
+                detail,
+                retryable=retryable and not auth_failed,
+                auth_failed=auth_failed,
+            ) from exc
         if create_resp.status_code == 401:
-            raise _LineItemResolutionRetryError(
+            raise _LineItemResolutionError(
                 "auth_failed",
                 "Platform rejected service token on lineitem creation (HTTP 401).",
+                retryable=False,
                 auth_failed=True,
             )
         if create_resp.status_code in RETRYABLE_STATUS_CODES or create_resp.status_code >= 500:
-            raise _LineItemResolutionRetryError(
+            raise _LineItemResolutionError(
                 f"http_{create_resp.status_code}",
                 f"Platform returned transient HTTP {create_resp.status_code} on lineitem creation.",
+                retryable=True,
             )
-        if 200 <= create_resp.status_code < 300:
-            try:
-                created_data = json.loads(create_resp.body.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError, RecursionError):
-                created_data = None
-            if isinstance(created_data, dict):
-                candidate_id = created_data.get("id")
-                if isinstance(candidate_id, str) and is_allowed_service_url(
-                    candidate_id, registration
-                ):
-                    resolved_url = candidate_id
+        if not (200 <= create_resp.status_code < 300):
+            raise _LineItemResolutionError(
+                f"http_{create_resp.status_code}",
+                (
+                    f"Platform returned non-retryable HTTP {create_resp.status_code} "
+                    "on lineitem creation."
+                ),
+                retryable=False,
+            )
+        try:
+            created_data = json.loads(create_resp.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            created_data = None
+        if isinstance(created_data, dict):
+            candidate_id = created_data.get("id")
+            if isinstance(candidate_id, str) and is_allowed_service_url(candidate_id, registration):
+                resolved_url = candidate_id
 
     if not resolved_url:
         return ""
 
     with transaction.atomic():
-        locked_item = EventLineItem.objects.select_for_update().get(pk=line_item.pk)
-        if locked_item.status == EventLineItem.Status.DISABLED:
+        locked_item = EventLineItem.objects.select_for_update().filter(pk=line_item.pk).first()
+        if locked_item is None or locked_item.status == EventLineItem.Status.DISABLED:
             return ""
         changed: list[str] = []
         if not locked_item.lineitem_url:
@@ -780,13 +853,18 @@ def _finalize_skip(
     job_id: uuid.UUID,
     *,
     claimed_revision: int,
+    claimed_at: datetime | None,
     error_code: str,
     error_detail: str,
     now: datetime,
-) -> AgsScoreJob:
-    """Mark a job ``SKIPPED`` unless superseded mid-flight."""
+) -> AgsScoreJob | None:
+    """Mark a job ``SKIPPED`` unless deleted, stale-claimed, or superseded mid-flight."""
     with transaction.atomic():
-        locked = AgsScoreJob.objects.select_for_update(of=("self",)).get(pk=job_id)
+        locked = AgsScoreJob.objects.select_for_update(of=("self",)).filter(pk=job_id).first()
+        if locked is None:
+            return None
+        if locked.status != AgsScoreJob.Status.RUNNING or locked.claimed_at != claimed_at:
+            return locked
         if _requeue_if_superseded(locked, claimed_revision=claimed_revision):
             return locked
         locked.status = AgsScoreJob.Status.SKIPPED
@@ -809,13 +887,18 @@ def _finalize_fail(
     job_id: uuid.UUID,
     *,
     claimed_revision: int,
+    claimed_at: datetime | None,
     error_code: str,
     error_detail: str,
     now: datetime,
-) -> AgsScoreJob:
-    """Mark a job ``FAILED`` unless superseded mid-flight."""
+) -> AgsScoreJob | None:
+    """Mark a job ``FAILED`` unless deleted, stale-claimed, or superseded mid-flight."""
     with transaction.atomic():
-        locked = AgsScoreJob.objects.select_for_update(of=("self",)).get(pk=job_id)
+        locked = AgsScoreJob.objects.select_for_update(of=("self",)).filter(pk=job_id).first()
+        if locked is None:
+            return None
+        if locked.status != AgsScoreJob.Status.RUNNING or locked.claimed_at != claimed_at:
+            return locked
         if _requeue_if_superseded(locked, claimed_revision=claimed_revision):
             return locked
         locked.status = AgsScoreJob.Status.FAILED
@@ -838,13 +921,18 @@ def _finalize_retry(
     job_id: uuid.UUID,
     *,
     claimed_revision: int,
+    claimed_at: datetime | None,
     error_code: str,
     error_detail: str,
     now: datetime,
-) -> AgsScoreJob:
+) -> AgsScoreJob | None:
     """Retry a job with exponential backoff or fail once ``MAX_SCORE_ATTEMPTS`` is reached."""
     with transaction.atomic():
-        locked = AgsScoreJob.objects.select_for_update(of=("self",)).get(pk=job_id)
+        locked = AgsScoreJob.objects.select_for_update(of=("self",)).filter(pk=job_id).first()
+        if locked is None:
+            return None
+        if locked.status != AgsScoreJob.Status.RUNNING or locked.claimed_at != claimed_at:
+            return locked
         if _requeue_if_superseded(locked, claimed_revision=claimed_revision):
             return locked
         locked.attempts += 1
@@ -882,27 +970,35 @@ def _finalize_retry(
         return locked
 
 
-def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> AgsScoreJob:
-    """Execute one claimed ``AgsScoreJob`` outside row locks and finalize with revision check.
+def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> AgsScoreJob | None:
+    """Execute one claimed ``AgsScoreJob`` outside row locks and finalize with claim checks.
 
     Args:
         job: Claimed ``AgsScoreJob`` in ``RUNNING`` state.
         now: Optional reference timestamp.
 
     Returns:
-        Updated ``AgsScoreJob`` after delivery or transition.
+        Updated ``AgsScoreJob`` after delivery or transition, or ``None`` if deleted mid-flight.
     """
     current_now = now or timezone.now()
     claimed_revision = job.revision
+    claimed_at = job.claimed_at
     claimed_timestamp = job.event_timestamp
+    membership_at = min(claimed_timestamp, job.observed_at)
     claimed_target_state = job.target_state
 
-    line_item = EventLineItem.objects.select_related(
-        "event",
-        "context",
-        "context__deployment",
-        "context__deployment__registration",
-    ).get(pk=job.line_item_id)
+    line_item = (
+        EventLineItem.objects.select_related(
+            "event",
+            "context",
+            "context__deployment",
+            "context__deployment__registration",
+        )
+        .filter(pk=job.line_item_id)
+        .first()
+    )
+    if line_item is None:
+        return None
     context = line_item.context
     registration = context.deployment.registration
 
@@ -910,6 +1006,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_skip(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code="line_item_disabled",
             error_detail="Event line item is disabled.",
             now=current_now,
@@ -919,6 +1016,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_retry(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code="registration_disabled",
             error_detail="LTI registration is disabled.",
             now=current_now,
@@ -932,15 +1030,17 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_skip(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code="no_lti_identity",
             error_detail="User has no LTI identity on this registration.",
             now=current_now,
         )
 
-    if not _user_belongs_to_context(job.user_id, context, claimed_timestamp):
+    if not _user_belongs_to_context(job.user_id, context, membership_at):
         return _finalize_skip(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code="not_in_context",
             error_detail="User is not enrolled or active in this LTI context.",
             now=current_now,
@@ -948,11 +1048,21 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
 
     try:
         lineitem_url = _resolve_lineitem_url(line_item)
-    except _LineItemResolutionRetryError as err:
+    except _LineItemResolutionError as err:
         if err.auth_failed:
             return _finalize_fail(
                 job.pk,
                 claimed_revision=claimed_revision,
+                claimed_at=claimed_at,
+                error_code=err.code,
+                error_detail=err.detail,
+                now=current_now,
+            )
+        if not err.retryable:
+            return _finalize_skip(
+                job.pk,
+                claimed_revision=claimed_revision,
+                claimed_at=claimed_at,
                 error_code=err.code,
                 error_detail=err.detail,
                 now=current_now,
@@ -960,6 +1070,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_retry(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code=err.code,
             error_detail=err.detail,
             now=current_now,
@@ -969,6 +1080,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_skip(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code="missing_lineitem",
             error_detail="No AGS lineitem URL is bound or discoverable for this event.",
             now=current_now,
@@ -1004,6 +1116,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
             return _finalize_fail(
                 job.pk,
                 claimed_revision=claimed_revision,
+                claimed_at=claimed_at,
                 error_code=code,
                 error_detail=detail,
                 now=current_now,
@@ -1012,6 +1125,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
             return _finalize_skip(
                 job.pk,
                 claimed_revision=claimed_revision,
+                claimed_at=claimed_at,
                 error_code=code,
                 error_detail=detail,
                 now=current_now,
@@ -1019,6 +1133,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_retry(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code=code,
             error_detail=detail,
             now=current_now,
@@ -1026,7 +1141,11 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
 
     if 200 <= resp.status_code < 300:
         with transaction.atomic():
-            locked = AgsScoreJob.objects.select_for_update(of=("self",)).get(pk=job.pk)
+            locked = AgsScoreJob.objects.select_for_update(of=("self",)).filter(pk=job.pk).first()
+            if locked is None:
+                return None
+            if locked.status != AgsScoreJob.Status.RUNNING or locked.claimed_at != claimed_at:
+                return locked
             if _requeue_if_superseded(
                 locked,
                 claimed_revision=claimed_revision,
@@ -1053,6 +1172,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_fail(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code="auth_failed",
             error_detail="Platform rejected service token (HTTP 401).",
             now=current_now,
@@ -1062,6 +1182,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_skip(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code=f"http_{resp.status_code}",
             error_detail=f"Platform returned non-retryable HTTP {resp.status_code}.",
             now=current_now,
@@ -1071,6 +1192,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         return _finalize_retry(
             job.pk,
             claimed_revision=claimed_revision,
+            claimed_at=claimed_at,
             error_code=f"http_{resp.status_code}",
             error_detail=f"Platform returned transient HTTP {resp.status_code}.",
             now=current_now,
@@ -1079,6 +1201,7 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
     return _finalize_skip(
         job.pk,
         claimed_revision=claimed_revision,
+        claimed_at=claimed_at,
         error_code=f"http_{resp.status_code}",
         error_detail=f"Platform returned HTTP {resp.status_code}.",
         now=current_now,
