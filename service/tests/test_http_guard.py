@@ -667,3 +667,28 @@ def test_tls_refuses_an_untrusted_certificate(
 
     assert error.value.reason == http_guard.REASON_TRANSPORT
     assert server.requests == []
+
+
+def test_repeated_response_headers_are_folded_with_comma_space(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """Repeated response headers like Link rel=next/prev are folded in order, not overwritten."""
+    server = local_server()
+    server.responder = lambda _req: StubResponse(
+        200,
+        b"[]",
+        headers=[
+            ("Content-Type", "application/json"),
+            ("Link", '<https://lms.example.test/members?page=2>; rel="next"'),
+            ("Link", '<https://lms.example.test/members?page=0>; rel="prev"'),
+        ],
+    )
+    _resolves_to(monkeypatch, "127.0.0.1")
+
+    response = _get(server)
+
+    assert response.status_code == 200
+    assert response.headers["link"] == (
+        '<https://lms.example.test/members?page=2>; rel="next", '
+        '<https://lms.example.test/members?page=0>; rel="prev"'
+    )

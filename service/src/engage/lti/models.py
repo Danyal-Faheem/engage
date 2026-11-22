@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
+
+from engage.http_guard import normalize_site_url
 
 
 class LTIRegistration(models.Model):
@@ -39,6 +43,14 @@ class LTIRegistration(models.Model):
     platform_version = models.CharField(max_length=64, blank=True, default="")
     # Only the URI the platform returned. The registration_access_token is never stored.
     registration_client_uri = models.URLField(max_length=1000, blank=True, default="")
+    allowed_service_origins = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Optional JSON list of extra allowed LTI service origins "
+            '(e.g. ["https://tenant.instructure.com"]).'
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -54,6 +66,49 @@ class LTIRegistration(models.Model):
     def __str__(self) -> str:
         """Return string representation of the LTI registration."""
         return f"{self.issuer} ({self.client_id})"
+
+    def clean(self) -> None:
+        """Validate and normalize ``allowed_service_origins``."""
+        super().clean()
+        if not isinstance(self.allowed_service_origins, list):
+            raise ValidationError(
+                {"allowed_service_origins": "Allowed service origins must be a JSON list."}
+            )
+        normalized_origins: list[str] = []
+        seen: set[str] = set()
+        for entry in self.allowed_service_origins:
+            if not isinstance(entry, str) or not entry:
+                raise ValidationError(
+                    {
+                        "allowed_service_origins": (
+                            "Each allowed service origin must be an https://host[:port] or "
+                            "http://host[:port] string."
+                        )
+                    }
+                )
+            try:
+                normalized = normalize_site_url(entry)
+            except ValueError:
+                raise ValidationError(
+                    {
+                        "allowed_service_origins": (
+                            f"Invalid service origin {entry!r}: expected https://host[:port] or "
+                            "http://host[:port]."
+                        )
+                    }
+                ) from None
+            if urlsplit(normalized).path:
+                raise ValidationError(
+                    {
+                        "allowed_service_origins": (
+                            f"Invalid service origin {entry!r}: origins must not include a path."
+                        )
+                    }
+                )
+            if normalized not in seen:
+                seen.add(normalized)
+                normalized_origins.append(normalized)
+        self.allowed_service_origins = normalized_origins
 
     @property
     def jwks_url(self) -> str:

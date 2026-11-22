@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -57,6 +58,12 @@ TOOL_CONFIGURATION_CLAIM = "https://purl.imsglobal.org/spec/lti-tool-configurati
 CONFIG_MAX_BYTES = 256 * 1024
 REGISTRATION_RESPONSE_MAX_BYTES = 64 * 1024
 MAX_REGISTRATION_TOKEN_LENGTH = 4096
+LTI_ADVANTAGE_DESIRED_SCOPES: tuple[str, ...] = (
+    "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly",
+    "https://purl.imsglobal.org/spec/lti-ags/scope/lineitem",
+    "https://purl.imsglobal.org/spec/lti-ags/scope/lineitem.readonly",
+    "https://purl.imsglobal.org/spec/lti-ags/scope/score",
+)
 _TOKEN_CHARS = re.compile(r"[\x21-\x7e]+")  # printable ASCII, no whitespace: safe in a header
 _ERROR_CODE = re.compile(r"[a-z_]{1,64}")  # RFC 7591 error codes, safe to log
 
@@ -154,6 +161,7 @@ class PlatformConfiguration:
     registration_endpoint: str
     product_family_code: str
     version: str
+    scopes_supported: tuple[str, ...] | None = None
 
 
 def _allow_http() -> bool:
@@ -193,18 +201,30 @@ def frame_origin_for(openid_configuration_url: str) -> str | None:
         return None
 
 
-def build_registration_request(base_url: str) -> dict[str, Any]:
+def build_registration_request(
+    base_url: str, *, scopes_supported: Sequence[str] | None = None
+) -> dict[str, Any]:
     """Build the client registration JSON Engage posts to the platform.
 
     Every URL comes from the public base URL setting. None comes from the incoming request.
 
     Args:
         base_url: Public origin of this install, without a trailing slash.
+        scopes_supported: Optional list of scopes advertised by the platform's OpenID
+            configuration. When provided, Engage requests the ordered intersection with
+            ``LTI_ADVANTAGE_DESIRED_SCOPES``; when ``None``, ``scope`` stays ``""``.
 
     Returns:
         The registration payload.
     """
     launch_url = f"{base_url}/lti/launch/"
+    if scopes_supported is None:
+        scope_value = ""
+    else:
+        supported_set = set(scopes_supported)
+        scope_value = " ".join(
+            scope for scope in LTI_ADVANTAGE_DESIRED_SCOPES if scope in supported_set
+        )
     return {
         "application_type": "web",
         "response_types": ["id_token"],
@@ -214,7 +234,7 @@ def build_registration_request(base_url: str) -> dict[str, Any]:
         "client_name": "Engage",
         "jwks_uri": f"{base_url}/lti/jwks/",
         "token_endpoint_auth_method": "private_key_jwt",
-        "scope": "",  # stays empty until NRPS and AGS arrive
+        "scope": scope_value,
         TOOL_CONFIGURATION_CLAIM: {
             # host[:port] of the target link; Moodle answers 400 domain_targetlinkuri_mismatch if
             # a port is left off (7.0 spike).
@@ -352,6 +372,12 @@ def validate_platform_configuration(
     version = _display_text(platform.get("version"))
     if not family or not version or not isinstance(platform.get("messages_supported"), list):
         raise RegistrationError("config_invalid", "The LTI platform configuration is incomplete.")
+    raw_scopes = document.get("scopes_supported")
+    scopes_supported: tuple[str, ...] | None = None
+    if isinstance(raw_scopes, list):
+        scopes_supported = tuple(
+            scope.strip() for scope in raw_scopes if isinstance(scope, str) and scope.strip()
+        )
     return PlatformConfiguration(
         issuer=issuer,
         authorization_endpoint=authorization_endpoint,
@@ -360,6 +386,7 @@ def validate_platform_configuration(
         registration_endpoint=registration_endpoint,
         product_family_code=family,
         version=version,
+        scopes_supported=scopes_supported,
     )
 
 
@@ -498,7 +525,9 @@ def _post_registration(
     headers = {"Content-Type": "application/json"}
     if registration_token:
         headers["Authorization"] = f"Bearer {registration_token}"
-    payload = json.dumps(build_registration_request(base_url)).encode("utf-8")
+    payload = json.dumps(
+        build_registration_request(base_url, scopes_supported=configuration.scopes_supported)
+    ).encode("utf-8")
     try:
         response: GuardedResponse = guarded_request(
             "POST",

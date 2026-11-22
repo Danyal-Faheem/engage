@@ -1,0 +1,734 @@
+"""Tests for LTI Advantage OAuth 2.0 client assertions, origin rules, token cache, and HTTP."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+from unittest import mock
+from urllib.parse import parse_qs
+
+import jwt
+import pytest
+import requests
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from jwt.algorithms import RSAAlgorithm
+
+from engage import http_guard
+from engage.http_guard import GuardedResponse, GuardError
+from engage.identity.models import LoginProvider
+from engage.lti.advantage import (
+    AdvantageResponse,
+    LTIAdvantageError,
+    LTIAdvantageTokenError,
+    advantage_request,
+    build_client_assertion,
+    fetch_service_token,
+    is_allowed_service_url,
+)
+from engage.lti.models import LTIRegistration
+from engage.lti.tool_keys import rotate_tool_key
+from local_server import RecordedRequest, StubResponse
+
+NRPS_SCOPE = "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly"
+AGS_LINEITEM_SCOPE = "https://purl.imsglobal.org/spec/lti-ags/scope/lineitem"
+AGS_READONLY_SCOPE = "https://purl.imsglobal.org/spec/lti-ags/scope/lineitem.readonly"
+
+
+@pytest.fixture(autouse=True)
+def clear_django_cache() -> None:
+    """Keep token cache isolated per test."""
+    cache.clear()
+
+
+def _make_registration(
+    *,
+    issuer: str = "https://lms.example.edu",
+    client_id: str = "engage-client-1",
+    auth_login_url: str = "https://lms.example.edu/mod/lti/auth.php",
+    auth_token_url: str = "https://lms.example.edu/mod/lti/token.php",
+    platform_jwks_url: str = "https://lms.example.edu/mod/lti/certs.php",
+    trusted_internal_jwks_url: str = "",
+    source: str = LTIRegistration.Source.MANUAL,
+    enabled: bool = True,
+    login_provider: LoginProvider | None = None,
+    allowed_service_origins: list[str] | None = None,
+) -> LTIRegistration:
+    return LTIRegistration.objects.create(
+        issuer=issuer,
+        client_id=client_id,
+        auth_login_url=auth_login_url,
+        auth_token_url=auth_token_url,
+        platform_jwks_url=platform_jwks_url,
+        trusted_internal_jwks_url=trusted_internal_jwks_url,
+        source=source,
+        enabled=enabled,
+        login_provider=login_provider,
+        allowed_service_origins=allowed_service_origins or [],
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# Client assertions
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_build_client_assertion_signs_valid_rs256_jwt_without_nbf() -> None:
+    """Client assertion carries required claims, omits nbf, and verifies with ToolKey's JWK."""
+    tool_key = rotate_tool_key()
+    assert tool_key is not None
+    reg = _make_registration(auth_token_url="https://auth.example.edu/oauth2/token?tenant=1")
+
+    token = build_client_assertion(reg)
+    header = jwt.get_unverified_header(token)
+    assert header == {"kid": tool_key.kid, "alg": "RS256", "typ": "JWT"}
+
+    public_key = RSAAlgorithm.from_jwk(json.dumps(tool_key.public_jwk))
+    assert isinstance(public_key, RSAPublicKey)
+    claims = jwt.decode(
+        token,
+        public_key,
+        algorithms=["RS256"],
+        audience=reg.auth_token_url,
+        issuer=reg.client_id,
+    )
+    assert claims["iss"] == reg.client_id
+    assert claims["sub"] == reg.client_id
+    assert claims["aud"] == reg.auth_token_url
+    assert isinstance(claims["iat"], int)
+    assert claims["exp"] == claims["iat"] + 300
+    assert isinstance(claims["jti"], str) and len(claims["jti"]) >= 16
+    assert "nbf" not in claims
+
+
+@pytest.mark.django_db
+def test_build_client_assertion_errors_when_key_or_token_url_missing() -> None:
+    """Missing ToolKey or blank auth_token_url raises LTIAdvantageTokenError without secrets."""
+    reg = _make_registration()
+    with pytest.raises(LTIAdvantageTokenError) as no_key_err:
+        build_client_assertion(reg)
+    assert no_key_err.value.code == "no_active_tool_key"
+
+    rotate_tool_key()
+    reg_no_url = _make_registration(client_id="c2", auth_token_url="")
+    with pytest.raises(LTIAdvantageTokenError) as no_url_err:
+        build_client_assertion(reg_no_url)
+    assert no_url_err.value.code == "missing_token_url"
+
+    reg_no_client = _make_registration(client_id="", auth_token_url="https://lms.example.edu/t")
+    with pytest.raises(LTIAdvantageTokenError) as no_client_err:
+        build_client_assertion(reg_no_client)
+    assert no_client_err.value.code == "missing_client_id"
+
+
+# ---------------------------------------------------------------------------------------------
+# allowed_service_origins model validation & is_allowed_service_url
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "bad_origins",
+    [
+        "https://tenant.instructure.com",
+        [""],
+        [123],
+        ["ftp://tenant.instructure.com"],
+        ["https://tenant.instructure.com/api"],
+        ["https://user@tenant.instructure.com"],
+        ["https://tenant.instructure.com?x=1"],
+        ["https://tenant.instructure.com#frag"],
+    ],
+)
+def test_lti_registration_clean_rejects_invalid_allowed_service_origins(bad_origins: Any) -> None:
+    """Model clean rejects non-list, non-origin, pathful, or malformed service origins."""
+    reg = _make_registration()
+    reg.allowed_service_origins = bad_origins
+    with pytest.raises(ValidationError):
+        reg.full_clean()
+
+
+@pytest.mark.django_db
+def test_lti_registration_clean_normalizes_and_deduplicates_allowed_service_origins() -> None:
+    """Valid origins are normalized (lowercased, default port and trailing slash stripped)."""
+    reg = _make_registration()
+    reg.allowed_service_origins = [
+        "HTTPS://Tenant.Instructure.com:443/",
+        "https://tenant.instructure.com",
+        "http://localhost:8100/",
+    ]
+    reg.full_clean()
+    assert reg.allowed_service_origins == [
+        "https://tenant.instructure.com",
+        "http://localhost:8100",
+    ]
+
+
+@pytest.mark.django_db
+def test_is_allowed_service_url_rejects_malformed_and_oversize_urls(settings: Any) -> None:
+    """Length > 1000, control chars, whitespace, fragments, userinfo, and traversal fail."""
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    reg = _make_registration()
+
+    long_url = "https://lms.example.edu/" + ("a" * 980)
+    assert len(long_url) > 1000
+    assert is_allowed_service_url(long_url, reg) is False
+    exact_1000 = "https://lms.example.edu/" + ("a" * (1000 - len("https://lms.example.edu/")))
+    assert len(exact_1000) == 1000
+    assert is_allowed_service_url(exact_1000, reg) is True
+
+    bad_urls = [
+        "",
+        "https://lms.example.edu/nrps#frag",
+        "https://user@lms.example.edu/nrps",
+        "https://lms.example.edu/nrps\nHost: evil",
+        "https://lms.example.edu/nrps with space",
+        "https://lms.example.edu/nrps\\path",
+        "https://lms.example.edu:0/nrps",
+        "https://lms.example.edu/a/../b",
+        "ftp://lms.example.edu/nrps",
+        "/relative/nrps",
+    ]
+    for bad in bad_urls:
+        assert is_allowed_service_url(bad, reg) is False, bad
+
+
+@pytest.mark.django_db
+def test_is_allowed_service_url_enforces_https_and_origin_rules(settings: Any) -> None:
+    """Split origins, allowed_service_origins, subpath isolation, subdomains, and http rules."""
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Campus",
+        base_url="https://vanity.university.edu",
+        client_id="oauth-1",
+        client_secret_env="TEST_SECRET",
+    )
+    reg = _make_registration(
+        issuer="https://canvas.instructure.com",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://token.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://jwks.canvaslms.com/api/lti/security/jwks",
+        login_provider=provider,
+        allowed_service_origins=["https://school.instructure.com"],
+    )
+
+    assert is_allowed_service_url("https://canvas.instructure.com/api/lti/courses/1/names", reg)
+    assert is_allowed_service_url("https://sub.canvas.instructure.com/api/lti/names", reg)
+    assert is_allowed_service_url("https://sso.canvaslms.com/api/lti/names", reg)
+    assert is_allowed_service_url("https://token.canvaslms.com/api/lti/names", reg)
+    assert is_allowed_service_url("https://jwks.canvaslms.com/api/lti/names", reg)
+    assert is_allowed_service_url("https://vanity.university.edu/api/lti/names", reg)
+    assert is_allowed_service_url("https://school.instructure.com/api/lti/names", reg)
+
+    # No wildcard subdomains for non-issuer origins, and no sibling tenants
+    assert is_allowed_service_url("https://sub.school.instructure.com/api/lti", reg) is False
+    assert is_allowed_service_url("https://other.instructure.com/api/lti", reg) is False
+    assert is_allowed_service_url("https://sub.sso.canvaslms.com/api/lti", reg) is False
+    assert is_allowed_service_url("https://sub.token.canvaslms.com/api/lti", reg) is False
+    assert is_allowed_service_url("https://sub.jwks.canvaslms.com/api/lti", reg) is False
+    assert is_allowed_service_url("https://sub.vanity.university.edu/api/lti", reg) is False
+
+    # HTTP downgrade is refused even with DEBUG=True & ENGAGE_INSECURE_LOCAL=True
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    assert is_allowed_service_url("http://canvas.instructure.com/api/lti", reg) is False
+    assert is_allowed_service_url("http://school.instructure.com/api/lti", reg) is False
+    assert is_allowed_service_url("http://token.canvaslms.com/api/lti", reg) is False
+
+    # HTTP works only when DEBUG/ENGAGE_INSECURE_LOCAL is True AND matched origin uses http
+    http_reg = _make_registration(
+        issuer="http://localhost:8100",
+        client_id="local-moodle",
+        auth_login_url="http://localhost:8100/mod/lti/auth.php",
+        auth_token_url="http://localhost:8100/mod/lti/token.php",
+        platform_jwks_url="http://localhost:8100/mod/lti/certs.php",
+        allowed_service_origins=["http://tenant.local:8200"],
+    )
+    assert is_allowed_service_url("http://localhost:8100/mod/lti/services.php", http_reg) is True
+    assert is_allowed_service_url("http://tenant.local:8200/nrps", http_reg) is True
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    assert is_allowed_service_url("http://localhost:8100/mod/lti/services.php", http_reg) is False
+    assert is_allowed_service_url("http://tenant.local:8200/nrps", http_reg) is False
+
+
+@pytest.mark.django_db
+def test_is_allowed_service_url_enforces_subpath_and_ip_literal_rules() -> None:
+    """Subpath issuer isolates sibling paths; IP literal issuers do not allow subdomains."""
+    subpath_reg = _make_registration(
+        issuer="https://lms.edu/siteA",
+        client_id="site-a",
+        auth_login_url="https://lms.edu/siteA/mod/lti/auth.php",
+        auth_token_url="https://lms.edu/siteA/mod/lti/token.php",
+        platform_jwks_url="https://lms.edu/siteA/mod/lti/certs.php",
+    )
+    assert is_allowed_service_url("https://lms.edu/siteA/mod/lti/services.php", subpath_reg) is True
+    assert (
+        is_allowed_service_url("https://lms.edu/siteB/mod/lti/services.php", subpath_reg) is False
+    )
+
+    ip_reg = _make_registration(
+        issuer="https://192.0.2.10",
+        client_id="ip-client",
+        auth_login_url="https://192.0.2.10/auth",
+        auth_token_url="https://192.0.2.10/token",
+        platform_jwks_url="https://192.0.2.10/jwks",
+    )
+    assert is_allowed_service_url("https://192.0.2.10/nrps", ip_reg) is True
+    assert is_allowed_service_url("https://sub.192.0.2.10/nrps", ip_reg) is False
+
+
+# ---------------------------------------------------------------------------------------------
+# fetch_service_token
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_fetch_service_token_rejects_disabled_registration_before_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disabled registration fails before reading cache or making any outbound request."""
+    rotate_tool_key()
+    reg = _make_registration(enabled=False)
+    called = False
+
+    def fail_if_called(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("Should not touch HTTP")
+
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", fail_if_called)
+    monkeypatch.setattr(requests.Session, "request", fail_if_called)
+
+    # Even if cache somehow has an entry, enabled=False must reject first
+    monkeypatch.setattr(cache, "get", lambda *a, **kw: "cached-should-not-be-used")
+    with pytest.raises(LTIAdvantageTokenError) as exc:
+        fetch_service_token(reg, [NRPS_SCOPE])
+    assert exc.value.code == "registration_disabled"
+    assert called is False
+
+
+@pytest.mark.django_db
+def test_fetch_service_token_caches_valid_token_and_handles_url_change(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """Dynamic registrations use guarded_request, cache >= 5s TTL, and miss if token URL changes."""
+    tool_key = rotate_tool_key()
+    assert tool_key is not None
+    server = local_server()
+    issued_tokens = iter(["tok-1", "tok-2"])
+
+    def responder(req: RecordedRequest) -> StubResponse:
+        form = parse_qs(req.body.decode("utf-8"))
+        assert form["grant_type"] == ["client_credentials"]
+        assert form["client_assertion_type"] == [
+            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        ]
+        assert form["scope"] == [f"{AGS_LINEITEM_SCOPE} {NRPS_SCOPE}"]
+        assertion = form["client_assertion"][0]
+        public_key = RSAAlgorithm.from_jwk(json.dumps(tool_key.public_jwk))
+        assert isinstance(public_key, RSAPublicKey)
+        claims = jwt.decode(
+            assertion,
+            public_key,
+            algorithms=["RS256"],
+            audience=f"http://lms.example.test:{server.port}{req.path}",
+            issuer="dyn-client",
+        )
+        assert "nbf" not in claims
+        return StubResponse(
+            200,
+            json.dumps(
+                {
+                    "access_token": next(issued_tokens),
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "scope": f"{NRPS_SCOPE} {AGS_LINEITEM_SCOPE}",
+                }
+            ).encode("utf-8"),
+        )
+
+    server.responder = responder
+    monkeypatch.setattr("engage.http_guard.resolve_pinned", lambda host, port, **kw: ["127.0.0.1"])
+    monkeypatch.setenv("DJANGO_DEBUG", "1")
+    from django.test import override_settings
+
+    with override_settings(DEBUG=True, ENGAGE_DR_ALLOW_PRIVATE_HOSTS=True):
+        reg = _make_registration(
+            issuer=f"http://lms.example.test:{server.port}",
+            client_id="dyn-client",
+            auth_login_url=f"http://lms.example.test:{server.port}/auth",
+            auth_token_url=f"http://lms.example.test:{server.port}/token",
+            platform_jwks_url=f"http://lms.example.test:{server.port}/jwks",
+            source=LTIRegistration.Source.DYNAMIC,
+        )
+        first = fetch_service_token(reg, [NRPS_SCOPE, AGS_LINEITEM_SCOPE])
+        second = fetch_service_token(reg, [AGS_LINEITEM_SCOPE, NRPS_SCOPE])
+        assert first == "tok-1"
+        assert second == "tok-1"
+        assert len(server.requests) == 1
+
+        # Changing auth_token_url misses the cache
+        reg.auth_token_url = f"http://lms.example.test:{server.port}/token-v2"
+        third = fetch_service_token(reg, [NRPS_SCOPE, AGS_LINEITEM_SCOPE])
+        assert third == "tok-2"
+        assert len(server.requests) == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("expires_in", "should_cache"),
+    [
+        (34, False),  # 34 - 30 = 4 < 5 -> not cached
+        (35, True),  # 35 - 30 = 5 >= 5 -> cached
+        (10, False),  # clamped to 0 -> not cached
+        (True, True),  # bool defaults to 60 -> 30s TTL -> cached
+        ("invalid", True),  # invalid defaults to 60 -> 30s TTL -> cached
+        (None, True),  # missing defaults to 60 -> 30s TTL -> cached
+    ],
+)
+def test_fetch_service_token_ttl_threshold_and_defensive_expires_in(
+    monkeypatch: pytest.MonkeyPatch, expires_in: Any, should_cache: bool
+) -> None:
+    """Tokens with computed TTL < 5s are never cached; invalid/bool expires_in defaults to 60."""
+    rotate_tool_key()
+    reg = _make_registration(source=LTIRegistration.Source.DYNAMIC)
+    counter = 0
+
+    def fake_guarded(*args: Any, **kwargs: Any) -> GuardedResponse:
+        nonlocal counter
+        counter += 1
+        payload: dict[str, Any] = {"access_token": f"tok-{counter}", "scope": NRPS_SCOPE}
+        if expires_in is not None:
+            payload["expires_in"] = expires_in
+        return GuardedResponse(200, json.dumps(payload).encode("utf-8"), {})
+
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", fake_guarded)
+
+    t1 = fetch_service_token(reg, [NRPS_SCOPE])
+    t2 = fetch_service_token(reg, [NRPS_SCOPE])
+    assert t1 == "tok-1"
+    if should_cache:
+        assert t2 == "tok-1"
+        assert counter == 1
+    else:
+        assert t2 == "tok-2"
+        assert counter == 2
+
+
+@pytest.mark.django_db
+def test_fetch_service_token_validates_granted_scopes_and_redacts_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mismatched/empty granted scope fails; error strings never leak assertion or token."""
+    tool_key = rotate_tool_key()
+    assert tool_key is not None
+    reg = _make_registration(source=LTIRegistration.Source.DYNAMIC)
+
+    # 1. Empty granted scope fails
+    monkeypatch.setattr(
+        "engage.lti.advantage.guarded_request",
+        lambda *a, **kw: GuardedResponse(
+            200, json.dumps({"access_token": "secret-tok", "scope": ""}).encode(), {}
+        ),
+    )
+    with pytest.raises(LTIAdvantageTokenError) as empty_err:
+        fetch_service_token(reg, [NRPS_SCOPE])
+    assert empty_err.value.code == "missing_granted_scope"
+    assert "secret-tok" not in str(empty_err.value)
+    assert "BEGIN PRIVATE KEY" not in str(empty_err.value)
+
+    # 2. Unrelated single scope fails
+    monkeypatch.setattr(
+        "engage.lti.advantage.guarded_request",
+        lambda *a, **kw: GuardedResponse(
+            200,
+            json.dumps({"access_token": "secret-tok", "scope": AGS_READONLY_SCOPE}).encode(),
+            {},
+        ),
+    )
+    with pytest.raises(LTIAdvantageTokenError) as mismatch_err:
+        fetch_service_token(reg, [NRPS_SCOPE])
+    assert mismatch_err.value.code == "scope_mismatch"
+
+    # 3. Multi-scope request accepts platform granting a subset of requested scopes
+    monkeypatch.setattr(
+        "engage.lti.advantage.guarded_request",
+        lambda *a, **kw: GuardedResponse(
+            200,
+            json.dumps({"access_token": "partial-ok", "scope": AGS_READONLY_SCOPE}).encode(),
+            {},
+        ),
+    )
+    assert fetch_service_token(reg, [AGS_LINEITEM_SCOPE, AGS_READONLY_SCOPE]) == "partial-ok"
+
+    # 4. Omitted scope field is accepted per RFC 6749
+    monkeypatch.setattr(
+        "engage.lti.advantage.guarded_request",
+        lambda *a, **kw: GuardedResponse(
+            200, json.dumps({"access_token": "no-scope-ok"}).encode(), {}
+        ),
+    )
+    assert fetch_service_token(reg, [NRPS_SCOPE], force_refresh=True) == "no-scope-ok"
+
+    # 5. HTTP 400/500 never leaks assertion
+    captured_body = b""
+
+    def reject_with_400(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        nonlocal captured_body
+        captured_body = kwargs["body"]
+        return GuardedResponse(400, b'{"error": "invalid_client"}', {})
+
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", reject_with_400)
+    with pytest.raises(LTIAdvantageTokenError) as http_err:
+        fetch_service_token(reg, [NRPS_SCOPE], force_refresh=True)
+    sent_assertion = parse_qs(captured_body.decode("utf-8"))["client_assertion"][0]
+    assert http_err.value.code == "token_rejected"
+    assert http_err.value.status_code == 400
+    assert sent_assertion not in str(http_err.value)
+    assert sent_assertion not in repr(http_err.value)
+
+
+@pytest.mark.django_db
+def test_fetch_service_token_dynamic_ssrf_vs_manual_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dynamic registrations go through guarded_request; manual uses bounded requests.Session."""
+    rotate_tool_key()
+
+    dyn_reg = _make_registration(
+        client_id="dyn-ssrf",
+        auth_token_url="https://127.0.0.1/token",
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    monkeypatch.setattr(
+        "engage.lti.advantage.guarded_request",
+        mock.Mock(side_effect=GuardError(http_guard.REASON_HOST_REFUSED)),
+    )
+    with pytest.raises(LTIAdvantageTokenError) as dyn_err:
+        fetch_service_token(dyn_reg, [NRPS_SCOPE])
+    assert dyn_err.value.code == "token_request_failed"
+
+    # Manual registration uses bounded requests.Session with allow_redirects=False
+    manual_reg = _make_registration(
+        client_id="manual-1",
+        issuer="http://intranet.local",
+        auth_login_url="http://intranet.local/auth",
+        auth_token_url="http://intranet.local/token",
+        platform_jwks_url="http://intranet.local/jwks",
+        trusted_internal_jwks_url="http://intranet.local/jwks",
+        source=LTIRegistration.Source.MANUAL,
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_request(
+        self: requests.Session, method: str, url: str | bytes, **kwargs: Any
+    ) -> requests.Response:
+        captured.update(kwargs)
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = json.dumps({"access_token": "manual-tok", "expires_in": 120}).encode()
+        return resp
+
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+    assert fetch_service_token(manual_reg, [NRPS_SCOPE]) == "manual-tok"
+    assert captured["allow_redirects"] is False
+    assert captured["timeout"] == (5.0, 10.0)
+
+
+# ---------------------------------------------------------------------------------------------
+# advantage_request
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_advantage_request_refuses_off_origin_url_without_fetching_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off-origin service URL is refused before fetching a token or sending any request."""
+    rotate_tool_key()
+    reg = _make_registration(source=LTIRegistration.Source.DYNAMIC)
+    token_mock = mock.Mock()
+    monkeypatch.setattr("engage.lti.advantage.fetch_service_token", token_mock)
+
+    with pytest.raises(LTIAdvantageError) as err:
+        advantage_request(reg, "GET", "https://evil.example/nrps", scopes=[NRPS_SCOPE])
+    assert err.value.code == "disallowed_service_url"
+    token_mock.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_advantage_request_retries_once_on_401_with_cache_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP 401 evicts cached token, fetches a new one via force_refresh, and retries once."""
+    rotate_tool_key()
+    reg = _make_registration(source=LTIRegistration.Source.DYNAMIC)
+
+    token_calls = 0
+    service_auth_headers: list[str] = []
+
+    def fake_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        nonlocal token_calls
+        if url == reg.auth_token_url:
+            token_calls += 1
+            return GuardedResponse(
+                200,
+                json.dumps({"access_token": f"tok-{token_calls}", "expires_in": 300}).encode(),
+                {},
+            )
+        service_auth_headers.append(kwargs["headers"]["Authorization"])
+        if len(service_auth_headers) == 1:
+            return GuardedResponse(401, b'{"error": "expired"}', {})
+        return GuardedResponse(
+            200,
+            b'{"members": []}',
+            {
+                "link": (
+                    '<https://lms.example.edu/nrps?p=2>; rel="next", '
+                    '<https://lms.example.edu/nrps?p=0>; rel="prev"'
+                )
+            },
+        )
+
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", fake_guarded)
+
+    resp = advantage_request(
+        reg,
+        "GET",
+        "https://lms.example.edu/mod/lti/services.php/CourseSection/1/bindings/memberships",
+        scopes=[NRPS_SCOPE],
+        headers={"Authorization": "Bearer caller-should-not-win"},
+    )
+    assert isinstance(resp, AdvantageResponse)
+    assert resp.status_code == 200
+    assert token_calls == 2
+    assert service_auth_headers == ["Bearer tok-1", "Bearer tok-2"]
+    assert 'rel="next"' in resp.headers["link"] and 'rel="prev"' in resp.headers["link"]
+
+    # If the platform returns 401 twice, do not loop infinitely
+    service_auth_headers.clear()
+
+    def double_401_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        if url == reg.auth_token_url:
+            return GuardedResponse(
+                200, json.dumps({"access_token": "tok-x", "expires_in": 300}).encode(), {}
+            )
+        service_auth_headers.append(kwargs["headers"]["Authorization"])
+        return GuardedResponse(401, b"", {})
+
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", double_401_guarded)
+    double_401 = advantage_request(
+        reg,
+        "GET",
+        "https://lms.example.edu/mod/lti/services.php/CourseSection/1/bindings/memberships",
+        scopes=[NRPS_SCOPE],
+    )
+    assert double_401.status_code == 401
+    assert len(service_auth_headers) == 2
+
+
+@pytest.mark.django_db
+def test_advantage_request_manual_session_preserves_duplicate_link_headers_and_json_body(
+    local_server: Callable[..., Any], settings: Any
+) -> None:
+    """Manual registration uses bounded requests.Session and folds duplicate Link headers."""
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    rotate_tool_key()
+
+    server = local_server()
+
+    def responder(req: RecordedRequest) -> StubResponse:
+        if req.path == "/token":
+            return StubResponse(
+                200,
+                json.dumps({"access_token": "manual-access", "expires_in": 300}).encode("utf-8"),
+            )
+        assert req.headers["authorization"] == "Bearer manual-access"
+        assert req.headers["content-type"] == "application/json"
+        assert json.loads(req.body.decode("utf-8")) == {"scoreGiven": 10}
+        return StubResponse(
+            200,
+            b'{"ok": true}',
+            headers=[
+                ("Content-Type", "application/json"),
+                ("Link", f'<http://127.0.0.1:{server.port}/ags?page=2>; rel="next"'),
+                ("Link", f'<http://127.0.0.1:{server.port}/ags?page=0>; rel="prev"'),
+            ],
+        )
+
+    server.responder = responder
+    reg = _make_registration(
+        issuer=f"http://127.0.0.1:{server.port}",
+        client_id="manual-http",
+        auth_login_url=f"http://127.0.0.1:{server.port}/auth",
+        auth_token_url=f"http://127.0.0.1:{server.port}/token",
+        platform_jwks_url=f"http://127.0.0.1:{server.port}/jwks",
+        source=LTIRegistration.Source.MANUAL,
+    )
+
+    response = advantage_request(
+        reg,
+        "POST",
+        f"http://127.0.0.1:{server.port}/ags/lineitems/1/scores",
+        scopes=[AGS_LINEITEM_SCOPE],
+        json_body={"scoreGiven": 10},
+    )
+    assert response.status_code == 200
+    assert response.body == b'{"ok": true}'
+    assert response.headers["link"] == (
+        f'<http://127.0.0.1:{server.port}/ags?page=2>; rel="next", '
+        f'<http://127.0.0.1:{server.port}/ags?page=0>; rel="prev"'
+    )
+
+
+@pytest.mark.django_db
+def test_advantage_request_manual_session_rejects_oversize_and_redirect(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any], settings: Any
+) -> None:
+    """Manual bounded session rejects 3xx redirects and oversize 200 responses."""
+    settings.DEBUG = True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    rotate_tool_key()
+
+    server = local_server()
+    reg = _make_registration(
+        issuer=f"http://127.0.0.1:{server.port}",
+        client_id="manual-caps",
+        auth_login_url=f"http://127.0.0.1:{server.port}/auth",
+        auth_token_url=f"http://127.0.0.1:{server.port}/token",
+        platform_jwks_url=f"http://127.0.0.1:{server.port}/jwks",
+        source=LTIRegistration.Source.MANUAL,
+    )
+
+    server.responder = lambda req: (
+        StubResponse(200, json.dumps({"access_token": "m-tok", "expires_in": 300}).encode())
+        if req.path == "/token"
+        else StubResponse(302, headers={"Location": f"http://127.0.0.1:{server.port}/other"})
+    )
+    with pytest.raises(LTIAdvantageError) as redirect_err:
+        advantage_request(reg, "GET", f"http://127.0.0.1:{server.port}/nrps", scopes=[NRPS_SCOPE])
+    assert redirect_err.value.code == "service_redirect"
+
+    server.responder = lambda req: (
+        StubResponse(200, json.dumps({"access_token": "m-tok", "expires_in": 300}).encode())
+        if req.path == "/token"
+        else StubResponse(200, b"x" * 2048)
+    )
+    with pytest.raises(LTIAdvantageError) as size_err:
+        advantage_request(
+            reg,
+            "GET",
+            f"http://127.0.0.1:{server.port}/nrps",
+            scopes=[NRPS_SCOPE],
+            max_bytes=512,
+        )
+    assert size_err.value.code == "response_too_large"

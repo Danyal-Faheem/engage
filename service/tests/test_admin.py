@@ -9,6 +9,7 @@ from engage.connectors.models import Connector, SiteGroup, SyncJob
 from engage.events.models import Event
 from engage.events.services import create_event
 from engage.identity.models import LoginProvider
+from engage.lti.models import LTIRegistration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     archive_organization,
@@ -298,3 +299,49 @@ def test_site_group_admin_retracking_reactivates_archived_space(
     space.refresh_from_db()
     assert group.tracked is True
     assert space.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_lti_registration_admin_exposes_and_validates_allowed_service_origins(
+    admin_client: Client,
+) -> None:
+    """LTIRegistrationAdmin renders, normalizes, and validates allowed_service_origins."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-admin-client",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+    )
+
+    change_url = reverse("admin:lti_ltiregistration_change", args=[reg.pk])
+    page = admin_client.get(change_url)
+    assert page.status_code == 200
+    assert b"allowed_service_origins" in page.content
+
+    base_post = {
+        "issuer": reg.issuer,
+        "client_id": reg.client_id,
+        "auth_login_url": reg.auth_login_url,
+        "auth_token_url": reg.auth_token_url,
+        "platform_jwks_url": reg.platform_jwks_url,
+        "enabled": "on",
+    }
+
+    bad = admin_client.post(
+        change_url,
+        {**base_post, "allowed_service_origins": '["https://tenant.instructure.com/api"]'},
+    )
+    assert bad.status_code == 200
+    assert b"origins must not include a path" in bad.content
+
+    good = admin_client.post(
+        change_url,
+        {
+            **base_post,
+            "allowed_service_origins": '["HTTPS://Tenant.Instructure.com:443/"]',
+        },
+    )
+    assert good.status_code == 302
+    reg.refresh_from_db()
+    assert reg.allowed_service_origins == ["https://tenant.instructure.com"]

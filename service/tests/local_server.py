@@ -6,7 +6,7 @@ import http.server
 import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 
@@ -26,7 +26,7 @@ class StubResponse:
 
     status: int = 200
     body: bytes = b""
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: Mapping[str, str] | Sequence[tuple[str, str]] = field(default_factory=dict)
     chunks: list[bytes] | None = None  # streamed after the headers, with no Content-Length
     delay: float = 0.0  # seconds to wait before answering
 
@@ -62,7 +62,10 @@ class LocalServer:
                     time.sleep(stub.delay)
                 try:
                     self.send_response(stub.status)
-                    for key, value in stub.headers.items():
+                    header_items = (
+                        stub.headers.items() if isinstance(stub.headers, Mapping) else stub.headers
+                    )
+                    for key, value in header_items:
                         self.send_header(key, value)
                     if stub.chunks is None:
                         self.send_header("Content-Length", str(len(stub.body)))

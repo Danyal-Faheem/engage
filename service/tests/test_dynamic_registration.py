@@ -40,10 +40,12 @@ from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, Regis
 from engage.lti.registration import (
     CONFIG_MAX_BYTES,
     ERROR_CATALOG,
+    LTI_ADVANTAGE_DESIRED_SCOPES,
     REGISTRATION_RESPONSE_MAX_BYTES,
     RegistrationError,
     build_registration_request,
     register_platform,
+    validate_platform_configuration,
 )
 from engage.lti.services import (
     INVITE_TTL,
@@ -298,7 +300,9 @@ def test_the_posted_registration_is_built_from_the_public_base_url(
     [post] = moodle.posts
     assert post.url == moodle.fixture.registration_endpoint
     body = post.body
-    assert body == build_registration_request(PUBLIC)
+    assert body == build_registration_request(
+        PUBLIC, scopes_supported=moodle.fixture.config["scopes_supported"]
+    )
     assert body["application_type"] == "web"
     assert body["response_types"] == ["id_token"]
     assert set(body["grant_types"]) == {"implicit", "client_credentials"}
@@ -307,7 +311,7 @@ def test_the_posted_registration_is_built_from_the_public_base_url(
     assert body["jwks_uri"] == f"{PUBLIC}/lti/jwks/"
     assert body["client_name"] == "Engage"
     assert body["token_endpoint_auth_method"] == "private_key_jwt"
-    assert body["scope"] == ""
+    assert body["scope"] == " ".join(LTI_ADVANTAGE_DESIRED_SCOPES)
     tool = body[TOOL_CLAIM]
     assert tool["domain"] == "engage.example.edu"
     assert tool["target_link_uri"] == f"{PUBLIC}/lti/launch/"
@@ -376,7 +380,9 @@ def test_the_posted_registration_never_uses_the_request_host_header(
     assert response.status_code == 200
     [post] = moodle.posts
     assert "evil.example" not in json.dumps(post.body)
-    assert post.body == build_registration_request(PUBLIC)
+    assert post.body == build_registration_request(
+        PUBLIC, scopes_supported=moodle.fixture.config["scopes_supported"]
+    )
 
 
 def test_canvas_registration_without_a_deployment_id_creates_no_deployment(
@@ -1929,9 +1935,7 @@ def test_approval_confirmation_shows_same_issuer_and_supersede_flow(
             client_secret_encrypted=encrypt("ws-tok"),
         )
     learner = AccountUser.objects.create_user(email="learner@campus.edu")
-    identity = LTIIdentity.objects.create(
-        registration=old_reg, subject="sub-1", user=learner
-    )
+    identity = LTIIdentity.objects.create(registration=old_reg, subject="sub-1", user=learner)
 
     preview = _approve_post(admin_client, [pending_registration])
     html = preview.content.decode()
@@ -2087,3 +2091,75 @@ def test_supersede_prioritizes_enabled_registration_over_older_disabled_uuid(
     assert r2.login_provider == p1
     assert LTIIdentity.objects.get(registration=r2, subject="4").user == real_user
     assert LTIIdentity.objects.get(registration=r0, subject="4").user == stale_user
+
+
+def test_build_registration_request_negotiates_scopes_with_backward_compatible_default() -> None:
+    """Single-arg calls stay empty; scopes_supported requests the ordered desired intersection."""
+    assert build_registration_request(PUBLIC)["scope"] == ""
+    assert (
+        build_registration_request(
+            PUBLIC,
+            scopes_supported=[
+                "openid",
+                "https://purl.imsglobal.org/spec/lti-ags/scope/result.readonly",
+                "https://purl.imsglobal.org/spec/lti-ags/scope/score",
+                "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly",
+            ],
+        )["scope"]
+        == "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly "
+        "https://purl.imsglobal.org/spec/lti-ags/scope/score"
+    )
+    assert build_registration_request(PUBLIC, scopes_supported=["openid"])["scope"] == ""
+    assert build_registration_request(PUBLIC, scopes_supported=[])["scope"] == ""
+
+
+def test_dynamic_registration_scope_negotiation_across_platform_configurations(
+    monkeypatch: pytest.MonkeyPatch, staff: User
+) -> None:
+    """_post_registration passes parsed scopes_supported for full, partial, openid, and omitted."""
+    # Full Moodle advertisement excludes result.readonly and basicoutcome/toolsetting
+    full_fake = FakePlatform(fixture("moodle"))
+    monkeypatch.setattr("engage.lti.registration.guarded_request", full_fake)
+    _, t1 = create_registration_invite(staff)
+    go(full_fake, t1)
+    assert full_fake.posts[0].body is not None
+    assert full_fake.posts[0].body["scope"] == " ".join(LTI_ADVANTAGE_DESIRED_SCOPES)
+    assert "result.readonly" not in full_fake.posts[0].body["scope"]
+
+    # Partial platform advertisement (only NRPS + AGS score)
+    partial_fixture = fixture("moodle")
+    partial_fixture.config["scopes_supported"] = [
+        "https://purl.imsglobal.org/spec/lti-ags/scope/score",
+        "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly",
+    ]
+    partial_fixture.reply["client_id"] = "partial-client"
+    partial_fake = FakePlatform(partial_fixture)
+    monkeypatch.setattr("engage.lti.registration.guarded_request", partial_fake)
+    _, t2 = create_registration_invite(staff)
+    go(partial_fake, t2)
+    assert partial_fake.posts[0].body is not None
+    assert partial_fake.posts[0].body["scope"] == (
+        "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly "
+        "https://purl.imsglobal.org/spec/lti-ags/scope/score"
+    )
+
+    # Canvas-style ["openid"] only -> ""
+    canvas_fake = FakePlatform(fixture("canvas"))
+    monkeypatch.setattr("engage.lti.registration.guarded_request", canvas_fake)
+    _, t3 = create_registration_invite(staff)
+    go(canvas_fake, t3)
+    assert canvas_fake.posts[0].body is not None
+    assert canvas_fake.posts[0].body["scope"] == ""
+
+    # Omitted scopes_supported in OpenID configuration -> None -> ""
+    omitted_fixture = fixture("moodle")
+    omitted_fixture.config.pop("scopes_supported", None)
+    omitted_fixture.reply["client_id"] = "omitted-client"
+    omitted_fake = FakePlatform(omitted_fixture)
+    monkeypatch.setattr("engage.lti.registration.guarded_request", omitted_fake)
+    _, t4 = create_registration_invite(staff)
+    go(omitted_fake, t4)
+    assert omitted_fake.posts[0].body is not None
+    assert omitted_fake.posts[0].body["scope"] == ""
+    parsed = validate_platform_configuration(omitted_fixture.config, omitted_fixture.config_url)
+    assert parsed.scopes_supported is None

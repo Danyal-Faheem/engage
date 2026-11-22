@@ -600,7 +600,14 @@ def _read_guarded(
             runs past the deadline.
     """
     status = int(response.status)
-    headers = {str(key).lower(): str(value) for key, value in response.headers.items()}
+    headers: dict[str, str] = {}
+    for key, value in response.headers.items():
+        lower_key = str(key).lower()
+        str_value = str(value)
+        if lower_key in headers:
+            headers[lower_key] = f"{headers[lower_key]}, {str_value}"
+        else:
+            headers[lower_key] = str_value
     if 300 <= status < 400:
         raise GuardError(REASON_REDIRECT)
     if headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
