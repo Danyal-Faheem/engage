@@ -41,6 +41,7 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         # https:// or same-origin path; "" shows the name as a wordmark.
         ("ENGAGE_BRAND_LOGO_URL", ""),
         ("ENGAGE_BRAND_NAME", "Engage"),
+        ("ENGAGE_INSECURE_LOCAL", False),
     ]
 )
 

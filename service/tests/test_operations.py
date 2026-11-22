@@ -146,8 +146,10 @@ def test_doctor_fails_without_active_tool_key(monkeypatch: pytest.MonkeyPatch) -
         ("http://testserver", False, "[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder"),
         ("http://testserver", True, "[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder"),
         ("http://engage.example.edu", False, "[WARN] ENGAGE_PUBLIC_BASE_URL uses http://"),
+        ("HTTP://engage.example.edu", False, "[WARN] ENGAGE_PUBLIC_BASE_URL uses http://"),
         ("https://engage.example.edu", False, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
         ("http://engage.example.edu", True, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
+        ("HTTP://engage.example.edu", True, "[OK]   ENGAGE_PUBLIC_BASE_URL is set"),
     ],
 )
 def test_doctor_checks_the_public_base_url(
@@ -272,6 +274,9 @@ def test_doctor_proxy_warning_when_trust_proxy_off(
     ("debug", "base_url", "expect_warning"),
     [
         pytest.param(True, "http://engage.example.edu", False, id="debug-plain-http"),
+        pytest.param(
+            True, "HTTP://engage.example.edu", False, id="debug-plain-http-uppercase-scheme"
+        ),
         pytest.param(False, "http://engage.example.edu", True, id="production-plain-http"),
         pytest.param(True, "https://engage.example.edu", True, id="debug-behind-tls"),
         pytest.param(False, "https://engage.example.edu", True, id="production-behind-tls"),
@@ -1459,3 +1464,88 @@ def test_doctor_does_not_report_a_missing_public_url_twice(
     with contextlib.suppress(CommandError):
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
     assert "Dynamic Registration" not in out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_warns_on_insecure_local_and_exits_strict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Doctor warns when ENGAGE_INSECURE_LOCAL is enabled and exits 1 under --strict."""
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(
+        settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
+    )
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "http://engage.example.edu")
+    monkeypatch.setattr(settings, "ENGAGE_INSECURE_LOCAL", True)
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+    assert (
+        "[WARN] ENGAGE_INSECURE_LOCAL is on: session, CSRF, and LTI cookies omit the Secure "
+        "flag over plain http://. Use only for local testing, never in production."
+    ) in output
+
+    strict_out = io.StringIO()
+    with pytest.raises(SystemExit) as exc_info:
+        call_command(
+            "engage_doctor", skip_network=True, strict=True, no_color=True, stdout=strict_out
+        )
+    assert exc_info.value.code == 1
+    assert "[WARN] ENGAGE_INSECURE_LOCAL is on:" in strict_out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_http_public_url_hint_mentions_insecure_local_only_when_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain-http public URL warning mentions ENGAGE_INSECURE_LOCAL=1 only when unset."""
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "http://engage.example.edu")
+
+    monkeypatch.setattr(settings, "ENGAGE_INSECURE_LOCAL", False)
+    out_off = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_off)
+    assert "[WARN] ENGAGE_PUBLIC_BASE_URL uses http://" in out_off.getvalue()
+    assert "ENGAGE_INSECURE_LOCAL=1" in out_off.getvalue()
+    assert "ENGAGE_INSECURE_LOCAL is on" not in out_off.getvalue()
+
+    monkeypatch.setattr(settings, "ENGAGE_INSECURE_LOCAL", True)
+    out_on = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_on)
+    assert "[WARN] ENGAGE_PUBLIC_BASE_URL uses http://" in out_on.getvalue()
+    assert "ENGAGE_INSECURE_LOCAL=1" not in out_on.getvalue()
+    assert "[WARN] ENGAGE_INSECURE_LOCAL is on:" in out_on.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_strict_fails_on_insecure_local_alone(
+    test_lti_registration: LTIRegistration,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Strict mode fails on check_insecure_local even when all other checks pass."""
+    assert test_lti_registration.enabled
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(
+        settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
+    )
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")
+    monkeypatch.setattr(settings, "ENGAGE_INSECURE_LOCAL", True)
+    monkeypatch.setattr(
+        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
+        lambda self: False,
+    )
+
+    out = io.StringIO()
+    with pytest.raises(SystemExit) as exc_info:
+        call_command("engage_doctor", skip_network=True, strict=True, no_color=True, stdout=out)
+    assert exc_info.value.code == 1
+    output = out.getvalue()
+    assert output.count("[WARN]") == 1
+    assert "[WARN] ENGAGE_INSECURE_LOCAL is on:" in output
+    assert "1 warnings, 0 failures." in output

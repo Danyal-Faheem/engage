@@ -14,7 +14,7 @@ jobs:
       DJANGO_DEBUG: "1"
       DJANGO_SECRET_KEY: ci-only-secret-key
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.3"
@@ -49,7 +49,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:ci-only-postgres-password@localhost:5432/engage
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.3"
@@ -76,7 +76,7 @@ jobs:
       DATABASE_URL: postgresql://postgres:ci-only-postgres-password@localhost:5432/upgrade
     steps:
       # The script extracts the pinned baseline commit with git archive, so it needs full history.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v7
@@ -89,7 +89,7 @@ jobs:
   mypy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.3"
@@ -100,9 +100,9 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Same Node major as the node:22 base image that builds the frontend in service/Dockerfile.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -127,8 +127,8 @@ jobs:
         project: [chromium, firefox, webkit]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -144,7 +144,7 @@ jobs:
         working-directory: frontend
       # Starts the test LTI platform and the dev servers itself (see frontend/playwright.config.ts).
       - run: make frontend-e2e E2E_ARGS="--project=${{ matrix.project }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report-${{ matrix.project }}
@@ -156,8 +156,8 @@ jobs:
   packages:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -179,7 +179,7 @@ jobs:
         run: >-
           uv run --locked --package tutor-contrib-engage --with pytest
           python -m pytest tutor-plugin/tests
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-packages
           path: dist/
@@ -191,12 +191,12 @@ jobs:
       DJANGO_DEBUG: "1"
       DJANGO_SECRET_KEY: ci-only-secret-key
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: python-packages
           path: dist
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: python -m venv /tmp/engage-pip
@@ -208,9 +208,9 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: service/Dockerfile
@@ -227,5 +227,5 @@ jobs:
       POSTGRES_ADMIN_PASSWORD: ci-only-admin-password
       ENGAGE_DB_PASSWORD: ci-only-app-password
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker compose config --quiet

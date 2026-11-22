@@ -147,6 +147,7 @@ def test_login_correlation_cookie_attributes_follow_debug_and_transport(
     client, settings, registration, debug, https, expect_secure
 ):
     settings.DEBUG = debug
+    settings.ENGAGE_INSECURE_LOCAL = False
     scheme = "https" if https else "http"
     response = client.get(
         "/lti/login/",
@@ -171,6 +172,7 @@ def test_launch_correlation_cookie_attributes_follow_debug_and_transport(
     # The launch cookie is the one continue checks, and it is the one Linux WebKit dropped
     # when it was always Secure; the login cookie already used Lax over plain http.
     settings.DEBUG = debug
+    settings.ENGAGE_INSECURE_LOCAL = False
     scheme = "https" if https else "http"
     attempt = _attempt(registration, expected_target=f"{scheme}://testserver/lti/launch/")
     client.cookies[CORRELATION_COOKIE] = "binding-1"
@@ -183,6 +185,42 @@ def test_launch_correlation_cookie_attributes_follow_debug_and_transport(
 
     assert response.status_code == 303
     _assert_correlation_cookie(response.cookies[CORRELATION_COOKIE], expect_secure)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("https", "expect_secure"), [(False, False), (True, True)])
+def test_login_and_launch_correlation_cookie_respect_insecure_local(
+    client, monkeypatch, settings, registration, deployment, https, expect_secure
+):
+    """ENGAGE_INSECURE_LOCAL drops Secure over plain http when DEBUG=False, keeping it on https."""
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = True
+    scheme = "https" if https else "http"
+
+    login_response = client.get(
+        "/lti/login/",
+        {
+            "iss": registration.issuer,
+            "client_id": registration.client_id,
+            "target_link_uri": f"{scheme}://testserver/lti/launch/",
+            "login_hint": "platform-user",
+        },
+        secure=https,
+    )
+    assert login_response.status_code == 302
+    _assert_correlation_cookie(login_response.cookies[CORRELATION_COOKIE], expect_secure)
+
+    attempt = _attempt(registration, expected_target=f"{scheme}://testserver/lti/launch/")
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: _claims(attempt=attempt, deployment=deployment),
+    )
+    launch_response = client.post(
+        "/lti/launch/", {"state": "state-1", "id_token": "opaque"}, secure=https
+    )
+    assert launch_response.status_code == 303
+    _assert_correlation_cookie(launch_response.cookies[CORRELATION_COOKIE], expect_secure)
 
 
 @pytest.mark.django_db

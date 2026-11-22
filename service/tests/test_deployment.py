@@ -95,6 +95,7 @@ def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.Comp
     )
     for key in (
         "ENGAGE_ALLOW_INSECURE_DEV",
+        "ENGAGE_INSECURE_LOCAL",
         "ENGAGE_TRUST_PROXY",
         "ENGAGE_TEST_FAKE_OAUTH",
         "ENGAGE_DR_ALLOW_PRIVATE_HOSTS",
@@ -525,3 +526,177 @@ def test_public_base_url_rejects_values_that_would_corrupt_built_urls(value: str
 
     assert result.returncode != 0
     assert "ENGAGE_PUBLIC_BASE_URL" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("env", "expect_secure_cookies", "expect_origins"),
+    [
+        (
+            {"DJANGO_DEBUG": "0"},
+            True,
+            ["https://engage.example.edu", "https://localhost", "https://127.0.0.1"],
+        ),
+        (
+            {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "0"},
+            True,
+            ["https://engage.example.edu", "https://localhost", "https://127.0.0.1"],
+        ),
+        (
+            {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "false"},
+            True,
+            ["https://engage.example.edu", "https://localhost", "https://127.0.0.1"],
+        ),
+        (
+            {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "1"},
+            False,
+            [
+                "http://engage.example.edu",
+                "https://engage.example.edu",
+                "http://localhost",
+                "https://localhost",
+                "http://127.0.0.1",
+                "https://127.0.0.1",
+            ],
+        ),
+        (
+            {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "true"},
+            False,
+            [
+                "http://engage.example.edu",
+                "https://engage.example.edu",
+                "http://localhost",
+                "https://localhost",
+                "http://127.0.0.1",
+                "https://127.0.0.1",
+            ],
+        ),
+    ],
+)
+def test_insecure_local_cookie_and_csrf_settings_with_debug_off(
+    env: dict[str, str | None],
+    expect_secure_cookies: bool,
+    expect_origins: list[str],
+) -> None:
+    """Verify ENGAGE_INSECURE_LOCAL relaxes cookie Secure flags and http CSRF origins."""
+    code = (
+        "import json, engage.project.settings as s; "
+        "print(json.dumps({"
+        "'session_secure': s.SESSION_COOKIE_SECURE, "
+        "'csrf_secure': s.CSRF_COOKIE_SECURE, "
+        "'origins': s.CSRF_TRUSTED_ORIGINS"
+        "}))"
+    )
+    result = _run_with_settings(code, env)
+
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["session_secure"] is expect_secure_cookies
+    assert data["csrf_secure"] is expect_secure_cookies
+    assert data["origins"] == expect_origins
+
+
+def test_insecure_local_rejects_https_public_base_url() -> None:
+    """Contradictory ENGAGE_INSECURE_LOCAL=1 with an https:// public URL must fail fast."""
+    result = _read_setting(
+        "ENGAGE_INSECURE_LOCAL",
+        {
+            "DJANGO_DEBUG": "0",
+            "ENGAGE_INSECURE_LOCAL": "1",
+            "ENGAGE_PUBLIC_BASE_URL": "https://engage.example.edu",
+        },
+    )
+
+    assert result.returncode != 0
+    assert (
+        "ENGAGE_INSECURE_LOCAL cannot be enabled when ENGAGE_PUBLIC_BASE_URL uses https://"
+        in result.stderr
+    )
+
+
+def test_insecure_local_accepts_http_public_base_url() -> None:
+    """ENGAGE_INSECURE_LOCAL=1 works with an http:// public URL under DJANGO_DEBUG=0."""
+    result = _read_setting(
+        "ENGAGE_PUBLIC_BASE_URL",
+        {
+            "DJANGO_DEBUG": "0",
+            "ENGAGE_INSECURE_LOCAL": "1",
+            "ENGAGE_PUBLIC_BASE_URL": "http://engage.example.edu",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == "http://engage.example.edu"
+
+
+def test_release_workflow_uses_least_privilege_permissions_and_gates_on_verify() -> None:
+    """Release workflow must restrict top-level permissions and gate releases on verify."""
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((repo_root / ".github/workflows/release.yml").read_text("utf-8"))
+
+    top_permissions = workflow.get("permissions", {})
+    assert top_permissions == {} or all(
+        scope == "read" for scope in top_permissions.values()
+    )
+
+    jobs = workflow["jobs"]
+    for release_job in ("docker-release", "packages-release"):
+        needs = jobs[release_job]["needs"]
+        needs_set = {needs} if isinstance(needs, str) else set(needs)
+        assert {"validate-tag", "verify"} <= needs_set
+
+    assert jobs["validate-tag"]["permissions"] == {"contents": "read"}
+    assert jobs["verify"]["permissions"] == {"contents": "read"}
+    assert jobs["docker-release"]["permissions"] == {"contents": "read", "packages": "write"}
+    assert jobs["packages-release"]["permissions"] == {"contents": "write"}
+
+
+def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
+    """Compose init and web services must expose proxy, insecure-local, secrets, and cache vars."""
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "compose.yml").read_text("utf-8"))
+
+    for service_name in ("engage-init", "engage"):
+        env_vars = compose["services"][service_name]["environment"]
+        assert env_vars["ENGAGE_TRUST_PROXY"] == "${ENGAGE_TRUST_PROXY:-1}"
+        assert env_vars["ENGAGE_INSECURE_LOCAL"] == "${ENGAGE_INSECURE_LOCAL:-0}"
+        assert env_vars["ENGAGE_SECRETS_KEY"] == "${ENGAGE_SECRETS_KEY:-}"
+        assert env_vars["ENGAGE_CACHE_DIR"] == "${ENGAGE_CACHE_DIR:-}"
+
+
+@pytest.mark.django_db
+def test_insecure_local_sets_non_secure_session_and_csrf_cookies(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With DEBUG=False and ENGAGE_INSECURE_LOCAL=True, session and CSRF cookies omit Secure."""
+    from engage.accounts.models import User
+    from engage.identity.models import LoginProvider
+
+    monkeypatch.setenv("DEPLOY_TEST_OAUTH_SECRET", "test-secret")
+    provider = LoginProvider.objects.create(
+        name="Plain HTTP Provider",
+        kind="openedx",
+        base_url="http://lms.example.edu",
+        client_id="client-1",
+        client_secret_env="DEPLOY_TEST_OAUTH_SECRET",
+        enabled=True,
+    )
+    user = User.objects.create_user(email="cookie-check@example.edu")
+
+    with override_settings(
+        DEBUG=False,
+        ENGAGE_INSECURE_LOCAL=True,
+        SESSION_COOKIE_SECURE=False,
+        CSRF_COOKIE_SECURE=False,
+    ):
+        session_res = client.get(f"/auth/login/{provider.id}/")
+        assert session_res.status_code == 302
+        assert "sessionid" in session_res.cookies
+        assert not session_res.cookies["sessionid"]["secure"]
+
+        client.force_login(user)
+        csrf_res = client.get("/api/v1/auth/me/")
+        assert csrf_res.status_code == 200
+        assert "csrftoken" in csrf_res.cookies
+        assert not csrf_res.cookies["csrftoken"]["secure"]

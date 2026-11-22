@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -58,6 +59,7 @@ def _env_list(name: str, default: str) -> list[str]:
 
 
 DEBUG = _env_bool("DJANGO_DEBUG", False)
+ENGAGE_INSECURE_LOCAL = _env_bool("ENGAGE_INSECURE_LOCAL", False)
 _INSECURE_SECRET_KEYS = {
     "",
     "CHANGE_ME",
@@ -83,7 +85,7 @@ _raw_hosts = _env_list("APP_PUBLIC_HOSTS", "localhost,127.0.0.1")
 ALLOWED_HOSTS = list(dict.fromkeys(_raw_hosts + ["localhost", "127.0.0.1"]))
 CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS", "")
 if not CSRF_TRUSTED_ORIGINS and ALLOWED_HOSTS:
-    _schemes = ("http", "https") if DEBUG else ("https",)
+    _schemes = ("http", "https") if (DEBUG or ENGAGE_INSECURE_LOCAL) else ("https",)
     _generated_origins: list[str] = []
     for _host in ALLOWED_HOSTS:
         _h = _host.strip()
@@ -203,6 +205,26 @@ def _database_from_url() -> dict[str, object]:
 
 DATABASES = {"default": _database_from_url()}
 
+ENGAGE_CACHE_DIR = _env("ENGAGE_CACHE_DIR")
+if ENGAGE_CACHE_DIR or not DEBUG:
+    CACHES: dict[str, dict[str, object]] = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "LOCATION": ENGAGE_CACHE_DIR
+            or str(
+                Path(tempfile.gettempdir())
+                / f"engage-cache-{getattr(os, 'getuid', lambda: 0)()}"
+            ),
+            "OPTIONS": {"MAX_ENTRIES": 10000},
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+
 AUTH_USER_MODEL = "accounts.User"
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -277,11 +299,11 @@ LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/"
 
 SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SECURE = not DEBUG
+SESSION_COOKIE_SECURE = not (DEBUG or ENGAGE_INSECURE_LOCAL)
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = 8 * 60 * 60
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not (DEBUG or ENGAGE_INSECURE_LOCAL)
 # Only trust X-Forwarded-Proto when a proxy we run sets it; otherwise clients can spoof it.
 SECURE_PROXY_SSL_HEADER = (
     ("HTTP_X_FORWARDED_PROTO", "https") if _env_bool("ENGAGE_TRUST_PROXY") else None
@@ -364,6 +386,10 @@ def _validated_public_base_url(value: str) -> str:
 ENGAGE_PUBLIC_BASE_URL = _validated_public_base_url(
     _env("ENGAGE_PUBLIC_BASE_URL", "http://testserver" if DEBUG else "")
 )
+if ENGAGE_INSECURE_LOCAL and ENGAGE_PUBLIC_BASE_URL.lower().startswith("https://"):
+    raise ImproperlyConfigured(
+        "ENGAGE_INSECURE_LOCAL cannot be enabled when ENGAGE_PUBLIC_BASE_URL uses https://"
+    )
 
 # LTI Dynamic Registration refuses openid_configuration and registration URLs that resolve to
 # loopback, private or link-local addresses. This switch lifts that for a moodle-docker CI stack

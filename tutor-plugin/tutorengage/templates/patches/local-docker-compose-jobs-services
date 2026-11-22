@@ -6,6 +6,7 @@ engage-job:
     # Local Engage is served through Caddy, so the init job's doctor must trust the proxy header
     # just as the web service does.
     ENGAGE_TRUST_PROXY: "1"
+    ENGAGE_INSECURE_LOCAL: "{% if ((ENGAGE_INSECURE_LOCAL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) and not ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     DATABASE_ADMIN_URL: "postgresql://{{ ENGAGE_DB_ADMIN_USER }}:{{ ENGAGE_DB_ADMIN_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"

@@ -51,14 +51,14 @@ jobs:
       DATABASE_URL: postgresql://postgres:ci-only-postgres-password@localhost:5432/engage
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.12.3"
           enable-cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -105,7 +105,7 @@ jobs:
 
       - name: Upload failure artifacts
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # Screenshots and logs only; connector.json and the invite URL stay out of the upload.
           name: moodle-e2e-${{ matrix.moodle-branch }}

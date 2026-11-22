@@ -22,6 +22,22 @@ if TYPE_CHECKING:
     from tutor.commands.compose import ComposeTaskRunner
 
 
+def _as_bool(value: object) -> bool:
+    """Coerce a Tutor config or environment value to a boolean.
+
+    Args:
+        value: Raw configuration or environment variable value.
+
+    Returns:
+        Boolean interpretation of the value.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
 def template_demo_course_archive(archive_path: str, base_url: str) -> bytes:
     """Unpack demo course archive in memory, replace target base URL, and repack.
 
@@ -155,7 +171,7 @@ def import_demo_course(context: Context, environment: Literal["dev", "local"]) -
         )
         raise click.Abort()
 
-    enable_https = bool(config.get("ENABLE_HTTPS", False))
+    enable_https = _as_bool(config.get("ENABLE_HTTPS", False))
     scheme = "https" if enable_https else "http"
     engage_host = str(config.get("ENGAGE_HOST", "engage.localhost"))
     if environment == "dev":
@@ -164,10 +180,22 @@ def import_demo_course(context: Context, environment: Literal["dev", "local"]) -
     else:
         base_url = f"{scheme}://{engage_host}"
 
-    if not enable_https and not os.environ.get("ENGAGE_INSECURE_LOCAL"):
+    insecure_configured = _as_bool(config.get("ENGAGE_INSECURE_LOCAL", False))
+    insecure_env = environment == "dev" and _as_bool(os.environ.get("ENGAGE_INSECURE_LOCAL", ""))
+    if not enable_https and not insecure_configured and not insecure_env:
+        if environment == "local":
+            guidance = (
+                "For local HTTP testing, run "
+                "'tutor config save --set ENGAGE_INSECURE_LOCAL=true' to silence this warning."
+            )
+        else:
+            guidance = (
+                "For local HTTP testing, run "
+                "'tutor config save --set ENGAGE_INSECURE_LOCAL=true' or set "
+                "ENGAGE_INSECURE_LOCAL=1 to silence this warning."
+            )
         fmt.echo_alert(
-            "Modern browsers require HTTPS for cross-origin LTI cookies in production. "
-            "For local HTTP testing, set ENGAGE_INSECURE_LOCAL=1 to silence this warning."
+            f"Modern browsers require HTTPS for cross-origin LTI cookies in production. {guidance}"
         )
 
     tar_path = importlib.resources.files("tutorengage") / "data" / "engage_demo_course.tar.gz"

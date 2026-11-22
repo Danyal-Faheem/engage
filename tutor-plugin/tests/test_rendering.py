@@ -152,6 +152,8 @@ def test_lms_init_task_renders_oauth_application_and_scheme(
 
     assert "./manage.py lms manage_user engage_service" in rendered
     assert "--client-secret" not in rendered
+    assert "--client-type" not in rendered
+    assert "client_type" not in rendered
 
     expected_redirect_uri = (
         f"{expected_scheme}://{config['ENGAGE_HOST']}/auth/callback/"
@@ -191,8 +193,13 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert 'internal_base_url="http://lms:8000"' in rendered
     assert 'provider.internal_base_url = "http://lms:8000"' in rendered
     assert "LoginProvider.objects.filter(id=provider_id).first()" in rendered
+    assert 'kind="openedx"' in rendered
+    assert "base_url=issuer" in rendered
+    assert "client_id=oauth_client_id" in rendered
     assert "LoginProvider.objects.create" in rendered
     assert "update(id=" not in rendered
+    assert "provider.id =" not in rendered
+    assert ".update(" not in rendered
     assert "login_provider=provider" in rendered
     assert "reg.login_provider = provider" in rendered
     assert "provider: {provider.id}" in rendered
@@ -483,6 +490,8 @@ def test_lms_init_task_renders_connector_configuration(tutor_config):
 
     # Secrets must not be passed as CLI arguments
     assert "--client-secret" not in rendered
+    assert "--client-type" not in rendered
+    assert "client_type" not in rendered
 
     # Secrets must be passed via environment variables to the shell command
     assert f'ENGAGE_OAUTH_CLIENT_SECRET="{config["ENGAGE_OAUTH_CLIENT_SECRET"]}"' in rendered
@@ -578,3 +587,57 @@ def test_brand_env_is_empty_by_default_and_not_derived_from_indigo(tutor_config)
 
     assert env_vars["ENGAGE_BRAND_PRIMARY_COLOR"] == ""
     assert env_vars["ENGAGE_BRAND_NAME"] == "Engage"
+
+
+def test_insecure_local_defaults_to_false(tutor_config):
+    _, _, config = tutor_config
+
+    assert config["ENGAGE_INSECURE_LOCAL"] is False
+
+
+@pytest.mark.parametrize(
+    ("insecure_local", "enable_https", "expected"),
+    [
+        (False, False, "0"),
+        (False, True, "0"),
+        (True, False, "1"),
+        (True, True, "0"),
+        ("false", False, "0"),
+        ("0", False, "0"),
+        ("true", False, "1"),
+        ("1", False, "1"),
+        ("true", "true", "0"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_insecure_local_env_var_follows_config_and_https(
+    tutor_config, template, service, insecure_local, enable_https, expected
+):
+    _, env, config = tutor_config
+    rendered_config = {
+        **config,
+        "ENGAGE_INSECURE_LOCAL": insecure_local,
+        "ENABLE_HTTPS": enable_https,
+    }
+    document = yaml.safe_load(env.render_file(rendered_config, *template))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["ENGAGE_INSECURE_LOCAL"] == expected
+
+
+def test_dev_compose_omits_insecure_local_because_debug_is_enabled(tutor_config):
+    """The dev overlay runs DJANGO_DEBUG=1 and merges over local/docker-compose.yml."""
+    _, env, config = tutor_config
+    document = yaml.safe_load(
+        env.render_file({**config, "ENGAGE_INSECURE_LOCAL": "true"}, "dev", "docker-compose.yml")
+    )
+    env_vars = document["services"]["engage"]["environment"]
+
+    assert env_vars["DJANGO_DEBUG"] == "1"
+    assert "ENGAGE_INSECURE_LOCAL" not in env_vars

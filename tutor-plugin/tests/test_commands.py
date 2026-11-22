@@ -267,10 +267,158 @@ def test_import_demo_course_warns_insecure_http(monkeypatch):
     )
     assert result.exit_code == 0
     assert "Modern browsers require HTTPS" in result.output
+    assert "ENGAGE_INSECURE_LOCAL=true" in result.output
+    assert "ENGAGE_INSECURE_LOCAL=1" in result.output
     assert (
         "Courseware URL: http://local.openedx.io:8000/courses/course-v1:Engage+ENG101+Demo/courseware/"
         in result.output
     )
+
+
+@pytest.mark.parametrize(
+    ("config_flag", "env_flag"),
+    [
+        (True, None),
+        ("true", None),
+        (False, "1"),
+        ("false", "true"),
+    ],
+)
+def test_import_demo_course_suppresses_http_alert_when_insecure_local_configured(
+    monkeypatch, config_flag, env_flag
+):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+
+    if env_flag is None:
+        monkeypatch.delenv("ENGAGE_INSECURE_LOCAL", raising=False)
+    else:
+        monkeypatch.setenv("ENGAGE_INSECURE_LOCAL", env_flag)
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": False,
+            "ENGAGE_INSECURE_LOCAL": config_flag,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code == 0
+    assert "Modern browsers require HTTPS" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("config_flag", "env_flag"),
+    [
+        ("0", None),
+        ("false", None),
+        ("0", "0"),
+        ("false", "false"),
+    ],
+)
+def test_import_demo_course_falsy_string_flags_do_not_suppress_http_alert(
+    monkeypatch, config_flag, env_flag
+):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+
+    if env_flag is None:
+        monkeypatch.delenv("ENGAGE_INSECURE_LOCAL", raising=False)
+    else:
+        monkeypatch.setenv("ENGAGE_INSECURE_LOCAL", env_flag)
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": False,
+            "ENGAGE_INSECURE_LOCAL": config_flag,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code == 0
+    assert "Modern browsers require HTTPS" in result.output
+
+
+def test_import_demo_course_local_ignores_host_env_and_requires_tutor_config(monkeypatch):
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+
+    monkeypatch.setenv("ENGAGE_INSECURE_LOCAL", "1")
+    monkeypatch.setattr(
+        "tutorengage.commands.LocalContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+
+    # Host env ENGAGE_INSECURE_LOCAL=1 does not reach local containers, so alert still fires.
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENABLE_HTTPS": False,
+            "ENGAGE_INSECURE_LOCAL": False,
+        },
+    )
+    warn_result = CliRunner().invoke(
+        engage_command,
+        ["import-demo-course", "--env", "local"],
+        obj=Context("/tmp"),
+    )
+    assert warn_result.exit_code == 0
+    assert "Modern browsers require HTTPS" in warn_result.output
+    assert "tutor config save --set ENGAGE_INSECURE_LOCAL=true" in warn_result.output
+    assert "ENGAGE_INSECURE_LOCAL=1" not in warn_result.output
+
+    # Only Tutor config suppresses the alert for --env local.
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENABLE_HTTPS": False,
+            "ENGAGE_INSECURE_LOCAL": True,
+        },
+    )
+    ok_result = CliRunner().invoke(
+        engage_command,
+        ["import-demo-course", "--env", "local"],
+        obj=Context("/tmp"),
+    )
+    assert ok_result.exit_code == 0
+    assert "Modern browsers require HTTPS" not in ok_result.output
 
 
 def test_import_demo_course_dev_courseware_url_and_lti_urls_use_ports(monkeypatch):
