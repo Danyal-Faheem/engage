@@ -21,7 +21,7 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
-| R3 | Portable LTI Advantage (NRPS, AGS) | ROADMAP |
+| 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | NEXT — planned in detail below (2026-11-22) |
 
 ---
 
@@ -69,8 +69,9 @@ These are settled. Changing one means updating this section first.
 - Business rules live in `service/src/engage/*/services.py`. Views and serializers only
   translate HTTP to service calls.
 - Lock order is fixed and must never be inverted: **Organization → Membership** and
-  **Event → Registration → CheckInAttempt**. All row locks are taken inside
-  `transaction.atomic()`.
+  **Event → Registration → CheckInAttempt** (extended in Stage 8 to
+  **Event → Registration → Attendance → EventLineItem → AgsScoreJob**). All row locks are
+  taken inside `transaction.atomic()`.
 - Every commit passes `make qa`. Anything touching locks or querysets also passes
   `DATABASE_URL=postgresql://… make test-postgres`.
 - One logical change per commit, Conventional Commits without scope, no AI attribution.
@@ -2437,6 +2438,404 @@ student launch and a sync run, with no CLI. Reduced pass on Moodle 5.3.
 `feat: report secret key health in doctor`, `feat: add connect to engage settings page`,
 `feat: push credentials from moodle`, `docs: document the moodle connect wizard`.
 
+---
+
+## Stage 8 — Portable LTI Advantage (NRPS 2.0 & AGS 2.0) — NEXT (planned 2026-11-22)
+
+**Goal:** Enable any LTI 1.3 platform (Canvas, Brightspace, Sakai, Moodle without `local_engage`)
+to use course-space roster sync via **NRPS 2.0** and event attendance gradebook passback via
+**AGS 2.0**, using Engage's existing `ToolKey` (`private_key_jwt`) and `http_guard` transport
+without platform-specific plugins or secrets.
+
+**Out of scope:**
+- Platform-specific REST connectors for Canvas or Brightspace (remain under **Later**).
+- NRPS group/section provisioning (`Capability.GROUPS` stays absent for NRPS; only course-level
+  memberships are synced).
+- AGS Results read-back UI or multi-point partial attendance rubrics (`scoreMaximum` defaults to
+  `1.0`: `1.0` present, `0.0` voided).
+- Replacing PyLTI1p3 for inbound launch validation.
+
+**How this stage keeps the settled decisions:**
+- **1/2. Self-hosted, multi-registration:** All service calls and tokens are scoped per
+  `LTIRegistration` and `LTIContext`. Access tokens live only in Django's cache.
+- **6/7. Identity & LTI-only fallback:** NRPS links `ExternalUser` solely via
+  `LTIIdentity(registration, subject = user_id)` — never by email, name, or username — and
+  `attach_lti_identity` links NRPS rows on OAuth binding/adoption after its adoption transaction.
+- **11. Staff authority:** Only `vocab/lis/v2/membership` context roles (`Instructor`,
+  `TeachingAssistant`, `Administrator`, including sub-roles such as
+  `membership/Instructor#PrimaryInstructor`) map to course-space `teaching_staff`; platform and
+  institution roles (`system/person#`, `institution/person#`) never grant course membership or
+  escalate privileges, and global Engage staff flags are never touched.
+
+### 8.1 LTI Advantage OAuth 2.0 Client & Dynamic Registration Scopes (M)
+
+1. **OAuth 2.0 client credentials & service HTTP client** (`service/src/engage/lti/advantage.py`,
+   `service/src/engage/http_guard.py`, `service/src/engage/lti/models.py`):
+   - **Exceptions:** `LTIAdvantageError` (base exception for service/configuration failures) and
+     `LTIAdvantageTokenError` (subclass for token-endpoint refusal, disabled registration,
+     invalid token responses, or missing active `ToolKey`; never includes raw assertions or access
+     tokens).
+   - **Registration enabled check:** `fetch_service_token` and `advantage_request` must reject
+     `registration.enabled is False` before reading the token cache or issuing any outbound call.
+   - **`build_client_assertion(registration, *, tool_key=None)`:** constructs and signs an RS256
+     JWT client assertion using the active `ToolKey` (`engage.lti.tool_keys.get_active_tool_key()`),
+     headers `{"kid": key.kid, "alg": "RS256", "typ": "JWT"}`, and claims:
+     - `iss`: `registration.client_id`
+     - `sub`: `registration.client_id`
+     - `aud`: `registration.auth_token_url`
+     - `iat`: current integer UTC timestamp
+     - `exp`: `iat + 300`
+     - `jti`: `secrets.token_urlsafe(16)`
+     - Explicitly **omits `nbf`** so minor platform clock skew does not reject assertions.
+   - **`LTIRegistration.allowed_service_origins` & `is_allowed_service_url(url, registration)`:**
+     - Add `allowed_service_origins = JSONField(default=list, blank=True)` on `lti.LTIRegistration`
+       (exposed in `LTIRegistrationAdmin`) for split-tenant cloud platforms where NRPS/AGS URLs sit
+       on a tenant origin (e.g. `https://<tenant>.instructure.com`) different from
+       `iss = https://canvas.instructure.com` and `auth_token_url = https://sso.canvaslms.com/...`.
+     - `is_allowed_service_url` validates NRPS and AGS service URLs before persistence or outbound
+       requests: enforces `len(url) <= 1000` (matching `URLField(max_length=1000)` so `launch_view`
+       never hits `DataError`), rejects empty strings, control characters, userinfo, and fragments;
+       enforces `https` unless `allow_http = bool(settings.DEBUG or getattr(settings, "ENGAGE_INSECURE_LOCAL", False))`
+       is true and the matched origin uses `http`; and requires the URL's origin/path to match
+       `registration.issuer` (via `url_is_under_site` / `origin_of`), the exact origin of
+       `{registration.auth_login_url, registration.auth_token_url, registration.platform_jwks_url, registration.login_provider.base_url}`
+       (when set), or an entry in `registration.allowed_service_origins`.
+   - **Duplicate `Link` header folding in `http_guard.py`:** fix `_read_guarded` in
+     `service/src/engage/http_guard.py` (line 603) so repeated HTTP response headers (e.g.
+     multiple `Link` headers for `rel="next"` and `rel="prev"` returned by Canvas/Brightspace/Sakai)
+     are folded with `", "` instead of overwritten when building the lowercased header dict, and
+     match `"next" in str(link.get("rel", "")).split()` when parsing `parse_header_links` output.
+   - **`fetch_service_token(registration, scopes, *, force_refresh=False)`:** requests an OAuth
+     2.0 access token via `POST registration.auth_token_url` (`grant_type=client_credentials`,
+     `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`,
+     `client_assertion=<jwt>`, `scope=<space-joined sorted scopes>`):
+     - **Transport:** routes `LTIRegistration.Source.DYNAMIC` (without
+       `trusted_internal_jwks_url`) through `http_guard.guarded_request` with aligned
+       `allow_http = bool(settings.DEBUG or getattr(settings, "ENGAGE_INSECURE_LOCAL", False))`
+       (and `DEBUG` + `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` for `allow_private`) so local Tutor/dev HTTP
+       platforms work end-to-end; routes `LTIRegistration.Source.MANUAL` (or
+       `trusted_internal_jwks_url`) through a manual bounded `requests.Session` (explicit
+       connect/read timeouts, `allow_redirects=False`, `check_declared_length` and
+       `read_capped_body`), mirroring `_jwks_session` in `service/src/engage/lti/services.py`.
+     - **Cache key & TTL clamp:** caches tokens only in Django's cache (never DB) under a key
+       scoped to `(registration.id, sha256(" ".join(sorted(scopes))))`. Computes
+       `ttl = min(max(0, int(expires_in) - 30), 3300)` and stores the token **only when
+       `ttl >= 5`** (short-lived or zero-TTL tokens are not cached).
+   - **`advantage_request(registration, method, url, *, scopes, ...)`:** checks
+     `registration.enabled`, verifies `url` with `is_allowed_service_url`, attaches
+     `Authorization: Bearer <token>` from `fetch_service_token`, uses the same dynamic-vs-manual
+     bounded transport (`allow_redirects=False`, `allow_http` aligned with `is_allowed_service_url`,
+     size/time caps), and implements **single-401 cache eviction + retry** (on HTTP `401`, evicts
+     the cached token for `(registration, scopes)`, calls `fetch_service_token(..., force_refresh=True)`,
+     and retries once).
+
+2. **Dynamic Registration scopes** (`service/src/engage/lti/registration.py`,
+   `service/tests/test_dynamic_registration.py`):
+   - Add `scopes_supported: tuple[str, ...] | None = None` to `PlatformConfiguration`, parsed from
+     the platform's OpenID configuration `scopes_supported` array when present.
+   - Define `LTI_ADVANTAGE_DESIRED_SCOPES` (omitting unused `result.readonly`):
+     - `https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly`
+     - `https://purl.imsglobal.org/spec/lti-ags/scope/lineitem`
+     - `https://purl.imsglobal.org/spec/lti-ags/scope/lineitem.readonly`
+     - `https://purl.imsglobal.org/spec/lti-ags/scope/score`
+   - Update `build_registration_request(base_url, *, scopes_supported=None)` in a
+     backward-compatible way: existing single-argument calls keep `"scope": ""`, while
+     `_post_registration` passes `configuration.scopes_supported` so `"scope"` requests the
+     ordered intersection of `LTI_ADVANTAGE_DESIRED_SCOPES` and `scopes_supported`. Update
+     `service/tests/test_dynamic_registration.py` (lines 301, 310, 379) where `_post_registration`
+     formerly expected `"scope": ""` / `build_registration_request(PUBLIC)` on fixtures that
+     advertise `scopes_supported`.
+
+### 8.2 NRPS 2.0 Roster & Course-Space Sync (L)
+
+1. **`LTIContext` NRPS extraction** (`service/src/engage/lti/models.py`, `lti/services.py`,
+   `lti/views.py`, `lti/admin.py`):
+   - Additive migration on `lti.LTIContext`:
+     - `nrps_memberships_url = URLField(max_length=1000, blank=True, default="")`
+     - `nrps_versions = JSONField(default=list, blank=True)`
+   - Expose NRPS/AGS fields read-only in `LTIContextAdmin`.
+   - In `validate_launch_claims` (`ValidatedLaunch`), read
+     `https://purl.imsglobal.org/spec/lti-nrps/claim/namesroleservice` (`context_memberships_url`
+     and `service_versions`). Validate `context_memberships_url` with `is_allowed_service_url`;
+     discard invalid, over-1000-char, or off-origin URLs without failing the launch. Persist changed
+     values on `LTIContext` in `launch_view`.
+
+2. **`Connector.Kind.LTI_NRPS`, `ExternalUser` length, & constraints**
+   (`service/src/engage/connectors/models.py`):
+   - Add `LTI_NRPS = "lti_nrps", "LTI Advantage (NRPS)"` to `Connector.Kind`.
+   - Alter `Connector.base_url` via migration to `blank=True` (`URLField(max_length=500, blank=True, ...)`)
+     so `full_clean()` does not fail `clean_fields()` before `Connector.clean()` runs.
+   - Alter `ExternalUser.external_user_id` from `max_length=255` to `max_length=512` (matching
+     `LTIIdentity.subject` so long LTI subjects never trigger PostgreSQL `DataError`).
+   - Replace unconditional `connectors_connector_kind_base_url_uniq` with:
+     - `connectors_connector_kind_base_url_uniq`: `UniqueConstraint(fields=("kind", "base_url"), condition=~Q(kind="lti_nrps"), name=...)`
+     - `connectors_connector_nrps_reg_uniq`: `UniqueConstraint(fields=("kind", "registration"), condition=Q(kind="lti_nrps"), name=...)`
+     - `connectors_connector_nrps_requires_reg`: `CheckConstraint(condition=~Q(kind="lti_nrps") | Q(registration__isnull=False), name=...)`
+   - In `Connector.clean()`:
+     - For `kind != Connector.Kind.LTI_NRPS` (or when `registration` is missing), enforce non-blank
+       `base_url`.
+     - For `kind == Connector.Kind.LTI_NRPS`:
+       - Require `registration` to be set.
+       - Reject non-null `login_provider` (`ValidationError({"login_provider": ...})`) so
+         `note_launch` always takes the `LTIIdentity` (`connector__login_provider__isnull=True`)
+         branch.
+       - Allow empty `client_secret_env` and `client_secret_encrypted` (no client secret needed).
+       - Skip `_require_lti_linking()` and `_require_lti_registration_on_same_site()`, and default
+         blank `base_url` from `registration.issuer` when present.
+   - **`engage_doctor`** (`service/src/engage/accounts/management/commands/engage_doctor.py`):
+     skip `_check_stored_secret` for `Connector.Kind.LTI_NRPS` and verify active `ToolKey` health
+     (alongside `NrpsConnectorAdapter.check()`).
+
+3. **`NrpsConnectorAdapter`** (`service/src/engage/connectors/adapters/lti_nrps.py`,
+   `connectors/adapters/base.py`, `connectors/adapters/__init__.py`):
+   - Reuse existing `Capability.ENROLLMENTS` (do NOT add a duplicate `Capability.ROSTER`); register
+     `Connector.Kind.LTI_NRPS` in `get_adapter`.
+   - Capabilities: `frozenset({Capability.ENROLLMENTS, Capability.USER_IDS_IN_ROSTER})` (no
+     `COURSE_CATALOGUE`, no `GROUPS`, no `SITE_GROUPS`, no `LTI_SUBJECT_IS_USER_ID`).
+   - `iter_enrollments(course_external_id)`: fetches the linked `LTIContext.nrps_memberships_url`
+     via `advantage_request` (`Accept: application/vnd.ims.lti-nrps.v2.membershipcontainer+json`,
+     scope `contextmembership.readonly`), translating `LTIAdvantageError` / `LTIAdvantageTokenError`
+     into `ConnectorHttpError` (preserving auth, rate-limit, transient, and size-limit error
+     classifications for `sync_course`).
+   - **Pagination & safety guards:** parses folded `Link` headers via
+     `requests.utils.parse_header_links` matching `"next" in str(link.get("rel", "")).split()`;
+     enforces an **exact-origin pagination guard** (every `next` URL must match the initial
+     `nrps_memberships_url` `(scheme, host, port)` origin and `is_allowed_service_url` before
+     sending the Bearer token), a **cycle guard** (`seen_urls`), and page/row cap guards
+     (`max_pages`, `ENGAGE_SYNC_MAX_ENROLLMENTS`).
+   - **Zero-PII member mapping:** constructs `RemoteMember(username="", external_user_id=user_id)`
+     from `member["user_id"]`, discarding `name`, `given_name`, `family_name`, `email`, `picture`,
+     and `lis_person_sourcedid`.
+   - **Context-membership-only role mapping:** requires at least one
+     `http(s)://purl.imsglobal.org/vocab/lis/v2/membership` context role (supporting both
+     `membership#<Role>` and sub-roles `membership/<Role>#...`, such as
+     `membership/Instructor#PrimaryInstructor` and `membership/TeachingAssistant#TeachingAssistant`).
+     Maps `Instructor`, `TeachingAssistant`, and `Administrator` context roles to
+     `"teaching_staff"`, maps other `vocab/lis/v2/membership` context roles (e.g. `Learner`,
+     `Member`) to `"learner"`, and **skips** members holding only `system/person#`,
+     `institution/person#`, or empty roles (`[]`) so platform-only accounts are neither enrolled nor
+     escalated.
+   - **Active status:** `is_active = member.get("status") in (None, "Active")` (inactive/deleted
+     members map to `is_active=False`).
+
+4. **Sync orchestration, precedence & identity linking** (`service/src/engage/connectors/services.py`,
+   `service/src/engage/identity/services.py`):
+   - **`sync_course` capability gating:**
+     - Gate `discover_courses` and `adapter.get_course` behind `Capability.COURSE_CATALOGUE` so
+       NRPS connectors do not fail catalogue jobs or archive courses on `get_course`; metadata
+       comes from the linked `LTIContext` (`title`, `label`).
+     - Gate `adapter.iter_groups`, `_group_memberships_drained`, `CourseGroupMembership` sync, and
+       stale-group deletion behind `Capability.GROUPS` so NRPS syncs skip all group operations
+       without failing or deleting existing groups/spaces.
+     - Re-check `course.tracked` and `course.lti_context` inside `sync_course`'s apply transaction
+       (abandoning cleanly if a concurrent native takeover cleared `lti_context` / `tracked`).
+     - Update `link_external_users` to link `LTI_NRPS` `ExternalUser` rows through
+       `LTIIdentity(registration=connector.registration, subject=external_user_id)`.
+   - **`note_launch` precedence & auto-provisioning:**
+     - Prefer native connectors (`OPENEDX`, `MOODLE`) ahead of `LTI_NRPS` when resolving existing
+       courses or connectors for `registration`.
+     - Skip `LTI_NRPS` auto-provisioning if **any** connector (`OPENEDX`, `MOODLE`, or `LTI_NRPS`,
+       enabled or disabled) already exists on `registration`, or when `context.nrps_memberships_url`
+       is blank. Only when no other connector exists on `registration` and
+       `context.nrps_memberships_url` is set, auto-provision inside a savepoint
+       (`with transaction.atomic():`) the `Connector` (`kind=LTI_NRPS`) and tracked `Course`
+       (`lti_context=context`), then enqueue a `LAUNCH` `SyncJob` under the existing
+       staleness/debounce rules.
+   - **Native connector handover/takeover without `Course.lti_context` collision:**
+     - When a native connector (`OPENEDX` or `MOODLE`) tracks, launches, or runs `reconcile_spaces`
+       for a course whose `LTIContext` is currently linked to an `LTI_NRPS` `Course`, atomically
+       clear `lti_context=None` and `tracked=False` on the `LTI_NRPS` `Course` before binding
+       `native_course.lti_context = ctx`. If `nrps_course.space` exists and `native_course.space is None`,
+       clear `nrps_course.space = None` (saving first) before attaching that space to
+       `native_course` (preserving `OneToOneField` uniqueness); if `native_course.space` already
+       exists, keep `native_course.space` and archive/detach `nrps_course.space` safely.
+   - **Deadlock-safe `attach_lti_identity` external user linking & `AgsScoreJob` transfer**
+     (`service/src/engage/identity/services.py`):
+     - Inside `attach_lti_identity`'s adoption `transaction.atomic()`, transfer `AgsScoreJob` rows
+       from `old_user` to `locked_oauth_user` (resolving any `(line_item, user)` unique conflict by
+       retaining/coalescing the newer `event_timestamp` row and deleting the stale duplicate before
+       updating `user`).
+     - Run `LTI_NRPS` `ExternalUser` linking (`external_user_id=pending.subject`, `user=oauth_user`)
+       and due `SyncJob` enqueueing **after** the adoption `transaction.atomic()` block across all
+       three return paths (newly created `LTIIdentity`, already-bound `existing_identity.user_id == oauth_user.pk`,
+       and orphan adoption) so `Membership <-> ExternalUser` row locks never invert.
+
+### 8.3 AGS 2.0 Attendance Gradebook Passback (L)
+
+1. **Models, admin, & migrations** (`service/src/engage/lti/models.py`, `lti/admin.py`):
+   - Add to `lti.LTIContext` (context-wide AGS capability only — never store per-resource
+     `ags_lineitem_url` on `LTIContext`):
+     - `ags_lineitems_url = URLField(max_length=1000, blank=True, default="")`
+     - `ags_scopes = JSONField(default=list, blank=True)`
+     Extracted from `https://purl.imsglobal.org/spec/lti-ags/claim/endpoint` (`lineitems`,
+     `scope`) in `validate_launch_claims` after `is_allowed_service_url` checks, and persisted on
+     `LTIContext` in `launch_view`.
+   - Add to `lti.PendingLaunch`:
+     - `ags_lineitem_url = URLField(max_length=1000, blank=True, default="")`
+     Extracted from `https://purl.imsglobal.org/spec/lti-ags/claim/endpoint` (`lineitem`) in
+     `validate_launch_claims` after `is_allowed_service_url` checks, and stored per-launch on
+     `PendingLaunch` (never on `LTIContext`) so concurrent launches of two events in the same course
+     never cross-bind gradebook columns.
+   - Add to `lti.DeepLinkSession`:
+     - `accept_lineitem = BooleanField(default=False)` (populated from
+       `deep_linking_settings.get("accept_lineitem", False)` via `PendingLaunch.deep_linking`).
+   - New model `lti.EventLineItem` (register read-only `EventLineItemAdmin`):
+     - `id` (`UUIDField` PK), `event` (`FK events.Event, PROTECT`), `context`
+       (`FK LTIContext, PROTECT`), `resource_link_id` (`CharField(512, blank=True, default="")`),
+       `lineitem_url` (`URLField(1000, blank=True, default="")`), `label`
+       (`CharField(255, blank=True, default="")`), `score_maximum` (`FloatField(default=1.0)`),
+       `resource_id` (`CharField(255, blank=True, default="")`), `tag`
+       (`CharField(255, default="attendance")`), `status` (`TextChoices`: `PENDING_LINK`, `ACTIVE`,
+       `DISABLED`), `created_by` (`FK User, null=True, blank=True, PROTECT`), `created_at`,
+       `updated_at`. Unique constraint on `(event, context)`.
+   - New model `lti.AgsScoreJob` (register read-only `AgsScoreJobAdmin`):
+     - Coalesced, 1-second monotonic gradebook delivery queue row per `(line_item, user)`:
+       `id` (`UUIDField` PK), `line_item` (`FK EventLineItem, CASCADE`), `user`
+       (`FK User, CASCADE`), `revision` (`PositiveIntegerField(default=1)`), `target_state`
+       (`TextChoices`: `PRESENT`, `VOIDED`), `event_timestamp` (`DateTimeField`),
+       `last_sent_timestamp` (`DateTimeField(null=True, blank=True)`), `status`
+       (`TextChoices`: `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `SKIPPED`), `not_before`
+       (`DateTimeField`), `attempts` (`PositiveSmallIntegerField(default=0)`), `claimed_at`,
+       `finished_at`, `error_code`, `error_detail`, `created_at`, `updated_at`.
+     - Unique constraint on `(line_item, user)` and index on `(status, not_before)`.
+
+2. **Deep Linking & frontend picker** (`service/src/engage/lti/deep_linking.py`,
+   `service/src/engage/lti/services.py`, `api/serializers.py`, `api/views.py`,
+   `frontend/src/components/deeplink/DeepLinkPicker.tsx`, `frontend/src/types/api.gen.ts`):
+   - Copy `accept_lineitem` from `PendingLaunch.deep_linking` in **both**
+     `resolve_post_launch_destination` (`lti/services.py:1461`) and `create_framed_deep_link_session`
+     (`lti/services.py:1800`).
+   - `DeepLinkSessionSerializer` & `DeepLinkViewSet.retrieve` (`api/views.py:2041`) expose
+     `can_create_lineitem: bool`, computed on `session.context` as
+     `bool(session.accept_lineitem and session.context and session.context.ags_lineitems_url and "https://purl.imsglobal.org/spec/lti-ags/scope/score" in (session.context.ags_scopes or []))`
+     (declarative Deep Linking may grant `score` without `lineitem` write scope).
+   - `DeepLinkRespondRequestSerializer` adds `create_line_item: bool = False`. `DeepLinkViewSet.respond`
+     rejects `create_line_item=True` unless `can_create_lineitem` is true and `items` is a single
+     `"event"` selection.
+   - `sign_deep_linking_response` includes the declarative `"lineItem"` object
+     (`{"scoreMaximum": 1.0, "label": event.title, "resourceId": f"engage:event:{event.id}", "tag": "attendance"}`)
+     on the `ltiResourceLink` content item when `create_line_item=True`.
+   - **Framed picker intent creation:** `DeepLinkViewSet.respond` creates or updates the
+     `EventLineItem` intent (`status=PENDING_LINK`, `resource_id=f"engage:event:{event.id}"`,
+     `tag="attendance"`) whenever `session.context is not None` and `create_line_item=True`,
+     including framed Deep Linking sessions where `session.user` is `None` (never touching
+     `DISABLED` rows unless re-enabled explicitly by staff).
+   - **`DeepLinkPicker.tsx` & generated API types:** when `session.data.can_create_lineitem` is true
+     and a single event is picked, renders a `"Create gradebook column for attendance"` toggle using
+     semantic neutral tokens (`bg-surface`, `border-border`, `text-text`, `text-muted`,
+     `bg-primary`, `rounded-control`) and a `>= 44px` touch target (`min-h-11`); automatically
+     resets `create_line_item=false` whenever selection changes away from a single event. Regenerate
+     `frontend/src/types/api.gen.ts` via `make frontend-api-types`.
+
+3. **Coupled launch binding & AGS score service** (`service/src/engage/lti/views.py`,
+   `service/src/engage/lti/services.py`, `service/src/engage/lti/ags.py`):
+   - **Coupled launch binding:** on `LtiResourceLinkRequest` with `engage_target="event:<uuid>"`,
+     `context`, and `resource_link_id`, bind inside `launch_view` from `launch.ags_lineitem_url`
+     (and `PendingLaunch.ags_lineitem_url` during continue/callback if needed — never reading
+     `LTIContext.ags_lineitem_url`): lock any matching `EventLineItem(event_id, context)` with
+     `status != DISABLED`, set `resource_link_id` (and `lineitem_url` if provided and currently
+     blank), promote `PENDING_LINK` to `ACTIVE` (never promoting `DISABLED`), and when
+     `lineitem_url` is supplied, requeue any `AgsScoreJob` on that `EventLineItem` currently marked
+     `SKIPPED` with `error_code="missing_lineitem"` (`status=QUEUED`, `attempts=0`,
+     `finished_at=None`, `error_code=""`, `error_detail=""`).
+   - **`build_scores_url(lineitem_url)`:** uses `urllib.parse.urlsplit` / `urlunsplit` to append
+     `/scores` to `path.rstrip("/")` while preserving query parameters.
+   - **AGS 2.0 media types:** send `Accept: application/vnd.ims.lis.v2.lineitemcontainer+json` on
+     lineitems `GET`, `Content-Type` / `Accept: application/vnd.ims.lis.v2.lineitem+json` on
+     lineitem `POST`, and `Content-Type: application/vnd.ims.lis.v1.score+json` on scores `POST`.
+   - **Lineitem discovery & creation fallback:** if `EventLineItem.lineitem_url` is blank when a
+     job runs, query `context.ags_lineitems_url` via `GET` (omitting blank `resource_link_id` /
+     `resource_id` / `tag` params, using `lineitem.readonly` or `lineitem` scope). Only if the
+     lookup misses and `lineitem` write scope is held — and avoiding `POST` duplicate creation on
+     `PENDING_LINK` unless lookup misses — create the lineitem via `POST context.ags_lineitems_url`.
+     Persist the resolved `EventLineItem.lineitem_url` and promote `PENDING_LINK -> ACTIVE` (never
+     promoting `DISABLED`) **before** acquiring the `AgsScoreJob` row lock (maintaining strict
+     `EventLineItem -> AgsScoreJob` lock order); if no lineitem URL is available, mark the job
+     `SKIPPED` (`error_code="missing_lineitem"`).
+   - **Multi-context privacy filter & user mapping:** before sending any score to
+     `line_item.context`, verify `user` either has an active `Enrollment` (or active space
+     membership) on the `Course` linked to `line_item.context` or holds a `LaunchGrant` for
+     `(user, context=line_item.context)` valid at the job's timestamp
+     `(issued_at <= job.event_timestamp <= expires_at)` (so logging out during the 1-second
+     coalesce window does not skip a valid check-in), and resolve `userId` from
+     `LTIIdentity(registration=context.deployment.registration, user=user).subject`. Otherwise mark
+     `AgsScoreJob` `SKIPPED` (`not_in_context` / `no_lti_identity`) without calling the platform.
+   - **Payloads:** `PRESENT` sends `scoreGiven: 1.0`; `VOIDED` sends `scoreGiven: 0.0`, both with
+     `scoreMaximum: line_item.score_maximum`, `activityProgress: "Completed"`,
+     `gradingProgress: "FullyGraded"`, `timestamp` (UTC ISO 8601 from monotonic `event_timestamp`),
+     and `userId`.
+   - **Race-free job claiming, hung recovery, & post-HTTP revision check:**
+     - Claim due jobs (`status=QUEUED`, `not_before <= now`, `line_item__status=ACTIVE`,
+       `registration.enabled=True`) using `select_for_update(skip_locked=True, of=("self",))`,
+       setting `status=RUNNING`, `claimed_at=now`, and recording `claimed_revision = job.revision`
+       before releasing the transaction for HTTP I/O. Recover hung `RUNNING` jobs whose
+       `claimed_at <= now - 30 min` back to `QUEUED` (matching `SyncJob` stale-claim recovery).
+     - In **both** 2xx success and 4xx/5xx/skip post-HTTP transactions, lock the `AgsScoreJob` row
+       and check `locked.revision != claimed_revision`: if superseded while HTTP was in flight,
+       transition `status = QUEUED, claimed_at = None, attempts = 0, finished_at = None, error_code = "", error_detail = ""`
+       so the newer state is sent next without out-of-order overwrites. Otherwise on 2xx set
+       `status = SUCCEEDED`, `last_sent_timestamp = job.event_timestamp`, `finished_at = now`.
+   - **Retry & terminal 4xx/5xx classification:**
+     - Transient failures (`408`, `409`, `429`, `5xx`, transport/timeout errors) increment
+       `attempts` and requeue with exponential backoff up to max attempts (`FAILED` once exhausted).
+     - Persistent `401` after the single forced token-refresh retry marks `status = FAILED`
+       (`error_code = "auth_failed"`) with bounded `error_detail`.
+     - Non-retryable client/schema errors (`400`, `403`, `404`, `415`, `422`) mark
+       `status = SKIPPED` with bounded `error_code` / `error_detail` (never including PII or tokens).
+
+4. **Strict lock order & worker/purge integration** (`service/src/engage/events/services.py`,
+   `connectors/management/commands/engage_sync.py`,
+   `accounts/management/commands/engage_purge_expired.py`):
+   - **Strict lock order:** refactor `void_attendance` and `restore_attendance` to read
+     `(event_id, registration_id)` unlocked first, and update `_attempt_self_check_in`,
+     `check_in_registration`, `void_attendance`, and `restore_attendance` in
+     `service/src/engage/events/services.py` so every function acquires row locks strictly in order
+     **`Event → Registration → Attendance → EventLineItem → AgsScoreJob`** inside
+     `transaction.atomic()`, using `of=("self",)` on `select_related` queries.
+   - **Coalescing & monotonic timestamps:** for every `EventLineItem` on the event with
+     `status in (PENDING_LINK, ACTIVE)`, lock/coalesce `AgsScoreJob`:
+     - On `restore_attendance`, compute `event_timestamp` using current monotonic `now`
+       (`max(now, prev + 1s)` 1-second resolution against `last_sent_timestamp` / previous
+       `event_timestamp`, never `checked_in_at`).
+     - If the locked `AgsScoreJob` is currently `status == RUNNING`, **keep `status = RUNNING`**
+       (never flip `RUNNING` back to `QUEUED`), increment `revision = F("revision") + 1`, and
+       update `target_state`, `event_timestamp`, and `not_before = now + 1s`.
+     - If the locked `AgsScoreJob` is not `RUNNING` (`QUEUED`, `SUCCEEDED`, `FAILED`, `SKIPPED`),
+       set `status = QUEUED`, increment `revision = F("revision") + 1`, update `target_state`,
+       `event_timestamp`, `not_before = now + 1s`, and reset `attempts = 0`, `claimed_at = None`,
+       `finished_at = None`, `error_code = ""`, `error_detail = ""`.
+   - **`engage_sync` (`--once` / `--loop`):** drains due `AgsScoreJob` rows (`not_before <= now`,
+     `status=QUEUED`, `registration.enabled=True`, plus 30-min hung `RUNNING` recovery) alongside
+     `SyncJob` rows, touching the worker heartbeat file after each job.
+   - **`engage_purge_expired`:** purges terminal `AgsScoreJob` rows (`SUCCEEDED`, `FAILED`,
+     `SKIPPED`) whose `finished_at <= retention_cutoff` in `BATCH_SIZE` batches.
+
+### 8.4 Acceptance & Verification
+
+- **Automated:** all Stage 8 unit and integration tests pass on SQLite (`make test`) and
+  PostgreSQL 16 (`make test-postgres`), including concurrency tests for 1-second coalescing,
+  mid-flight `RUNNING` revision supersession (success and failure paths), 30-minute hung job
+  recovery, strict lock order, `attach_lti_identity` adoption + `AgsScoreJob` transfer, and
+  native-vs-NRPS `Course.lti_context` handover.
+- **Full QA & migrations:** `make qa` passes (`ruff check`, `mypy`, `frontend-api-check`, Biome,
+  `tsc --noEmit`, Vitest, Vite production build), plus
+  `uv run --package engage-service python service/manage.py makemigrations --check --dry-run` and
+  `migrate --check`.
+- **Playwright E2E:** Deep Linking picker `"Create gradebook column for attendance"` toggle
+  verified at 375 px and 1280 px (light and dark), stubbed NRPS sync end-to-end, and stubbed AGS
+  check-in / void / restore passback end-to-end.
+- **Independent review:** `gemini-4-hydrogen-xhigh` review of the Stage 8 diff and test evidence;
+  verified findings fixed or recorded before Stage 8 is marked DONE.
+
+**Planned commits:** `docs: plan portable lti advantage nrps and ags`,
+`feat: add lti advantage oauth2 client and dynamic registration scopes`,
+`feat: add portable lti advantage nrps 2.0 roster and space sync`,
+`feat: add lti advantage ags 2.0 attendance gradebook passback`,
+`feat: wire deep linking gradebook toggle and check-in passback`,
+`test: add nrps, ags, and postgres concurrency coverage`.
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
 **R1 — Course-aware layer.** Planned in detail as **Stage 6** above (Open edX connector, mirror
@@ -2445,8 +2844,9 @@ models, course spaces, recommendations, instructor events, Deep Linking).
 **R2 — Moodle.** Planned in detail as **Stage 7** above (Dynamic Registration, `local_engage`
 companion plugin, Moodle connector).
 
-**R3 — Portable LTI Advantage.** NRPS rosters for platforms without a connector; AGS for
-attendance or co-curricular credit.
+**R3 — Portable LTI Advantage.** Planned in detail as **Stage 8** above (OAuth 2.0 client &
+Dynamic Registration scopes, NRPS 2.0 roster/course-space sync, AGS 2.0 attendance gradebook
+passback).
 
 **Later.** Canvas connector; institutional SAML/OIDC login providers.
 
