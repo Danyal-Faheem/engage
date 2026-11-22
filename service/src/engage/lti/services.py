@@ -71,6 +71,7 @@ LTI_ROLES_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/roles"
 LTI_CONTEXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/context"
 LTI_CUSTOM_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/custom"
 LTI_NRPS_CLAIM = "https://purl.imsglobal.org/spec/lti-nrps/claim/namesroleservice"
+LTI_AGS_CLAIM = "https://purl.imsglobal.org/spec/lti-ags/claim/endpoint"
 LAUNCH_PRESENTATION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/launch_presentation"
 RESOURCE_LAUNCH_MESSAGE = "LtiResourceLinkRequest"
 DEEP_LINKING_REQUEST_MESSAGE = "LtiDeepLinkingRequest"
@@ -348,6 +349,9 @@ class ValidatedLaunch:
     return_url: str = ""
     nrps_memberships_url: str = ""
     nrps_versions: tuple[str, ...] = ()
+    ags_lineitems_url: str = ""
+    ags_lineitem_url: str = ""
+    ags_scopes: tuple[str, ...] = ()
 
 
 def _digest(value: str) -> str:
@@ -1172,6 +1176,53 @@ def _extract_nrps_claim(
     return raw_url, versions
 
 
+def _extract_ags_claim(
+    claims: Mapping[str, Any],
+    registration: LTIRegistration,
+) -> tuple[str, str, tuple[str, ...]]:
+    """Extract and validate an optional LTI AGS 2.0 endpoint claim.
+
+    Invalid or off-origin endpoint URLs are discarded cleanly without failing the launch.
+
+    Args:
+        claims: Raw verified JWT claims mapping.
+        registration: The LTIRegistration constraining allowed service origins.
+
+    Returns:
+        Tuple of ``(lineitems_url, lineitem_url, scopes)``.
+    """
+    from .advantage import is_allowed_service_url
+
+    claim = claims.get(LTI_AGS_CLAIM)
+    if not isinstance(claim, dict):
+        return "", "", ()
+
+    raw_lineitems = claim.get("lineitems")
+    lineitems_url = (
+        raw_lineitems
+        if isinstance(raw_lineitems, str) and is_allowed_service_url(raw_lineitems, registration)
+        else ""
+    )
+
+    raw_lineitem = claim.get("lineitem")
+    lineitem_url = (
+        raw_lineitem
+        if isinstance(raw_lineitem, str) and is_allowed_service_url(raw_lineitem, registration)
+        else ""
+    )
+
+    raw_scope = claim.get("scope")
+    scopes: tuple[str, ...] = ()
+    if isinstance(raw_scope, list):
+        scopes = tuple(
+            dict.fromkeys(
+                item.strip() for item in raw_scope if isinstance(item, str) and item.strip()
+            )
+        )
+
+    return lineitems_url, lineitem_url, scopes
+
+
 def validate_launch_claims(
     claims: dict[str, Any],
     registration: LTIRegistration,
@@ -1311,10 +1362,12 @@ def validate_launch_claims(
             data = ""
 
         accept_multiple = bool(dl_settings.get("accept_multiple", False))
+        accept_lineitem = bool(dl_settings.get("accept_lineitem", False))
         deep_linking = {
             "return_url": return_url,
             "data": data,
             "accept_multiple": accept_multiple,
+            "accept_lineitem": accept_lineitem,
         }
 
     context = claims.get(LTI_CONTEXT_CLAIM)
@@ -1350,6 +1403,9 @@ def validate_launch_claims(
     nrps_memberships_url, nrps_versions = (
         _extract_nrps_claim(claims, registration) if context_id else ("", ())
     )
+    ags_lineitems_url, ags_lineitem_url, ags_scopes = (
+        _extract_ags_claim(claims, registration) if context_id else ("", "", ())
+    )
     return ValidatedLaunch(
         subject=subject,
         deployment_id=deployment_id,
@@ -1368,6 +1424,9 @@ def validate_launch_claims(
         return_url=_extract_safe_return_url(claims, registration),
         nrps_memberships_url=nrps_memberships_url,
         nrps_versions=nrps_versions,
+        ags_lineitems_url=ags_lineitems_url,
+        ags_lineitem_url=ags_lineitem_url,
+        ags_scopes=ags_scopes,
     )
 
 
@@ -1509,7 +1568,8 @@ def resolve_post_launch_destination(
             context=pending.context,
             return_url=dl_settings.get("return_url", ""),
             data=dl_settings.get("data", ""),
-            accept_multiple=dl_settings.get("accept_multiple", False),
+            accept_multiple=bool(dl_settings.get("accept_multiple", False)),
+            accept_lineitem=bool(dl_settings.get("accept_lineitem", False)),
             expires_at=timezone.now() + timedelta(minutes=30),
         )
         return f"/deep-link/{dl_session.id}"
@@ -1848,7 +1908,8 @@ def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSes
         context=pending.context,
         return_url=dl_settings.get("return_url", ""),
         data=dl_settings.get("data", ""),
-        accept_multiple=dl_settings.get("accept_multiple", False),
+        accept_multiple=bool(dl_settings.get("accept_multiple", False)),
+        accept_lineitem=bool(dl_settings.get("accept_lineitem", False)),
         framed=True,
         token_hash=_digest(token),
         expires_at=timezone.now() + FRAMED_DEEP_LINK_TTL,

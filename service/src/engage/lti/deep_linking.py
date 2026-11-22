@@ -51,8 +51,9 @@ def sign_deep_linking_response(
         raise DeepLinkNotConfiguredError("ENGAGE_PUBLIC_BASE_URL is not set.")
     launch_url = f"{base_url}/lti/launch/"
 
-    content_items: list[dict[str, Any]] = [
-        {
+    content_items: list[dict[str, Any]] = []
+    for item in items:
+        content_item: dict[str, Any] = {
             "type": "ltiResourceLink",
             "title": item["title"],
             "text": item.get("text", ""),
@@ -60,8 +61,9 @@ def sign_deep_linking_response(
             "custom": {"engage_target": item["target"]},
             "window": {"targetName": "_blank"},
         }
-        for item in items
-    ]
+        if item.get("line_item"):
+            content_item["lineItem"] = item["line_item"]
+        content_items.append(content_item)
 
     now_ts = int(timezone.now().timestamp())
     payload: dict[str, Any] = {

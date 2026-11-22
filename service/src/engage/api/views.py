@@ -60,6 +60,7 @@ from engage.events.services import (
     with_active_registration_count,
     with_viewer_state,
 )
+from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role
@@ -2052,6 +2053,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
             "id": session.id,
             "context": ctx_data,
             "accept_multiple": session.accept_multiple,
+            "can_create_lineitem": can_create_lineitem_for_session(session),
             "expires_at": session.expires_at,
         }
         return Response(DeepLinkSessionSerializer(data).data)
@@ -2136,6 +2138,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
         serializer = DeepLinkRespondRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         items = serializer.validated_data["items"]
+        create_line_item = bool(serializer.validated_data.get("create_line_item", False))
         token_session = self._token_session()
         viewer = self._viewer()
         user = cast(User, viewer)
@@ -2195,6 +2198,24 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                         raise PermissionDenied(f"Event {item_id} is not visible.")
                     validated_items.append(("event", ev))
 
+            if create_line_item:
+                if not can_create_lineitem_for_session(session):
+                    raise ValidationError(
+                        {
+                            "create_line_item": [
+                                "Gradebook line item creation is not enabled for this session."
+                            ]
+                        }
+                    )
+                if len(validated_items) != 1 or validated_items[0][0] != "event":
+                    raise ValidationError(
+                        {
+                            "create_line_item": [
+                                "A gradebook line item can only be created for one selected event."
+                            ]
+                        }
+                    )
+
             if session.context and session.user is not None:
                 for item_type, obj in validated_items:
                     if item_type == "org":
@@ -2212,6 +2233,14 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                             deep_link_session=session,
                         )
 
+            if create_line_item and session.context is not None:
+                selected_event = cast(Event, validated_items[0][1])
+                upsert_event_line_item_intent(
+                    event=selected_event,
+                    context=session.context,
+                    created_by=session.user,
+                )
+
             content_items = []
             for item_type, obj in validated_items:
                 if item_type == "org":
@@ -2225,13 +2254,19 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                     )
                 elif item_type == "event":
                     ev_obj = cast(Event, obj)
-                    content_items.append(
-                        {
-                            "title": ev_obj.title,
-                            "text": ev_obj.organization.name,
-                            "target": f"event:{ev_obj.id}",
+                    item_payload: dict[str, Any] = {
+                        "title": ev_obj.title,
+                        "text": ev_obj.organization.name,
+                        "target": f"event:{ev_obj.id}",
+                    }
+                    if create_line_item:
+                        item_payload["line_item"] = {
+                            "scoreMaximum": 1.0,
+                            "label": ev_obj.title[:255],
+                            "resourceId": f"engage:event:{ev_obj.id}",
+                            "tag": "attendance",
                         }
-                    )
+                    content_items.append(item_payload)
 
             try:
                 signed_jwt = sign_deep_linking_response(session, content_items)

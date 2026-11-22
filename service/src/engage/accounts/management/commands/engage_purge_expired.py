@@ -15,6 +15,7 @@ from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt
 from engage.lti.models import (
+    AgsScoreJob,
     ConnectAssertion,
     DeepLinkSession,
     LaunchGrant,
@@ -80,6 +81,15 @@ class Command(BaseCommand):
             finished_at__isnull=False,
             finished_at__lte=retention_cutoff,
         )
+        ags_job_qs = AgsScoreJob.objects.filter(
+            status__in=[
+                AgsScoreJob.Status.SUCCEEDED,
+                AgsScoreJob.Status.FAILED,
+                AgsScoreJob.Status.SKIPPED,
+            ],
+            finished_at__isnull=False,
+            finished_at__lte=retention_cutoff,
+        )
         ext_user_delete_qs = ExternalUser.objects.filter(
             user__isnull=True,
             enrollments__isnull=True,
@@ -110,6 +120,7 @@ class Command(BaseCommand):
             ("DeepLinkSession", DeepLinkSession, deeplink_qs),
             ("ConnectAssertion", ConnectAssertion, connect_qs),
             ("SyncJob", SyncJob, sync_job_qs),
+            ("AgsScoreJob", AgsScoreJob, ags_job_qs),
             ("Enrollment", Enrollment, enrollment_qs),
             ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Course", Course, course_qs),

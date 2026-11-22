@@ -116,6 +116,7 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [picked, setPicked] = useState<PickedItem[]>([]);
+  const [createLineItem, setCreateLineItem] = useState(false);
   const footerButtonRef = useRef<HTMLButtonElement>(null);
   // Set when a single choice was made; focus waits until the footer button is enabled.
   const focusFooterAfterPick = useRef(false);
@@ -129,6 +130,12 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
     if (focusFooterAfterPick.current && picked.length > 0) {
       focusFooterAfterPick.current = false;
       footerButtonRef.current?.focus();
+    }
+  }, [picked]);
+
+  useEffect(() => {
+    if (picked.length !== 1 || picked[0]?.type !== "event") {
+      setCreateLineItem(false);
     }
   }, [picked]);
 
@@ -166,7 +173,13 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
     );
   }
 
-  const { accept_multiple: acceptMultiple, context } = session.data;
+  const {
+    accept_multiple: acceptMultiple,
+    can_create_lineitem: canCreateLineitem,
+    context,
+  } = session.data;
+  const canShowLineItemToggle =
+    Boolean(canCreateLineitem) && picked.length === 1 && picked[0]?.type === "event";
   const items = candidates.data?.pages.flatMap((page) => page.results) ?? [];
 
   const isPicked = (candidate: DeepLinkCandidate): boolean =>
@@ -194,7 +207,10 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
   const submit = () => {
     if (picked.length === 0) return;
     respond.mutate(
-      { items: picked.map(({ type, id }) => ({ type, id })) },
+      {
+        items: picked.map(({ type, id }) => ({ type, id })),
+        create_line_item: canShowLineItemToggle ? createLineItem : false,
+      },
       {
         onSuccess: (response) => {
           if (framedSessionId) {
@@ -372,6 +388,18 @@ export const DeepLinkPicker: React.FC<{ framedSessionId?: string }> = ({ framedS
             </div>
           )}
         </>
+      )}
+
+      {canShowLineItemToggle && (
+        <label className="min-h-11 flex items-center gap-3 rounded-control border border-border bg-surface px-3.5 py-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={createLineItem}
+            onChange={(event) => setCreateLineItem(event.target.checked)}
+            className="h-4 w-4 accent-primary rounded"
+          />
+          <span className="text-body text-text">Create gradebook column for attendance</span>
+        </label>
       )}
 
       {/* Sticky footer: the count, the replace rule and the submit action. */}

@@ -1334,6 +1334,8 @@ export interface components {
     /** @description Request payload containing items chosen in deep link picker. */
     DeepLinkRespondRequest: {
       items: components["schemas"]["DeepLinkItemInput"][];
+      /** @default false */
+      create_line_item: boolean;
     };
     /** @description Response payload containing return parameters and signed JWT. */
     DeepLinkRespondResponse: {
@@ -1346,6 +1348,7 @@ export interface components {
       id: string;
       context: components["schemas"]["DeepLinkContext"] | null;
       accept_multiple: boolean;
+      can_create_lineitem: boolean;
       /** Format: date-time */
       expires_at: string;
     };

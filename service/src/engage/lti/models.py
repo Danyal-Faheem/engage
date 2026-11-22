@@ -252,6 +252,8 @@ class LTIContext(models.Model):
     context_type = models.JSONField(default=list, blank=True)
     nrps_memberships_url = models.URLField(max_length=1000, blank=True, default="")
     nrps_versions = models.JSONField(default=list, blank=True)
+    ags_lineitems_url = models.URLField(max_length=1000, blank=True, default="")
+    ags_scopes = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -374,6 +376,7 @@ class PendingLaunch(models.Model):
     engage_target = models.CharField(max_length=64, blank=True, default="")
     deep_linking = models.JSONField(null=True, blank=True)
     return_url = models.CharField(max_length=2048, blank=True, default="")
+    ags_lineitem_url = models.URLField(max_length=1000, blank=True, default="")
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -478,6 +481,7 @@ class DeepLinkSession(models.Model):
     data = models.TextField(blank=True)
     signed_jwt = models.TextField(blank=True, default="")
     accept_multiple = models.BooleanField(default=False)
+    accept_lineitem = models.BooleanField(default=False)
     # Framed picker (stage 7.6): the session is reached through a single-use bearer token whose
     # sha256 is stored here, no browser session is written, and `user` is null when the LTI
     # subject has no Engage identity yet.
@@ -547,3 +551,123 @@ class ConnectAssertion(models.Model):
     def __str__(self) -> str:
         """Return a short description without the token id."""
         return f"Connect assertion for {self.registration_id}"
+
+
+class EventLineItem(models.Model):
+    """Per-context AGS 2.0 gradebook line item linked to an Engage event."""
+
+    class Status(models.TextChoices):
+        """Line item lifecycle state."""
+
+        PENDING_LINK = "pending_link", "Pending link"
+        ACTIVE = "active", "Active"
+        DISABLED = "disabled", "Disabled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(
+        "events.Event",
+        on_delete=models.PROTECT,
+        related_name="lti_line_items",
+    )
+    context = models.ForeignKey(
+        LTIContext,
+        on_delete=models.PROTECT,
+        related_name="event_line_items",
+    )
+    resource_link_id = models.CharField(max_length=512, blank=True, default="")
+    lineitem_url = models.URLField(max_length=1000, blank=True, default="")
+    label = models.CharField(max_length=255, blank=True, default="")
+    score_maximum = models.FloatField(default=1.0)
+    resource_id = models.CharField(max_length=255, blank=True, default="")
+    tag = models.CharField(max_length=255, default="attendance")
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.PENDING_LINK,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="created_lti_line_items",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("event", "context"),
+                name="lti_event_line_item_event_ctx_uniq",
+            )
+        ]
+        ordering = ("-created_at", "id")
+
+    def __str__(self) -> str:
+        """Return string representation of the event line item."""
+        return f"{self.label or self.event_id} ({self.context_id}, {self.status})"
+
+
+class AgsScoreJob(models.Model):
+    """Coalesced, monotonic AGS 2.0 gradebook score passback queue entry."""
+
+    class TargetState(models.TextChoices):
+        """Attendance score state to deliver to the LMS gradebook."""
+
+        PRESENT = "present", "Present"
+        VOIDED = "voided", "Voided"
+
+    class Status(models.TextChoices):
+        """Delivery queue status choices."""
+
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        SUCCEEDED = "succeeded", "Succeeded"
+        FAILED = "failed", "Failed"
+        SKIPPED = "skipped", "Skipped"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    line_item = models.ForeignKey(
+        EventLineItem,
+        on_delete=models.CASCADE,
+        related_name="score_jobs",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="ags_score_jobs",
+    )
+    revision = models.PositiveIntegerField(default=1)
+    target_state = models.CharField(max_length=16, choices=TargetState.choices)
+    event_timestamp = models.DateTimeField()
+    last_sent_timestamp = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.QUEUED,
+    )
+    not_before = models.DateTimeField(default=timezone.now)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_code = models.CharField(max_length=64, blank=True, default="")
+    error_detail = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("line_item", "user"),
+                name="lti_ags_score_job_item_user_uniq",
+            )
+        ]
+        indexes = [
+            models.Index(fields=("status", "not_before"), name="lti_ags_job_status_nb_idx"),
+        ]
+        ordering = ("not_before", "created_at", "id")
+
+    def __str__(self) -> str:
+        """Return safe string representation of the AGS score job."""
+        return f"AgsScoreJob {self.id} [{self.target_state}] ({self.status})"

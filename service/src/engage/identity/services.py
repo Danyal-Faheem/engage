@@ -13,7 +13,7 @@ from engage.connectors.services import link_external_users_for, link_lti_externa
 from engage.events.models import Registration
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
-from engage.lti.models import LaunchGrant, LTIIdentity, PendingLaunch
+from engage.lti.models import AgsScoreJob, LaunchGrant, LTIIdentity, PendingLaunch
 from engage.organizations.models import Membership
 
 logger = logging.getLogger(__name__)
@@ -111,6 +111,86 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
             )
             link_external_users_for(account)
             return user
+
+
+def _transfer_ags_score_jobs(old_user: User, target_user: User) -> None:
+    """Transfer ``AgsScoreJob`` rows from an adopted orphan user to ``target_user``.
+
+    Locks all jobs for both users in primary-key order and resolves ``(line_item, user)``
+    collisions by keeping the newer ``event_timestamp`` and preserving the latest
+    ``last_sent_timestamp`` and highest revision. Running target jobs are updated in place
+    so an in-flight worker sees the revision bump without hitting ``DoesNotExist``.
+
+    Args:
+        old_user: Deactivated orphan user being adopted.
+        target_user: Authenticated target user receiving the LTI identity.
+    """
+    locked_jobs = list(
+        AgsScoreJob.objects.select_for_update(of=("self",))
+        .filter(user_id__in=[old_user.pk, target_user.pk])
+        .order_by("line_item_id", "pk")
+    )
+    old_jobs = [job for job in locked_jobs if job.user_id == old_user.pk]
+    if not old_jobs:
+        return
+    target_by_item = {job.line_item_id: job for job in locked_jobs if job.user_id == target_user.pk}
+    for old_job in old_jobs:
+        target_job = target_by_item.get(old_job.line_item_id)
+        if target_job is None:
+            old_job.user = target_user
+            old_job.save(update_fields=["user", "updated_at"])
+            continue
+
+        latest_sent = max(
+            (
+                ts
+                for ts in (old_job.last_sent_timestamp, target_job.last_sent_timestamp)
+                if ts is not None
+            ),
+            default=None,
+        )
+        next_revision = max(old_job.revision, target_job.revision) + 1
+        if old_job.event_timestamp > target_job.event_timestamp:
+            if target_job.status == AgsScoreJob.Status.RUNNING:
+                target_job.target_state = old_job.target_state
+                target_job.event_timestamp = old_job.event_timestamp
+                target_job.not_before = old_job.not_before
+                target_job.last_sent_timestamp = latest_sent
+                target_job.revision = next_revision
+                target_job.save(
+                    update_fields=[
+                        "target_state",
+                        "event_timestamp",
+                        "not_before",
+                        "last_sent_timestamp",
+                        "revision",
+                        "updated_at",
+                    ]
+                )
+                old_job.delete()
+            else:
+                target_job.delete()
+                old_job.user = target_user
+                old_job.last_sent_timestamp = latest_sent
+                old_job.revision = next_revision
+                old_job.save(
+                    update_fields=["user", "last_sent_timestamp", "revision", "updated_at"]
+                )
+        else:
+            update_fields: list[str] = []
+            if latest_sent is not None and (
+                target_job.last_sent_timestamp is None
+                or latest_sent > target_job.last_sent_timestamp
+            ):
+                target_job.last_sent_timestamp = latest_sent
+                update_fields.append("last_sent_timestamp")
+            if old_job.revision >= target_job.revision:
+                target_job.revision = next_revision
+                update_fields.append("revision")
+            if update_fields:
+                update_fields.append("updated_at")
+                target_job.save(update_fields=update_fields)
+            old_job.delete()
 
 
 def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
@@ -224,6 +304,7 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             Membership.objects.filter(user=old_user).update(user=locked_oauth_user)
             Registration.objects.filter(user=old_user).update(user=locked_oauth_user)
             LaunchGrant.objects.filter(user=old_user).update(user=locked_oauth_user)
+            _transfer_ags_score_jobs(old_user, locked_oauth_user)
 
             # Rebind identity
             existing_identity.user = locked_oauth_user

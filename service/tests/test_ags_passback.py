@@ -1,0 +1,1315 @@
+"""Comprehensive tests for Milestone 8.3 (AGS 2.0 Attendance Gradebook Passback)."""
+
+from __future__ import annotations
+
+import io
+import json
+import secrets
+from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
+
+import jwt
+import pytest
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.test import Client
+from django.utils import timezone
+from jwt.algorithms import RSAAlgorithm
+
+from engage.accounts.models import User
+from engage.connectors.models import Connector, Course, Enrollment, ExternalUser
+from engage.events.models import ContextEvent, Event
+from engage.events.services import (
+    check_in_registration,
+    register_for_event,
+    restore_attendance,
+    self_check_in,
+    void_attendance,
+)
+from engage.identity.models import LoginProvider, ProviderAccount
+from engage.identity.services import attach_lti_identity
+from engage.lti.advantage import AdvantageResponse, LTIAdvantageError
+from engage.lti.ags import (
+    AGS_LINEITEM_READONLY_SCOPE,
+    AGS_LINEITEM_SCOPE,
+    AGS_SCORE_SCOPE,
+    LINEITEM_CONTAINER_MEDIA_TYPE,
+    LINEITEM_MEDIA_TYPE,
+    SCORE_MEDIA_TYPE,
+    build_scores_url,
+    claim_next_ags_score_job,
+    process_ags_score_job,
+    process_next_ags_score_job,
+    recover_hung_ags_score_jobs,
+)
+from engage.lti.models import (
+    AgsScoreJob,
+    DeepLinkSession,
+    EventLineItem,
+    LaunchGrant,
+    LTIContext,
+    LTIDeployment,
+    LTIIdentity,
+    LTIRegistration,
+    OIDCLoginAttempt,
+    PendingLaunch,
+)
+from engage.lti.services import (
+    CORRELATION_COOKIE,
+    DEEP_LINKING_CONTENT_ITEMS_CLAIM,
+    DEEP_LINKING_REQUEST_MESSAGE,
+    LTI_AGS_CLAIM,
+    LTI_CONTEXT_CLAIM,
+    LTI_CUSTOM_CLAIM,
+    LTI_DEPLOYMENT_CLAIM,
+    LTI_MESSAGE_TYPE_CLAIM,
+    LTI_RESOURCE_LINK_CLAIM,
+    LTI_ROLES_CLAIM,
+    LTI_TARGET_CLAIM,
+    LTI_VERSION_CLAIM,
+    RESOURCE_LAUNCH_MESSAGE,
+    ROLE_PREFIX,
+    _digest,
+    create_framed_deep_link_session,
+    resolve_post_launch_destination,
+    validate_launch_claims,
+)
+from engage.lti.tool_keys import rotate_tool_key
+from engage.organizations.models import Membership, Organization
+
+HEADER_DL = "HTTP_X_ENGAGE_DEEP_LINK"
+
+
+@pytest.fixture
+def registration(db: Any) -> LTIRegistration:
+    """Create an enabled LTI registration."""
+    return LTIRegistration.objects.create(
+        issuer="https://lms.example.test",
+        client_id="engage-client",
+        auth_login_url="https://lms.example.test/oidc/auth",
+        auth_token_url="https://lms.example.test/oauth/token",
+        platform_jwks_url="https://lms.example.test/.well-known/jwks.json",
+    )
+
+
+@pytest.fixture
+def deployment(registration: LTIRegistration) -> LTIDeployment:
+    """Create an LTI deployment."""
+    return LTIDeployment.objects.create(registration=registration, deployment_id="dep-1")
+
+
+@pytest.fixture
+def context(deployment: LTIDeployment) -> LTIContext:
+    """Create an LTI context with AGS capabilities."""
+    return LTIContext.objects.create(
+        deployment=deployment,
+        context_id="course-101",
+        title="Software Engineering",
+        label="CS101",
+        ags_lineitems_url="https://lms.example.test/api/ags/101/lineitems",
+        ags_scopes=[AGS_LINEITEM_SCOPE, AGS_SCORE_SCOPE],
+    )
+
+
+@pytest.fixture
+def instructor(db: Any) -> User:
+    """Create an instructor user."""
+    return User.objects.create_user(
+        email="instructor@example.edu",
+        display_name="Prof Ada",
+    )
+
+
+@pytest.fixture
+def learner(db: Any) -> User:
+    """Create a learner user."""
+    return User.objects.create_user(
+        email="learner@example.edu",
+        display_name="Student Bob",
+    )
+
+
+@pytest.fixture
+def club(instructor: User) -> Organization:
+    """Create a listed organization with instructor as officer."""
+    org = Organization.objects.create(
+        slug="robotics-club",
+        name="Robotics Club",
+        created_by=instructor,
+        visibility=Organization.Visibility.LISTED,
+    )
+    Membership.objects.create(
+        organization=org,
+        user=instructor,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+    )
+    return org
+
+
+@pytest.fixture
+def event(club: Organization, instructor: User) -> Event:
+    """Create a published campus event."""
+    now = timezone.now()
+    return Event.objects.create(
+        organization=club,
+        creator=instructor,
+        title="Autonomous Drone Lab",
+        status=Event.Status.PUBLISHED,
+        audience=Event.Audience.CAMPUS,
+        starts_at=now - timedelta(minutes=10),
+        ends_at=now + timedelta(hours=2),
+        checkin_pin="123456",
+    )
+
+
+@pytest.fixture
+def second_event(club: Organization, instructor: User) -> Event:
+    """Create a second published campus event."""
+    now = timezone.now()
+    return Event.objects.create(
+        organization=club,
+        creator=instructor,
+        title="Sensor Calibration Workshop",
+        status=Event.Status.PUBLISHED,
+        audience=Event.Audience.CAMPUS,
+        starts_at=now - timedelta(minutes=10),
+        ends_at=now + timedelta(hours=2),
+        checkin_pin="654321",
+    )
+
+
+def _attempt(
+    registration: LTIRegistration,
+    *,
+    state: str = "state-ags",
+    nonce: str = "nonce-ags",
+    binding: str = "bind-ags",
+) -> OIDCLoginAttempt:
+    return OIDCLoginAttempt.objects.create(
+        registration=registration,
+        state_hash=_digest(state),
+        nonce_hash=_digest(nonce),
+        browser_binding_hash=_digest(binding),
+        expected_target="http://testserver/lti/launch/",
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+
+
+def _elevated_grant(client: Client, user: User, context: LTIContext) -> LaunchGrant:
+    client.force_login(user)
+    session = client.session
+    if not session.session_key:
+        session.save()
+    now = timezone.now()
+    return LaunchGrant.objects.create(
+        user=user,
+        session_key=_digest(session.session_key),
+        registration=context.deployment.registration,
+        deployment=context.deployment,
+        context=context,
+        resource_link_id="rl-dl",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        expires_at=now + timedelta(hours=1),
+        elevated_role_expires_at=now + timedelta(minutes=30),
+    )
+
+
+def _enroll_user(context: LTIContext, user: User, subject: str) -> Enrollment:
+    reg = context.deployment.registration
+    connector, _ = Connector.objects.get_or_create(
+        kind=Connector.Kind.LTI_NRPS,
+        registration=reg,
+        defaults={"name": "NRPS", "base_url": reg.issuer},
+    )
+    course, _ = Course.objects.get_or_create(
+        connector=connector,
+        external_id=context.context_id,
+        defaults={"lti_context": context, "title": context.title, "tracked": True},
+    )
+    if course.lti_context_id != context.pk:
+        course.lti_context = context
+        course.save(update_fields=["lti_context"])
+    LTIIdentity.objects.get_or_create(registration=reg, subject=subject, defaults={"user": user})
+    ext_user, _ = ExternalUser.objects.get_or_create(
+        connector=connector,
+        external_user_id=subject,
+        defaults={"user": user},
+    )
+    if ext_user.user_id != user.pk:
+        ext_user.user = user
+        ext_user.save(update_fields=["user"])
+    enrollment, _ = Enrollment.objects.update_or_create(
+        course=course,
+        external_user=ext_user,
+        defaults={"role": Enrollment.Role.LEARNER, "is_active": True},
+    )
+    return enrollment
+
+
+# ---------------------------------------------------------------------------
+# 1. URL construction & AGS claim extraction
+# ---------------------------------------------------------------------------
+
+
+def test_build_scores_url_preserves_query_and_strips_trailing_slash() -> None:
+    """Verify build_scores_url handles Moodle query strings, trailing slashes, and fragments."""
+    assert (
+        build_scores_url(
+            "https://moodle.example.edu/mod/lti/services.php/2/lineitems/5/lineitem?type_id=5"
+        )
+        == "https://moodle.example.edu/mod/lti/services.php/2/lineitems/5/lineitem/scores?type_id=5"
+    )
+    assert (
+        build_scores_url("https://lms.example.test/api/ags/101/lineitems/42/")
+        == "https://lms.example.test/api/ags/101/lineitems/42/scores"
+    )
+    assert (
+        build_scores_url("https://lms.example.test/lineitems/42#frag")
+        == "https://lms.example.test/lineitems/42/scores"
+    )
+
+
+@pytest.mark.django_db
+def test_validate_launch_claims_extracts_ags_and_discards_off_origin(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+) -> None:
+    """AGS endpoint URLs on registration origin are kept; off-origin URLs are discarded."""
+    attempt = _attempt(registration)
+    now_ts = timezone.now().timestamp()
+    claims = {
+        "iss": registration.issuer,
+        "aud": registration.client_id,
+        "sub": "sub-1",
+        "nonce": "nonce-ags",
+        "iat": now_ts - 1,
+        "exp": now_ts + 300,
+        LTI_VERSION_CLAIM: "1.3.0",
+        LTI_MESSAGE_TYPE_CLAIM: RESOURCE_LAUNCH_MESSAGE,
+        LTI_DEPLOYMENT_CLAIM: deployment.deployment_id,
+        LTI_RESOURCE_LINK_CLAIM: {"id": "rl-1"},
+        LTI_TARGET_CLAIM: attempt.expected_target,
+        LTI_ROLES_CLAIM: [f"{ROLE_PREFIX}Learner"],
+        LTI_CONTEXT_CLAIM: {"id": "course-1", "title": "Course 1"},
+        LTI_AGS_CLAIM: {
+            "lineitems": "https://lms.example.test/api/ags/lineitems",
+            "lineitem": "https://evil.example.net/steal-scores",
+            "scope": [AGS_SCORE_SCOPE, "", 123, AGS_LINEITEM_SCOPE, AGS_SCORE_SCOPE],
+        },
+    }
+
+    launch = validate_launch_claims(claims, registration, attempt)
+    assert launch.ags_lineitems_url == "https://lms.example.test/api/ags/lineitems"
+    assert launch.ags_lineitem_url == ""
+    assert launch.ags_scopes == (AGS_SCORE_SCOPE, AGS_LINEITEM_SCOPE)
+
+
+@pytest.mark.django_db
+def test_concurrent_cross_event_launches_keep_distinct_lineitem_urls(
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    second_event: Event,
+) -> None:
+    """Concurrent launches of two events in the same context never cross-bind lineitem URLs."""
+    assert not hasattr(LTIContext, "ags_lineitem_url")
+    li1 = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        label=event.title,
+        resource_id=f"engage:event:{event.id}",
+        status=EventLineItem.Status.PENDING_LINK,
+    )
+    li2 = EventLineItem.objects.create(
+        event=second_event,
+        context=context,
+        label=second_event.title,
+        resource_id=f"engage:event:{second_event.id}",
+        status=EventLineItem.Status.PENDING_LINK,
+    )
+
+    _attempt(registration, state="s1", nonce="n1", binding="b1")
+    _attempt(registration, state="s2", nonce="n2", binding="b2")
+    now_ts = timezone.now().timestamp()
+
+    def make_claims(nonce: str, rl_id: str, ev_id: Any, li_url: str) -> dict[str, Any]:
+        return {
+            "iss": registration.issuer,
+            "aud": registration.client_id,
+            "sub": "learner-1",
+            "nonce": nonce,
+            "iat": now_ts - 1,
+            "exp": now_ts + 300,
+            LTI_VERSION_CLAIM: "1.3.0",
+            LTI_MESSAGE_TYPE_CLAIM: RESOURCE_LAUNCH_MESSAGE,
+            LTI_DEPLOYMENT_CLAIM: deployment.deployment_id,
+            LTI_RESOURCE_LINK_CLAIM: {"id": rl_id},
+            LTI_TARGET_CLAIM: "http://testserver/lti/launch/",
+            LTI_ROLES_CLAIM: [f"{ROLE_PREFIX}Learner"],
+            LTI_CONTEXT_CLAIM: {"id": context.context_id, "title": context.title},
+            LTI_CUSTOM_CLAIM: {"engage_target": f"event:{ev_id}"},
+            LTI_AGS_CLAIM: {
+                "lineitems": "https://lms.example.test/api/ags/101/lineitems",
+                "lineitem": li_url,
+                "scope": [AGS_SCORE_SCOPE],
+            },
+        }
+
+    claims_by_state = {
+        "s1": make_claims(
+            "n1", "rl-ev-1", event.id, "https://lms.example.test/api/ags/101/lineitems/11"
+        ),
+        "s2": make_claims(
+            "n2", "rl-ev-2", second_event.id, "https://lms.example.test/api/ags/101/lineitems/22"
+        ),
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda r, _reg: claims_by_state[r.POST["state"]],
+    )
+
+    client.cookies[CORRELATION_COOKIE] = "b1"
+    resp1 = client.post("/lti/launch/", {"state": "s1", "id_token": "tok1"})
+    assert resp1.status_code == 303
+
+    client.cookies[CORRELATION_COOKIE] = "b2"
+    resp2 = client.post("/lti/launch/", {"state": "s2", "id_token": "tok2"})
+    assert resp2.status_code == 303
+
+    pending_launches = list(PendingLaunch.objects.order_by("created_at"))
+    assert len(pending_launches) == 2
+    assert {p.ags_lineitem_url for p in pending_launches} == {
+        "https://lms.example.test/api/ags/101/lineitems/11",
+        "https://lms.example.test/api/ags/101/lineitems/22",
+    }
+
+    li1.refresh_from_db()
+    li2.refresh_from_db()
+    assert li1.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/11"
+    assert li1.resource_link_id == "rl-ev-1"
+    assert li1.status == EventLineItem.Status.ACTIVE
+    assert li2.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/22"
+    assert li2.resource_link_id == "rl-ev-2"
+    assert li2.status == EventLineItem.Status.ACTIVE
+
+
+# ---------------------------------------------------------------------------
+# 2. Deep Linking accept_lineitem, can_create_lineitem, & framed intent creation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_accept_lineitem_copied_in_both_window_and_framed_dl_flows(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    instructor: User,
+) -> None:
+    """Window and framed Deep Linking helpers both copy accept_lineitem."""
+    now = timezone.now()
+    pending_win = PendingLaunch.objects.create(
+        token_hash=_digest("win-tok"),
+        correlation_hash=_digest("win-corr"),
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        subject="inst-sub",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        message_type=DEEP_LINKING_REQUEST_MESSAGE,
+        deep_linking={
+            "return_url": "https://lms.example.test/dl/return",
+            "data": "d",
+            "accept_multiple": False,
+            "accept_lineitem": True,
+        },
+        expires_at=now + timedelta(minutes=5),
+    )
+    dest = resolve_post_launch_destination(pending_win, instructor)
+    assert dest.startswith("/deep-link/")
+    win_session = DeepLinkSession.objects.get(user=instructor)
+    assert win_session.accept_lineitem is True
+
+    pending_framed = PendingLaunch.objects.create(
+        token_hash=_digest("frame-tok"),
+        correlation_hash=_digest("frame-corr"),
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        subject="unknown-inst-sub",
+        recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        document_target="iframe",
+        message_type=DEEP_LINKING_REQUEST_MESSAGE,
+        deep_linking={
+            "return_url": "https://lms.example.test/dl/return",
+            "data": "d",
+            "accept_multiple": False,
+            "accept_lineitem": True,
+        },
+        expires_at=now + timedelta(minutes=5),
+    )
+    framed_session, _ = create_framed_deep_link_session(pending_framed)
+    assert framed_session.user is None
+    assert framed_session.accept_lineitem is True
+
+
+@pytest.mark.django_db
+def test_deep_link_can_create_lineitem_and_signed_lineitem_claim(
+    client: Client,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    instructor: User,
+    club: Organization,
+    event: Event,
+) -> None:
+    """DeepLinkViewSet exposes can_create_lineitem, validates selection, and signs lineItem."""
+    tool_key = rotate_tool_key()
+    _elevated_grant(client, instructor, context)
+
+    # 1. Context with score scope -> can_create_lineitem=True
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        accept_lineitem=True,
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    resp = client.get(f"/api/v1/deep-links/{session.id}/")
+    assert resp.status_code == 200
+    assert resp.json()["can_create_lineitem"] is True
+
+    # Rejects org with create_line_item=True
+    bad_org = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        data=json.dumps({"items": [{"type": "org", "id": str(club.id)}], "create_line_item": True}),
+        content_type="application/json",
+    )
+    assert bad_org.status_code == 400
+
+    # Succeeds for single event with create_line_item=True
+    ok_resp = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        data=json.dumps(
+            {"items": [{"type": "event", "id": str(event.id)}], "create_line_item": True}
+        ),
+        content_type="application/json",
+    )
+    assert ok_resp.status_code == 200
+    pub_key = RSAAlgorithm.from_jwk(json.dumps(tool_key.public_jwk))
+    decoded = jwt.decode(
+        ok_resp.json()["jwt"],
+        pub_key,
+        algorithms=["RS256"],
+        audience=registration.issuer,
+    )
+    content_item = decoded[DEEP_LINKING_CONTENT_ITEMS_CLAIM][0]
+    assert content_item["lineItem"] == {
+        "scoreMaximum": 1.0,
+        "label": event.title,
+        "resourceId": f"engage:event:{event.id}",
+        "tag": "attendance",
+    }
+    line_item = EventLineItem.objects.get(event=event, context=context)
+    assert line_item.status == EventLineItem.Status.PENDING_LINK
+    assert line_item.resource_id == f"engage:event:{event.id}"
+    assert line_item.tag == "attendance"
+    assert line_item.created_by == instructor
+
+    # 2. Context with empty ags_scopes (Moodle initial DL) -> can_create_lineitem=True
+    context.ags_scopes = []
+    context.ags_lineitems_url = ""
+    context.save(update_fields=["ags_scopes", "ags_lineitems_url"])
+    session_moodle = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        accept_lineitem=True,
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    assert (
+        client.get(f"/api/v1/deep-links/{session_moodle.id}/").json()["can_create_lineitem"] is True
+    )
+
+    # 3. Context whose ags_scopes explicitly omits score -> can_create_lineitem=False
+    context.ags_scopes = [AGS_LINEITEM_READONLY_SCOPE]
+    context.save(update_fields=["ags_scopes"])
+    assert (
+        client.get(f"/api/v1/deep-links/{session_moodle.id}/").json()["can_create_lineitem"]
+        is False
+    )
+    refused = client.post(
+        f"/api/v1/deep-links/{session_moodle.id}/respond/",
+        data=json.dumps(
+            {"items": [{"type": "event", "id": str(event.id)}], "create_line_item": True}
+        ),
+        content_type="application/json",
+    )
+    assert refused.status_code == 400
+
+
+@pytest.mark.django_db
+def test_framed_deep_link_without_user_creates_pending_line_item_and_preserves_disabled(
+    client: Client,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    second_event: Event,
+) -> None:
+    """Framed picker with user=None creates EventLineItem and keeps DISABLED rows."""
+    rotate_tool_key()
+    raw_token = secrets.token_hex(16)
+    DeepLinkSession.objects.create(
+        user=None,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        accept_lineitem=True,
+        framed=True,
+        token_hash=_digest(raw_token),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    resp = client.post(
+        "/api/v1/deep-links/current/respond/",
+        data=json.dumps(
+            {"items": [{"type": "event", "id": str(event.id)}], "create_line_item": True}
+        ),
+        content_type="application/json",
+        **{HEADER_DL: raw_token},
+    )
+    assert resp.status_code == 200
+    li = EventLineItem.objects.get(event=event, context=context)
+    assert li.status == EventLineItem.Status.PENDING_LINK
+    assert li.created_by is None
+
+    # Disabled row must remain disabled
+    disabled_li = EventLineItem.objects.create(
+        event=second_event,
+        context=context,
+        status=EventLineItem.Status.DISABLED,
+    )
+    raw_token_2 = secrets.token_hex(16)
+    DeepLinkSession.objects.create(
+        user=None,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        accept_lineitem=True,
+        framed=True,
+        token_hash=_digest(raw_token_2),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    resp2 = client.post(
+        "/api/v1/deep-links/current/respond/",
+        data=json.dumps(
+            {"items": [{"type": "event", "id": str(second_event.id)}], "create_line_item": True}
+        ),
+        content_type="application/json",
+        **{HEADER_DL: raw_token_2},
+    )
+    assert resp2.status_code == 200
+    disabled_li.refresh_from_db()
+    assert disabled_li.status == EventLineItem.Status.DISABLED
+
+
+# ---------------------------------------------------------------------------
+# 3. Coupled launch binding, learner guard, & missing_lineitem requeue
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_coupled_launch_requeues_missing_lineitem_and_never_creates_for_learner(
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    second_event: Event,
+    learner: User,
+) -> None:
+    """Coupled launch binds lineitem_url, requeues skipped jobs, and guards learners."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_id=f"engage:event:{event.id}",
+        status=EventLineItem.Status.PENDING_LINK,
+    )
+    skipped_job = AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=timezone.now(),
+        status=AgsScoreJob.Status.SKIPPED,
+        attempts=2,
+        finished_at=timezone.now(),
+        error_code="missing_lineitem",
+        error_detail="Missing",
+    )
+
+    ContextEvent.objects.create(context=context, event=second_event)
+
+    _attempt(registration, state="s-learn", nonce="n-learn", binding="b-learn")
+    _attempt(registration, state="s-bind", nonce="n-bind", binding="b-bind")
+    now_ts = timezone.now().timestamp()
+
+    claims_map = {
+        "s-learn": {
+            "iss": registration.issuer,
+            "aud": registration.client_id,
+            "sub": "learner-sub",
+            "nonce": "n-learn",
+            "iat": now_ts - 1,
+            "exp": now_ts + 300,
+            LTI_VERSION_CLAIM: "1.3.0",
+            LTI_MESSAGE_TYPE_CLAIM: RESOURCE_LAUNCH_MESSAGE,
+            LTI_DEPLOYMENT_CLAIM: deployment.deployment_id,
+            LTI_RESOURCE_LINK_CLAIM: {"id": "rl-second"},
+            LTI_TARGET_CLAIM: "http://testserver/lti/launch/",
+            LTI_ROLES_CLAIM: [f"{ROLE_PREFIX}Learner"],
+            LTI_CONTEXT_CLAIM: {"id": context.context_id},
+            LTI_CUSTOM_CLAIM: {"engage_target": f"event:{second_event.id}"},
+            LTI_AGS_CLAIM: {
+                "lineitem": "https://lms.example.test/api/ags/101/lineitems/999",
+                "scope": [AGS_SCORE_SCOPE],
+            },
+        },
+        "s-bind": {
+            "iss": registration.issuer,
+            "aud": registration.client_id,
+            "sub": "learner-sub",
+            "nonce": "n-bind",
+            "iat": now_ts - 1,
+            "exp": now_ts + 300,
+            LTI_VERSION_CLAIM: "1.3.0",
+            LTI_MESSAGE_TYPE_CLAIM: RESOURCE_LAUNCH_MESSAGE,
+            LTI_DEPLOYMENT_CLAIM: deployment.deployment_id,
+            LTI_RESOURCE_LINK_CLAIM: {"id": "rl-first"},
+            LTI_TARGET_CLAIM: "http://testserver/lti/launch/",
+            LTI_ROLES_CLAIM: [f"{ROLE_PREFIX}Learner"],
+            LTI_CONTEXT_CLAIM: {"id": context.context_id},
+            LTI_CUSTOM_CLAIM: {"engage_target": f"event:{event.id}"},
+            LTI_AGS_CLAIM: {
+                "lineitem": "https://lms.example.test/api/ags/101/lineitems/101",
+                "scope": [AGS_SCORE_SCOPE],
+            },
+        },
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda r, _reg: claims_map[r.POST["state"]],
+    )
+
+    client.cookies[CORRELATION_COOKIE] = "b-learn"
+    assert client.post("/lti/launch/", {"state": "s-learn", "id_token": "t1"}).status_code == 303
+    assert not EventLineItem.objects.filter(event=second_event, context=context).exists()
+
+    client.cookies[CORRELATION_COOKIE] = "b-bind"
+    assert client.post("/lti/launch/", {"state": "s-bind", "id_token": "t2"}).status_code == 303
+
+    li.refresh_from_db()
+    assert li.status == EventLineItem.Status.ACTIVE
+    assert li.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/101"
+    assert li.resource_link_id == "rl-first"
+
+    skipped_job.refresh_from_db()
+    assert skipped_job.status == AgsScoreJob.Status.QUEUED
+    assert skipped_job.attempts == 0
+    assert skipped_job.finished_at is None
+    assert skipped_job.error_code == ""
+
+
+# ---------------------------------------------------------------------------
+# 4. Discovery/creation fallback, privacy filter, & LaunchGrant logout coalesce
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_lineitem_discovery_preserves_query_and_creates_when_active(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    event: Event,
+    learner: User,
+) -> None:
+    """Lineitem lookup queries with existing query params and falls back to POST only for ACTIVE."""
+    ctx = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="moodle-2",
+        ags_lineitems_url="https://lms.example.test/mod/lti/services.php/2/lineitems?type_id=5",
+        ags_scopes=[AGS_LINEITEM_SCOPE, AGS_LINEITEM_READONLY_SCOPE, AGS_SCORE_SCOPE],
+    )
+    _enroll_user(ctx, learner, "sub-bob")
+    li = EventLineItem.objects.create(
+        event=event,
+        context=ctx,
+        resource_link_id="rl-moodle",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        label=event.title,
+        status=EventLineItem.Status.PENDING_LINK,
+    )
+    now = timezone.now()
+    AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=2),
+        not_before=now - timedelta(seconds=1),
+    )
+
+    calls: list[tuple[str, str, dict[str, str] | None, Any]] = []
+
+    def fake_request_pending(
+        reg: LTIRegistration,
+        method: str,
+        url: str,
+        *,
+        scopes: Any,
+        headers: Any = None,
+        json_body: Any = None,
+    ) -> AdvantageResponse:
+        calls.append((method, url, dict(headers or {}), json_body))
+        return AdvantageResponse(status_code=200, headers={}, body=b"[]")
+
+    # While PENDING_LINK, lookup miss must NOT POST to avoid duplicates during DL linking
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_request_pending):
+        processed = process_next_ags_score_job(now=now)
+
+    assert processed is not None
+    assert processed.status == AgsScoreJob.Status.SKIPPED
+    assert processed.error_code == "missing_lineitem"
+    assert len(calls) == 1
+    assert calls[0][0] == "GET"
+    assert "type_id=5" in calls[0][1]
+    assert "resource_link_id=rl-moodle" in calls[0][1]
+    assert calls[0][2]["Accept"] == LINEITEM_CONTAINER_MEDIA_TYPE
+
+    # Once ACTIVE, lookup miss falls back to POST and delivers score
+    li.status = EventLineItem.Status.ACTIVE
+    li.save(update_fields=["status"])
+    processed.status = AgsScoreJob.Status.QUEUED
+    processed.not_before = now - timedelta(seconds=1)
+    processed.save(update_fields=["status", "not_before"])
+
+    calls.clear()
+
+    def fake_request_active(
+        reg: LTIRegistration,
+        method: str,
+        url: str,
+        *,
+        scopes: Any,
+        headers: Any = None,
+        json_body: Any = None,
+    ) -> AdvantageResponse:
+        calls.append((method, url, dict(headers or {}), json_body))
+        if method == "GET":
+            return AdvantageResponse(status_code=200, headers={}, body=b"[]")
+        if method == "POST" and url == ctx.ags_lineitems_url:
+            return AdvantageResponse(
+                status_code=201,
+                headers={},
+                body=json.dumps(
+                    {
+                        "id": "https://lms.example.test/mod/lti/services.php/2/lineitems/77/lineitem?type_id=5"
+                    }
+                ).encode("utf-8"),
+            )
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_request_active):
+        delivered = process_next_ags_score_job(now=now)
+
+    assert delivered is not None
+    assert delivered.status == AgsScoreJob.Status.SUCCEEDED
+    li.refresh_from_db()
+    assert (
+        li.lineitem_url
+        == "https://lms.example.test/mod/lti/services.php/2/lineitems/77/lineitem?type_id=5"
+    )
+    assert [c[0] for c in calls] == ["GET", "POST", "POST"]
+    assert calls[1][2]["Content-Type"] == LINEITEM_MEDIA_TYPE
+    assert calls[1][2]["Accept"] == LINEITEM_MEDIA_TYPE
+    assert (
+        calls[2][1]
+        == "https://lms.example.test/mod/lti/services.php/2/lineitems/77/lineitem/scores?type_id=5"
+    )
+    assert calls[2][2]["Content-Type"] == SCORE_MEDIA_TYPE
+
+
+@pytest.mark.django_db
+def test_multi_context_privacy_filter_and_logout_during_coalesce(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    learner: User,
+) -> None:
+    """Only enrolled/space-member/valid-grant contexts receive scores across logout."""
+    other_ctx = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="course-999",
+        title="Unrelated Course",
+        ags_lineitems_url="https://lms.example.test/api/ags/999/lineitems",
+        ags_scopes=[AGS_SCORE_SCOPE],
+    )
+    li_other = EventLineItem.objects.create(
+        event=event,
+        context=other_ctx,
+        lineitem_url="https://lms.example.test/api/ags/999/lineitems/1",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    li_main = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/1",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    LTIIdentity.objects.create(registration=registration, subject="sub-bob", user=learner)
+
+    # Learner checks in with a LaunchGrant on `context`, then logs out 200ms later during coalesce!
+    now = timezone.now()
+    grant = LaunchGrant.objects.create(
+        user=learner,
+        session_key="sess-hash",
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        resource_link_id="rl-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=now + timedelta(hours=1),
+    )
+    LaunchGrant.objects.filter(pk=grant.pk).update(issued_at=now - timedelta(seconds=10))
+
+    job_main = AgsScoreJob.objects.create(
+        line_item=li_main,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now,
+        not_before=now + timedelta(seconds=1),
+    )
+    job_other = AgsScoreJob.objects.create(
+        line_item=li_other,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now,
+        not_before=now + timedelta(seconds=1),
+    )
+    # Logout revokes grant at now + 0.2s (after event_timestamp, before not_before)
+    grant.revoked_at = now + timedelta(milliseconds=200)
+    grant.save(update_fields=["revoked_at"])
+
+    sent_urls: list[str] = []
+
+    def fake_post(reg: LTIRegistration, method: str, url: str, **kwargs: Any) -> AdvantageResponse:
+        sent_urls.append(url)
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_post):
+        run_at = now + timedelta(seconds=2)
+        process_next_ags_score_job(now=run_at)
+        process_next_ags_score_job(now=run_at)
+
+    job_main.refresh_from_db()
+    job_other.refresh_from_db()
+    assert job_main.status == AgsScoreJob.Status.SUCCEEDED
+    assert job_other.status == AgsScoreJob.Status.SKIPPED
+    assert job_other.error_code == "not_in_context"
+    assert sent_urls == ["https://lms.example.test/api/ags/101/lineitems/1/scores"]
+
+    # Course space Membership also grants context membership
+    space = Organization.objects.create(
+        slug="cs999-space",
+        name="CS999 Space",
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        registration=registration,
+        name="NRPS Space",
+        base_url=registration.issuer,
+    )
+    Course.objects.create(
+        connector=connector,
+        external_id="course-999",
+        lti_context=other_ctx,
+        space=space,
+        tracked=True,
+    )
+    Membership.objects.create(
+        organization=space,
+        user=learner,
+        state=Membership.State.ACTIVE,
+    )
+    job_other.status = AgsScoreJob.Status.QUEUED
+    job_other.not_before = run_at
+    job_other.save(update_fields=["status", "not_before"])
+
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_post):
+        process_next_ags_score_job(now=run_at + timedelta(seconds=1))
+    job_other.refresh_from_db()
+    assert job_other.status == AgsScoreJob.Status.SUCCEEDED
+
+
+# ---------------------------------------------------------------------------
+# 5. Attendance hooks, 1s monotonic coalescing, mid-flight supersession, & hung recovery
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_attendance_lifecycle_coalesces_with_monotonic_1s_timestamps(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """check_in, void, restore coalesce cleanly and self_check_in skips failed PINs."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/5",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bob")
+
+    # Wrong PIN does NOT enqueue
+    with pytest.raises(ValidationError):
+        self_check_in(learner, event, "000000")
+    assert not AgsScoreJob.objects.filter(line_item=li, user=learner).exists()
+
+    # Successful self check-in queues PRESENT
+    att = self_check_in(learner, event, "123456")
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+    assert job.target_state == AgsScoreJob.TargetState.PRESENT
+    assert job.revision == 1
+    ts1 = job.event_timestamp
+
+    # Rapid void + restore within the same second advances monotonically at 1s resolution
+    att = void_attendance(instructor, att)
+    job.refresh_from_db()
+    assert job.target_state == AgsScoreJob.TargetState.VOIDED
+    assert job.revision == 2
+    ts2 = job.event_timestamp
+    assert ts2.replace(microsecond=0) >= ts1.replace(microsecond=0) + timedelta(seconds=1)
+
+    # Repeating void_attendance is a no-op
+    void_attendance(instructor, att)
+    job.refresh_from_db()
+    assert job.revision == 2
+
+    # Restore uses current monotonic now (never old checked_in_at)
+    old_checked_in_at = att.checked_in_at
+    restore_attendance(instructor, att)
+    job.refresh_from_db()
+    assert job.target_state == AgsScoreJob.TargetState.PRESENT
+    assert job.revision == 3
+    ts3 = job.event_timestamp
+    assert ts3.replace(microsecond=0) >= ts2.replace(microsecond=0) + timedelta(seconds=1)
+    assert ts3 > old_checked_in_at
+
+
+@pytest.mark.django_db
+def test_midflight_running_revision_supersession_on_2xx_and_5xx(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Voiding while RUNNING keeps status=RUNNING and requeues on both 2xx and 5xx."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/5",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bob")
+    reg = register_for_event(event, learner)
+    att = check_in_registration(instructor, reg)
+
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+    claimed = claim_next_ags_score_job(now=job.not_before + timedelta(seconds=1))
+    assert claimed is not None
+    assert claimed.status == AgsScoreJob.Status.RUNNING
+    assert claimed.revision == 1
+
+    def supersede_with_void(*args: Any, **kwargs: Any) -> AdvantageResponse:
+        # Simulate concurrent void while HTTP POST for PRESENT is in flight
+        void_attendance(instructor, att)
+        mid = AgsScoreJob.objects.get(pk=claimed.pk)
+        assert mid.status == AgsScoreJob.Status.RUNNING
+        assert mid.revision == 2
+        assert mid.target_state == AgsScoreJob.TargetState.VOIDED
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=supersede_with_void):
+        after = process_ags_score_job(claimed, now=timezone.now())
+
+    assert after.status == AgsScoreJob.Status.QUEUED
+    assert after.revision == 2
+    assert after.attempts == 0
+    assert after.claimed_at is None
+    assert after.last_sent_timestamp == claimed.event_timestamp
+
+    # Now claim revision=2 and simulate supersede (restore) during a 503 failure
+    claimed2 = claim_next_ags_score_job(now=after.not_before + timedelta(seconds=1))
+    assert claimed2 is not None
+    assert claimed2.revision == 2
+    assert claimed2.target_state == AgsScoreJob.TargetState.VOIDED
+
+    def supersede_with_restore_and_503(*args: Any, **kwargs: Any) -> AdvantageResponse:
+        restore_attendance(instructor, att)
+        return AdvantageResponse(status_code=503, headers={}, body=b"unavailable")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=supersede_with_restore_and_503):
+        after2 = process_ags_score_job(claimed2, now=timezone.now())
+
+    assert after2.status == AgsScoreJob.Status.QUEUED
+    assert after2.revision == 3
+    assert after2.target_state == AgsScoreJob.TargetState.PRESENT
+    assert after2.attempts == 0
+    assert after2.error_code == ""
+
+    # Deliver final revision=3 cleanly
+    sent_payloads: list[dict[str, Any]] = []
+
+    def deliver_ok(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        sent_payloads.append(kwargs["json_body"])
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=deliver_ok):
+        final_job = process_next_ags_score_job(now=after2.not_before + timedelta(seconds=1))
+
+    assert final_job is not None
+    assert final_job.status == AgsScoreJob.Status.SUCCEEDED
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0]["scoreGiven"] == 1.0
+    assert sent_payloads[0]["activityProgress"] == "Completed"
+    assert sent_payloads[0]["gradingProgress"] == "FullyGraded"
+
+
+@pytest.mark.django_db
+def test_retry_backoff_terminal_statuses_and_hung_recovery(
+    context: LTIContext,
+    event: Event,
+    learner: User,
+) -> None:
+    """Verify 401->FAILED, 400->SKIPPED, 5xx->backoff/FAILED, and 30-minute hung recovery."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/5",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bob")
+    now = timezone.now()
+    job = AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=5),
+        not_before=now - timedelta(seconds=1),
+    )
+
+    # 1. Transient LTIAdvantageError retries then fails at attempt 5
+    with patch("engage.lti.ags.advantage_request", side_effect=LTIAdvantageError("timeout")):
+        for expected_attempt in range(1, 5):
+            res = process_next_ags_score_job(now=now)
+            assert res is not None
+            assert res.status == AgsScoreJob.Status.QUEUED
+            assert res.attempts == expected_attempt
+            now = res.not_before + timedelta(seconds=1)
+        final_fail = process_next_ags_score_job(now=now)
+        assert final_fail is not None
+        assert final_fail.status == AgsScoreJob.Status.FAILED
+        assert final_fail.attempts == 5
+
+    # 2. Persistent 401 -> FAILED(auth_failed)
+    job.status = AgsScoreJob.Status.QUEUED
+    job.attempts = 0
+    job.not_before = now
+    job.save()
+    with patch(
+        "engage.lti.ags.advantage_request",
+        return_value=AdvantageResponse(status_code=401, headers={}, body=b""),
+    ):
+        auth_fail = process_next_ags_score_job(now=now)
+    assert auth_fail is not None
+    assert auth_fail.status == AgsScoreJob.Status.FAILED
+    assert auth_fail.error_code == "auth_failed"
+
+    # 3. 422 -> SKIPPED(http_422)
+    job.status = AgsScoreJob.Status.QUEUED
+    job.not_before = now
+    job.save()
+    with patch(
+        "engage.lti.ags.advantage_request",
+        return_value=AdvantageResponse(status_code=422, headers={}, body=b""),
+    ):
+        skipped = process_next_ags_score_job(now=now)
+    assert skipped is not None
+    assert skipped.status == AgsScoreJob.Status.SKIPPED
+    assert skipped.error_code == "http_422"
+
+    # 4. 30-minute hung recovery -> requeued and delivered
+    job.status = AgsScoreJob.Status.RUNNING
+    job.claimed_at = now - timedelta(minutes=31)
+    job.attempts = 0
+    job.save()
+    recovered = recover_hung_ags_score_jobs(now=now)
+    assert recovered == 1
+    job.refresh_from_db()
+    assert job.status == AgsScoreJob.Status.QUEUED
+    assert job.claimed_at is None
+    assert job.attempts == 1
+
+
+# ---------------------------------------------------------------------------
+# 6. Identity adoption & management commands (engage_sync, engage_purge_expired)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_attach_lti_identity_transfers_and_dedupes_ags_score_jobs(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    event: Event,
+    second_event: Event,
+) -> None:
+    """attach_lti_identity transfers AgsScoreJobs and resolves timestamp collisions."""
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Campus OAuth",
+        base_url="https://lms.example.test",
+        client_id="cid",
+        client_secret_env="SECRET",
+    )
+    orphan = User.objects.create_user(email=None, display_name="Orphan LTI")
+    oauth_user = User.objects.create_user(email="real@example.edu", display_name="Real OAuth")
+    ProviderAccount.objects.create(provider=provider, external_user_id="ext-1", user=oauth_user)
+    LTIIdentity.objects.create(registration=registration, subject="sub-orphan", user=orphan)
+
+    li1 = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/1",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    li2 = EventLineItem.objects.create(
+        event=second_event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/2",
+        status=EventLineItem.Status.ACTIVE,
+    )
+
+    now = timezone.now()
+    # Non-colliding job on li1 (only orphan)
+    orphan_job_1 = AgsScoreJob.objects.create(
+        line_item=li1,
+        user=orphan,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now,
+    )
+    # Colliding job on li2: orphan has newer event_timestamp while oauth_user is RUNNING
+    oauth_job_2 = AgsScoreJob.objects.create(
+        line_item=li2,
+        user=oauth_user,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=10),
+        last_sent_timestamp=now - timedelta(seconds=10),
+        status=AgsScoreJob.Status.RUNNING,
+        claimed_at=now - timedelta(seconds=2),
+        revision=1,
+    )
+    orphan_job_2 = AgsScoreJob.objects.create(
+        line_item=li2,
+        user=orphan,
+        target_state=AgsScoreJob.TargetState.VOIDED,
+        event_timestamp=now,
+        revision=2,
+    )
+
+    pending = PendingLaunch.objects.create(
+        token_hash=_digest("adopt-tok"),
+        correlation_hash=_digest("adopt-corr"),
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        subject="sub-orphan",
+        resource_link_id="rl-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        expires_at=now + timedelta(minutes=5),
+    )
+
+    result_user = attach_lti_identity(pending, oauth_user)
+    assert result_user.pk == oauth_user.pk
+
+    orphan_job_1.refresh_from_db()
+    assert orphan_job_1.user_id == oauth_user.pk
+
+    assert not AgsScoreJob.objects.filter(pk=orphan_job_2.pk).exists()
+    oauth_job_2.refresh_from_db()
+    assert oauth_job_2.user_id == oauth_user.pk
+    assert oauth_job_2.target_state == AgsScoreJob.TargetState.VOIDED
+    assert oauth_job_2.event_timestamp == now
+    assert oauth_job_2.status == AgsScoreJob.Status.RUNNING
+    assert oauth_job_2.revision == 3
+
+
+@pytest.mark.django_db
+def test_engage_sync_once_drains_ags_and_purge_expired_cleans_terminal_jobs(
+    context: LTIContext,
+    event: Event,
+    learner: User,
+) -> None:
+    """engage_sync --once drains AgsScoreJobs and engage_purge_expired cleans old jobs."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/5",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bob")
+    now = timezone.now()
+    due_job = AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=5),
+        not_before=now - timedelta(seconds=1),
+    )
+
+    out = io.StringIO()
+    with patch(
+        "engage.lti.ags.advantage_request",
+        return_value=AdvantageResponse(status_code=200, headers={}, body=b"{}"),
+    ):
+        call_command("engage_sync", once=True, stdout=out)
+
+    due_job.refresh_from_db()
+    assert due_job.status == AgsScoreJob.Status.SUCCEEDED
+    assert "Drained 1 AGS score job(s)." in out.getvalue()
+
+    # Recent SUCCEEDED job must NOT be purged; old terminal job MUST be purged
+    call_command("engage_purge_expired", stdout=io.StringIO())
+    assert AgsScoreJob.objects.filter(pk=due_job.pk).exists()
+
+    due_job.finished_at = now - timedelta(days=31)
+    due_job.save(update_fields=["finished_at"])
+    purge_out = io.StringIO()
+    call_command("engage_purge_expired", stdout=purge_out)
+    assert not AgsScoreJob.objects.filter(pk=due_job.pk).exists()
+    assert "AgsScoreJob: 1 row(s) purged." in purge_out.getvalue()

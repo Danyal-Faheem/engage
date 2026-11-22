@@ -22,6 +22,7 @@ from engage.connectors.services import (
     reconcile_program_space,
     sync_course,
 )
+from engage.lti.ags import process_next_ags_score_job
 
 logger = logging.getLogger(__name__)
 
@@ -251,9 +252,16 @@ class Command(BaseCommand):
                     break
                 self._execute_job(claimed)
                 drained_count += 1
+            ags_drained_count = 0
+            while process_next_ags_score_job() is not None:
+                ags_drained_count += 1
             self.stdout.write(
                 self.style.SUCCESS(f"Execution complete. Drained {drained_count} job(s).")
             )
+            if ags_drained_count:
+                self.stdout.write(
+                    self.style.SUCCESS(f"Drained {ags_drained_count} AGS score job(s).")
+                )
             return
 
         if loop:
@@ -288,6 +296,11 @@ class Command(BaseCommand):
                         if not claimed:
                             break
                         self._execute_job(claimed)
+                        _touch_heartbeat()
+                    while running:
+                        ags_job = process_next_ags_score_job()
+                        if ags_job is None:
+                            break
                         _touch_heartbeat()
                 except Exception:
                     logger.exception("Error in sync worker loop iteration")

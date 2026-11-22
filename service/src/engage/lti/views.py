@@ -40,6 +40,7 @@ from engage.identity.adapters import get_adapter
 from engage.identity.models import OAuthAttempt
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
 
+from .ags import bind_coupled_event_line_item
 from .models import (
     DeepLinkSession,
     LTIContext,
@@ -55,6 +56,7 @@ from .services import (
     CORRELATION_COOKIE,
     DEEP_LINKING_REQUEST_MESSAGE,
     FRAMED_DOCUMENT_TARGETS,
+    RESOURCE_LAUNCH_MESSAGE,
     FramedDeepLinkInactiveUserError,
     LTIError,
     LTIValidationError,
@@ -322,6 +324,8 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                         "context_type": list(launch.context_type),
                         "nrps_memberships_url": launch.nrps_memberships_url,
                         "nrps_versions": list(launch.nrps_versions),
+                        "ags_lineitems_url": launch.ags_lineitems_url,
+                        "ags_scopes": list(launch.ags_scopes),
                     },
                 )
                 if not created:
@@ -332,6 +336,8 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                         ("context_type", list(launch.context_type)),
                         ("nrps_memberships_url", launch.nrps_memberships_url),
                         ("nrps_versions", list(launch.nrps_versions)),
+                        ("ags_lineitems_url", launch.ags_lineitems_url),
+                        ("ags_scopes", list(launch.ags_scopes)),
                     ):
                         if value and getattr(context, field) != value:
                             setattr(context, field, value)
@@ -375,7 +381,21 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                 engage_target=launch.engage_target,
                 deep_linking=launch.deep_linking,
                 return_url=launch.return_url,
+                ags_lineitem_url=launch.ags_lineitem_url,
             )
+
+            if (
+                launch.message_type == RESOURCE_LAUNCH_MESSAGE
+                and context is not None
+                and launch.engage_target.startswith("event:")
+            ):
+                bind_coupled_event_line_item(
+                    context=context,
+                    engage_target=launch.engage_target,
+                    resource_link_id=launch.resource_link_id,
+                    ags_lineitem_url=launch.ags_lineitem_url,
+                    recognized_roles=launch.recognized_roles,
+                )
 
         continue_url = reverse("lti:continue", kwargs={"token": token})
 
@@ -455,6 +475,19 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 token_hash[:16],
             )
             return _invalid("Security check failed: correlation verification failed.")
+
+        if (
+            pending.message_type == RESOURCE_LAUNCH_MESSAGE
+            and pending.context is not None
+            and pending.engage_target.startswith("event:")
+        ):
+            bind_coupled_event_line_item(
+                context=pending.context,
+                engage_target=pending.engage_target,
+                resource_link_id=pending.resource_link_id,
+                ags_lineitem_url=pending.ags_lineitem_url,
+                recognized_roles=pending.recognized_roles,
+            )
 
         if is_framed_deep_link(pending):
             try:

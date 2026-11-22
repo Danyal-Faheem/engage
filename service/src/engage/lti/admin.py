@@ -20,7 +20,9 @@ from engage.http_guard import normalize_site_url, origin_of
 from engage.identity.models import LoginProvider
 
 from .models import (
+    AgsScoreJob,
     DeepLinkSession,
+    EventLineItem,
     LaunchGrant,
     LTIContext,
     LTIDeployment,
@@ -476,7 +478,14 @@ class LTIContextAdmin(admin.ModelAdmin):
     list_display = ("title", "label", "context_id", "deployment", "updated_at")
     list_select_related = ("deployment",)
     search_fields = ("context_id", "title", "label")
-    readonly_fields = ("nrps_memberships_url", "nrps_versions", "created_at", "updated_at")
+    readonly_fields = (
+        "nrps_memberships_url",
+        "nrps_versions",
+        "ags_lineitems_url",
+        "ags_scopes",
+        "created_at",
+        "updated_at",
+    )
 
 
 @admin.register(LaunchGrant)
@@ -526,6 +535,7 @@ class PendingLaunchAdmin(admin.ModelAdmin):
         "display_name",
         "email",
         "document_target",
+        "ags_lineitem_url",
         "expires_at",
         "consumed_at",
         "created_at",
@@ -580,7 +590,95 @@ class DeepLinkSessionAdmin(admin.ModelAdmin):
         "data",
         "signed_jwt",
         "accept_multiple",
+        "accept_lineitem",
         "expires_at",
         "consumed_at",
         "created_at",
     )
+
+
+@admin.register(EventLineItem)
+class EventLineItemAdmin(admin.ModelAdmin):
+    """Read-only admin configuration for EventLineItem."""
+
+    list_display = (
+        "label",
+        "event",
+        "context",
+        "status",
+        "score_maximum",
+        "resource_link_id",
+        "updated_at",
+    )
+    list_filter = ("status",)
+    list_select_related = ("event", "context", "created_by")
+    search_fields = ("label", "resource_id", "resource_link_id", "event__title", "context__title")
+    readonly_fields = (
+        "id",
+        "event",
+        "context",
+        "resource_link_id",
+        "lineitem_url",
+        "label",
+        "score_maximum",
+        "resource_id",
+        "tag",
+        "status",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Prevent manual creation of EventLineItem rows in admin."""
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Keep EventLineItem view-only in admin."""
+        return False
+
+
+@admin.register(AgsScoreJob)
+class AgsScoreJobAdmin(admin.ModelAdmin):
+    """Read-only admin configuration for AgsScoreJob."""
+
+    list_display = (
+        "id",
+        "line_item",
+        "user",
+        "target_state",
+        "status",
+        "revision",
+        "attempts",
+        "not_before",
+        "finished_at",
+    )
+    list_filter = ("status", "target_state")
+    list_select_related = ("line_item", "line_item__event", "line_item__context", "user")
+    search_fields = ("id", "error_code", "line_item__label", "user__display_name")
+    readonly_fields = (
+        "id",
+        "line_item",
+        "user",
+        "revision",
+        "target_state",
+        "event_timestamp",
+        "last_sent_timestamp",
+        "status",
+        "not_before",
+        "attempts",
+        "claimed_at",
+        "finished_at",
+        "error_code",
+        "error_detail",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Prevent manual creation of AgsScoreJob rows in admin."""
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Keep AgsScoreJob view-only in admin."""
+        return False

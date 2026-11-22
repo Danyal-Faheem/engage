@@ -14,7 +14,8 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.lti.models import LaunchGrant, LTIContext
+from engage.lti.ags import enqueue_attendance_score_sync
+from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications import queue_email
 from engage.organizations.models import Membership, Organization
@@ -582,21 +583,30 @@ def check_in_registration(
     Raises:
         ValidationError: If registration is not active or attendance was voided.
     """
-    Event.objects.select_for_update().get(pk=registration.event_id)
+    locked_event = Event.objects.select_for_update(of=("self",)).get(pk=registration.event_id)
     locked = (
-        Registration.objects.select_for_update()
+        Registration.objects.select_for_update(of=("self",))
         .select_related("event__organization")
         .get(pk=registration.pk)
     )
     _require_event_manager(actor, locked.event)
     if locked.status != Registration.Status.REGISTERED:
         raise ValidationError("Only active registrations can check in.")
-    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=locked)
+    attendance, _ = Attendance.objects.select_for_update(of=("self",)).get_or_create(
+        registration=locked
+    )
     if attendance.is_voided:
         raise ValidationError("Voided attendance must be restored explicitly.")
-    attendance.checked_in_at = checked_in_at or timezone.now()
+    now = timezone.now()
+    attendance.checked_in_at = checked_in_at or now
     attendance.checked_in_by = actor
     attendance.save()
+    enqueue_attendance_score_sync(
+        locked_event,
+        locked.user_id,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        now=now,
+    )
     return attendance
 
 
@@ -654,8 +664,14 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
     Raises:
         ValidationError: If the check-in window is closed (only after authorization).
     """
-    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
-    registration = Registration.objects.select_for_update().filter(event=locked, user=user).first()
+    locked = (
+        Event.objects.select_for_update(of=("self",))
+        .select_related("organization")
+        .get(pk=event.pk)
+    )
+    registration = (
+        Registration.objects.select_for_update(of=("self",)).filter(event=locked, user=user).first()
+    )
     is_registered = registration is not None and registration.is_active
     if (
         locked.status != Event.Status.PUBLISHED
@@ -693,13 +709,21 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
 
     if not is_registered:
         registration = register_for_event(locked, user)
-    attendance, _ = Attendance.objects.select_for_update().get_or_create(registration=registration)
+    attendance, _ = Attendance.objects.select_for_update(of=("self",)).get_or_create(
+        registration=registration
+    )
     if attendance.is_voided:
         raise ValidationError("Voided attendance must be restored explicitly.")
     if not attendance.checked_in_at:
         attendance.checked_in_at = now
     attendance.checked_in_by = user
     attendance.save()
+    enqueue_attendance_score_sync(
+        locked,
+        user.pk,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        now=now,
+    )
     return attendance
 
 
@@ -741,17 +765,29 @@ def void_attendance(actor: User, attendance: Attendance) -> Attendance:
     Returns:
         Attendance record with voided timestamp.
     """
+    event_id, registration_id = Attendance.objects.values_list(
+        "registration__event_id", "registration_id"
+    ).get(pk=attendance.pk)
+    locked_event = Event.objects.select_for_update(of=("self",)).get(pk=event_id)
+    Registration.objects.select_for_update(of=("self",)).get(pk=registration_id)
     locked = (
-        Attendance.objects.select_for_update()
+        Attendance.objects.select_for_update(of=("self",))
         .select_related("registration__event__organization")
         .get(pk=attendance.pk)
     )
     _require_event_manager(actor, locked.registration.event)
     if locked.voided_at is not None:
         return locked
-    locked.voided_at = timezone.now()
+    now = timezone.now()
+    locked.voided_at = now
     locked.voided_by = actor
     locked.save()
+    enqueue_attendance_score_sync(
+        locked_event,
+        locked.registration.user_id,
+        target_state=AgsScoreJob.TargetState.VOIDED,
+        now=now,
+    )
     return locked
 
 
@@ -766,18 +802,30 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
     Returns:
         Attendance record with void status cleared.
     """
+    event_id, registration_id = Attendance.objects.values_list(
+        "registration__event_id", "registration_id"
+    ).get(pk=attendance.pk)
+    locked_event = Event.objects.select_for_update(of=("self",)).get(pk=event_id)
+    Registration.objects.select_for_update(of=("self",)).get(pk=registration_id)
     locked = (
-        Attendance.objects.select_for_update()
+        Attendance.objects.select_for_update(of=("self",))
         .select_related("registration__event__organization")
         .get(pk=attendance.pk)
     )
     _require_event_manager(actor, locked.registration.event)
     if locked.voided_at is None:
         return locked
+    now = timezone.now()
     locked.voided_at = None
-    locked.restored_at = timezone.now()
+    locked.restored_at = now
     locked.restored_by = actor
     locked.save()
+    enqueue_attendance_score_sync(
+        locked_event,
+        locked.registration.user_id,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        now=now,
+    )
     return locked
 
 

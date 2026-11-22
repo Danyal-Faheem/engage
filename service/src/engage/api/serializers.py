@@ -558,6 +558,7 @@ class DeepLinkSessionSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     context = DeepLinkContextSerializer(allow_null=True)  # type: ignore[assignment]
     accept_multiple = serializers.BooleanField()
+    can_create_lineitem = serializers.BooleanField()
     expires_at = serializers.DateTimeField()
 
 
@@ -585,6 +586,7 @@ class DeepLinkRespondRequestSerializer(serializers.Serializer):
     """Request payload containing items chosen in deep link picker."""
 
     items = serializers.ListField(child=DeepLinkItemInputSerializer(), max_length=50)
+    create_line_item = serializers.BooleanField(required=False, default=False)
 
 
 class DeepLinkRespondResponseSerializer(serializers.Serializer):
