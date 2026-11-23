@@ -133,6 +133,13 @@ if ENABLE_FAKE_CANVAS:
         raise ImproperlyConfigured("ENGAGE_TEST_FAKE_CANVAS requires DJANGO_DEBUG=1")
     INSTALLED_APPS.append("engage.fake_canvas")
 
+# Test-only OIDC and SAML 2.0 Identity Provider harness. Refused outside DEBUG.
+ENABLE_FAKE_SSO = _env_bool("ENGAGE_TEST_FAKE_SSO", False)
+if ENABLE_FAKE_SSO:
+    if not DEBUG:
+        raise ImproperlyConfigured("ENGAGE_TEST_FAKE_SSO requires DJANGO_DEBUG=1")
+    INSTALLED_APPS.append("engage.fake_sso")
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "engage.project.middleware.ContentSecurityPolicyMiddleware",
@@ -219,8 +226,7 @@ if ENGAGE_CACHE_DIR or not DEBUG:
             "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
             "LOCATION": ENGAGE_CACHE_DIR
             or str(
-                Path(tempfile.gettempdir())
-                / f"engage-cache-{getattr(os, 'getuid', lambda: 0)()}"
+                Path(tempfile.gettempdir()) / f"engage-cache-{getattr(os, 'getuid', lambda: 0)()}"
             ),
             "OPTIONS": {"MAX_ENTRIES": 10000},
         }

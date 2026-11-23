@@ -22,8 +22,8 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
 | 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | DONE (2026-11-22) |
-| 9 | Canvas integration (connector, OAuth2, framing, E2E) | NEXT — planned in detail below (2026-11-23) |
-| 10 | Institutional SAML 2.0 & generic OIDC login providers | PLANNED — planned in detail below (2026-11-23) |
+| 9 | Canvas integration (connector, OAuth2, framing, E2E) | DONE (2026-11-23) — Canvas REST/OAuth2, split-issuer isolation, `fake_canvas`, Chromium E2E & PostgreSQL 16 verified |
+| 10 | Institutional SAML 2.0 & generic OIDC login providers | DONE (2026-11-24) — OIDC/PyJWT, 2-hop SignXML SAML 2.0, `fake_sso`, Chromium E2E & PostgreSQL 16 verified |
 
 ---
 
@@ -2844,7 +2844,7 @@ Stage 8 completion doc updates.
 
 ---
 
-## Stage 9 — Canvas Integration — NEXT (planned 2026-11-23)
+## Stage 9 — Canvas Integration — DONE (2026-11-23)
 
 **Goal:** Add full Canvas support alongside Open edX and Moodle — native Canvas REST v1
 catalogue/roster/section sync, Canvas OAuth2 login provider (`data-theme="canvas"` automatic
@@ -2926,11 +2926,11 @@ fake Canvas harness, and Chromium Playwright E2E coverage.
 - Add Playwright Chromium E2E spec (`frontend/e2e/canvas-flow.spec.ts`, calling `reseedDemoData()`
   afterwards) verifying `"canvas"` preset at `375 px` & `1280 px`, Axe accessibility, Canvas OAuth
   login, and course sync visibility.
-- **Independent review:** `gemini-4-hydrogen-xhigh` review of Stage 9 diff and verification receipts.
+- **Independent review:** `gemini-4-hydrogen-xhigh` reviewed each milestone (9.1, 9.2, 9.3) and returned `PASS` after all findings were fixed (`1b9549f`, `3fc9517`, `8693426`), verified with PostgreSQL 16 (`1589 passed`), `make qa`, and Playwright Chromium.
 
 ---
 
-## Stage 10 — Institutional SAML 2.0 & Generic OIDC Login Providers — PLANNED (2026-11-23)
+## Stage 10 — Institutional SAML 2.0 & Generic OIDC Login Providers — DONE (2026-11-24)
 
 **Goal:** Support campus-wide institutional authentication (`OIDC` and `SAML 2.0`) alongside
 LMS-native login providers, binding safely via browser-session `PendingLaunch` adoption without
@@ -3022,9 +3022,7 @@ equating upstream IDs or breaking multi-context `SameSite=Lax` sessions.
   account."`); add `ENGAGE_TEST_FAKE_SSO=1` + `DEBUG=1` fake OIDC & SAML IdP endpoints (`urls.py`,
   `vite.config.ts`, `playwright.config.ts` with `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1`,
   `test_deployment.py`) and `frontend/e2e/sso-providers.spec.ts` (with `reseedDemoData()`).
-- **Independent review:** `gemini-4-hydrogen-xhigh` review of Stage 10 diff, `make qa`,
-  PostgreSQL 16 `make test-postgres`, `uv lock --check`, `tutor-plugin/tests`,
-  `makemigrations --check --dry-run`, and Playwright Chromium.
+- **Independent review & verification receipts (2026-11-24):** `gemini-4-hydrogen-xhigh` reviewed 10.1 (`7842058`), 10.2 (`1451c57`), and 10.3 (working tree + cross-cutting Stage 9–10 + CI fixes), returning `PASS` across all milestones. Final verification after all edits: `make test-postgres` on PostgreSQL 16 (`1645 passed`), `make qa` (`ruff check .`, `mypy` `166` files, SQLite `pytest` `1622 passed, 23 skipped`, `make frontend-api-check`, Biome `95` files, `tsc --noEmit`, Vitest `7 files / 183 tests`, `vite build`), `uv lock --check`, `makemigrations --check --dry-run`, isolated `tutor-plugin/tests` (`98 passed`), `make compose-config`, and full Playwright Chromium (`205 passed`, including `canvas-flow.spec.ts` and `sso-providers.spec.ts`).
 
 ---
 
@@ -3036,10 +3034,9 @@ equating upstream IDs or breaking multi-context `SameSite=Lax` sessions.
 
 **R3 — Portable LTI Advantage.** DONE as **Stage 8** above.
 
-**R4 — Canvas integration.** Planned in detail as **Stage 9** above (`NEXT`).
+**R4 — Canvas integration.** DONE as **Stage 9** above (2026-11-23).
 
-**R5 — Institutional SAML 2.0 & generic OIDC login providers.** Planned in detail as **Stage 10**
-above (`PLANNED`).
+**R5 — Institutional SAML 2.0 & generic OIDC login providers.** DONE as **Stage 10** above (2026-11-24).
 
 **Later.** Additional LMS REST adapters (e.g. Brightspace).
 

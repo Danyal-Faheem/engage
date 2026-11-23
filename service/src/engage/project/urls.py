@@ -108,9 +108,15 @@ if getattr(settings, "ENABLE_FAKE_CANVAS", False):
         path("fake_canvas/", include("engage.fake_canvas.urls", namespace="fake_canvas")),
     )
 
+if getattr(settings, "ENABLE_FAKE_SSO", False):
+    urlpatterns.insert(
+        0,
+        path("fake_sso/", include("engage.fake_sso.urls", namespace="fake_sso")),
+    )
+
 urlpatterns.append(
     re_path(
-        r"^(?!(api|admin|lti|auth|fake_oauth|fake_lms|fake_canvas|static|healthz)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|fake_oauth|fake_lms|fake_canvas|fake_sso|static|healthz)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
         home_view,
         name="spa-catchall",
     )

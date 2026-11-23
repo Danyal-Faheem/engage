@@ -1,25 +1,68 @@
 # Engage handoff
 
-Last updated: 2026-11-22. Read `IMPLEMENTATION_PLAN.md` for decisions, the step-by-step plan
+Last updated: 2026-11-24. Read `IMPLEMENTATION_PLAN.md` for decisions, the step-by-step plan
 and per-stage open items; this file records where work currently stands and how to pick it up.
 
 ## Where things are
 
-- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main` (local commits
-  ahead of `origin/main`, not pushed yet). All Stage 5/7 hardenings, `local_engage` PHPMD
-  refactoring, Stage 3.9/6 polish (`d4b072f..74dda5d`), and Stage 8 Portable LTI Advantage
-  (`d40b35b..9a47a73`) are committed on `main`.
-- **Stages 0, 1, 4, 6 and 8 are DONE. Stages 2, 3, 5 and 7 remain PARTIAL** until their remaining
-  remote/release/CI/external-platform gates close (see open items below).
-- **Not release-ready yet:** no `v0.1.0` tag, no published GHCR image or PyPI packages, and clean
-  remote-VM Tutor install + live external NRPS/AGS smoke + CI release/plugin/nightly Moodle runs
-  remain open.
+- Repository: `https://github.com/Danyal-Faheem/engage` (private), branch `main` (pushed through
+  Stage 10 and CI fixes). Stages 0–8 plus **Stage 9 (Canvas Integration)** and **Stage 10
+  (Institutional SAML 2.0 & Generic OIDC Login Providers)** are implemented, reviewed, and
+  verified on `main`.
+- **Stages 0, 1, 4, 6, 8, 9, and 10 are DONE. Stages 2, 3, 5, and 7 remain PARTIAL** until
+  live staging external-platform smoke tests and Stage 5.5 release gates close (see open items).
+- **Not release-ready yet:** no `v0.1.0` tag, no published GHCR image or PyPI packages; live
+  external staging tests (real Canvas, institutional SAML/OIDC IdP, Moodle HTTPS Deep Linking)
+  and Stage 5.5 Tutor remote install remain open.
 - Product direction (settled): open-source, self-hosted, one institution per install;
-  React-only product UI; "Log in with your LMS" (Open edX / Moodle OAuth2 first) with every LTI
-  launch bound to the OAuth user; LTI-only fallback; launches open a new top-level tab; pre-1.0
-  installs are reset-only until `v0.1.0` is tagged.
+  React-only product UI; "Log in with your LMS" or institutional SAML 2.0 / OIDC login provider
+  with every LTI launch bound to the SSO user; LTI-only fallback; launches open a new top-level
+  tab; pre-1.0 installs are reset-only until `v0.1.0` is tagged.
 
-## Pause point (2026-11-22)
+## Pause point (2026-11-24)
+
+### Completed & verified (2026-11-23 – 2026-11-24)
+- **Stage 9 — Canvas Integration DONE (`a018748`, `1b9549f`, `3fc9517`, `8693426`):**
+  - Scoped `login_view`, `launch_view`, and deep-link CSP `frame-ancestors` to the active
+    registration + safe `return_url` origin (`@never_cache` + `Referrer-Policy: no-referrer`) and
+    added Stage 2.8 sequential multi-context Playwright E2E (`frontend/e2e/course-context.spec.ts`).
+  - Added `Connector.Kind.CANVAS`, `external_account_id` (`connectors/0010`), `CanvasConnectorAdapter`
+    (REST v1 paginated courses/sections/enrollments, `ObserverEnrollment` filtering, scheme-relative
+    `//` and path-prefix allowlist hardening), `CanvasOAuthAdapter` (`uses_pkce=False`,
+    `identity/0006`), `LTIContext.canvas_course_id` (`lti/0014`), and tenant-isolated
+    `https://canvas.instructure.com` / `sso.canvaslms.com` split-issuer matching.
+  - Added DEBUG-only `engage.fake_canvas` (`ENGAGE_TEST_FAKE_CANVAS=1`), split-origin Canvas DR
+    fixtures, backend integration suite (`test_fake_canvas.py`), and Chromium E2E
+    (`frontend/e2e/canvas-flow.spec.ts`, verifying `data-theme="canvas"` and zero Axe violations).
+- **Stage 10 — Institutional OIDC & SAML 2.0 DONE (`7842058`, `1451c57`, plus M10.3 & CI fixes):**
+  - Upgraded `authlib>=1.6.9,<2`, `cryptography>=45`, added `signxml>=5.3,<6`, `lxml>=6.1,<7`, and
+    dev `lxml-stubs`; unified LTI and direct login initiation/completion in `engage.identity.flows`;
+    added institutional `oidc` / `saml` `LoginProvider` schema constraints (`identity/0007`), generic
+    `OidcIdentityAdapter` (guarded discovery/JWKS, asymmetric-only PyJWT, `nonce`, `azp`,
+    UserInfo `sub` cross-check), and institutional `lti/provider_sites.py` exclusions.
+  - Added `SAMLProviderConfig`, `SAMLAttempt`, and `SAMLReplay` (`identity/0008`), hardened
+    `engage.identity.saml` verification (`signxml` + `lxml` anti-XSW/DOCTYPE/comment-truncation/PI/
+    duplicate-ID/dual-signature/untrusted-KeyInfo checks, SP metadata, HTTP-Redirect signing),
+    2-hop `SameSite=Lax`-safe `POST /auth/saml/acs/` -> `303` -> `GET /auth/saml/complete/`, and
+    `engage_reencrypt_secrets` / `engage_purge_expired` / `engage_doctor` integration.
+  - Updated `LoginPage.tsx` fallback copy (`"Use your institution or LMS account."`), added
+    DEBUG-only `engage.fake_sso` (`ENGAGE_TEST_FAKE_SSO=1`) OIDC + SAML 2.0 IdP harness and
+    Playwright E2E (`frontend/e2e/sso-providers.spec.ts`).
+- **GitHub CI & Nightly Moodle E2E Fixes (`6496ba8` + post-10.2 fixes):**
+  - Fixed `.github/moodle-e2e/{moodle_up.sh,e2e.sh}` (`umask 077` `403`, `engage-bridge`, Linux
+    `0.0.0.0` bind, Moodle curl security settings, `/healthz` preflight) and hardened `release.yml`.
+  - Fixed Linux glibc unpadded `strftime("%Y")` on year `0001` in `saml.py`/`test_identity_saml.py`.
+  - Fixed `local_engage` PHPUnit duplicate `clientid` failure (`lti_tool_manager_test.php`),
+    restored `#[CoversClass]` placement above class docblocks across all 10 PHP test files for Moodle
+    4.5 `phpcs`, and resolved PHPMD unused `$first` in `provisioner_test.php`.
+
+### Verification receipts (2026-11-24)
+- **PostgreSQL 16 (`make test-postgres`):** `1645 passed, 0 skipped`.
+- **`make qa`:** `ruff check .` passed, `mypy service/src` (`166 source files`) passed, `collectstatic` + SQLite `pytest` (`1622 passed, 23 skipped` PG-only tests), `make frontend-api-check` passed, Biome (`95` src files) + `tsc --noEmit` + Vitest (`7 files / 183 tests`) + `vite build` all passed.
+- **Additional checks:** `uv lock --check` passed, `makemigrations --check --dry-run` (`No changes detected`), isolated `tutor-plugin/tests` (`98 passed`), `make compose-config` passed.
+- **Playwright Chromium (`--project=chromium`):** `205 passed` in `7.7m` (all specs including `course-context.spec.ts`, `canvas-flow.spec.ts`, and `sso-providers.spec.ts`).
+
+### Previous Stage 8 & baseline summary (2026-11-22)
 
 ### Completed & verified (2026-11-21 – 2026-11-22)
 - **Stage 8 — Portable LTI Advantage (NRPS 2.0 & AGS 2.0) DONE (`d40b35b`, `0660d0b`, `c50f3f7`, `5de6144`, `9a47a73`):**

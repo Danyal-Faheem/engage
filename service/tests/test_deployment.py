@@ -100,6 +100,7 @@ def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.Comp
         "ENGAGE_TEST_FAKE_OAUTH",
         "ENGAGE_TEST_FAKE_LMS",
         "ENGAGE_TEST_FAKE_CANVAS",
+        "ENGAGE_TEST_FAKE_SSO",
         "ENGAGE_DR_ALLOW_PRIVATE_HOSTS",
         "ENGAGE_PUBLIC_BASE_URL",
         "ENGAGE_SPA_DIR",
@@ -210,6 +211,45 @@ def test_fake_canvas_is_refused_without_debug() -> None:
 
     assert result.returncode != 0
     assert "ENGAGE_TEST_FAKE_CANVAS requires DJANGO_DEBUG=1" in result.stderr
+
+
+_FAKE_SSO_ROUTE_PROBE = """
+import os
+import django
+os.environ["DJANGO_SETTINGS_MODULE"] = "engage.project.settings"
+django.setup()
+from django.urls import Resolver404, resolve
+try:
+    match = resolve("/fake_sso/oidc/.well-known/openid-configuration")
+    print(f"routed:{match.view_name}")
+except Resolver404:
+    print("not routed")
+"""
+
+
+@pytest.mark.parametrize(
+    ("env", "enabled"),
+    [
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_SSO": None}, False),
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_SSO": "0"}, False),
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_SSO": "1"}, True),
+    ],
+)
+def test_fake_sso_is_opt_in_even_in_debug(env: dict[str, str | None], enabled: bool) -> None:
+    apps = _read_setting("INSTALLED_APPS", env)
+    assert apps.returncode == 0, apps.stderr
+    assert ("engage.fake_sso" in json.loads(apps.stdout)) is enabled
+
+    routed = _run_with_settings(_FAKE_SSO_ROUTE_PROBE, env)
+    assert routed.returncode == 0, routed.stderr
+    assert routed.stdout.strip() == ("routed:fake_sso:oidc_discovery" if enabled else "not routed")
+
+
+def test_fake_sso_is_refused_without_debug() -> None:
+    result = _read_setting("INSTALLED_APPS", {"DJANGO_DEBUG": "0", "ENGAGE_TEST_FAKE_SSO": "1"})
+
+    assert result.returncode != 0
+    assert "ENGAGE_TEST_FAKE_SSO requires DJANGO_DEBUG=1" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -676,9 +716,7 @@ def test_release_workflow_uses_least_privilege_permissions_and_gates_on_verify()
     workflow = yaml.safe_load((repo_root / ".github/workflows/release.yml").read_text("utf-8"))
 
     top_permissions = workflow.get("permissions", {})
-    assert top_permissions == {} or all(
-        scope == "read" for scope in top_permissions.values()
-    )
+    assert top_permissions == {} or all(scope == "read" for scope in top_permissions.values())
 
     jobs = workflow["jobs"]
     for release_job in ("docker-release", "packages-release"):

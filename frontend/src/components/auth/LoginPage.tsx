@@ -57,7 +57,7 @@ export const LoginPage: React.FC = () => {
     ? `Use your ${single.name} account.`
     : providers && providers.length > 1
       ? "Choose how you want to sign in."
-      : "Use your Open edX account.";
+      : "Use your institution or LMS account.";
 
   return (
     <div className="min-h-screen bg-surface-subtle flex flex-col justify-center items-center p-4">

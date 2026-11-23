@@ -42,6 +42,10 @@ export default defineConfig(({ mode }) => ({
         target: backendTarget,
         changeOrigin: false,
       },
+      "/fake_sso": {
+        target: backendTarget,
+        changeOrigin: false,
+      },
     },
   },
   build: {
