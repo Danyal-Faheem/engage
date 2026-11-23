@@ -104,7 +104,7 @@ def _canvas_config() -> dict[str, Any]:
     """
     return {
         "issuer": "https://canvas.instructure.com",
-        "authorization_endpoint": "https://canvas.instructure.com/api/lti/authorize_redirect",
+        "authorization_endpoint": "https://sso.canvaslms.com/api/lti/authorize_redirect",
         "registration_endpoint": "https://canvas.instructure.com/api/lti/registrations",
         "jwks_uri": "https://canvas.instructure.com/login/oauth2/jwks",
         "token_endpoint": "https://canvas.instructure.com/login/oauth2/token",

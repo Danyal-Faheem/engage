@@ -394,6 +394,7 @@ def test_canvas_registration_without_a_deployment_id_creates_no_deployment(
 
     assert registration.platform_family == "canvas"
     assert registration.platform_version == "vCloud"
+    assert registration.auth_login_url == "https://sso.canvaslms.com/api/lti/authorize_redirect"
     assert registration.client_id == canvas.fixture.reply["client_id"]
     assert registration.enabled is False
     assert LTIDeployment.objects.count() == 0
@@ -401,6 +402,37 @@ def test_canvas_registration_without_a_deployment_id_creates_no_deployment(
     assert canvas.posts[0].body[TOOL_CLAIM]["custom_parameters"] == {
         "canvas_course_id": "$Canvas.course.id"
     }
+
+
+def test_canvas_split_origin_registration_and_launch_csp_frame_ancestors(
+    canvas: FakePlatform, staff: User, token: str, client: Client
+) -> None:
+    """Default Canvas fixture registers split-origin sso.canvaslms.com + canvas.instructure.com."""
+    reg_response = _open(client, canvas, token)
+    assert reg_response.status_code == 200
+    assert _csp(reg_response)["frame-ancestors"] == "https://canvas.instructure.com"
+
+    registration = LTIRegistration.objects.get(issuer="https://canvas.instructure.com")
+    assert registration.auth_login_url == "https://sso.canvaslms.com/api/lti/authorize_redirect"
+    assert approve_registration(registration, approved_by=staff) is True
+
+    login_response = client.get(
+        "/lti/login/",
+        {
+            "iss": registration.issuer,
+            "client_id": registration.client_id,
+            "login_hint": "canvas-user-1",
+            "lti_message_hint": "msg-1",
+            "target_link_uri": "http://testserver/lti/launch/",
+        },
+    )
+    assert login_response.status_code == 302
+    assert login_response["Location"].startswith(
+        "https://sso.canvaslms.com/api/lti/authorize_redirect"
+    )
+    ancestors = _csp(login_response)["frame-ancestors"]
+    assert "https://canvas.instructure.com" in ancestors
+    assert "https://sso.canvaslms.com" in ancestors
 
 
 def test_canvas_registration_accepts_a_canvas_provider_for_shared_issuer(

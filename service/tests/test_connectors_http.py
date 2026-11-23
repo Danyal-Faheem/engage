@@ -115,6 +115,12 @@ def test_allowlist_refusal_before_io(connector: Connector, allowlist: Any) -> No
     assert exc_info.value.error_code == "forbidden"
     assert mock_session.request.call_count == 0
 
+    # 3. Scheme-relative path must never bypass allowlist via netloc parsing
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        client.get("//other/api/courses/v1/courses/123")
+    assert exc_info.value.error_code == "forbidden"
+    assert mock_session.request.call_count == 0
+
 
 def test_allowlist_matching_success(connector: Connector, allowlist: Any) -> None:
     """Allowed paths and methods pass allowlist check and reach session."""

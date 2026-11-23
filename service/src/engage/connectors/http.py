@@ -311,6 +311,16 @@ class ConnectorHttpClient:
             ConnectorHttpError: If path or method is not allowed.
         """
         parsed = urllib.parse.urlsplit(path_or_url)
+        if path_or_url.startswith("//") or (not parsed.scheme and parsed.netloc):
+            logger.warning(
+                "Connector allowlist rejected scheme-relative request: %s",
+                method.upper(),
+            )
+            raise ConnectorHttpError(
+                "forbidden",
+                message="Path not in connector allowlist",
+                endpoint=endpoint_template(method, path_or_url),
+            )
         path = parsed.path
         if not self._is_allowed(method, path):
             logger.warning(

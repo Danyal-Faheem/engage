@@ -458,6 +458,7 @@ def test_iter_courses_internal_base_url_accepts_public_link_origin(
         f"{BASE_URL}/api/v1/accounts/self/courses?page=2#",
         f"{BASE_URL}/api/v1/accounts/self/courses?page=2#section",
         "//attacker.example/api/v1/accounts/self/courses?page=2",
+        f"{BASE_URL}//other/api/v1/courses/1",
         "https://user@canvas.example.edu/api/v1/accounts/self/courses?page=2",
         f"{BASE_URL}/api/v1/users/1",
     ],
@@ -472,6 +473,53 @@ def test_iter_courses_rejects_unsafe_or_disallowed_next_links(
         list(adapter.iter_courses())
 
     assert exc_info.value.error_code == "forbidden"
+    assert session.request.call_count == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "bad_link",
+    [
+        "https://shared.example/sub//other/api/v1/courses/1",
+        "https://shared.example/other/api/v1/accounts/self/courses?page=2",
+        "https://shared.example/api/v1/accounts/self/courses?page=2",
+    ],
+)
+def test_iter_courses_prefixed_connector_rejects_double_slash_and_cross_prefix_links(
+    connector: Connector, session: MagicMock, bad_link: str
+) -> None:
+    """A path-prefixed connector rejects // relative bypasses and links outside its prefix."""
+    connector.base_url = "https://shared.example/sub"
+    connector.save(update_fields=["base_url"])
+    client = ConnectorHttpClient(connector, CANVAS_ALLOWLIST, session=session, max_attempts=1)
+    prefixed_adapter = CanvasConnectorAdapter(connector, client=client)
+    session.request.return_value = _response([], headers={"Link": f'<{bad_link}>; rel="next"'})
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(prefixed_adapter.iter_courses())
+
+    assert exc_info.value.error_code == "forbidden"
+    assert session.request.call_count == 1
+
+
+def test_iter_courses_normalizes_cycle_across_public_and_internal_base_urls(
+    connector: Connector, session: MagicMock
+) -> None:
+    """A cycle back to the initial page using the public base_url stops without an extra request."""
+    connector.internal_base_url = "http://canvas.internal:8080/sub"
+    connector.base_url = "https://canvas.example.edu/sub"
+    connector.save(update_fields=["internal_base_url", "base_url"])
+    client = ConnectorHttpClient(connector, CANVAS_ALLOWLIST, session=session, max_attempts=1)
+    internal_adapter = CanvasConnectorAdapter(connector, client=client)
+    public_page1 = "https://canvas.example.edu/sub/api/v1/accounts/self/courses?include%5B%5D=term&per_page=100"
+    session.request.return_value = _response(
+        [], headers={"Link": f'<{public_page1}>; rel="next"'}
+    )
+
+    with pytest.raises(ConnectorHttpError) as exc_info:
+        list(internal_adapter.iter_courses())
+
+    assert exc_info.value.error_code == "invalid_payload"
     assert session.request.call_count == 1
 
 

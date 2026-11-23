@@ -38,6 +38,10 @@ export default defineConfig(({ mode }) => ({
         target: backendTarget,
         changeOrigin: false,
       },
+      "/fake_canvas": {
+        target: backendTarget,
+        changeOrigin: false,
+      },
     },
   },
   build: {

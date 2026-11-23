@@ -98,6 +98,8 @@ def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.Comp
         "ENGAGE_INSECURE_LOCAL",
         "ENGAGE_TRUST_PROXY",
         "ENGAGE_TEST_FAKE_OAUTH",
+        "ENGAGE_TEST_FAKE_LMS",
+        "ENGAGE_TEST_FAKE_CANVAS",
         "ENGAGE_DR_ALLOW_PRIVATE_HOSTS",
         "ENGAGE_PUBLIC_BASE_URL",
         "ENGAGE_SPA_DIR",
@@ -169,6 +171,45 @@ def test_fake_oauth_is_refused_without_debug() -> None:
 
     assert result.returncode != 0
     assert "ENGAGE_TEST_FAKE_OAUTH requires DJANGO_DEBUG=1" in result.stderr
+
+
+_FAKE_CANVAS_ROUTE_PROBE = """
+import os
+import django
+os.environ["DJANGO_SETTINGS_MODULE"] = "engage.project.settings"
+django.setup()
+from django.urls import Resolver404, resolve
+try:
+    match = resolve("/fake_canvas/login/oauth2/token")
+    print(f"routed:{match.view_name}")
+except Resolver404:
+    print("not routed")
+"""
+
+
+@pytest.mark.parametrize(
+    ("env", "enabled"),
+    [
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_CANVAS": None}, False),
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_CANVAS": "0"}, False),
+        ({"DJANGO_DEBUG": "1", "ENGAGE_TEST_FAKE_CANVAS": "1"}, True),
+    ],
+)
+def test_fake_canvas_is_opt_in_even_in_debug(env: dict[str, str | None], enabled: bool) -> None:
+    apps = _read_setting("INSTALLED_APPS", env)
+    assert apps.returncode == 0, apps.stderr
+    assert ("engage.fake_canvas" in json.loads(apps.stdout)) is enabled
+
+    routed = _run_with_settings(_FAKE_CANVAS_ROUTE_PROBE, env)
+    assert routed.returncode == 0, routed.stderr
+    assert routed.stdout.strip() == ("routed:fake_canvas:oauth_token" if enabled else "not routed")
+
+
+def test_fake_canvas_is_refused_without_debug() -> None:
+    result = _read_setting("INSTALLED_APPS", {"DJANGO_DEBUG": "0", "ENGAGE_TEST_FAKE_CANVAS": "1"})
+
+    assert result.returncode != 0
+    assert "ENGAGE_TEST_FAKE_CANVAS requires DJANGO_DEBUG=1" in result.stderr
 
 
 @pytest.mark.parametrize(

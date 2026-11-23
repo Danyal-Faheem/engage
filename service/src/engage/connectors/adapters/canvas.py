@@ -147,6 +147,57 @@ class CanvasConnectorAdapter(ConnectorAdapter):
         """
         return (self.connector.internal_base_url or self.connector.base_url).rstrip("/")
 
+    def _request_target(self, full_url: str) -> str:
+        """Strip a configured connector base path prefix so allowlist and resolution stay relative.
+
+        Args:
+            full_url: Absolute URL targeting either the public or internal connector origin.
+
+        Returns:
+            Path-and-query relative to the connector base.
+
+        Raises:
+            ConnectorHttpError: If the URL origin/prefix does not match a configured base URL or
+                the stripped path starts with ``//``.
+        """
+        parts = urllib.parse.urlsplit(full_url)
+        url_origin = origin_of(full_url)
+        matched_origin = False
+        for base in (self.connector.internal_base_url, self.connector.base_url):
+            if not base:
+                continue
+            base_parts = urllib.parse.urlsplit(base.rstrip("/"))
+            if url_origin != origin_of(base):
+                continue
+            matched_origin = True
+            prefix = base_parts.path.rstrip("/")
+            if not prefix:
+                rel_path = parts.path or "/"
+            elif parts.path == prefix:
+                rel_path = "/"
+            elif parts.path.startswith(f"{prefix}/"):
+                rel_path = parts.path[len(prefix) :]
+            else:
+                continue
+            if rel_path.startswith("//"):
+                raise ConnectorHttpError(
+                    "forbidden",
+                    message="Canvas pagination URL contains an unsafe relative path",
+                    endpoint=endpoint_template("GET", full_url),
+                )
+            return f"{rel_path}?{parts.query}" if parts.query else rel_path
+        if matched_origin:
+            raise ConnectorHttpError(
+                "forbidden",
+                message="Canvas pagination URL is outside the connector path prefix",
+                endpoint=endpoint_template("GET", full_url),
+            )
+        raise ConnectorHttpError(
+            "forbidden",
+            message="Canvas pagination URL is outside the connector origin",
+            endpoint=endpoint_template("GET", full_url),
+        )
+
     def _get(
         self,
         path_or_url: str,
@@ -283,15 +334,16 @@ class CanvasConnectorAdapter(ConnectorAdapter):
                 request_url = urllib.parse.urlunsplit(
                     (parts.scheme, parts.netloc, parts.path, query, parts.fragment)
                 )
-            if request_url in seen:
+            seen_key = self._request_target(request_url)
+            if seen_key in seen:
                 raise ConnectorHttpError(
                     "invalid_payload",
                     message="Canvas pagination cycle detected",
                     endpoint=endpoint_template("GET", request_url),
                 )
-            seen.add(request_url)
+            seen.add(seen_key)
 
-            response = self._get(current_url, params=page_params)
+            response = self._get(self._request_target(current_url), params=page_params)
             page_params = None
             endpoint = endpoint_template("GET", current_url)
             rows = self._json(response, "Canvas response is not valid JSON", endpoint)

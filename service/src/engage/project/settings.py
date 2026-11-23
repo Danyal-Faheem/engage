@@ -126,6 +126,13 @@ if ENABLE_FAKE_LMS:
         raise ImproperlyConfigured("ENGAGE_TEST_FAKE_LMS requires DJANGO_DEBUG=1")
     INSTALLED_APPS.append("engage.fake_lms")
 
+# Test-only Canvas OAuth2 and REST v1 harness. Refused outside DEBUG.
+ENABLE_FAKE_CANVAS = _env_bool("ENGAGE_TEST_FAKE_CANVAS", False)
+if ENABLE_FAKE_CANVAS:
+    if not DEBUG:
+        raise ImproperlyConfigured("ENGAGE_TEST_FAKE_CANVAS requires DJANGO_DEBUG=1")
+    INSTALLED_APPS.append("engage.fake_canvas")
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "engage.project.middleware.ContentSecurityPolicyMiddleware",
