@@ -9,7 +9,11 @@ import urllib.request
 from http.client import HTTPMessage
 from typing import IO, Any
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
@@ -20,11 +24,12 @@ from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
 from engage.http_guard import GuardError, parse_target
 from engage.identity.adapters import get_adapter as get_login_adapter
-from engage.identity.models import LoginProvider, is_loopback_host
+from engage.identity.models import LoginProvider, SAMLProviderConfig, is_loopback_host
+from engage.identity.saml import build_sp_urls
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
 from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
-from engage.secret_store import CODE_KEY_MISSING, key_problem
+from engage.secret_store import CODE_KEY_MISSING, SecretStoreError, decrypt, key_problem
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
     {
@@ -317,6 +322,7 @@ class Command(BaseCommand):
         stored = (
             Connector.objects.exclude(client_secret_encrypted="").exists()
             or LoginProvider.objects.exclude(client_secret_encrypted="").exists()
+            or SAMLProviderConfig.objects.exclude(sp_private_key_encrypted="").exists()
         )
         if problem is None:
             self._ok("ENGAGE_SECRETS_KEY is valid.")
@@ -390,6 +396,132 @@ class Command(BaseCommand):
                 is_jwks=False,
             )
 
+    def _check_saml_login_provider(self, provider: LoginProvider) -> None:
+        """Validate an enabled SAML 2.0 LoginProvider's config, certificates, keys, and URLs.
+
+        Args:
+            provider: Enabled SAML LoginProvider instance.
+        """
+        label = f"LoginProvider '{provider.name}' ({provider.pk})"
+        try:
+            config = provider.saml_config
+        except ObjectDoesNotExist:
+            self._fail(f"{label}: missing SAMLProviderConfig.")
+            return
+
+        if not config.idp_entity_id.strip():
+            self._fail(f"{label}: SAML idp_entity_id is empty.")
+
+        if not config.idp_sso_url.strip():
+            self._fail(f"{label}: SAML idp_sso_url is empty.")
+        else:
+            try:
+                target = parse_target(config.idp_sso_url, allow_http=True)
+            except GuardError:
+                self._fail(f"{label}: invalid SAML idp_sso_url.")
+            else:
+                if target.scheme == "http" and not (
+                    settings.DEBUG or is_loopback_host(target.host)
+                ):
+                    self._fail(
+                        f"{label}: SAML idp_sso_url must use https:// outside local development."
+                    )
+
+        if not (config.want_assertions_signed or config.want_response_signed):
+            self._fail(
+                f"{label}: at least one of want_assertions_signed or want_response_signed must "
+                "be enabled."
+            )
+
+        now = timezone.now()
+        if not config.idp_x509_cert_pem.strip():
+            self._fail(f"{label}: missing primary IdP X.509 certificate.")
+        else:
+            try:
+                cert = x509.load_pem_x509_certificate(config.idp_x509_cert_pem.encode("utf-8"))
+            except Exception:
+                self._fail(f"{label}: invalid primary IdP X.509 certificate PEM.")
+            else:
+                if cert.not_valid_after_utc <= now:
+                    self._fail(f"{label}: primary IdP X.509 certificate has expired.")
+                elif cert.not_valid_before_utc > now:
+                    self._fail(f"{label}: primary IdP X.509 certificate is not yet valid.")
+                else:
+                    self._ok(f"{label}: primary IdP X.509 certificate is valid.")
+
+        if config.idp_x509_cert_rollover_pem.strip():
+            try:
+                rollover = x509.load_pem_x509_certificate(
+                    config.idp_x509_cert_rollover_pem.encode("utf-8")
+                )
+            except Exception:
+                self._fail(f"{label}: invalid rollover IdP X.509 certificate PEM.")
+            else:
+                if rollover.not_valid_after_utc <= now:
+                    self._warn(f"{label}: rollover IdP X.509 certificate has expired.")
+                elif rollover.not_valid_before_utc > now:
+                    self._warn(f"{label}: rollover IdP X.509 certificate is not yet valid.")
+
+        if config.sp_private_key_encrypted:
+            try:
+                decrypt(config.sp_private_key_encrypted)
+            except SecretStoreError:
+                self._fail(
+                    f"{label}: stored SAML SP private key cannot be decrypted with "
+                    "ENGAGE_SECRETS_KEY."
+                )
+
+        if config.authn_requests_signed:
+            sp_cert: x509.Certificate | None = None
+            if not config.sp_x509_cert_pem.strip():
+                self._fail(f"{label}: SAML authn_requests_signed requires sp_x509_cert_pem.")
+            else:
+                try:
+                    sp_cert = x509.load_pem_x509_certificate(
+                        config.sp_x509_cert_pem.encode("utf-8")
+                    )
+                except Exception:
+                    self._fail(f"{label}: invalid SAML sp_x509_cert_pem.")
+                else:
+                    if sp_cert.not_valid_after_utc <= now:
+                        self._fail(f"{label}: SAML SP X.509 certificate has expired.")
+                    elif sp_cert.not_valid_before_utc > now:
+                        self._fail(f"{label}: SAML SP X.509 certificate is not yet valid.")
+
+            sp_key_pem = config.resolve_sp_private_key().strip()
+            if not sp_key_pem:
+                self._fail(f"{label}: SAML authn_requests_signed requires a resolvable SP key.")
+            else:
+                try:
+                    sp_key = serialization.load_pem_private_key(
+                        sp_key_pem.encode("utf-8"), password=None
+                    )
+                except Exception:
+                    self._fail(f"{label}: SAML SP private key is not a valid PEM key.")
+                else:
+                    if not isinstance(sp_key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+                        self._fail(f"{label}: SAML SP private key must use RSA or ECDSA.")
+                    elif sp_cert is not None:
+                        cert_spki = sp_cert.public_key().public_bytes(
+                            serialization.Encoding.DER,
+                            serialization.PublicFormat.SubjectPublicKeyInfo,
+                        )
+                        key_spki = sp_key.public_key().public_bytes(
+                            serialization.Encoding.DER,
+                            serialization.PublicFormat.SubjectPublicKeyInfo,
+                        )
+                        if cert_spki != key_spki:
+                            self._fail(
+                                f"{label}: SAML SP certificate does not match SP private key."
+                            )
+
+        try:
+            sp_entity_id, acs_url = build_sp_urls(config)
+        except PublicUrlNotConfiguredError as exc:
+            self._fail(f"{label}: SAML SP URLs unavailable ({exc}).")
+        else:
+            self._ok(f"{label}: SAML SP configured (entityID={sp_entity_id}, acs={acs_url}).")
+
     def check_login_providers_and_lti(self, skip_network: bool) -> None:
         """Validate LoginProvider, LTI, and Connector configuration and health.
 
@@ -407,10 +539,7 @@ class Command(BaseCommand):
 
         for provider in providers:
             if provider.kind == "saml":
-                self._warn(
-                    f"LoginProvider '{provider.name}' ({provider.pk}): "
-                    "SAML 2.0 support is pending Milestone 10.2."
-                )
+                self._check_saml_login_provider(provider)
                 continue
 
             if provider.kind == "oidc":

@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt
-from engage.identity.models import OAuthAttempt
+from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
 from engage.lti.models import (
     AgsScoreJob,
     ConnectAssertion,
@@ -59,15 +59,27 @@ class Command(BaseCommand):
         retention_cutoff = now - timedelta(days=retention_days)
         deeplink_cutoff = now - timedelta(days=1)
 
-        pending_qs = PendingLaunch.objects.filter(
-            Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
-        ).exclude(oauth_attempts__expires_at__gt=now, oauth_attempts__consumed_at__isnull=True)
+        pending_qs = (
+            PendingLaunch.objects.filter(
+                Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
+            )
+            .exclude(oauth_attempts__expires_at__gt=now, oauth_attempts__consumed_at__isnull=True)
+            .exclude(saml_attempts__expires_at__gt=now, saml_attempts__consumed_at__isnull=True)
+            .exclude(
+                saml_attempts__completion_expires_at__gt=now,
+                saml_attempts__completed_at__isnull=True,
+            )
+        )
         oidc_qs = OIDCLoginAttempt.objects.filter(
             Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
         )
         oauth_qs = OAuthAttempt.objects.filter(
             Q(expires_at__lte=now) | Q(consumed_at__lte=consumed_cutoff)
         )
+        saml_attempt_qs = SAMLAttempt.objects.filter(expires_at__lte=now).filter(
+            Q(completion_expires_at__isnull=True) | Q(completion_expires_at__lte=now)
+        )
+        saml_replay_qs = SAMLReplay.objects.filter(expires_at__lte=now)
         checkin_qs = CheckInAttempt.objects.filter(
             Q(window_start__lte=checkin_cutoff) | Q(event__ends_at__lte=now)
         )
@@ -115,6 +127,8 @@ class Command(BaseCommand):
             ("PendingLaunch", PendingLaunch, pending_qs),
             ("OIDCLoginAttempt", OIDCLoginAttempt, oidc_qs),
             ("OAuthAttempt", OAuthAttempt, oauth_qs),
+            ("SAMLAttempt", SAMLAttempt, saml_attempt_qs),
+            ("SAMLReplay", SAMLReplay, saml_replay_qs),
             ("CheckInAttempt", CheckInAttempt, checkin_qs),
             ("LaunchGrant", LaunchGrant, launch_grant_qs),
             ("DeepLinkSession", DeepLinkSession, deeplink_qs),

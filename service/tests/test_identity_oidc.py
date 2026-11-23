@@ -778,14 +778,14 @@ def test_direct_oidc_login_initiate_and_callback_flow(client: Client) -> None:
 
 @pytest.mark.django_db
 def test_saml_login_initiate_fails_gracefully(client: Client) -> None:
-    """Verify SAML providers fail gracefully with 501 in initiate_provider_login."""
+    """Verify unconfigured SAML providers fail gracefully with 503 in initiate_provider_login."""
     saml = LoginProvider.objects.create(kind="saml", name="Campus SAML", enabled=True)
     res = client.get(
         reverse("identity:login", kwargs={"provider_id": saml.id}),
         HTTP_ACCEPT="application/json",
     )
-    assert res.status_code == 501
-    assert res.json()["error"] == "provider_not_implemented"
+    assert res.status_code == 503
+    assert res.json()["error"] == "provider_not_configured"
 
 
 @pytest.mark.django_db
@@ -1037,11 +1037,12 @@ def test_engage_doctor_oidc_and_saml_checks(monkeypatch: pytest.MonkeyPatch) -> 
     assert "missing 'openid'" in text
     bad_oidc.delete()
 
-    # SAML warns without crashing
+    # Unconfigured SAML fails cleanly in engage_doctor
     LoginProvider.objects.create(kind="saml", name="Pending SAML")
     out_saml = io.StringIO()
-    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_saml)
-    assert "SAML 2.0 support is pending Milestone 10.2." in out_saml.getvalue()
+    with pytest.raises(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_saml)
+    assert "missing SAMLProviderConfig." in out_saml.getvalue()
 
 
 # -----------------------------------------------------------------------------

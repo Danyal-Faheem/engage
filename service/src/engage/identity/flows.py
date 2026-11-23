@@ -9,8 +9,9 @@ import secrets
 from collections.abc import Callable
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth import login as auth_login
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.validators import validate_email
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
@@ -21,7 +22,8 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from engage.connectors.services import note_launch
 from engage.identity.adapters import get_adapter
 from engage.identity.adapters.base import OAuthAdapter, OAuthExchangeError, Profile
-from engage.identity.models import LoginProvider, OAuthAttempt
+from engage.identity.models import LoginProvider, OAuthAttempt, SAMLAttempt, SAMLProviderConfig
+from engage.identity.saml import SAMLConfigurationError, build_authn_request_redirect
 from engage.identity.services import (
     IdentityConflictError,
     InactiveUserError,
@@ -29,9 +31,70 @@ from engage.identity.services import (
     resolve_provider_user,
 )
 from engage.lti.models import PendingLaunch
-from engage.lti.services import issue_launch_grant, resolve_post_launch_destination
+from engage.lti.services import (
+    PublicUrlNotConfiguredError,
+    append_correlation_binding,
+    issue_launch_grant,
+    resolve_post_launch_destination,
+)
 
 logger = logging.getLogger(__name__)
+
+SAML_FLOW_COOKIE_SECURE = "__Host-engage_saml_flow"
+SAML_FLOW_COOKIE_INSECURE = "engage_saml_flow"
+SAML_ATTEMPT_TTL = timedelta(minutes=5)
+
+
+def _saml_cookie_secure(request: HttpRequest) -> bool:
+    """Return whether the SAML flow-binding cookie must carry Secure and __Host- prefix."""
+    allow_insecure = settings.DEBUG or getattr(settings, "ENGAGE_INSECURE_LOCAL", False)
+    return request.is_secure() or not allow_insecure
+
+
+def saml_flow_cookie_name(request: HttpRequest) -> str:
+    """Return the active SAML flow-binding cookie name for the current request scheme."""
+    return SAML_FLOW_COOKIE_SECURE if _saml_cookie_secure(request) else SAML_FLOW_COOKIE_INSECURE
+
+
+def get_saml_flow_cookie(request: HttpRequest) -> str | None:
+    """Read the SAML flow-binding cookie, preferring the strict __Host- cookie in HTTPS."""
+    if _saml_cookie_secure(request):
+        return request.COOKIES.get(SAML_FLOW_COOKIE_SECURE)
+    return request.COOKIES.get(SAML_FLOW_COOKIE_INSECURE) or request.COOKIES.get(
+        SAML_FLOW_COOKIE_SECURE
+    )
+
+
+def set_saml_flow_cookie(
+    response: HttpResponse,
+    request: HttpRequest,
+    value: str,
+    *,
+    max_age: int | None = None,
+) -> None:
+    """Set or clear the SAML flow-binding cookie using Engage's secure cookie policy.
+
+    Args:
+        response: Outgoing HTTP response.
+        request: Incoming HTTP request.
+        value: Comma-separated binding value; empty string deletes the cookie.
+        max_age: Cookie lifetime in seconds; defaults to ``SAML_ATTEMPT_TTL``.
+    """
+    secure = _saml_cookie_secure(request)
+    cookie_name = SAML_FLOW_COOKIE_SECURE if secure else SAML_FLOW_COOKIE_INSECURE
+    if not value:
+        response.delete_cookie(cookie_name, path="/", samesite="None" if secure else "Lax")
+        return
+    ttl_seconds = max_age if max_age is not None else int(SAML_ATTEMPT_TTL.total_seconds())
+    response.set_cookie(
+        cookie_name,
+        value,
+        max_age=ttl_seconds,
+        httponly=True,
+        secure=secure,
+        samesite="None" if secure else "Lax",
+        path="/",
+    )
 
 
 def is_safe_same_origin_path(path: str) -> bool:
@@ -164,16 +227,75 @@ def initiate_provider_login(
             title="Provider Not Available",
         )
 
+    safe_next = next_path if is_safe_same_origin_path(next_path) else "/"
+
     if provider.kind == "saml":
-        return render_identity_error(
-            request,
-            code="provider_not_implemented",
-            detail="SAML 2.0 authentication support is pending Milestone 10.2.",
-            status_code=501,
-            title="SAML Sign-In Unavailable",
+        try:
+            saml_config: SAMLProviderConfig = provider.saml_config
+        except ObjectDoesNotExist:
+            return render_identity_error(
+                request,
+                code="provider_not_configured",
+                detail="SAML 2.0 configuration is missing for this provider.",
+                status_code=503,
+                title="SAML Sign-In Unavailable",
+            )
+
+        relay_state = secrets.token_urlsafe(32)
+        relay_state_hash = hashlib.sha256(relay_state.encode("utf-8")).hexdigest()
+        browser_binding = secrets.token_urlsafe(32)
+        browser_binding_hash = hashlib.sha256(browser_binding.encode("utf-8")).hexdigest()
+
+        try:
+            auth_url, request_id = build_authn_request_redirect(
+                saml_config,
+                relay_state=relay_state,
+            )
+        except PublicUrlNotConfiguredError as exc:
+            logger.warning("SAML initiation blocked for provider=%s: %s", provider.id, exc)
+            return render_identity_error(
+                request,
+                code="public_url_not_configured",
+                detail="Engage public base URL is not configured for SAML.",
+                status_code=503,
+                title="SAML Sign-In Unavailable",
+            )
+        except SAMLConfigurationError as exc:
+            logger.warning("SAML configuration error for provider=%s: %s", provider.id, exc)
+            return render_identity_error(
+                request,
+                code="provider_error",
+                detail="Unable to initiate SAML sign-in due to provider configuration.",
+                status_code=400,
+                title="SAML Sign-In Unavailable",
+            )
+
+        if pending_launch is not None:
+            pending_launch.consumed_at = timezone.now()
+            pending_launch.save(update_fields=["consumed_at"])
+
+        SAMLAttempt.objects.create(
+            provider=provider,
+            request_id=request_id,
+            relay_state_hash=relay_state_hash,
+            browser_binding_hash=browser_binding_hash,
+            pending_launch=pending_launch,
+            next_path=safe_next,
+            expires_at=timezone.now() + SAML_ATTEMPT_TTL,
         )
 
-    safe_next = next_path if is_safe_same_origin_path(next_path) else "/"
+        if pending_launch is not None and pending_launch.context is not None:
+            note_launch(pending_launch.context)
+
+        response = redirect(auth_url)
+        response["X-Frame-Options"] = "DENY"
+        response["Cache-Control"] = "no-store"
+        updated_cookie = append_correlation_binding(
+            get_saml_flow_cookie(request),
+            browser_binding,
+        )
+        set_saml_flow_cookie(response, request, updated_cookie)
+        return response
 
     if not request.session.session_key:
         request.session.save()

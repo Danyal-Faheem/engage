@@ -7,8 +7,11 @@ import re
 import uuid
 from typing import ClassVar
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -102,6 +105,18 @@ def validate_secret_env_name(value: str, field_name: str = "client_secret_env") 
     ):
         raise ValidationError({field_name: "Restricted environment variable name."})
     return upper_name
+
+
+def validate_sp_private_key_env(value: str) -> None:
+    """Validate an environment variable name holding a SAML SP signing private key.
+
+    Args:
+        value: Candidate environment variable name.
+
+    Raises:
+        ValidationError: If the name is invalid or restricted.
+    """
+    validate_secret_env_name(value, field_name="sp_private_key_env")
 
 
 class LoginProvider(models.Model):
@@ -253,12 +268,18 @@ class LoginProvider(models.Model):
 
     @property
     def site_summary(self) -> str:
-        """Return the configured site or issuer identifier for display in admin and templates.
+        """Return the configured site, issuer, or SAML IdP entity ID for admin and templates.
 
         Returns:
-            ``issuer`` for OIDC providers, ``base_url`` for LMS-native providers, or a
+            ``issuer`` for OIDC providers, ``base_url`` for LMS-native providers,
+            ``saml_config.idp_entity_id`` for SAML providers when linked, or a
             non-empty fallback if set.
         """
+        if self.kind == "saml":
+            try:
+                return self.saml_config.idp_entity_id or ""
+            except ObjectDoesNotExist:
+                return ""
         if self.kind == "oidc":
             return self.issuer or self.base_url or ""
         if self.kind in self.LMS_KINDS:
@@ -389,3 +410,359 @@ class OAuthAttempt(models.Model):
             True if unconsumed and unexpired, False otherwise.
         """
         return not self.is_consumed and not self.is_expired
+
+
+TRANSIENT_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient"
+PERSISTENT_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"
+
+
+class SAMLProviderConfig(models.Model):
+    """Institutional SAML 2.0 Service Provider and IdP trust configuration."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.OneToOneField(
+        LoginProvider, on_delete=models.CASCADE, related_name="saml_config"
+    )
+    idp_entity_id = models.CharField(max_length=500)
+    idp_sso_url = models.URLField(max_length=500)
+    idp_x509_cert_pem = models.TextField(help_text="Primary IdP signing X.509 certificate (PEM).")
+    idp_x509_cert_rollover_pem = models.TextField(
+        blank=True,
+        default="",
+        help_text="Optional secondary IdP signing X.509 certificate (PEM) for key rollover.",
+    )
+    sp_entity_id = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Optional SP EntityID override; defaults to the SP metadata URL.",
+    )
+    sp_x509_cert_pem = models.TextField(
+        blank=True,
+        default="",
+        help_text="Optional SP signing X.509 certificate (PEM) for AuthnRequest signing.",
+    )
+    sp_private_key_env = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        validators=[validate_sp_private_key_env],
+        help_text="Environment variable holding the SP signing private key (PEM). Wins over DB.",
+    )
+    sp_private_key_encrypted = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+        help_text="SP signing private key stored encrypted.",
+    )
+    authn_requests_signed = models.BooleanField(default=False)
+    want_assertions_signed = models.BooleanField(default=True)
+    want_response_signed = models.BooleanField(default=False)
+    nameid_format = models.CharField(
+        max_length=255,
+        blank=True,
+        default=PERSISTENT_NAMEID_FORMAT,
+    )
+    subject_attribute = models.CharField(max_length=255, blank=True, default="")
+    username_attribute = models.CharField(max_length=255, blank=True, default="")
+    email_attribute = models.CharField(max_length=255, blank=True, default="")
+    display_name_attribute = models.CharField(max_length=255, blank=True, default="")
+    clock_skew_seconds = models.PositiveSmallIntegerField(default=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(want_assertions_signed=True)
+                | models.Q(want_response_signed=True),
+                name="identity_saml_config_requires_signature",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(clock_skew_seconds__lte=300),
+                name="identity_saml_config_clock_skew_max",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return human-readable label without secret material."""
+        return f"SAML config for {self.provider.name}"
+
+    def __repr__(self) -> str:
+        """Return debug representation without exposing private keys or env var names."""
+        return f"<SAMLProviderConfig: provider={self.provider_id} idp={self.idp_entity_id}>"
+
+    def resolve_sp_private_key(self) -> str:
+        """Resolve the SP signing private key: env var first, else encrypted stored value.
+
+        Returns:
+            PEM-encoded private key string, or empty string if unavailable.
+        """
+        return resolve_client_secret(
+            self.sp_private_key_env,
+            self.sp_private_key_encrypted,
+            owner=f"SAML config for provider {self.provider_id}",
+        )
+
+    @property
+    def sp_key_source(self) -> str:
+        """Describe where the SP private key comes from without revealing it.
+
+        Returns:
+            ``"environment"``, ``"database"``, or ``"none"``.
+        """
+        return describe_secret_source(self.sp_private_key_env, self.sp_private_key_encrypted)
+
+    def clean(self) -> None:
+        """Validate SAML IdP trust, signature policies, NameID policy, and SP key pairing."""
+        super().clean()
+
+        self.idp_entity_id = (self.idp_entity_id or "").strip()
+        self.idp_sso_url = (self.idp_sso_url or "").strip()
+        self.idp_x509_cert_pem = (self.idp_x509_cert_pem or "").strip()
+        self.idp_x509_cert_rollover_pem = (self.idp_x509_cert_rollover_pem or "").strip()
+        self.sp_entity_id = (self.sp_entity_id or "").strip()
+        self.sp_x509_cert_pem = (self.sp_x509_cert_pem or "").strip()
+        self.nameid_format = (self.nameid_format or "").strip()
+        self.subject_attribute = (self.subject_attribute or "").strip()
+        self.username_attribute = (self.username_attribute or "").strip()
+        self.email_attribute = (self.email_attribute or "").strip()
+        self.display_name_attribute = (self.display_name_attribute or "").strip()
+
+        if self.provider_id is not None and self.provider.kind != "saml":
+            raise ValidationError(
+                {"provider": "SAML configuration requires a LoginProvider with kind='saml'."}
+            )
+
+        if not self.idp_entity_id:
+            raise ValidationError({"idp_entity_id": "IdP EntityID is required."})
+
+        if not self.idp_sso_url:
+            raise ValidationError({"idp_sso_url": "IdP SSO URL is required."})
+        _require_https_if_configured(self.idp_sso_url, field_name="idp_sso_url")
+
+        if not (self.want_assertions_signed or self.want_response_signed):
+            raise ValidationError(
+                {
+                    "want_assertions_signed": (
+                        "At least one of want_assertions_signed or want_response_signed must be "
+                        "enabled."
+                    )
+                }
+            )
+
+        if not (0 <= self.clock_skew_seconds <= 300):
+            raise ValidationError(
+                {"clock_skew_seconds": "Clock skew must be between 0 and 300 seconds."}
+            )
+
+        if not self.idp_x509_cert_pem:
+            raise ValidationError(
+                {"idp_x509_cert_pem": "Primary IdP X.509 certificate PEM is required."}
+            )
+        try:
+            x509.load_pem_x509_certificate(self.idp_x509_cert_pem.encode("utf-8"))
+        except Exception as exc:
+            raise ValidationError(
+                {"idp_x509_cert_pem": "Must be a valid PEM-encoded X.509 certificate."}
+            ) from exc
+
+        if self.idp_x509_cert_rollover_pem:
+            try:
+                x509.load_pem_x509_certificate(self.idp_x509_cert_rollover_pem.encode("utf-8"))
+            except Exception as exc:
+                raise ValidationError(
+                    {"idp_x509_cert_rollover_pem": "Must be a valid PEM-encoded X.509 certificate."}
+                ) from exc
+
+        if self.nameid_format == TRANSIENT_NAMEID_FORMAT and not self.subject_attribute:
+            raise ValidationError(
+                {
+                    "nameid_format": (
+                        "Transient NameID format cannot be used without a stable subject_attribute."
+                    )
+                }
+            )
+
+        if self.sp_private_key_env:
+            self.sp_private_key_env = validate_secret_env_name(
+                self.sp_private_key_env, field_name="sp_private_key_env"
+            )
+
+        sp_cert: x509.Certificate | None = None
+        if self.sp_x509_cert_pem:
+            try:
+                sp_cert = x509.load_pem_x509_certificate(self.sp_x509_cert_pem.encode("utf-8"))
+            except Exception as exc:
+                raise ValidationError(
+                    {"sp_x509_cert_pem": "Must be a valid PEM-encoded X.509 certificate."}
+                ) from exc
+
+        if self.authn_requests_signed:
+            if not self.sp_x509_cert_pem:
+                raise ValidationError(
+                    {
+                        "sp_x509_cert_pem": (
+                            "SP X.509 certificate is required when AuthnRequest signing is enabled."
+                        )
+                    }
+                )
+            if not (self.sp_private_key_env or self.sp_private_key_encrypted):
+                raise ValidationError(
+                    {
+                        "sp_private_key_env": (
+                            "An SP private key (env var or stored) is required when AuthnRequest "
+                            "signing is enabled."
+                        )
+                    }
+                )
+
+        key_pem = self.resolve_sp_private_key().strip()
+        if key_pem:
+            try:
+                private_key = serialization.load_pem_private_key(
+                    key_pem.encode("utf-8"), password=None
+                )
+            except Exception as exc:
+                raise ValidationError(
+                    {"sp_private_key_env": "SP private key is not a valid unencrypted PEM key."}
+                ) from exc
+
+            if not isinstance(private_key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+                raise ValidationError(
+                    {
+                        "sp_private_key_env": (
+                            "Unsupported SP private key algorithm; expected RSA or ECDSA."
+                        )
+                    }
+                )
+
+            if sp_cert is not None:
+                cert_spki = sp_cert.public_key().public_bytes(
+                    serialization.Encoding.DER,
+                    serialization.PublicFormat.SubjectPublicKeyInfo,
+                )
+                key_spki = private_key.public_key().public_bytes(
+                    serialization.Encoding.DER,
+                    serialization.PublicFormat.SubjectPublicKeyInfo,
+                )
+                if cert_spki != key_spki:
+                    raise ValidationError(
+                        {
+                            "sp_x509_cert_pem": (
+                                "SP X.509 certificate public key does not match the configured SP "
+                                "private key."
+                            )
+                        }
+                    )
+
+
+class SAMLAttempt(models.Model):
+    """Short-lived state tracking for in-flight SAML 2.0 AuthnRequest and 2-hop ACS completion."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.ForeignKey(
+        LoginProvider, on_delete=models.CASCADE, related_name="saml_attempts"
+    )
+    request_id = models.CharField(max_length=128)
+    relay_state_hash = models.CharField(max_length=64, unique=True)
+    browser_binding_hash = models.CharField(max_length=64)
+    pending_launch = models.ForeignKey(
+        "lti.PendingLaunch",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="saml_attempts",
+    )
+    next_path = models.CharField(max_length=512, default="/")
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    completion_token_hash = models.CharField(max_length=64, blank=True, default="")
+    completion_expires_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    resolved_profile_json = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("provider", "request_id"),
+                name="identity_saml_attempt_provider_request_id_unique",
+            ),
+            models.UniqueConstraint(
+                fields=("completion_token_hash",),
+                condition=~models.Q(completion_token_hash=""),
+                name="identity_saml_attempt_completion_token_unique",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=("expires_at",), name="identity_saml_attempt_exp_idx"),
+        ]
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        """Return human-readable string representation."""
+        return f"SAML attempt for {self.provider.name}"
+
+    def clean(self) -> None:
+        """Ensure consistency between provider and pending launch registration."""
+        super().clean()
+        if self.pending_launch:
+            reg_provider = self.pending_launch.registration.login_provider
+            if reg_provider and self.provider_id != reg_provider.pk:
+                raise ValidationError(
+                    "SAMLAttempt provider must match the pending launch registration login "
+                    "provider."
+                )
+
+    @property
+    def is_consumed(self) -> bool:
+        """Check whether the ACS hop has already consumed this SAML attempt.
+
+        Returns:
+            True if consumed_at is set, False otherwise.
+        """
+        return self.consumed_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        """Check whether the initial SAML AuthnRequest window has expired.
+
+        Returns:
+            True if expires_at is in the past, False otherwise.
+        """
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_valid(self) -> bool:
+        """Check whether this SAML attempt is ready for the ACS POST hop.
+
+        Returns:
+            True if unconsumed and unexpired, False otherwise.
+        """
+        return not self.is_consumed and not self.is_expired
+
+
+class SAMLReplay(models.Model):
+    """Assertion and Response ID replay cache scoped per SAML LoginProvider."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.ForeignKey(
+        LoginProvider, on_delete=models.CASCADE, related_name="saml_replays"
+    )
+    token_id_hash = models.CharField(max_length=64)
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("provider", "token_id_hash"),
+                name="identity_saml_replay_provider_token_unique",
+            ),
+        ]
+        ordering = ("-created_at",)
+
+    def __str__(self) -> str:
+        """Return human-readable string representation."""
+        return f"SAML replay guard for {self.provider.name}"

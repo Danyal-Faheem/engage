@@ -1,34 +1,56 @@
-"""HTTP views for OAuth2 provider listing, login initiation, callback, and logout."""
+"""HTTP views for OAuth2/OIDC and SAML 2.0 provider listing, login flows, and logout."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import secrets
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import logout as auth_logout
-from django.db import transaction
-from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import IntegrityError, transaction
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
+from django.views.decorators.cache import never_cache
 from django.views.decorators.clickjacking import xframe_options_deny
-from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.csrf import csrf_exempt, csrf_protect
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from engage.identity.adapters import get_adapter
-from engage.identity.adapters.base import OAuthExchangeError
+from engage.identity.adapters.base import OAuthExchangeError, Profile
 from engage.identity.flows import (
     complete_provider_login,
+    get_saml_flow_cookie,
     initiate_provider_login,
     render_identity_error,
+    set_saml_flow_cookie,
 )
-from engage.identity.models import LoginProvider, OAuthAttempt
+from engage.identity.models import LoginProvider, OAuthAttempt, SAMLAttempt, SAMLReplay
+from engage.identity.saml import (
+    MAX_SAML_RESPONSE_BYTES,
+    SAMLConfigurationError,
+    SAMLVerificationError,
+    render_sp_metadata,
+    verify_saml_response,
+)
 from engage.lti.models import LaunchGrant
+from engage.lti.services import (
+    PublicUrlNotConfiguredError,
+    correlation_matches,
+    matching_correlation_value,
+    remove_correlation_binding,
+)
 
 logger = logging.getLogger(__name__)
+
+SAML_COMPLETION_TTL = timedelta(seconds=60)
 
 
 @require_GET
@@ -109,10 +131,10 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     if provider.kind == "saml":
         return render_identity_error(
             request,
-            code="provider_not_implemented",
-            detail="SAML 2.0 authentication support is pending Milestone 10.2.",
-            status_code=501,
-            title="SAML Sign-In Unavailable",
+            code="invalid_callback",
+            detail="SAML providers must use the Assertion Consumer Service endpoint.",
+            status_code=400,
+            title="Invalid SAML Callback",
         )
 
     if request.GET.get("error"):
@@ -239,6 +261,374 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
         next_path=attempt.next_path,
         pending_launch=attempt.pending_launch,
     )
+
+
+@require_GET
+@xframe_options_deny
+def saml_metadata_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
+    """Serve SAML 2.0 Service Provider EntityDescriptor XML metadata for a provider.
+
+    Args:
+        request: Incoming HTTP GET request.
+        provider_id: UUID primary key of the SAML LoginProvider.
+
+    Returns:
+        XML metadata response, or rendered error response if unavailable/misconfigured.
+    """
+    provider = LoginProvider.objects.filter(id=provider_id, enabled=True, kind="saml").first()
+    if not provider:
+        return render_identity_error(
+            request,
+            code="provider_disabled",
+            detail="The requested SAML provider is not available.",
+            status_code=404,
+            title="Provider Not Available",
+        )
+    try:
+        config = provider.saml_config
+    except ObjectDoesNotExist:
+        return render_identity_error(
+            request,
+            code="provider_disabled",
+            detail="SAML 2.0 configuration is missing for this provider.",
+            status_code=404,
+            title="Provider Not Available",
+        )
+
+    try:
+        xml_bytes = render_sp_metadata(config)
+    except PublicUrlNotConfiguredError as exc:
+        logger.warning("SAML metadata unavailable for provider=%s: %s", provider.id, exc)
+        return render_identity_error(
+            request,
+            code="public_url_not_configured",
+            detail="Engage public base URL is not configured for SAML metadata.",
+            status_code=503,
+            title="SAML Metadata Unavailable",
+        )
+    except SAMLConfigurationError as exc:
+        logger.warning("SAML metadata configuration error for provider=%s: %s", provider.id, exc)
+        return render_identity_error(
+            request,
+            code="provider_error",
+            detail="SAML provider metadata configuration is invalid.",
+            status_code=500,
+            title="SAML Metadata Unavailable",
+        )
+
+    response = HttpResponse(xml_bytes, content_type="application/samlmetadata+xml; charset=utf-8")
+    response["X-Frame-Options"] = "DENY"
+    return response
+
+
+@csrf_exempt
+@require_POST
+@xframe_options_deny
+@never_cache
+@sensitive_post_parameters("SAMLResponse", "RelayState")
+@sensitive_variables("saml_response", "relay_state", "completion_token", "completion_token_hash")
+def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
+    """Handle cross-site SAML 2.0 HTTP-POST ACS assertions and issue a same-site 303 hop.
+
+    Args:
+        request: Incoming HTTP POST from the user's browser via the IdP.
+        provider_id: UUID primary key of the SAML LoginProvider.
+
+    Returns:
+        303 See Other redirect to ``saml_complete_view``, or error response.
+    """
+    provider = LoginProvider.objects.filter(id=provider_id, enabled=True, kind="saml").first()
+    if not provider:
+        return render_identity_error(
+            request,
+            code="provider_disabled",
+            detail="The requested SAML provider is not available.",
+            status_code=404,
+            title="Provider Not Available",
+        )
+    try:
+        config = provider.saml_config
+    except ObjectDoesNotExist:
+        return render_identity_error(
+            request,
+            code="provider_not_configured",
+            detail="SAML 2.0 configuration is missing for this provider.",
+            status_code=503,
+            title="SAML Sign-In Unavailable",
+        )
+
+    saml_response = request.POST.get("SAMLResponse", "")
+    relay_state = request.POST.get("RelayState", "").strip()
+    if len(saml_response.encode("utf-8")) > MAX_SAML_RESPONSE_BYTES:
+        return render_identity_error(
+            request,
+            code="saml_invalid",
+            detail="The SAML response exceeded the maximum allowed size.",
+            status_code=400,
+        )
+    if not saml_response.strip() or not relay_state:
+        return render_identity_error(
+            request,
+            code="state_invalid",
+            detail="Missing required SAML response parameters.",
+            status_code=400,
+        )
+
+    relay_state_hash = hashlib.sha256(relay_state.encode("utf-8")).hexdigest()
+    flow_cookie = get_saml_flow_cookie(request)
+
+    with transaction.atomic():
+        attempt = (
+            SAMLAttempt.objects.select_for_update(of=("self",))
+            .select_related(
+                "pending_launch",
+                "pending_launch__registration",
+                "pending_launch__context",
+            )
+            .filter(relay_state_hash=relay_state_hash, provider_id=provider.id)
+            .first()
+        )
+        if not attempt or not attempt.is_valid:
+            logger.warning(
+                "Rejected invalid or expired SAML attempt: relay_hash=%s",
+                relay_state_hash[:16],
+            )
+            return render_identity_error(
+                request,
+                code="state_invalid",
+                detail="Your sign-in session expired or was already completed. Please try again.",
+                status_code=400,
+            )
+
+        if not correlation_matches(flow_cookie, attempt.browser_binding_hash):
+            logger.warning("SAML attempt flow cookie mismatch for provider=%s", provider.id)
+            return render_identity_error(
+                request,
+                code="state_invalid",
+                detail="Security check failed: browser binding mismatch. Please try again.",
+                status_code=400,
+            )
+
+        if attempt.pending_launch:
+            if attempt.pending_launch.registration.login_provider_id != provider.pk:
+                return render_identity_error(
+                    request,
+                    code="state_invalid",
+                    detail="The associated launch session does not match this provider.",
+                    status_code=400,
+                )
+            if attempt.pending_launch.expires_at <= timezone.now():
+                return render_identity_error(
+                    request,
+                    code="state_invalid",
+                    detail=(
+                        "The associated launch session has expired. Please initiate sign-in again."
+                    ),
+                    status_code=400,
+                )
+
+        try:
+            verified = verify_saml_response(
+                config,
+                saml_response_b64=saml_response,
+                expected_request_id=attempt.request_id,
+            )
+        except PublicUrlNotConfiguredError as exc:
+            logger.warning("SAML ACS public URL error for provider=%s: %s", provider.id, exc)
+            return render_identity_error(
+                request,
+                code="public_url_not_configured",
+                detail="Engage public base URL is not configured for SAML.",
+                status_code=503,
+            )
+        except SAMLConfigurationError as exc:
+            logger.warning("SAML ACS configuration error for provider=%s: %s", provider.id, exc)
+            return render_identity_error(
+                request,
+                code="provider_error",
+                detail="SAML provider configuration is invalid.",
+                status_code=500,
+            )
+        except SAMLVerificationError as exc:
+            logger.warning("SAML ACS verification failed for provider=%s: %s", provider.id, exc)
+            return render_identity_error(
+                request,
+                code="saml_invalid",
+                detail="The SAML assertion could not be verified. Please try signing in again.",
+                status_code=400,
+            )
+
+        assertion_replay_hash = hashlib.sha256(
+            f"assert:{verified.assertion_id}".encode()
+        ).hexdigest()
+        response_replay_hash = hashlib.sha256(f"resp:{verified.response_id}".encode()).hexdigest()
+
+        try:
+            with transaction.atomic():
+                SAMLReplay.objects.create(
+                    provider=provider,
+                    token_id_hash=assertion_replay_hash,
+                    expires_at=verified.replay_expires_at,
+                )
+                SAMLReplay.objects.create(
+                    provider=provider,
+                    token_id_hash=response_replay_hash,
+                    expires_at=verified.replay_expires_at,
+                )
+        except IntegrityError:
+            logger.warning("Rejected replayed SAML assertion/response for provider=%s", provider.id)
+            return render_identity_error(
+                request,
+                code="saml_replay",
+                detail="This SAML sign-in response has already been used. Please try again.",
+                status_code=400,
+            )
+
+        now = timezone.now()
+        completion_token = secrets.token_urlsafe(32)
+        completion_token_hash = hashlib.sha256(completion_token.encode("utf-8")).hexdigest()
+        attempt.consumed_at = now
+        attempt.completion_token_hash = completion_token_hash
+        attempt.completion_expires_at = now + SAML_COMPLETION_TTL
+        attempt.resolved_profile_json = {
+            "external_user_id": verified.profile.external_user_id,
+            "username": verified.profile.username,
+            "email": verified.profile.email,
+            "name": verified.profile.name,
+        }
+        attempt.save(
+            update_fields=[
+                "consumed_at",
+                "completion_token_hash",
+                "completion_expires_at",
+                "resolved_profile_json",
+            ]
+        )
+
+    complete_url = reverse("identity:saml_complete", kwargs={"token": completion_token})
+    response = HttpResponseRedirect(complete_url)
+    response.status_code = 303
+    response["X-Frame-Options"] = "DENY"
+    response["Referrer-Policy"] = "no-referrer"
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@require_GET
+@xframe_options_deny
+@never_cache
+@sensitive_variables("token", "token_hash")
+def saml_complete_view(request: HttpRequest, token: str) -> HttpResponse:
+    """Complete SAML sign-in on a same-site top-level GET so SameSite=Lax sessions arrive intact.
+
+    Args:
+        request: Incoming HTTP GET after the 303 See Other redirect from ACS.
+        token: Short-lived single-use completion token.
+
+    Returns:
+        HTTP redirect to the Engage destination, or rendered error response.
+    """
+
+    def _complete_error(
+        code: str,
+        detail: str,
+        *,
+        status_code: int = 400,
+        title: str = "Sign-In Could Not Complete",
+    ) -> HttpResponse:
+        err_resp = render_identity_error(
+            request,
+            code=code,
+            detail=detail,
+            status_code=status_code,
+            title=title,
+        )
+        err_resp["Referrer-Policy"] = "no-referrer"
+        err_resp["Cache-Control"] = "no-store"
+        return err_resp
+
+    if not token or len(token) > 128:
+        return _complete_error(
+            code="state_invalid",
+            detail="Your sign-in session expired or was already completed. Please try again.",
+        )
+
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    flow_cookie = get_saml_flow_cookie(request)
+    now = timezone.now()
+
+    with transaction.atomic():
+        attempt = (
+            SAMLAttempt.objects.select_for_update(of=("self",))
+            .select_related(
+                "provider",
+                "pending_launch",
+                "pending_launch__registration",
+                "pending_launch__context",
+            )
+            .filter(completion_token_hash=token_hash)
+            .first()
+        )
+        if (
+            not attempt
+            or attempt.consumed_at is None
+            or attempt.completed_at is not None
+            or attempt.completion_expires_at is None
+            or attempt.completion_expires_at <= now
+        ):
+            return _complete_error(
+                code="state_invalid",
+                detail="Your sign-in session expired or was already completed. Please try again.",
+            )
+
+        if not attempt.provider.enabled or attempt.provider.kind != "saml":
+            return _complete_error(
+                code="provider_disabled",
+                detail="The requested authentication provider is not available.",
+                status_code=404,
+                title="Provider Not Available",
+            )
+
+        if not correlation_matches(flow_cookie, attempt.browser_binding_hash):
+            logger.warning(
+                "SAML completion flow cookie mismatch for provider=%s", attempt.provider_id
+            )
+            return _complete_error(
+                code="state_invalid",
+                detail="Security check failed: browser binding mismatch. Please try again.",
+            )
+
+        raw_profile = attempt.resolved_profile_json
+        if not isinstance(raw_profile, dict):
+            return _complete_error(
+                code="state_invalid",
+                detail="Your sign-in session expired or was already completed. Please try again.",
+            )
+
+        profile = Profile(
+            external_user_id=str(raw_profile.get("external_user_id") or ""),
+            username=str(raw_profile.get("username") or ""),
+            email=raw_profile.get("email") if isinstance(raw_profile.get("email"), str) else None,
+            name=str(raw_profile.get("name") or ""),
+        )
+        attempt.completed_at = now
+        attempt.resolved_profile_json = None
+        attempt.save(update_fields=["completed_at", "resolved_profile_json"])
+
+    response = complete_provider_login(
+        request,
+        attempt.provider,
+        profile,
+        next_path=attempt.next_path,
+        pending_launch=attempt.pending_launch,
+    )
+    matched_binding = matching_correlation_value(flow_cookie, attempt.browser_binding_hash)
+    if matched_binding is not None:
+        remaining = remove_correlation_binding(flow_cookie, matched_binding)
+        set_saml_flow_cookie(response, request, remaining)
+    response["Referrer-Policy"] = "no-referrer"
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_http_methods(["POST"])
