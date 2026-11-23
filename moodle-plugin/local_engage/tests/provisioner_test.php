@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(provisioner::class)]
 /**
  * Tests for connector provisioning.
  *
@@ -26,7 +27,6 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\provisioner
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(provisioner::class)]
 final class provisioner_test extends \advanced_testcase {
     /**
      * Capability names the connector role holds at system level.
@@ -129,6 +129,7 @@ final class provisioner_test extends \advanced_testcase {
         $setup = provisioner::ensure_connector_setup();
         $first = provisioner::create_token($setup['service'], $setup['userid']);
         $second = provisioner::create_token($setup['service'], $setup['userid']);
+        $this->assertNotSame($first, $second);
         $this->assertSame($second, provisioner::get_token());
 
         $this->assertSame(1, provisioner::revoke_other_tokens($setup['service'], $setup['userid'], $second));

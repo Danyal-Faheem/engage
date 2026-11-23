@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(connect_wizard::class)]
 /**
  * Tests for connect wizard credential rotation, disconnection, capability checks and input validation.
  *
@@ -26,7 +27,6 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\connect_wizard
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(connect_wizard::class)]
 final class connect_wizard_rotation_test extends \advanced_testcase {
     /**
      * Load the fake HTTP transport.

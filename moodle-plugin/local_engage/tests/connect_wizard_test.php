@@ -16,6 +16,8 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(connect_wizard::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_engage\task\retry_push::class)]
 /**
  * Tests for the connect wizard state machine, with the HTTP layer faked.
  *
@@ -27,8 +29,6 @@ namespace local_engage;
  * @covers     \local_engage\connect_wizard
  * @covers     \local_engage\task\retry_push
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(connect_wizard::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(\local_engage\task\retry_push::class)]
 final class connect_wizard_test extends \advanced_testcase {
     /**
      * Load the fake HTTP transport.

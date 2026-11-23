@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(lti_tool_manager::class)]
 /**
  * Tests for Engage LTI 1.3 tool type lookup and configuration.
  *
@@ -26,7 +27,6 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\lti_tool_manager
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(lti_tool_manager::class)]
 final class lti_tool_manager_test extends \advanced_testcase {
     /**
      * Insert a synthetic LTI 1.3 tool type record for testing.
@@ -67,8 +67,16 @@ final class lti_tool_manager_test extends \advanced_testcase {
         $this->resetAfterTest();
         require_once($CFG->dirroot . '/mod/lti/locallib.php');
 
-        $engage = $this->create_lti_type('https://engage.example.edu/lti/launch/', LTI_TOOL_STATE_PENDING);
-        $lookalike = $this->create_lti_type('https://engage.example.edu.attacker.io/lti/launch/', LTI_TOOL_STATE_PENDING);
+        $engage = $this->create_lti_type(
+            'https://engage.example.edu/lti/launch/',
+            LTI_TOOL_STATE_PENDING,
+            'client-engage'
+        );
+        $lookalike = $this->create_lti_type(
+            'https://engage.example.edu.attacker.io/lti/launch/',
+            LTI_TOOL_STATE_PENDING,
+            'client-lookalike'
+        );
 
         $this->assertSame([$engage], lti_tool_manager::configure_types('https://engage.example.edu'));
         $this->assertEquals(
@@ -91,7 +99,11 @@ final class lti_tool_manager_test extends \advanced_testcase {
         $this->assertSame([], lti_tool_manager::activate_and_configure_types('https://nobody.example.edu'));
 
         // A tool without a pre-existing launchcontainer config row gets one inserted.
-        $withoutconfig = $this->create_lti_type('https://no-config.example.edu/lti/launch/', LTI_TOOL_STATE_PENDING);
+        $withoutconfig = $this->create_lti_type(
+            'https://no-config.example.edu/lti/launch/',
+            LTI_TOOL_STATE_PENDING,
+            'client-noconfig'
+        );
         $DB->delete_records('lti_types_config', ['typeid' => $withoutconfig, 'name' => 'launchcontainer']);
         $this->assertSame([$withoutconfig], lti_tool_manager::configure_types('https://no-config.example.edu'));
         $this->assertEquals(

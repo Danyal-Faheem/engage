@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(oauth_client_manager::class)]
 /**
  * Tests for Engage OAuth client management in local_oauth2.
  *
@@ -26,7 +27,6 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  * @covers     \local_engage\oauth_client_manager
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(oauth_client_manager::class)]
 final class oauth_client_manager_test extends \advanced_testcase {
     /**
      * Redirect URIs normalise the login provider UUID to lower-case.

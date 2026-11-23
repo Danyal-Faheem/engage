@@ -294,7 +294,10 @@ def build_authn_request_redirect(
     """
     sp_entity_id, acs_url = build_sp_urls(config)
     issued_at = (now or timezone_utc_now()).astimezone(UTC)
-    issue_instant = issued_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    issue_instant = (
+        f"{issued_at.year:04d}-{issued_at.month:02d}-{issued_at.day:02d}"
+        f"T{issued_at.hour:02d}:{issued_at.minute:02d}:{issued_at.second:02d}Z"
+    )
     request_id = f"_{secrets.token_hex(24)}"
 
     nsmap = {"samlp": SAML_NS_PROTOCOL, "saml": SAML_NS_ASSERTION}
