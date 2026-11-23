@@ -247,6 +247,7 @@ class LTIContext(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     deployment = models.ForeignKey(LTIDeployment, on_delete=models.PROTECT, related_name="contexts")
     context_id = models.CharField(max_length=512)
+    canvas_course_id = models.CharField(max_length=255, blank=True, default="")
     title = models.CharField(max_length=500, blank=True)
     label = models.CharField(max_length=255, blank=True)
     context_type = models.JSONField(default=list, blank=True)

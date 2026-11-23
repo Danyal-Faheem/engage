@@ -42,13 +42,13 @@ from engage.http_guard import (
     GuardedResponse,
     GuardError,
     guarded_request,
-    normalize_site_url,
     parse_target,
     resolve_pinned,
     url_is_under_site,
 )
 
 from .models import LTIDeployment, LTIRegistration, RegistrationInvite
+from .provider_sites import provider_matches_issuer_site
 from .services import PublicUrlNotConfiguredError, find_valid_invite, public_base_url
 
 logger = logging.getLogger(__name__)
@@ -202,7 +202,7 @@ def frame_origin_for(openid_configuration_url: str) -> str | None:
 
 
 def build_registration_request(
-    base_url: str, *, scopes_supported: Sequence[str] | None = None
+    base_url: str, *, scopes_supported: Sequence[str] | None = None, canvas: bool = False
 ) -> dict[str, Any]:
     """Build the client registration JSON Engage posts to the platform.
 
@@ -213,6 +213,7 @@ def build_registration_request(
         scopes_supported: Optional list of scopes advertised by the platform's OpenID
             configuration. When provided, Engage requests the ordered intersection with
             ``LTI_ADVANTAGE_DESIRED_SCOPES``; when ``None``, ``scope`` stays ``""``.
+        canvas: Whether the registration is for Canvas and needs its course ID substitution.
 
     Returns:
         The registration payload.
@@ -225,6 +226,27 @@ def build_registration_request(
         scope_value = " ".join(
             scope for scope in LTI_ADVANTAGE_DESIRED_SCOPES if scope in supported_set
         )
+    tool_configuration: dict[str, Any] = {
+        # host[:port] of the target link; Moodle answers 400 domain_targetlinkuri_mismatch if
+        # a port is left off (7.0 spike).
+        "domain": urlsplit(base_url).netloc.lower(),
+        "target_link_uri": launch_url,
+        "claims": ["iss", "sub", "name", "given_name", "family_name", "email"],
+        "messages": [
+            {
+                "type": "LtiResourceLinkRequest",
+                "target_link_uri": launch_url,
+                "label": "Engage",
+            },
+            {
+                "type": "LtiDeepLinkingRequest",
+                "target_link_uri": launch_url,
+                "label": "Add a club or event",
+            },
+        ],
+    }
+    if canvas:
+        tool_configuration["custom_parameters"] = {"canvas_course_id": "$Canvas.course.id"}
     return {
         "application_type": "web",
         "response_types": ["id_token"],
@@ -235,25 +257,7 @@ def build_registration_request(
         "jwks_uri": f"{base_url}/lti/jwks/",
         "token_endpoint_auth_method": "private_key_jwt",
         "scope": scope_value,
-        TOOL_CONFIGURATION_CLAIM: {
-            # host[:port] of the target link; Moodle answers 400 domain_targetlinkuri_mismatch if
-            # a port is left off (7.0 spike).
-            "domain": urlsplit(base_url).netloc.lower(),
-            "target_link_uri": launch_url,
-            "claims": ["iss", "sub", "name", "given_name", "family_name", "email"],
-            "messages": [
-                {
-                    "type": "LtiResourceLinkRequest",
-                    "target_link_uri": launch_url,
-                    "label": "Engage",
-                },
-                {
-                    "type": "LtiDeepLinkingRequest",
-                    "target_link_uri": launch_url,
-                    "label": "Add a club or event",
-                },
-            ],
-        },
+        TOOL_CONFIGURATION_CLAIM: tool_configuration,
     }
 
 
@@ -502,7 +506,11 @@ def _fetch_configuration(openid_configuration_url: str) -> PlatformConfiguration
 
 
 def _post_registration(
-    configuration: PlatformConfiguration, base_url: str, registration_token: str
+    configuration: PlatformConfiguration,
+    base_url: str,
+    registration_token: str,
+    *,
+    canvas: bool = False,
 ) -> dict[str, Any]:
     """Post Engage's client registration to the platform and return its JSON reply.
 
@@ -513,6 +521,7 @@ def _post_registration(
         configuration: The validated platform configuration.
         base_url: Public origin of this install.
         registration_token: Short-lived platform token, or an empty string if none was sent.
+        canvas: Whether to request Canvas custom launch fields.
 
     Returns:
         The parsed registration response.
@@ -526,7 +535,9 @@ def _post_registration(
     if registration_token:
         headers["Authorization"] = f"Bearer {registration_token}"
     payload = json.dumps(
-        build_registration_request(base_url, scopes_supported=configuration.scopes_supported)
+        build_registration_request(
+            base_url, scopes_supported=configuration.scopes_supported, canvas=canvas
+        )
     ).encode("utf-8")
     try:
         response: GuardedResponse = guarded_request(
@@ -575,11 +586,7 @@ def _check_invite_provider_matches_issuer(invite: RegistrationInvite, issuer: st
     """
     if invite.login_provider is None:
         return
-    try:
-        matches = normalize_site_url(invite.login_provider.base_url) == normalize_site_url(issuer)
-    except ValueError:
-        matches = False
-    if not matches:
+    if not provider_matches_issuer_site(invite.login_provider, issuer):
         raise RegistrationError(
             "issuer_mismatch",
             "The registering platform does not match the invite's login provider.",
@@ -708,7 +715,15 @@ def register_platform(
 
         configuration = _fetch_configuration(openid_configuration_url)
         _check_invite_provider_matches_issuer(invite, configuration.issuer)
-        reply = _post_registration(configuration, base_url, registration_token)
+        reply = _post_registration(
+            configuration,
+            base_url,
+            registration_token,
+            canvas=(
+                configuration.product_family_code.casefold() == "canvas"
+                or bool(invite.login_provider and invite.login_provider.kind == "canvas")
+            ),
+        )
         registration = _store_registration(invite, configuration, reply)
     except RegistrationError as err:
         err.url_validated = validated and not err.url_refused

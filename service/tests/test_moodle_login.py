@@ -149,7 +149,13 @@ def test_authorize_url_has_pkce_and_local_oauth2_path(provider: LoginProvider) -
     assert query["state"] == ["st4te"]
     assert query["scope"] == ["openid profile email"]
     assert query["client_id"] == [CLIENT_ID]
+    assert query["nonce"] == [CHALLENGE]
     assert "client_secret" not in query
+
+    explicit_nonce_url = MoodleOAuthAdapter(provider).authorize_url(
+        "state", CHALLENGE, REDIRECT, nonce="explicit-nonce"
+    )
+    assert parse_qs(urlsplit(explicit_nonce_url).query)["nonce"] == ["explicit-nonce"]
 
 
 def test_exchange_happy_path(
@@ -168,6 +174,19 @@ def test_exchange_happy_path(
     assert form["code_verifier"] == VERIFIER
     assert form["client_secret"] == "s3cret-value"
     assert form["grant_type"] == "authorization_code"
+
+
+def test_exchange_accepts_explicit_expected_nonce(
+    provider: LoginProvider, signing_key: rsa.RSAPrivateKey, jwks: dict[str, Any]
+) -> None:
+    """An explicit nonce seam overrides the legacy PKCE-derived nonce expectation."""
+    token = make_id_token(signing_key, nonce="explicit-nonce")
+    with patch("engage.identity.adapters.moodle._http", stub_moodle(token, jwks)):
+        profile = MoodleOAuthAdapter(provider).exchange(
+            "code", VERIFIER, REDIRECT, expected_nonce="explicit-nonce"
+        )
+
+    assert profile.external_user_id == "4"
 
 
 def test_non_numeric_sub_is_an_opaque_string(

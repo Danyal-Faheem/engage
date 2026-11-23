@@ -43,6 +43,7 @@ from engage.connectors.models import (
 )
 from engage.connectors.services import (
     claim_next_job,
+    discover_courses,
     link_external_users_for,
     note_launch,
     reconcile_spaces,
@@ -3640,6 +3641,161 @@ def test_note_launch_auto_provisions_lti_nrps_and_enqueues_sync() -> None:
 
 
 @pytest.mark.django_db
+def test_canvas_note_launch_uses_mapped_id_and_skips_unmapped_context() -> None:
+    """Canvas launch tracking uses the substituted course ID, never opaque context.id."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-course-client",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        platform_family="canvas",
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="canvas-1")
+    connector = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name="Canvas launch tracking",
+        registration=registration,
+        base_url="https://school.instructure.com",
+        client_id="canvas-api-client",
+        client_secret_env="CANVAS_CONNECTOR_SECRET",
+        auto_track_launched_courses=True,
+    )
+    context = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="opaque-canvas-context",
+        title="Canvas course",
+        label="CC42",
+    )
+
+    note_launch(context)
+
+    assert not Course.objects.filter(connector=connector).exists()
+    assert not Course.objects.filter(external_id=context.context_id).exists()
+
+    context.canvas_course_id = "42"
+    context.save(update_fields=["canvas_course_id"])
+    note_launch(context)
+
+    course = Course.objects.get(connector=connector, external_id="42")
+    assert course.lti_context == context
+    assert not Course.objects.filter(connector=connector, external_id=context.context_id).exists()
+
+
+@pytest.mark.django_db
+def test_canvas_note_launch_handover_waits_for_mapped_id() -> None:
+    """NRPS stays linked without a Canvas ID and transfers to the mapped native course."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-handover-client",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        platform_family="canvas",
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="canvas-2")
+    nrps_connector = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="Canvas NRPS",
+        registration=registration,
+        base_url=registration.issuer,
+        auto_track_launched_courses=True,
+    )
+    canvas_connector = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name="Canvas API",
+        registration=registration,
+        base_url="https://school.instructure.com",
+        client_id="canvas-api-client",
+        client_secret_env="CANVAS_HANDOVER_SECRET",
+        auto_track_launched_courses=True,
+    )
+    context = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="opaque-handover-context",
+        title="Canvas handover course",
+        label="CH42",
+        nrps_memberships_url="https://school.instructure.com/api/lti/courses/42/names_and_roles",
+        nrps_versions=["2.0"],
+    )
+    nrps_course = Course.objects.create(
+        connector=nrps_connector,
+        external_id="canvas-2:opaque-handover-context",
+        title=context.title,
+        lti_context=context,
+        tracked=True,
+    )
+
+    note_launch(context)
+
+    nrps_course.refresh_from_db()
+    assert nrps_course.lti_context == context
+    assert not Course.objects.filter(
+        connector=canvas_connector, external_id=context.context_id
+    ).exists()
+
+    context.canvas_course_id = "42"
+    context.save(update_fields=["canvas_course_id"])
+    note_launch(context)
+
+    native_course = Course.objects.get(connector=canvas_connector, external_id="42")
+    nrps_course.refresh_from_db()
+    assert native_course.lti_context == context
+    assert nrps_course.lti_context is None
+    assert nrps_course.tracked is False
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_canvas_course_auth_failure_does_not_mark_course_missing(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    """Canvas metadata authorization errors fail the job without changing course status."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id=f"canvas-sync-{status_code}",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name=f"Canvas sync {status_code}",
+        registration=registration,
+        base_url=f"https://school{status_code}.instructure.com",
+        client_id="canvas-api-client",
+        client_secret_env="CANVAS_SYNC_SECRET",
+    )
+    course = Course.objects.create(
+        connector=connector,
+        external_id="42",
+        title="A course",
+        tracked=True,
+    )
+
+    class RefusingCanvasAdapter(FakeConnectorAdapter):
+        """Raise an authorization response from the Canvas course endpoint."""
+
+        def get_course(self, external_id: str) -> RemoteCourse | None:
+            raise ConnectorHttpError(
+                "auth_failed" if status_code == 401 else "forbidden",
+                status_code=status_code,
+                endpoint="/api/v1/courses/{course_id}",
+            )
+
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter", lambda _connector: RefusingCanvasAdapter()
+    )
+    result = sync_course(_running_job(connector, course))
+
+    course.refresh_from_db()
+    assert result.status == "failed"
+    assert result.error_code == ("auth_failed" if status_code == 401 else "forbidden")
+    assert course.status == Course.Status.ACTIVE
+    assert course.missing_since is None
+
+
+@pytest.mark.django_db
 def test_note_launch_skips_nrps_auto_provision_when_disabled_native_connector_exists(
     test_login_provider: LoginProvider,
 ) -> None:
@@ -3895,3 +4051,144 @@ def test_postgres_concurrent_native_vs_nrps_note_launch_handover(
     assert nrps_course.space is None
     assert native_courses[0].lti_context_id == ctx.pk
     assert native_courses[0].space_id == nrps_space.pk
+
+
+@pytest.mark.django_db
+def test_canvas_discovery_and_sync_hand_over_nrps_context_via_canvas_course_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Canvas catalogue discovery + sync links LTI_NRPS context via canvas_course_id."""
+    monkeypatch.setenv("CANVAS_HANDOVER_SYNC_TOKEN", "canvas-sync-token")
+    registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-reconcile-client",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        platform_family="canvas",
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="dep-42")
+    context = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="opaque",
+        canvas_course_id="42",
+        title="Canvas Biology",
+        label="BIO42",
+        nrps_memberships_url="https://school.instructure.com/api/lti/courses/42/names_and_roles",
+        nrps_versions=["2.0"],
+    )
+    nrps_connector = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="Canvas NRPS",
+        registration=registration,
+        base_url=registration.issuer,
+        create_course_spaces=True,
+    )
+    nrps_course = Course.objects.create(
+        connector=nrps_connector,
+        external_id="dep-42:opaque",
+        title=context.title,
+        short_code=context.label,
+        lti_context=context,
+        tracked=True,
+    )
+    nrps_space = ensure_space(nrps_course)
+
+    canvas_connector = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name="Canvas Native",
+        registration=registration,
+        base_url="https://school.instructure.com",
+        internal_base_url="http://canvas.internal",
+        client_id="canvas-api-client",
+        client_secret_env="CANVAS_HANDOVER_SYNC_TOKEN",
+        create_course_spaces=True,
+        auto_track_launched_courses=False,
+        enabled=True,
+    )
+
+    def fake_response(payload: Any) -> requests.Response:
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers = requests.structures.CaseInsensitiveDict({})
+        resp._content = json.dumps(payload).encode("utf-8")
+        resp.url = "http://canvas.internal"
+        return resp
+
+    def fake_request(_self: Any, method: str, url: str, **_kwargs: Any) -> requests.Response:
+        assert method == "GET"
+        if url.endswith("/api/v1/accounts/self/courses"):
+            return fake_response(
+                [
+                    {
+                        "id": 42,
+                        "name": "Canvas Biology",
+                        "course_code": "BIO42",
+                        "workflow_state": "available",
+                    }
+                ]
+            )
+        if url.endswith("/api/v1/courses/42"):
+            return fake_response(
+                {
+                    "id": 42,
+                    "name": "Canvas Biology",
+                    "course_code": "BIO42",
+                    "workflow_state": "available",
+                }
+            )
+        if url.endswith("/api/v1/courses/42/enrollments"):
+            return fake_response(
+                [
+                    {
+                        "type": "StudentEnrollment",
+                        "user_id": 701,
+                        "enrollment_state": "active",
+                    }
+                ]
+            )
+        if url.endswith("/api/v1/courses/42/sections"):
+            return fake_response([])
+        raise AssertionError(f"Unexpected Canvas URL: {url}")
+
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+
+    discovered = discover_courses(canvas_connector)
+    assert [c.external_id for c in discovered] == ["42"]
+    canvas_course = discovered[0]
+    assert canvas_course.lti_context is None
+
+    track_course(canvas_connector, "42")
+    job = SyncJob.objects.get(connector=canvas_connector, course=canvas_course)
+    job.status = SyncJob.Status.RUNNING
+    job.claimed_at = timezone.now()
+    job.save(update_fields=["status", "claimed_at"])
+
+    result = sync_course(job)
+    assert result.status == "succeeded"
+
+    canvas_course.refresh_from_db()
+    nrps_course.refresh_from_db()
+    assert canvas_course.lti_context == context
+    assert canvas_course.space == nrps_space
+    assert nrps_course.lti_context is None
+    assert nrps_course.tracked is False
+    assert nrps_course.space is None
+    assert Organization.objects.count() == 1
+
+    # Also verify reconcile_spaces links an unlinked LTIContext directly via canvas_course_id.
+    unlinked_ctx = LTIContext.objects.create(
+        deployment=deployment,
+        context_id="opaque-99",
+        canvas_course_id="99",
+        title="Canvas Chem",
+    )
+    chem_course = Course.objects.create(
+        connector=canvas_connector,
+        external_id="99",
+        title="Canvas Chem",
+        tracked=True,
+    )
+    reconcile_spaces(chem_course)
+    chem_course.refresh_from_db()
+    assert chem_course.lti_context == unlinked_ctx

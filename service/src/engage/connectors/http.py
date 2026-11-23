@@ -188,6 +188,31 @@ def _authorization_header(token_type: str, token: str) -> str:
     return f"{TOKEN_SCHEME_PREFIX[token_type]} {token}"
 
 
+def _extract_next_link(link_header: str) -> str | None:
+    """Return the first ``rel=next`` URL in an RFC 8288 Link header.
+
+    Args:
+        link_header: One or more folded Link header values.
+
+    Returns:
+        The next URL, or None when the header has no next relation.
+    """
+    if not link_header:
+        return None
+    for link in requests.utils.parse_header_links(link_header):
+        if not isinstance(link, dict):
+            continue
+        rel = next(
+            (value for key, value in link.items() if isinstance(key, str) and key.lower() == "rel"),
+            "",
+        )
+        if "next" in str(rel).lower().split():
+            url = link.get("url")
+            if isinstance(url, str) and url.strip():
+                return url.strip()
+    return None
+
+
 class ConnectorHttpClient:
     """HTTP client wrapper enforcing timeouts, response caps, allowlists, and retries."""
 

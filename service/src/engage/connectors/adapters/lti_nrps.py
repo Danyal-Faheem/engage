@@ -7,10 +7,9 @@ import logging
 from collections.abc import Iterator, Sequence
 from typing import Any, Literal
 
-import requests
 from django.conf import settings
 
-from engage.connectors.http import ConnectorHttpError, endpoint_template
+from engage.connectors.http import ConnectorHttpError, _extract_next_link, endpoint_template
 from engage.connectors.models import Connector, Course
 from engage.http_guard import origin_of
 from engage.lti.advantage import (
@@ -131,25 +130,6 @@ def _translate_advantage_error(exc: LTIAdvantageError, *, endpoint: str = "") ->
         message=exc.detail or exc.code,
         endpoint=endpoint,
     )
-
-
-def _extract_next_link(link_header: str) -> str | None:
-    """Return the first ``rel="next"`` URL from a folded RFC 5988 ``Link`` header."""
-    if not link_header:
-        return None
-    for link in requests.utils.parse_header_links(link_header):
-        if not isinstance(link, dict):
-            continue
-        rel_val = next(
-            (v for k, v in link.items() if isinstance(k, str) and k.lower() == "rel"),
-            "",
-        )
-        rels = str(rel_val).lower().split()
-        if "next" in rels:
-            url = link.get("url")
-            if isinstance(url, str) and url.strip():
-                return url.strip()
-    return None
 
 
 class NrpsConnectorAdapter(ConnectorAdapter):

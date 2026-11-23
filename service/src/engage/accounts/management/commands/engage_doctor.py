@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
+from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
@@ -339,6 +340,12 @@ class Command(BaseCommand):
             self._warn("No enabled login providers or LTI tools are configured.")
 
         for provider in providers:
+            try:
+                get_login_adapter(provider)
+            except ValueError:
+                self._fail(
+                    f"LoginProvider '{provider.name}' has an unsupported login provider kind."
+                )
             self._check_stored_secret(
                 f"LoginProvider '{provider.name}' ({provider.pk})",
                 provider.client_secret_env,

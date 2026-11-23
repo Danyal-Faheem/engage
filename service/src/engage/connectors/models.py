@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 import uuid
 
 from django.conf import settings
@@ -13,6 +14,9 @@ from django.utils import timezone
 from engage.identity.models import validate_secret_env_name
 from engage.secret_store import describe_secret_source, resolve_client_secret
 
+EXTERNAL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]*$")
+NATIVE_LOGIN_PROVIDER_KINDS = frozenset({"openedx", "moodle", "canvas"})
+
 
 class Connector(models.Model):
     """Configuration for an LMS instance connection (e.g. Open edX)."""
@@ -22,6 +26,7 @@ class Connector(models.Model):
 
         OPENEDX = "openedx", "Open edX"
         MOODLE = "moodle", "Moodle"
+        CANVAS = "canvas", "Canvas"
         LTI_NRPS = "lti_nrps", "LTI Advantage (NRPS)"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -45,6 +50,12 @@ class Connector(models.Model):
         blank=True,
         related_name="connectors",
         help_text="Associated LTI registration for course context linking.",
+    )
+    external_account_id = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        help_text="Canvas account ID for catalogue sync; blank selects the root account.",
     )
     base_url = models.URLField(
         max_length=500,
@@ -135,6 +146,15 @@ class Connector(models.Model):
             ValidationError: If connector configuration or secret env name is invalid.
         """
         super().clean()
+        self.external_account_id = (self.external_account_id or "").strip()
+        if self.external_account_id and self.kind != self.Kind.CANVAS:
+            raise ValidationError(
+                {"external_account_id": "An external account ID is only valid for Canvas."}
+            )
+        if self.external_account_id and not EXTERNAL_ID_PATTERN.fullmatch(self.external_account_id):
+            raise ValidationError(
+                {"external_account_id": "Use one alphanumeric ID segment with :, _ or - only."}
+            )
         if self.kind == self.Kind.LTI_NRPS:
             if self.registration_id is None:
                 raise ValidationError(
@@ -161,9 +181,22 @@ class Connector(models.Model):
 
         if not self.base_url:
             raise ValidationError({"base_url": "A base URL is required for this kind of LMS."})
+        if self.kind in {self.Kind.OPENEDX, self.Kind.MOODLE, self.Kind.CANVAS}:
+            login_provider = self.login_provider if self.login_provider_id else None
+            if self.login_provider_id and (
+                login_provider is None or login_provider.kind not in NATIVE_LOGIN_PROVIDER_KINDS
+            ):
+                raise ValidationError(
+                    {
+                        "login_provider": (
+                            "A native connector must use an LMS-native LoginProvider; "
+                            "institutional providers attach through an LTI registration."
+                        )
+                    }
+                )
         if self.login_provider_id is None:
             self._require_lti_linking()
-        self._require_https_for_moodle()
+        self._require_https_for_token_connectors()
         self._require_lti_registration_on_same_site()
         if self.base_url:
             self.base_url = self.base_url.rstrip("/")
@@ -234,13 +267,13 @@ class Connector(models.Model):
                 }
             )
 
-    def _require_https_for_moodle(self) -> None:
-        """Refuse a plain-http Moodle connector outside DEBUG: its token would travel in clear.
+    def _require_https_for_token_connectors(self) -> None:
+        """Require HTTPS for Moodle and Canvas connectors outside DEBUG.
 
         Raises:
-            ValidationError: If a Moodle connector URL is not https and DEBUG is off.
+            ValidationError: If a Moodle or Canvas URL is not https and DEBUG is off.
         """
-        if self.kind != self.Kind.MOODLE or settings.DEBUG:
+        if self.kind not in {self.Kind.MOODLE, self.Kind.CANVAS} or settings.DEBUG:
             return
         for field, value in (
             ("base_url", self.base_url),
@@ -248,7 +281,7 @@ class Connector(models.Model):
         ):
             if value and not value.lower().startswith("https://"):
                 raise ValidationError(
-                    {field: "A Moodle connector must use https: the web-service token is a secret."}
+                    {field: ("This connector must use https because its access token is a secret.")}
                 )
 
     @property

@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import math
+import re
 import secrets
 import uuid
 from collections.abc import Mapping
@@ -45,6 +46,14 @@ from .models import (
     PendingLaunch,
     RegistrationInvite,
 )
+from .provider_sites import (
+    CANVAS_SHARED_ISSUER,
+    provider_matches_registration_for_transfer,
+    registration_supersede_key,
+)
+from .provider_sites import (
+    normalized_site as _normalized_site,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +70,7 @@ LAUNCH_PATH = "/lti/launch/"
 JWKS_CONNECT_TIMEOUT = 3.0
 JWKS_READ_TIMEOUT = 5.0
 JWKS_MAX_BYTES = 256 * 1024
+_CANVAS_COURSE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,254}")
 
 LTI_VERSION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/version"
 LTI_MESSAGE_TYPE_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/message_type"
@@ -352,6 +362,7 @@ class ValidatedLaunch:
     ags_lineitems_url: str = ""
     ags_lineitem_url: str = ""
     ags_scopes: tuple[str, ...] = ()
+    canvas_course_id: str = ""
 
 
 def _digest(value: str) -> str:
@@ -1087,6 +1098,7 @@ def _validate_issuer_return_url(
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
+        and registration.login_provider.kind in {"openedx", "moodle", "canvas"}
     ):
         base_url = registration.login_provider.base_url
         if base_url:
@@ -1300,7 +1312,16 @@ def validate_launch_claims(
 
     resource_link_id = ""
     engage_target = ""
+    canvas_course_id = ""
     deep_linking: dict[str, Any] | None = None
+    is_canvas_registration = (
+        registration.platform_family.casefold() == "canvas"
+        or (
+            registration.login_provider is not None
+            and registration.login_provider.kind == "canvas"
+        )
+        or _normalized_site(registration.issuer) == CANVAS_SHARED_ISSUER
+    )
 
     if message_type == RESOURCE_LAUNCH_MESSAGE:
         resource_link = claims.get(LTI_RESOURCE_LINK_CLAIM)
@@ -1313,6 +1334,15 @@ def validate_launch_claims(
             raw_target = custom.get("engage_target", "")
             if isinstance(raw_target, str) and len(raw_target) <= 64:
                 engage_target = raw_target
+            raw_canvas_course_id = custom.get("canvas_course_id")
+            if is_canvas_registration and raw_canvas_course_id is not None:
+                if (
+                    isinstance(raw_canvas_course_id, bool)
+                    or not isinstance(raw_canvas_course_id, str | int)
+                    or not _CANVAS_COURSE_ID.fullmatch(str(raw_canvas_course_id))
+                ):
+                    raise LTIValidationError("Canvas course ID is invalid.")
+                canvas_course_id = str(raw_canvas_course_id)
 
     elif message_type == DEEP_LINKING_REQUEST_MESSAGE:
         if not ELEVATED_ROLES.intersection(recognized_roles):
@@ -1426,6 +1456,7 @@ def validate_launch_claims(
         ags_lineitems_url=ags_lineitems_url,
         ags_lineitem_url=ags_lineitem_url,
         ags_scopes=ags_scopes,
+        canvas_course_id=canvas_course_id,
     )
 
 
@@ -1701,23 +1732,8 @@ def find_valid_invite(token: str) -> RegistrationInvite | None:
     return invite
 
 
-def _normalized_site(url: str) -> str:
-    """Return a canonical site URL, falling back to trimmed lowercase without trailing slashes.
-
-    Args:
-        url: Candidate site or issuer URL.
-
-    Returns:
-        Canonical site URL string.
-    """
-    try:
-        return normalize_site_url(url)
-    except ValueError:
-        return url.strip().rstrip("/").lower()
-
-
 def same_issuer_registrations(registration: LTIRegistration) -> list[LTIRegistration]:
-    """Return other registrations sharing the same normalized issuer site URL.
+    """Return other registrations sharing the same tenant-scoped issuer key.
 
     Args:
         registration: The registration to match against.
@@ -1725,13 +1741,15 @@ def same_issuer_registrations(registration: LTIRegistration) -> list[LTIRegistra
     Returns:
         List of other LTIRegistration objects ordered by primary key.
     """
-    target_site = _normalized_site(registration.issuer)
+    target_key = registration_supersede_key(registration)
+    if target_key is None:
+        return []
     others = (
         LTIRegistration.objects.select_related("login_provider")
         .exclude(pk=registration.pk)
         .order_by("pk")
     )
-    return [other for other in others if _normalized_site(other.issuer) == target_site]
+    return [other for other in others if registration_supersede_key(other) == target_key]
 
 
 def approve_registration(
@@ -1776,9 +1794,15 @@ def approve_registration(
             locked = by_pk[registration.pk]
             if locked.enabled:
                 return False
-            target_site = _normalized_site(locked.issuer)
+            locked_key = registration_supersede_key(locked)
             superseded = sorted(
-                (row for row in locked_rows if row.pk != locked.pk),
+                (
+                    row
+                    for row in locked_rows
+                    if row.pk != locked.pk
+                    and locked_key is not None
+                    and registration_supersede_key(row) == locked_key
+                ),
                 key=lambda row: (
                     row.enabled,
                     bool(row.login_provider and row.login_provider.enabled),
@@ -1795,7 +1819,9 @@ def approve_registration(
                     locked.login_provider_id is None
                     and old.login_provider_id is not None
                     and old.login_provider is not None
-                    and _normalized_site(old.login_provider.base_url) == target_site
+                    and provider_matches_registration_for_transfer(
+                        old.login_provider, locked, old
+                    )
                 ):
                     locked.login_provider_id = old.login_provider_id
                     locked.login_provider = old.login_provider

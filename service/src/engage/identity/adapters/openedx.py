@@ -35,6 +35,7 @@ class OpenEdxOAuthAdapter:
 
     JWKS_CACHE_TIMEOUT = 600
     JWKS_NEGATIVE_CACHE_TIMEOUT = 60
+    uses_pkce = True
 
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the adapter with a LoginProvider instance.
@@ -76,13 +77,16 @@ class OpenEdxOAuthAdapter:
         """Return the Open edX User API endpoint."""
         return f"{self.backend_base_url}/api/user/v1/me"
 
-    def authorize_url(self, state: str, code_challenge: str, redirect_uri: str) -> str:
+    def authorize_url(
+        self, state: str, code_challenge: str, redirect_uri: str, nonce: str | None = None
+    ) -> str:
         """Construct the authorization URL with PKCE S256 parameters.
 
         Args:
             state: Random cryptographic state parameter.
             code_challenge: PKCE SHA-256 challenge string.
             redirect_uri: Redirect URI registered with the LMS.
+            nonce: Optional OIDC nonce (unused by Open edX OAuth).
 
         Returns:
             Fully formatted authorization URL.
@@ -101,13 +105,21 @@ class OpenEdxOAuthAdapter:
         )
         return url
 
-    def exchange(self, code: str, code_verifier: str, redirect_uri: str) -> Profile:
+    def exchange(
+        self,
+        code: str,
+        code_verifier: str,
+        redirect_uri: str,
+        *,
+        expected_nonce: str | None = None,
+    ) -> Profile:
         """Exchange authorization code for user profile, discarding the raw access token.
 
         Args:
             code: Authorization code from provider redirect.
             code_verifier: Original PKCE code verifier.
             redirect_uri: Registered redirect URI used in authorize request.
+            expected_nonce: Optional OIDC nonce, unused by Open edX OAuth.
 
         Returns:
             Normalized Profile data.

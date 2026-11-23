@@ -111,7 +111,7 @@ def test_endpoint_is_public_and_returns_configured_brand(client: Client, setting
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("kind", ["openedx", "moodle"])
+@pytest.mark.parametrize("kind", ["openedx", "moodle", "canvas"])
 def test_preset_follows_the_connector_kind(kind: str) -> None:
     _connector(kind, "https://lms.example.edu")
 

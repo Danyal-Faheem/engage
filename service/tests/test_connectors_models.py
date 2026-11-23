@@ -114,6 +114,10 @@ def test_connector_secret_masking(connector: Connector, monkeypatch: pytest.Monk
     for fieldset in connector_admin.fieldsets or ():
         fields = fieldset[1].get("fields", ())
         assert "client_secret" not in fields
+    assert any(
+        "external_account_id" in fieldset[1].get("fields", ())
+        for fieldset in connector_admin.fieldsets or ()
+    )
     assert "client_secret" not in connector_admin.list_display
     assert "client_secret" not in connector_admin.readonly_fields
 
@@ -148,6 +152,89 @@ def test_connector_clean_url_and_env_validation(connector: Connector) -> None:
     connector.client_secret_env = "ENGAGE_OAUTH_CLIENT_SECRET"
     connector.clean()
     assert connector.client_secret_env == "ENGAGE_OAUTH_CLIENT_SECRET"
+
+
+@pytest.mark.django_db
+def test_canvas_connector_validates_account_id_and_lms_provider_kind() -> None:
+    """Canvas config accepts bounded path IDs and LMS-native login providers only."""
+    canvas_provider = LoginProvider.objects.create(
+        kind="canvas",
+        name="Canvas",
+        base_url="https://canvas.example.edu",
+        client_id="canvas-client",
+        client_secret_env="CANVAS_LOGIN_SECRET",
+    )
+    connector = Connector(
+        kind=Connector.Kind.CANVAS,
+        name="Canvas",
+        login_provider=canvas_provider,
+        base_url="https://canvas.example.edu",
+        client_secret_env="CANVAS_API_TOKEN",
+        external_account_id="  account:42_1  ",
+    )
+    connector.full_clean()
+    assert connector.external_account_id == "account:42_1"
+
+    connector.external_account_id = "../users"
+    with pytest.raises(ValidationError) as exc_info:
+        connector.full_clean()
+    assert "external_account_id" in exc_info.value.message_dict
+
+    institutional_provider = LoginProvider.objects.create(
+        kind="oidc",
+        name="Campus SSO",
+        base_url="https://id.example.edu",
+        client_id="campus-client",
+        client_secret_env="OIDC_LOGIN_SECRET",
+    )
+    connector.external_account_id = ""
+    connector.login_provider = institutional_provider
+    with pytest.raises(ValidationError) as exc_info:
+        connector.full_clean()
+    assert "login_provider" in exc_info.value.message_dict
+
+    openedx_provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Open edX",
+        base_url="https://openedx.example.edu",
+        client_id="openedx-client",
+        client_secret_env="OPENEDX_LOGIN_SECRET",
+    )
+    connector.login_provider = openedx_provider
+    connector.external_account_id = ""
+    connector.full_clean()
+
+    connector.kind = Connector.Kind.OPENEDX
+    connector.external_account_id = "42"
+    with pytest.raises(ValidationError) as exc_info:
+        connector.full_clean()
+    assert "external_account_id" in exc_info.value.message_dict
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", [Connector.Kind.MOODLE, Connector.Kind.CANVAS])
+def test_token_connectors_require_https_outside_debug(kind: str) -> None:
+    """Moodle and Canvas cannot send their service tokens over plain HTTP in production."""
+    from django.test import override_settings
+
+    provider = LoginProvider.objects.create(
+        kind=kind,
+        name=kind,
+        base_url="https://lms.example.edu",
+        client_id="lms-client",
+        client_secret_env="LMS_LOGIN_SECRET",
+    )
+    connector = Connector(
+        kind=kind,
+        name=kind,
+        login_provider=provider,
+        base_url="http://lms.example.edu",
+        client_secret_env="LMS_API_TOKEN",
+    )
+    with override_settings(DEBUG=False):
+        with pytest.raises(ValidationError) as exc_info:
+            connector.full_clean()
+    assert "base_url" in exc_info.value.message_dict
 
 
 @pytest.mark.django_db

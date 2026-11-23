@@ -69,6 +69,7 @@ class LoginProvider(models.Model):
     PROVIDER_KINDS = [
         ("openedx", "Open edX"),
         ("moodle", "Moodle"),
+        ("canvas", "Canvas"),
     ]
 
     BLOCKED_ENV_VARS: ClassVar[frozenset[str]] = BLOCKED_SECRET_ENV_VARS
@@ -187,7 +188,7 @@ class OAuthAttempt(models.Model):
         LoginProvider, on_delete=models.CASCADE, related_name="oauth_attempts"
     )
     state_hash = models.CharField(max_length=64, unique=True)
-    code_verifier = models.CharField(max_length=128)
+    code_verifier = models.CharField(max_length=128, blank=True, default="")
     session_binding = models.CharField(max_length=64)
     pending_launch = models.ForeignKey(
         "lti.PendingLaunch",

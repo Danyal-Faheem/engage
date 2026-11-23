@@ -145,6 +145,8 @@ def _json_object(body: bytes) -> dict[str, Any]:
 class MoodleOAuthAdapter:
     """OAuth2 authorization-code adapter for Moodle sites running ``local_oauth2``."""
 
+    uses_pkce = True
+
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the adapter.
 
@@ -192,13 +194,16 @@ class MoodleOAuthAdapter:
         """Return the signing key URL."""
         return f"{self.backend_base_url}/local/oauth2/jwks.php"
 
-    def authorize_url(self, state: str, code_challenge: str, redirect_uri: str) -> str:
+    def authorize_url(
+        self, state: str, code_challenge: str, redirect_uri: str, nonce: str | None = None
+    ) -> str:
         """Build the authorization URL with PKCE S256 and a challenge-bound nonce.
 
         Args:
             state: Random state parameter.
             code_challenge: PKCE S256 challenge.
             redirect_uri: Registered callback URL.
+            nonce: Optional OIDC nonce; defaults to the PKCE challenge.
 
         Returns:
             Fully formatted authorization URL.
@@ -212,18 +217,26 @@ class MoodleOAuthAdapter:
                 "scope": SCOPE,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",
-                "nonce": code_challenge,
+                "nonce": nonce if nonce is not None else code_challenge,
             }
         )
         return f"{self.authorize_endpoint}?{query}"
 
-    def exchange(self, code: str, code_verifier: str, redirect_uri: str) -> Profile:
+    def exchange(
+        self,
+        code: str,
+        code_verifier: str,
+        redirect_uri: str,
+        *,
+        expected_nonce: str | None = None,
+    ) -> Profile:
         """Exchange an authorization code for a verified profile.
 
         Args:
             code: Authorization code from the callback.
             code_verifier: PKCE verifier matching the original challenge.
             redirect_uri: Callback URL used in the authorize request.
+            expected_nonce: Optional explicit OIDC nonce; defaults to the PKCE-derived nonce.
 
         Returns:
             Profile whose ``external_user_id`` comes from the verified id_token.
@@ -256,7 +269,7 @@ class MoodleOAuthAdapter:
         access_token = token_data.get("access_token")
         if not isinstance(id_token, str) or not id_token:
             raise MoodleOAuthError("Token response did not contain an id_token.")
-        claims = self._verify_id_token(id_token, code_verifier)
+        claims = self._verify_id_token(id_token, code_verifier, expected_nonce=expected_nonce)
         subject = claims.get("sub")
         if not isinstance(subject, (str, int)) or isinstance(subject, bool) or not str(subject):
             raise MoodleOAuthError("The id_token has no subject.")
@@ -317,12 +330,19 @@ class MoodleOAuthAdapter:
                 return key.key
         return None
 
-    def _verify_id_token(self, token: str, code_verifier: str) -> dict[str, Any]:
+    def _verify_id_token(
+        self,
+        token: str,
+        code_verifier: str,
+        *,
+        expected_nonce: str | None = None,
+    ) -> dict[str, Any]:
         """Verify the id_token signature and claims.
 
         Args:
             token: Raw id_token.
             code_verifier: PKCE verifier; its S256 challenge is the expected nonce.
+            expected_nonce: Optional explicit expected nonce, overriding the derived challenge.
 
         Returns:
             Verified claims.
@@ -355,8 +375,9 @@ class MoodleOAuthAdapter:
         except jwt.PyJWTError as exc:
             logger.info("Moodle id_token rejected: %s", type(exc).__name__)
             raise MoodleOAuthError("The id_token could not be verified.") from exc
-        digest = hashlib.sha256(code_verifier.encode("ascii", "ignore")).digest()
-        expected_nonce = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+        if expected_nonce is None:
+            digest = hashlib.sha256(code_verifier.encode("ascii", "ignore")).digest()
+            expected_nonce = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
         if claims.get("nonce") != expected_nonce:
             raise MoodleOAuthError("The id_token nonce does not match this sign-in.")
         return dict(claims)

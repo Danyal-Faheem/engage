@@ -62,16 +62,16 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
                     "registration",
                     "base_url",
                     "internal_base_url",
+                    "external_account_id",
                 )
             },
         ),
         (
-            "OAuth Client Credentials",
+            "Service Credentials",
             {
                 "description": (
-                    "Name the environment variable that holds the secret, or leave it empty "
-                    "when the Moodle connect wizard stored the secret encrypted. Secret values "
-                    "are never shown."
+                    "Name the environment variable holding the LMS API token or secret, or leave "
+                    "it empty when a secret is stored encrypted. Secret values are never shown."
                 ),
                 "fields": (
                     "client_id",

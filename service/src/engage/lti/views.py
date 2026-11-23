@@ -169,6 +169,7 @@ def _registration_frame_origins(registration: LTIRegistration) -> list[str]:
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
+        and registration.login_provider.kind in {"openedx", "moodle", "canvas"}
     ):
         candidates.append(registration.login_provider.base_url)
     origins: list[str] = []
@@ -327,6 +328,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                     defaults={
                         "title": launch.context_title,
                         "label": launch.context_label,
+                        "canvas_course_id": launch.canvas_course_id,
                         "context_type": list(launch.context_type),
                         "nrps_memberships_url": launch.nrps_memberships_url,
                         "nrps_versions": list(launch.nrps_versions),
@@ -339,6 +341,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                     for field, value in (
                         ("title", launch.context_title),
                         ("label", launch.context_label),
+                        ("canvas_course_id", launch.canvas_course_id),
                         ("context_type", list(launch.context_type)),
                         ("nrps_memberships_url", launch.nrps_memberships_url),
                         ("nrps_versions", list(launch.nrps_versions)),
@@ -547,9 +550,13 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 return _invalid("Session could not be initialized.")
             session_binding = _digest(session_key)
 
-            code_verifier = secrets.token_urlsafe(64)[:128]
-            verifier_digest = hashlib.sha256(code_verifier.encode()).digest()
-            code_challenge = base64.urlsafe_b64encode(verifier_digest).decode().rstrip("=")
+            adapter = get_adapter(provider)
+            code_verifier = secrets.token_urlsafe(64)[:128] if adapter.uses_pkce else ""
+            if code_verifier:
+                verifier_digest = hashlib.sha256(code_verifier.encode()).digest()
+                code_challenge = base64.urlsafe_b64encode(verifier_digest).decode().rstrip("=")
+            else:
+                code_challenge = ""
 
             state = secrets.token_hex(32)
             state_hash = _digest(state)
@@ -571,7 +578,6 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
             redirect_uri = request.build_absolute_uri(
                 reverse("identity:callback", kwargs={"provider_id": provider.id})
             )
-            adapter = get_adapter(provider)
             auth_url = adapter.authorize_url(state, code_challenge, redirect_uri)
 
             if pending.context:

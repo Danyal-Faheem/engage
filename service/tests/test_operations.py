@@ -127,6 +127,26 @@ def test_doctor_clean_skip_network_passes(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_accepts_canvas_login_provider_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Canvas LoginProvider registrations resolve in the operational adapter check."""
+    monkeypatch.setenv("CANVAS_DOCTOR_SECRET", "canvas-secret")
+    LoginProvider.objects.create(
+        kind="canvas",
+        name="Campus Canvas",
+        base_url="https://school.instructure.com",
+        client_id="canvas-doctor-client",
+        client_secret_env="CANVAS_DOCTOR_SECRET",
+    )
+    out = io.StringIO()
+
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+
+    assert "unsupported login provider kind" not in out.getvalue()
+    assert "Doctor diagnostics complete:" in out.getvalue()
+
+
+@pytest.mark.django_db
 def test_doctor_fails_without_active_tool_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without an active LTI tool key the JWKS is empty and Deep Linking cannot sign."""
     monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")

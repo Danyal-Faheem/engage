@@ -23,26 +23,39 @@ class OAuthExchangeError(Exception):
 class OAuthAdapter(Protocol):
     """Protocol for external identity provider adapters."""
 
-    def authorize_url(self, state: str, code_challenge: str, redirect_uri: str) -> str:
+    uses_pkce: bool
+
+    def authorize_url(
+        self, state: str, code_challenge: str, redirect_uri: str, nonce: str | None = None
+    ) -> str:
         """Construct the authorization redirect URL.
 
         Args:
             state: Cryptographic state parameter.
             code_challenge: PKCE S256 code challenge.
             redirect_uri: Registered callback URL.
+            nonce: Optional OIDC nonce to bind to the authorization response.
 
         Returns:
             Fully-qualified authorization URL.
         """
         ...
 
-    def exchange(self, code: str, code_verifier: str, redirect_uri: str) -> Profile:
+    def exchange(
+        self,
+        code: str,
+        code_verifier: str,
+        redirect_uri: str,
+        *,
+        expected_nonce: str | None = None,
+    ) -> Profile:
         """Exchange an authorization code for user profile data.
 
         Args:
             code: The authorization code from the callback.
             code_verifier: The PKCE code verifier matching the original challenge.
             redirect_uri: The callback URL used in the authorize request.
+            expected_nonce: Optional OIDC nonce to verify against the returned token.
 
         Returns:
             Resolved user Profile.

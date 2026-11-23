@@ -16,7 +16,7 @@ from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
 from engage.connectors.models import Connector
-from engage.http_guard import normalize_site_url, origin_of
+from engage.http_guard import origin_of
 from engage.identity.models import LoginProvider
 
 from .models import (
@@ -32,10 +32,10 @@ from .models import (
     RegistrationInvite,
     ToolKey,
 )
+from .provider_sites import provider_matches_issuer_site, registration_supersede_key
 from .services import (
     INVITE_TTL,
     PublicUrlNotConfiguredError,
-    _normalized_site,
     approve_registration,
     create_registration_invite,
     registration_invite_url,
@@ -140,14 +140,9 @@ def _provider_site_mismatch(registration: LTIRegistration) -> bool:
         True when ``login_provider`` is set and its normalized ``base_url`` differs from
         the normalized ``issuer`` (or either URL is invalid).
     """
-    if registration.login_provider is None:
-        return False
-    try:
-        return normalize_site_url(registration.login_provider.base_url) != normalize_site_url(
-            registration.issuer
-        )
-    except ValueError:
-        return True
+    return bool(registration.login_provider) and not provider_matches_issuer_site(
+        registration.login_provider, registration.issuer
+    )
 
 
 @admin.register(LTIRegistration)
@@ -197,10 +192,12 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
             approver: User = request.user  # type: ignore[assignment]
             supersede = bool(request.POST.get("supersede_same_issuer"))
             if supersede:
-                seen_sites: set[str] = set()
+                seen_keys: set[tuple[str, str]] = set()
                 for registration in pending:
-                    site = _normalized_site(registration.issuer)
-                    if site in seen_sites:
+                    key = registration_supersede_key(registration)
+                    if key is None:
+                        continue
+                    if key in seen_keys:
                         self.message_user(
                             request,
                             "Select only one pending registration per issuer when superseding "
@@ -208,7 +205,7 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
                             messages.WARNING,
                         )
                         return None
-                    seen_sites.add(site)
+                    seen_keys.add(key)
             approved = 0
             for registration in pending:
                 if approve_registration(
@@ -235,13 +232,16 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
             .annotate(total=Count("id"))
         )
         all_regs = list(LTIRegistration.objects.select_related("login_provider").order_by("pk"))
-        regs_by_site: dict[str, list[LTIRegistration]] = {}
+        regs_by_key: dict[tuple[str, str], list[LTIRegistration]] = {}
         for reg in all_regs:
-            regs_by_site.setdefault(_normalized_site(reg.issuer), []).append(reg)
+            key = registration_supersede_key(reg)
+            if key is not None:
+                regs_by_key.setdefault(key, []).append(reg)
         same_issuer_ids = {
             other.pk
             for registration in pending
-            for other in regs_by_site.get(_normalized_site(registration.issuer), [])
+            if (key := registration_supersede_key(registration)) is not None
+            for other in regs_by_key.get(key, [])
             if other.pk != registration.pk
         }
         connector_counts: dict[Any, int] = {}
@@ -259,15 +259,20 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
             )
         rows = []
         for registration in pending:
-            same_issuer = [
-                {
-                    "registration": other,
-                    "connector_count": connector_counts.get(other.pk, 0),
-                    "identity_count": identity_counts.get(other.pk, 0),
-                }
-                for other in regs_by_site.get(_normalized_site(registration.issuer), [])
-                if other.pk != registration.pk
-            ]
+            key = registration_supersede_key(registration)
+            same_issuer = (
+                [
+                    {
+                        "registration": other,
+                        "connector_count": connector_counts.get(other.pk, 0),
+                        "identity_count": identity_counts.get(other.pk, 0),
+                    }
+                    for other in regs_by_key.get(key, [])
+                    if other.pk != registration.pk
+                ]
+                if key is not None
+                else []
+            )
             rows.append(
                 {
                     "registration": registration,

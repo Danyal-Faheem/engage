@@ -260,6 +260,7 @@ def is_allowed_service_url(url: str, registration: LTIRegistration) -> bool:
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
+        and registration.login_provider.kind in {"openedx", "moodle", "canvas"}
         and registration.login_provider.base_url
     ):
         candidate_sites.append((registration.login_provider.base_url, True))

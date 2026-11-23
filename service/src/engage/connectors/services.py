@@ -176,11 +176,17 @@ def reconcile_spaces(course: Course, *, reactivate: bool = False) -> SpaceChange
         course.lti_context_id is None
         and course.connector.registration_id is not None
         and course.connector.kind != Connector.Kind.LTI_NRPS
+        and (course.connector.kind != Connector.Kind.CANVAS or bool(course.external_id))
     ):
+        context_match = (
+            models.Q(canvas_course_id=course.external_id)
+            if course.connector.kind == Connector.Kind.CANVAS
+            else models.Q(context_id=course.external_id)
+        )
         ctx = (
             LTIContext.objects.filter(
+                context_match,
                 deployment__registration=course.connector.registration,
-                context_id=course.external_id,
             )
             .filter(
                 models.Q(course__isnull=True)
@@ -2310,6 +2316,14 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             .order_by("-finished_at")
             .values("finished_at")[:1]
         )
+    course_matches = models.Q(external_id=context.context_id) & ~models.Q(
+        connector__kind=Connector.Kind.CANVAS
+    )
+    if context.canvas_course_id:
+        course_matches |= models.Q(
+            connector__kind=Connector.Kind.CANVAS,
+            external_id=context.canvas_course_id,
+        )
     course: Course | None = (
         Course.objects.filter(
             connector__registration__deployments=context.deployment_id,
@@ -2317,8 +2331,7 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             connector__enabled=True,
         )
         .filter(
-            models.Q(external_id=context.context_id)
-            | models.Q(connector__kind=Connector.Kind.LTI_NRPS, lti_context=context)
+            course_matches | models.Q(connector__kind=Connector.Kind.LTI_NRPS, lti_context=context)
         )
         .annotate(
             _is_native=Case(
@@ -2326,10 +2339,19 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 default=models.Value(0),
                 output_field=models.IntegerField(),
             ),
+            _is_canvas_match=Case(
+                When(
+                    connector__kind=Connector.Kind.CANVAS,
+                    external_id=context.canvas_course_id,
+                    then=models.Value(0),
+                ),
+                default=models.Value(1),
+                output_field=models.IntegerField(),
+            ),
             **annotations,
         )
         .select_related("connector")
-        .order_by("_is_native", "created_at")
+        .order_by("_is_canvas_match", "_is_native", "created_at")
         .first()
     )
 
@@ -2344,12 +2366,19 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             .order_by("created_at")
             .first()
         )
-        if native_connector is not None:
+        if native_connector is not None and (
+            native_connector.kind != Connector.Kind.CANVAS or context.canvas_course_id
+        ):
+            native_external_id = (
+                context.canvas_course_id
+                if native_connector.kind == Connector.Kind.CANVAS
+                else context.context_id
+            )
             try:
                 with transaction.atomic():
                     native_course = Course.objects.create(
                         connector=native_connector,
-                        external_id=context.context_id,
+                        external_id=native_external_id,
                         title=context.title,
                         short_code=context.label,
                         tracked=True,
@@ -2360,7 +2389,7 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             except IntegrityError:
                 existing_native = (
                     Course.objects.filter(
-                        connector=native_connector, external_id=context.context_id
+                        connector=native_connector, external_id=native_external_id
                     )
                     .select_related("connector")
                     .first()
@@ -2382,11 +2411,21 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             )
         )
         if connectors:
-            eligible = [c for c in connectors if c.enabled and c.auto_track_launched_courses]
+            eligible = [
+                c
+                for c in connectors
+                if c.enabled
+                and c.auto_track_launched_courses
+                and (c.kind != Connector.Kind.CANVAS or context.canvas_course_id)
+            ]
             if not eligible:
                 return
             connector = eligible[0]
-            if connector.kind == Connector.Kind.LTI_NRPS:
+            if connector.kind == Connector.Kind.CANVAS:
+                ext_id = context.canvas_course_id
+                course_title = context.title
+                course_short_code = context.label
+            elif connector.kind == Connector.Kind.LTI_NRPS:
                 reg = connector.registration
                 if not context.nrps_memberships_url or reg is None or not reg.auth_token_url:
                     return

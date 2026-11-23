@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import timedelta
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -22,6 +23,7 @@ from engage.lti.models import (
 from engage.lti.services import (
     CORRELATION_COOKIE,
     LTI_CONTEXT_CLAIM,
+    LTI_CUSTOM_CLAIM,
     LTI_DEPLOYMENT_CLAIM,
     LTI_MESSAGE_TYPE_CLAIM,
     LTI_RESOURCE_LINK_CLAIM,
@@ -281,6 +283,44 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
     assert grant.user.lti_identities.get().subject == "subject-1"
     assert grant.recognized_roles == [f"{ROLE_PREFIX}Learner"]
     assert grant.context.context_id == "context-1"
+
+
+@pytest.mark.django_db
+def test_canvas_launch_persists_and_refreshes_validated_course_id(
+    client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+) -> None:
+    """The validated Canvas course substitution reaches newly created and refreshed contexts."""
+    registration.platform_family = "canvas"
+    registration.save(update_fields=["platform_family"])
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+
+    first_attempt = _attempt(registration)
+    first_claims = _claims(attempt=first_attempt, deployment=deployment)
+    first_claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "42"}
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: first_claims,
+    )
+    first_response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert first_response.status_code == 303
+    context = LTIContext.objects.get(deployment=deployment, context_id="context-1")
+    assert context.canvas_course_id == "42"
+
+    second_attempt = _attempt(registration, state="state-2", nonce="nonce-2")
+    second_claims = _claims(attempt=second_attempt, deployment=deployment)
+    second_claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "43"}
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: second_claims,
+    )
+    second_response = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
+
+    assert second_response.status_code == 303
+    context.refresh_from_db()
+    assert context.canvas_course_id == "43"
 
 
 @pytest.mark.django_db
@@ -1367,6 +1407,213 @@ def test_split_issuer_accepts_exact_auth_login_origin_and_rejects_siblings_or_do
         _extract_safe_return_url({LAUNCH_PRESENTATION_CLAIM: {"return_url": downgrade}}, reg) == ""
     )
     assert _validate_issuer_return_url(downgrade, reg, allow_http=True) == "https"
+
+
+@pytest.mark.django_db
+def test_canvas_course_custom_claim_is_a_single_segment_id(
+    registration: LTIRegistration, deployment: LTIDeployment
+) -> None:
+    """Canvas launch substitution is accepted only as a bounded opaque ID segment."""
+    registration.platform_family = "canvas"
+    registration.save(update_fields=["platform_family"])
+    attempt = _attempt(registration)
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": 731}
+
+    launch = validate_launch_claims(claims, registration, attempt)
+
+    assert launch.canvas_course_id == "731"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "course_id",
+    ["", "../course", "course/42", "$Canvas.course.id", "?id=42", "x" * 256, True, []],
+)
+def test_canvas_course_custom_claim_rejects_invalid_ids(
+    registration: LTIRegistration, deployment: LTIDeployment, course_id: object
+) -> None:
+    """Invalid or unexpanded Canvas substitutions never become context identifiers."""
+    registration.platform_family = "canvas"
+    registration.save(update_fields=["platform_family"])
+    attempt = _attempt(registration)
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": course_id}
+
+    with pytest.raises(LTIValidationError, match="Canvas course ID is invalid"):
+        validate_launch_claims(claims, registration, attempt)
+
+
+@pytest.mark.django_db
+def test_non_canvas_custom_canvas_course_id_is_ignored(
+    registration: LTIRegistration, deployment: LTIDeployment
+) -> None:
+    """A same-named custom field from Moodle/Open edX does not trigger Canvas validation."""
+    attempt = _attempt(registration)
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "$Canvas.course.id"}
+
+    launch = validate_launch_claims(claims, registration, attempt)
+
+    assert launch.canvas_course_id == ""
+
+
+@pytest.mark.django_db
+def test_manual_canvas_shared_issuer_without_family_or_provider_captures_course_id() -> None:
+    """Manual shared-issuer Canvas registrations capture canvas_course_id."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com/",
+        client_id="canvas-manual-client",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        source=LTIRegistration.Source.MANUAL,
+        platform_family="",
+        login_provider=None,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-manual-canvas")
+    attempt = _attempt(reg)
+    claims = _claims(attempt=attempt, deployment=dep)
+    claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "842"}
+
+    launch = validate_launch_claims(claims, reg, attempt)
+
+    assert launch.canvas_course_id == "842"
+
+    bad_attempt = _attempt(reg, state="state-2", nonce="nonce-2")
+    bad_claims = _claims(attempt=bad_attempt, deployment=dep)
+    bad_claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "$Canvas.course.id"}
+    with pytest.raises(LTIValidationError, match="Canvas course ID is invalid"):
+        validate_launch_claims(bad_claims, reg, bad_attempt)
+
+
+@pytest.mark.django_db
+def test_provider_issuer_site_match_is_kind_aware_and_preserves_canvas_exception() -> None:
+    """Only Canvas-kind providers get the shared Canvas issuer exception."""
+    from engage.lti.provider_sites import provider_matches_issuer_site
+
+    canvas = LoginProvider.objects.create(
+        kind="canvas",
+        name="Canvas",
+        base_url="https://school.instructure.com",
+        client_id="canvas-client",
+        client_secret_env="CANVAS_SECRET",
+    )
+    moodle = LoginProvider.objects.create(
+        kind="moodle",
+        name="Moodle",
+        base_url="https://school.instructure.com",
+        client_id="moodle-client",
+        client_secret_env="MOODLE_SECRET",
+    )
+    institutional = LoginProvider.objects.create(
+        kind="oidc",
+        name="Institutional OIDC",
+        base_url="https://idp.example.test",
+        client_id="oidc-client",
+        client_secret_env="OIDC_SECRET",
+    )
+
+    assert provider_matches_issuer_site(canvas, "https://school.instructure.com")
+    assert provider_matches_issuer_site(canvas, "https://canvas.instructure.com")
+    assert not provider_matches_issuer_site(moodle, "https://canvas.instructure.com")
+    assert not provider_matches_issuer_site(institutional, "https://idp.example.test")
+
+
+@pytest.mark.django_db
+def test_institutional_provider_origin_is_not_added_to_lti_trust(
+    registration: LTIRegistration,
+) -> None:
+    """OIDC/SAML provider URLs do not widen frame, service, or return URL trust."""
+    from engage.lti.advantage import is_allowed_service_url
+    from engage.lti.services import _validate_issuer_return_url
+    from engage.lti.views import _lms_frame_policy
+
+    provider = LoginProvider.objects.create(
+        kind="oidc",
+        name="Institutional OIDC",
+        base_url="https://idp.example.test",
+        client_id="oidc-client",
+        client_secret_env="OIDC_SECRET",
+    )
+    registration.login_provider = provider
+    registration.save(update_fields=["login_provider"])
+    institutional_url = "https://idp.example.test/callback"
+
+    assert "https://idp.example.test" not in _lms_frame_policy(registration)
+    assert not is_allowed_service_url(institutional_url, registration)
+    assert (
+        _validate_issuer_return_url(institutional_url, registration, allow_http=False) == "origin"
+    )
+
+
+@pytest.mark.django_db
+def test_canvas_login_provider_is_added_to_service_frame_and_return_trust(settings) -> None:
+    """A kind='canvas' LoginProvider grants service, frame, and return-URL trust for its site."""
+    from engage.lti.advantage import is_allowed_service_url
+    from engage.lti.services import _validate_issuer_return_url
+    from engage.lti.views import _lms_frame_policy
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = True
+    settings.LTI_FRAME_ANCESTORS = []
+
+    provider = LoginProvider.objects.create(
+        kind="canvas",
+        name="Campus Canvas",
+        base_url="https://school.instructure.com",
+        client_id="canvas-oauth-client",
+        client_secret_env="CANVAS_SECRET",
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-lti-client",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider,
+    )
+
+    assert is_allowed_service_url(
+        "https://school.instructure.com/api/lti/courses/1/names", reg
+    )
+    assert not is_allowed_service_url(
+        "https://other.instructure.com/api/lti/courses/1/names", reg
+    )
+    assert not is_allowed_service_url(
+        "http://school.instructure.com/api/lti/courses/1/names", reg
+    )
+
+    frame_policy = _lms_frame_policy(reg)
+    assert "https://school.instructure.com" in frame_policy
+    assert "https://canvas.instructure.com" in frame_policy
+    assert "https://sso.canvaslms.com" in frame_policy
+    assert "https://other.instructure.com" not in frame_policy
+
+    assert (
+        _validate_issuer_return_url(
+            "https://school.instructure.com/courses/1/external_tools/2",
+            reg,
+            allow_http=False,
+        )
+        is None
+    )
+    assert (
+        _validate_issuer_return_url(
+            "https://other.instructure.com/courses/1/external_tools/2",
+            reg,
+            allow_http=False,
+        )
+        == "origin"
+    )
+    assert (
+        _validate_issuer_return_url(
+            "http://school.instructure.com/courses/1/external_tools/2",
+            reg,
+            allow_http=True,
+        )
+        == "https"
+    )
 
 
 @pytest.mark.django_db

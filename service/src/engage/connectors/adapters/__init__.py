@@ -14,6 +14,7 @@ from .base import (
     RemoteSiteGroup,
     SiteGroupAdapter,
 )
+from .canvas import CANVAS_ALLOWLIST, CanvasConnectorAdapter
 from .lti_nrps import NRPS_MEDIA_TYPE, NRPS_READONLY_SCOPE, NrpsConnectorAdapter
 from .moodle import MOODLE_ALLOWLIST, MOODLE_FUNCTIONS, MoodleConnectorAdapter
 from .openedx import OPENEDX_ALLOWLIST, OpenEdxConnectorAdapter
@@ -35,12 +36,16 @@ def get_adapter(connector: Connector) -> ConnectorAdapter:
         return OpenEdxConnectorAdapter(connector)
     if connector.kind == Connector.Kind.MOODLE:
         return MoodleConnectorAdapter(connector)
+    if connector.kind == Connector.Kind.CANVAS:
+        return CanvasConnectorAdapter(connector)
     if connector.kind == Connector.Kind.LTI_NRPS:
         return NrpsConnectorAdapter(connector)
     raise ValueError(f"Unsupported connector kind: {connector.kind}")
 
 
 __all__ = [
+    "CANVAS_ALLOWLIST",
+    "CanvasConnectorAdapter",
     "MOODLE_ALLOWLIST",
     "MOODLE_FUNCTIONS",
     "MoodleConnectorAdapter",

@@ -56,6 +56,7 @@ from engage.lti.services import (
     find_valid_invite,
     public_base_url,
     registration_invite_url,
+    same_issuer_registrations,
 )
 from local_server import RecordedRequest, StubResponse
 
@@ -396,6 +397,267 @@ def test_canvas_registration_without_a_deployment_id_creates_no_deployment(
     assert registration.client_id == canvas.fixture.reply["client_id"]
     assert registration.enabled is False
     assert LTIDeployment.objects.count() == 0
+    assert canvas.posts[0].body is not None
+    assert canvas.posts[0].body[TOOL_CLAIM]["custom_parameters"] == {
+        "canvas_course_id": "$Canvas.course.id"
+    }
+
+
+def test_canvas_registration_accepts_a_canvas_provider_for_shared_issuer(
+    canvas: FakePlatform, staff: User
+) -> None:
+    """Canvas's shared issuer is trusted only for a Canvas-kind login provider."""
+    provider = LoginProvider.objects.create(
+        kind="canvas",
+        name="Campus Canvas",
+        client_id="canvas-login",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://school.instructure.com",
+    )
+    _, invite_token = create_registration_invite(staff, login_provider=provider)
+
+    registration = go(canvas, invite_token)
+
+    assert registration.login_provider == provider
+    assert canvas.posts[0].body is not None
+    assert canvas.posts[0].body[TOOL_CLAIM]["custom_parameters"] == {
+        "canvas_course_id": "$Canvas.course.id"
+    }
+
+
+def test_canvas_shared_issuer_does_not_accept_a_moodle_provider(
+    canvas: FakePlatform, staff: User
+) -> None:
+    """The Canvas shared issuer exception cannot be used to bind another LMS provider."""
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Campus Moodle",
+        client_id="moodle-login",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://moodle.example.edu",
+    )
+    _, invite_token = create_registration_invite(staff, login_provider=provider)
+
+    assert code_of(canvas, invite_token) == "issuer_mismatch"
+    assert_nothing_registered_and_invite_reusable(invite_token)
+
+
+def test_approval_transfers_canvas_provider_for_shared_issuer(
+    staff: User,
+) -> None:
+    """Superseding a Canvas shared-issuer registration keeps its Canvas login provider."""
+    provider = LoginProvider.objects.create(
+        kind="canvas",
+        name="Campus Canvas",
+        client_id="canvas-login",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://school.instructure.com",
+    )
+    old_registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-old-client",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider,
+        enabled=True,
+    )
+    pending_registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="canvas-new-client",
+        auth_login_url="https://school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+    )
+
+    assert approve_registration(pending_registration, approved_by=staff, supersede_same_issuer=True)
+
+    old_registration.refresh_from_db()
+    pending_registration.refresh_from_db()
+    assert old_registration.enabled is False
+    assert pending_registration.login_provider == provider
+
+
+def test_canvas_shared_issuer_approval_isolates_distinct_and_ambiguous_tenants(
+    admin_client: Client, staff: User
+) -> None:
+    """Approving another Canvas tenant never disables or steals Tenant A's assets or provider."""
+    from django.test import override_settings
+
+    from engage.accounts.models import User as AccountUser
+    from engage.connectors.models import Connector
+    from engage.secret_store import encrypt, generate_key
+
+    provider_a = LoginProvider.objects.create(
+        kind="canvas",
+        name="Tenant A Canvas",
+        client_id="canvas-login-a",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://tenant-a.instructure.com",
+    )
+    reg_a = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="tenant-a-client",
+        auth_login_url="https://tenant-a.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://tenant-a.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider_a,
+        enabled=True,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    with override_settings(ENGAGE_SECRETS_KEYS=(generate_key(),)):
+        connector_a = Connector.objects.create(
+            kind=Connector.Kind.CANVAS,
+            name="Tenant A Connector",
+            base_url="https://tenant-a.instructure.com",
+            registration=reg_a,
+            login_provider=provider_a,
+            client_secret_encrypted=encrypt("canvas-tok-a"),
+        )
+    learner_a = AccountUser.objects.create_user(email="learner@tenant-a.edu")
+    identity_a = LTIIdentity.objects.create(registration=reg_a, subject="sub-a", user=learner_a)
+
+    reg_b = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="tenant-b-client",
+        auth_login_url="https://tenant-b.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://tenant-b.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    reg_ambiguous = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="tenant-shared-sso-client",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+
+    assert same_issuer_registrations(reg_a) == []
+    assert same_issuer_registrations(reg_b) == []
+    assert same_issuer_registrations(reg_ambiguous) == []
+
+    preview_html = _approve_post(admin_client, [reg_b]).content.decode()
+    assert reg_a.client_id not in preview_html
+    assert 'id="id_supersede_same_issuer"' not in preview_html
+
+    assert approve_registration(reg_b, approved_by=staff, supersede_same_issuer=True) is True
+    assert (
+        approve_registration(reg_ambiguous, approved_by=staff, supersede_same_issuer=True) is True
+    )
+
+    reg_a.refresh_from_db()
+    reg_b.refresh_from_db()
+    reg_ambiguous.refresh_from_db()
+    connector_a.refresh_from_db()
+    identity_a.refresh_from_db()
+
+    assert reg_a.enabled is True
+    assert reg_a.login_provider == provider_a
+    assert reg_b.enabled is True
+    assert reg_b.login_provider is None
+    assert reg_ambiguous.enabled is True
+    assert reg_ambiguous.login_provider is None
+    assert connector_a.registration == reg_a
+    assert identity_a.registration == reg_a
+
+
+def test_canvas_shared_issuer_supersede_scoped_to_matching_concrete_tenant(staff: User) -> None:
+    """Superseding on shared Canvas issuer transfers only the matching institution's state."""
+    from django.test import override_settings
+
+    from engage.accounts.models import User as AccountUser
+    from engage.connectors.models import Connector
+    from engage.secret_store import encrypt, generate_key
+
+    provider_a = LoginProvider.objects.create(
+        kind="canvas",
+        name="Tenant A Canvas",
+        client_id="canvas-login-a",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://tenant-a.instructure.com",
+    )
+    provider_b = LoginProvider.objects.create(
+        kind="canvas",
+        name="Tenant B Canvas",
+        client_id="canvas-login-b",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://tenant-b.instructure.com",
+    )
+    reg_a = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="tenant-a-old",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider_a,
+        enabled=True,
+    )
+    reg_b = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="tenant-b-active",
+        auth_login_url="https://tenant-b.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://tenant-b.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        login_provider=provider_b,
+        enabled=True,
+    )
+    with override_settings(ENGAGE_SECRETS_KEYS=(generate_key(),)):
+        connector_a = Connector.objects.create(
+            kind=Connector.Kind.CANVAS,
+            name="Tenant A Connector",
+            base_url="https://tenant-a.instructure.com",
+            registration=reg_a,
+            login_provider=provider_a,
+            client_secret_encrypted=encrypt("canvas-tok-a"),
+        )
+        connector_b = Connector.objects.create(
+            kind=Connector.Kind.CANVAS,
+            name="Tenant B Connector",
+            base_url="https://tenant-b.instructure.com",
+            registration=reg_b,
+            login_provider=provider_b,
+            client_secret_encrypted=encrypt("canvas-tok-b"),
+        )
+    user_a = AccountUser.objects.create_user(email="user-a@tenant-a.edu")
+    user_b = AccountUser.objects.create_user(email="user-b@tenant-b.edu")
+    identity_a = LTIIdentity.objects.create(registration=reg_a, subject="sub-a", user=user_a)
+    identity_b = LTIIdentity.objects.create(registration=reg_b, subject="sub-b", user=user_b)
+
+    reg_a_new = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="tenant-a-new",
+        auth_login_url="https://tenant-a.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://tenant-a.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+    )
+
+    assert same_issuer_registrations(reg_a_new) == [reg_a]
+    assert approve_registration(reg_a_new, approved_by=staff, supersede_same_issuer=True) is True
+
+    reg_a.refresh_from_db()
+    reg_a_new.refresh_from_db()
+    reg_b.refresh_from_db()
+    connector_a.refresh_from_db()
+    connector_b.refresh_from_db()
+    identity_a.refresh_from_db()
+    identity_b.refresh_from_db()
+
+    assert reg_a.enabled is False
+    assert reg_a_new.enabled is True
+    assert reg_a_new.login_provider == provider_a
+    assert connector_a.registration == reg_a_new
+    assert identity_a.registration == reg_a_new
+
+    assert reg_b.enabled is True
+    assert reg_b.login_provider == provider_b
+    assert connector_b.registration == reg_b
+    assert identity_b.registration == reg_b
 
 
 def test_registration_pairs_the_invites_login_provider(moodle: FakePlatform, staff: User) -> None:
@@ -1897,6 +2159,27 @@ def test_approval_confirmation_shows_provider_url_and_warns_on_mismatch(
     assert "login provider address does not match the issuer." in html
 
 
+def test_approval_confirmation_does_not_warn_for_canvas_shared_issuer(
+    admin_client: Client, pending_registration: LTIRegistration
+) -> None:
+    """Approval preview recognizes a Canvas institution provider with the shared issuer."""
+    provider = LoginProvider.objects.create(
+        kind="canvas",
+        name="Campus Canvas",
+        client_id="canvas-client",
+        client_secret_env="ENGAGE_TEST_SECRET",
+        base_url="https://school.instructure.com",
+    )
+    pending_registration.issuer = "https://canvas.instructure.com"
+    pending_registration.login_provider = provider
+    pending_registration.save(update_fields=["issuer", "login_provider"])
+
+    html = _approve_post(admin_client, [pending_registration]).content.decode()
+
+    assert f"<code>{provider.base_url}</code>" in html
+    assert "login provider address does not match the issuer." not in html
+
+
 def test_approval_confirmation_shows_same_issuer_and_supersede_flow(
     admin_client: Client, pending_registration: LTIRegistration
 ) -> None:
@@ -2018,6 +2301,98 @@ def test_approval_refuses_two_pending_same_issuer_when_superseding(
     second_pending.refresh_from_db()
     assert pending_registration.enabled is False
     assert second_pending.enabled is False
+
+
+def test_approval_allows_batch_pending_canvas_shared_issuer_registrations(
+    admin_client: Client,
+) -> None:
+    """Batch admin approval of distinct or ambiguous Canvas shared-issuer registrations succeeds."""
+    tenant_a = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="batch-canvas-a",
+        auth_login_url="https://tenant-a.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://tenant-a.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    tenant_b = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="batch-canvas-b",
+        auth_login_url="https://tenant-b.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://tenant-b.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    ambiguous_1 = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="batch-canvas-shared-1",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    ambiguous_2 = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="batch-canvas-shared-2",
+        auth_login_url="https://sso.canvaslms.com/api/lti/authorize_redirect",
+        auth_token_url="https://sso.canvaslms.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+
+    response = _approve_post(
+        admin_client,
+        [tenant_a, tenant_b, ambiguous_1, ambiguous_2],
+        post="yes",
+        supersede_same_issuer="yes",
+    )
+
+    assert response.status_code == 302
+    for reg in (tenant_a, tenant_b, ambiguous_1, ambiguous_2):
+        reg.refresh_from_db()
+        assert reg.enabled is True
+
+    # Selecting two pending registrations for the *same* concrete Canvas tenant still warns.
+    same_a_1 = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="same-canvas-a1",
+        auth_login_url="https://same-school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://same-school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    same_a_2 = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="same-canvas-a2",
+        auth_login_url="https://same-school.instructure.com/api/lti/authorize_redirect",
+        auth_token_url="https://same-school.instructure.com/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        enabled=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    refused = admin_client.post(
+        reverse("admin:lti_ltiregistration_changelist"),
+        {
+            "action": "approve_and_enable",
+            "_selected_action": [str(same_a_1.pk), str(same_a_2.pk)],
+            "post": "yes",
+            "supersede_same_issuer": "yes",
+        },
+        follow=True,
+    )
+    assert (
+        "Select only one pending registration per issuer when superseding previous registrations."
+        in refused.content.decode()
+    )
+    same_a_1.refresh_from_db()
+    same_a_2.refresh_from_db()
+    assert same_a_1.enabled is False
+    assert same_a_2.enabled is False
 
 
 def test_supersede_prioritizes_enabled_registration_over_older_disabled_uuid(
