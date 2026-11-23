@@ -19,7 +19,9 @@ jobs:
           version: "0.12.3"
           enable-cache: true
       - name: Verify version synchronization against release tag
-        run: uv run --no-project python service/scripts/verify_version_sync.py --tag "${{ github.ref_name }}"
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: uv run --no-project python service/scripts/verify_version_sync.py --tag "$RELEASE_TAG"
 
   verify:
     runs-on: ubuntu-latest
@@ -89,7 +91,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Lowercase repository name
-        run: echo "IMAGE_REPOSITORY=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        env:
+          GITHUB_REPOSITORY_OWNER_AND_NAME: ${{ github.repository }}
+        run: echo "IMAGE_REPOSITORY=ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER_AND_NAME" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v6

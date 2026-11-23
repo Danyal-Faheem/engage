@@ -19,17 +19,24 @@ ARTIFACTS="${ARTIFACT_DIR:-$WORK/artifacts}"
 mkdir -p "$ARTIFACTS"
 umask 077
 
+if [ -z "${ENGAGE_BIND:-}" ]; then
+  if [ "$(uname -s)" = "Darwin" ]; then ENGAGE_BIND="127.0.0.1"; else ENGAGE_BIND="0.0.0.0"; fi
+fi
+ENGAGE_URL="${ENGAGE_URL:-http://localhost:${ENGAGE_PORT}}"
+
 export DJANGO_DEBUG=1
 export DJANGO_SECRET_KEY="e2e-only-secret-key-not-for-production"
+ENGAGE_SECRETS_KEY="${ENGAGE_SECRETS_KEY:-$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n')}"
+export ENGAGE_SECRETS_KEY
 export ENGAGE_ALLOW_INSECURE_DEV=1
-export ENGAGE_PUBLIC_BASE_URL="http://localhost:${ENGAGE_PORT}"
+export ENGAGE_PUBLIC_BASE_URL="$ENGAGE_URL"
 export ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1
 export MOODLE_BASE_URL="http://localhost:${MOODLE_PORT}"
 
 cd "$REPO"
 $ENGAGE_RUN migrate --noinput
 $ENGAGE_RUN engage_rotate_tool_key --if-missing
-$ENGAGE_RUN runserver "127.0.0.1:${ENGAGE_PORT}" --noreload > "$ARTIFACTS/engage.log" 2>&1 &
+$ENGAGE_RUN runserver "${ENGAGE_BIND}:${ENGAGE_PORT}" --noreload > "$ARTIFACTS/engage.log" 2>&1 &
 ENGAGE_PID=$!
 trap 'kill "$ENGAGE_PID" 2>/dev/null || true' EXIT
 for _ in $(seq 1 60); do
@@ -38,8 +45,19 @@ for _ in $(seq 1 60); do
 done
 curl -fsS "http://127.0.0.1:${ENGAGE_PORT}/healthz" > /dev/null
 
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-moodle-e2e-${MOODLE_PORT}}"
+export MOODLE_DOCKER_WWWROOT="$WORK/moodle"
+export MOODLE_DOCKER_WEB_PORT="127.0.0.1:${MOODLE_PORT}"
+export MOODLE_DOCKER_DB=pgsql
+# Fail early if the Moodle container cannot reach Engage through the bridge sidecar.
+"$WORK/moodle-docker/bin/moodle-docker-compose" exec -T webserver \
+  curl -fsS --max-time 5 "$ENGAGE_PUBLIC_BASE_URL/healthz" > /dev/null \
+  || { echo "the Moodle container cannot reach ${ENGAGE_PUBLIC_BASE_URL}" >&2; exit 1; }
+
 # 1. Engage staff mint an invite. The URL is a secret: file only, masked in Actions logs.
-$ENGAGE_RUN shell < "$HERE/engage_prepare.py" | tail -n 1 > "$WORK/invite_url"
+rm -f "$WORK/invite_url"
+( umask 077; $ENGAGE_RUN shell < "$HERE/engage_prepare.py" | tail -n 1 > "$WORK/invite_url" )
+chmod 600 "$WORK/invite_url"
 echo "::add-mask::$(cat "$WORK/invite_url")"
 
 # 2. The Moodle admin pastes it into Moodle's own Tool URL flow.
@@ -53,10 +71,6 @@ CONNECTOR_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["conn
 
 # 4. Finish the Moodle side of the tool (new window, chooser visibility, activate), then sync.
 PLUGIN_ROOT="$(cat "$WORK/plugin_root")"
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-moodle-e2e-${MOODLE_PORT}}"
-export MOODLE_DOCKER_WWWROOT="$WORK/moodle"
-export MOODLE_DOCKER_WEB_PORT="127.0.0.1:${MOODLE_PORT}"
-export MOODLE_DOCKER_DB=pgsql
 "$WORK/moodle-docker/bin/moodle-docker-compose" exec -T webserver \
   php "$PLUGIN_ROOT/engage/cli/finalize_registration.php" --engage-url="$ENGAGE_PUBLIC_BASE_URL" --activate
 
