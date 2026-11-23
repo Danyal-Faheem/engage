@@ -22,6 +22,8 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
 | 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | DONE (2026-11-22) |
+| 9 | Canvas integration (connector, OAuth2, framing, E2E) | NEXT — planned in detail below (2026-11-23) |
+| 10 | Institutional SAML 2.0 & generic OIDC login providers | PLANNED — planned in detail below (2026-11-23) |
 
 ---
 
@@ -2842,18 +2844,204 @@ Stage 8 completion doc updates.
 
 ---
 
+## Stage 9 — Canvas Integration — NEXT (planned 2026-11-23)
+
+**Goal:** Add full Canvas support alongside Open edX and Moodle — native Canvas REST v1
+catalogue/roster/section sync, Canvas OAuth2 login provider (`data-theme="canvas"` automatic
+preset), split-origin LTI launch fallback framing, Stage 2.8 multi-context browser test closure,
+fake Canvas harness, and Chromium Playwright E2E coverage.
+
+### 9.1 Pre-Stage 9 Closures (Stage 2.8 & Scoped LTI CSP)
+
+- **Multi-context Playwright coverage (`frontend/e2e/course-context.spec.ts`, `support/lti.ts`,
+  `service/src/engage/fake_lms/`):** Ensure `fake_lms` exposes a second mirrorable course, add a
+  signed-in second-course launch helper in `lti.ts` (skipping `"Sign In as Learner"`), and verify
+  launching two distinct courses sequentially preserves both active contexts in `/api/v1/auth/me/`.
+- **Scoped LTI launch & login CSP (`service/src/engage/lti/views.py`, `test_lti_security.py`):**
+  Replace `_lms_frame_policy()` (all-registrations query) so `login_view` and `launch_view` scope
+  `frame-ancestors` to `settings.LTI_FRAME_ANCESTORS` + `_registration_frame_origins(registration)`
+  plus `_safe_origin(launch.return_url)` in `launch_view`, verified with split-origin tests.
+
+### 9.2 Canvas Connector & OAuth2 Login Provider
+
+- **Connector schema (`service/src/engage/connectors/models.py`, migration `0010`, `connectors/services.py`):**
+  - Add `Connector.Kind.CANVAS = "canvas"` (`"Canvas"`), enabling `engage.branding.PRESETS["canvas"]`
+    auto-selection in `preset_from_connectors()` when Canvas is the sole enabled connector.
+  - Add optional `Connector.external_account_id = CharField(max_length=64, blank=True, default="")`
+    (blank uses `"self"` root account; explicit IDs validated against
+    `^[A-Za-z0-9][A-Za-z0-9:_-]*$`). Validate `course_external_id` with the same single-segment
+    pattern before REST path interpolation.
+  - Restrict `Connector.clean()` so native LMS connectors (`openedx`, `moodle`, `canvas`) accept
+    only LMS-native `LoginProvider` kinds (`oidc`/`saml` attach through `LTIRegistration`, never a
+    native REST `Connector`).
+  - Generalize `_require_https_for_moodle` to `_require_https_for_token_connectors` enforcing HTTPS
+    on both `MOODLE` and `CANVAS` URLs outside `DEBUG`.
+  - Keep `Capability.LTI_SUBJECT_IS_USER_ID` excluded from `CanvasConnectorAdapter`; request
+    `"custom": {"canvas_course_id": "$Canvas.course.id"}` in `lti/registration.py` and avoid
+    creating 404ing opaque `context.id` `Course` rows on `CANVAS` connectors when unmapped.
+- **Canvas REST v1 adapter (`service/src/engage/connectors/adapters/canvas.py`, `connectors/http.py`):**
+  - Capabilities: `{COURSE_CATALOGUE, ENROLLMENTS, COURSE_STAFF, GROUPS, USER_IDS_IN_ROSTER}`.
+  - Uses institutional scoped Bearer access token (`Authorization: Bearer <secret>`) via
+    `ConnectorHttpClient(..., authenticate=False)` (never persisting static Bearer tokens into
+    `FileBasedCache`) with exact `fullmatch` regex allowlists for Canvas course, enrollment, and
+    section paths only.
+  - `iter_courses()`: paginated `GET /api/v1/accounts/{account_id}/courses?include[]=term&per_page=100`,
+    mapping `str(id)` -> `external_id`, `name` -> `title`, `course_code` -> `short_code`,
+    course dates falling back to `term.start_at`/`term.end_at`, skipping deleted courses.
+  - `get_course(external_id)`: `GET /api/v1/courses/{id}?include[]=term` returning `None` only on
+    `404` or `workflow_state == "deleted"`, raising `ConnectorHttpError` on `401`/`403`.
+  - `iter_enrollments(course_external_id)`: paginated
+    `GET /api/v1/courses/{id}/enrollments?per_page=100`, caching up to `max_enrollments + 1` rows
+    on the adapter instance for `iter_groups()`, mapping `StudentEnrollment` -> `"learner"`,
+    `TeacherEnrollment` / `TaEnrollment` / `DesignerEnrollment` -> `"teaching_staff"`, and
+    excluding `ObserverEnrollment`. Uses `str(enrollment["user_id"])` as `external_user_id`.
+  - `iter_groups(course_external_id)`: fetches `/api/v1/courses/{id}/sections?per_page=100` for
+    section metadata (`CourseGroup(kind="section")`) and groups cached enrollments by
+    `course_section_id`.
+  - Move shared RFC 8288 `_extract_next_link` helper from `lti_nrps.py` into `connectors/http.py`;
+    pass `params=None` on `next` URLs with same-origin checks, cycle detection, and page caps
+    aligned to `ENGAGE_SYNC_MAX_ENROLLMENTS`.
+- **Canvas OAuth2 login & shared LTI seams (`identity/`, `lti/`, `engage_doctor.py`):**
+  - Add `("canvas", "Canvas")` to `LoginProvider.PROVIDER_KINDS`; add `uses_pkce` and optional
+    `nonce` support to `OAuthAdapter` (`CanvasOAuthAdapter.uses_pkce = False`,
+    `OAuthAttempt.code_verifier` blankable).
+  - `/login/oauth2/auth` -> guarded `/login/oauth2/token` (`scope=/auth/userinfo`), making
+    `/api/v1/users/self/profile` best-effort enrichment (failing closed if returned `id` conflicts)
+    and discarding user access/refresh tokens immediately.
+  - Extract a single shared kind-aware `login_provider` / `issuer` helper for `lti/admin.py`,
+    `lti/registration.py:_check_invite_provider_matches_issuer`, `lti/services.py:approve_registration`,
+    and `approve_confirmation.html` (strict same-site for `openedx`/`moodle`; explicit
+    `https://canvas.instructure.com` split-issuer allowance for `canvas`; institutional `oidc`/`saml`
+    never matched to LMS origin and excluded from frame-origin / `return_url` / service-origin trusts).
+  - Update `engage_doctor.py` and `test_branding.py` (`"canvas"` preset).
+
+### 9.3 Canvas Fake Harness, E2E & Review
+
+- Update `service/tests/dr_support.py` Canvas DR config to support `sso.canvaslms.com` and
+  split-origin tests.
+- Add `service/src/engage/fake_canvas/` strictly gated behind `ENGAGE_TEST_FAKE_CANVAS=1` + `DEBUG=1`
+  (with `test_deployment.py` refusal checks, `project/urls.py` SPA catchall exclusion, and
+  `vite.config.ts` proxy) serving Canvas OAuth2 and REST v1 (`Link` pagination, sections,
+  `ObserverEnrollment` filtering).
+- Add Playwright Chromium E2E spec (`frontend/e2e/canvas-flow.spec.ts`, calling `reseedDemoData()`
+  afterwards) verifying `"canvas"` preset at `375 px` & `1280 px`, Axe accessibility, Canvas OAuth
+  login, and course sync visibility.
+- **Independent review:** `gemini-4-hydrogen-xhigh` review of Stage 9 diff and verification receipts.
+
+---
+
+## Stage 10 — Institutional SAML 2.0 & Generic OIDC Login Providers — PLANNED (2026-11-23)
+
+**Goal:** Support campus-wide institutional authentication (`OIDC` and `SAML 2.0`) alongside
+LMS-native login providers, binding safely via browser-session `PendingLaunch` adoption without
+equating upstream IDs or breaking multi-context `SameSite=Lax` sessions.
+
+### 10.1 Dependencies, Schema Refactor, Unified Login Initiation & Generic OIDC
+
+- **Dependencies (`service/pyproject.toml`, `pyproject.toml`, `uv.lock`):**
+  - Bump `"authlib>=1.6.9,<2"` (fixes GHSA-m344-f55w-2m6j) and `"cryptography>=45"`.
+  - Add `"signxml>=5.3,<6"` and `"lxml>=6.1,<7"` (binary wheels; no apt `xmlsec` packages in
+    `service/Dockerfile`).
+- **Schema & constraints (`service/src/engage/identity/models.py`, migration `0006`):**
+  - Add `("oidc", "OIDC (Institutional)")` and `("saml", "SAML 2.0 (Institutional)")` to
+    `LoginProvider.PROVIDER_KINDS`.
+  - Add `issuer` (`URLField`), `discovery_url` (`URLField`), and `scopes` (`CharField(default="")`,
+    defaulting `"openid profile email"` in `clean()`/`OidcIdentityAdapter` only for `oidc`). Allow
+    blank `base_url` / `client_id` for `oidc`/`saml` with scoped uniqueness constraints (`lms`
+    `(kind, base_url, client_id)` and `oidc` `(issuer, client_id)`), and enforce kind-aware
+    `https://` and `client_secret` rules (never required/allowed for `saml`).
+  - Parameterize `validate_secret_env_name(..., field_name=...)`; add `OAuthAttempt.nonce` and make
+    `OAuthAttempt.code_verifier` blankable.
+- **Shared initiation/completion seams (`identity/views.py`, `lti/views.py`):**
+  - Extract shared `initiate_provider_login` used by BOTH `login_initiate_view` and
+    `lti/views.py:continue_view` so LTI-launched `oidc` (`nonce`), `canvas` (`uses_pkce=False`),
+    and `saml` logins all flow through one code path.
+  - Extract shared `complete_provider_login` checking `pending_launch.expires_at > now` (not
+    `.is_valid`, because `continue_view` sets `consumed_at` pre-redirect) and `registration`'s
+    `login_provider_id == provider.pk`, capping/validating profile string lengths cleanly before
+    PostgreSQL writes while rejecting overlong immutable `external_user_id` (`> 255`) without
+    truncation.
+- **Generic OIDC adapter (`identity/adapters/oidc.py`):**
+  - Fetch Discovery and JWKS strictly through `http_guard.guarded_request` with bounded caching;
+    compare `metadata["issuer"] == provider.issuer` verbatim (preserving valid trailing-slash
+    issuers); vet discovered endpoints with `parse_target(..., allow_http=...)`.
+  - Verify ID token via `PyJWT` (`RS256..PS512` asymmetric allowlist, JWK `kty`/`use` check, single
+    JWKS refetch on unknown `kid`, `iss`/`aud`/`azp` whenever present/`exp`/`nbf`/`iat`/`nonce`,
+    non-empty `sub` `<= 255`), with guarded UserInfo `sub` cross-check. Extend `LoginProviderAdmin`
+    and `engage_doctor`.
+
+### 10.2 Institutional SAML 2.0 Service Provider
+
+- **Models (`service/src/engage/identity/models.py`, migration `0007`, `engage_reencrypt_secrets.py`,
+  `engage_doctor.py`, `engage_purge_expired.py`):**
+  - `SAMLProviderConfig` (`OneToOneField` to `LoginProvider`): `idp_entity_id`, `idp_sso_url`,
+    `idp_x509_cert_pem`, `idp_x509_cert_rollover_pem`, optional `sp_entity_id`, `sp_x509_cert_pem`,
+    `sp_private_key_env` / `sp_private_key_encrypted`, `authn_requests_signed`,
+    `want_assertions_signed` (`True`), `want_response_signed` (`False`), `nameid_format`,
+    `subject_attribute`, `username_attribute`, `email_attribute`, `display_name_attribute`,
+    `clock_skew_seconds` (`0..300`, default `120`). Enforce DB
+    `CheckConstraint(Q(want_assertions_signed=True) | Q(want_response_signed=True))` plus `clean()`
+    validation for PEM certs, non-transient `NameID` without `subject_attribute`, and SP key/cert
+    pairing. Include `sp_private_key_encrypted` in `engage_reencrypt_secrets` and `engage_doctor`.
+  - `SAMLAttempt`: `provider`, `request_id` (unique per provider), `relay_state_hash` (`unique`),
+    `browser_binding_hash`, `pending_launch` (`related_name="saml_attempts"`), `next_path`,
+    `expires_at`, `consumed_at`, plus short-lived completion handoff fields for same-site 303.
+  - `SAMLReplay`: `(provider, token_id_hash)` unique constraint hashing `"assert:"` / `"resp:"`
+    prefixed IDs through `NotOnOrAfter + clock_skew_seconds`. Wire cleanup into
+    `engage_purge_expired.py` (including excluding active `saml_attempts` on `PendingLaunch` purge).
+- **2-Hop Hardened SAML SP (`service/src/engage/identity/saml.py`, `views.py`, `urls.py`):**
+  - `GET /auth/saml/metadata/<provider_id>/`: emits SP metadata XML under `ENGAGE_PUBLIC_BASE_URL`
+    (catching `PublicUrlNotConfiguredError` cleanly).
+  - `GET /auth/login/<provider_id>/` (via `initiate_provider_login`): emits HTTP-Redirect
+    `AuthnRequest` using raw DEFLATE (`wbits=-15`), optional RSA-SHA256 signature over exact encoded
+    query bytes, and flow-binding cookie (`allow_insecure = settings.DEBUG or ENGAGE_INSECURE_LOCAL`,
+    no `__Host-` prefix when insecure, `append_correlation_binding`).
+  - `POST /auth/saml/acs/<provider_id>/` (`@csrf_exempt`, `@xframe_options_deny`, `@never_cache`,
+    `@sensitive_post_parameters`, `@sensitive_variables`): rejects oversized payloads (`> 512 KiB`),
+    parses with `lxml` (`resolve_entities=False`, `no_network=True`, `load_dtd=False`), rejects
+    `docinfo.doctype` and any `Comment`/`ProcessingInstruction` nodes, validates `SAMLAttempt` + flow
+    cookie + `StatusCode` + `Destination`, enforces document-wide unique `ID`/`Id`/`id`/`xml:id`,
+    rejects `EncryptedAssertion`/`EncryptedID` and `!= 1` `Assertion`, allows `<ds:Signature>` only
+    at `/samlp:Response/ds:Signature` and/or `/samlp:Response/saml:Assertion/ds:Signature` (`1..2`
+    total), verifies **every** signature with `signxml.XMLVerifier` (`SignatureConfiguration`
+    pinning BOTH asymmetric `signature_methods` and SHA-256+ `digest_methods`, `expect_references=1`,
+    `URI == f"#{target_id}"`, pinned IdP certs only), reads claims solely from `signed_xml` (with
+    no-child-element `"".join(itertext())`), records `SAMLReplay`, and returns `303 See Other` to
+    **`GET /auth/saml/complete/<token>/`** where `SameSite=Lax` `sessionid` completes login via
+    `complete_provider_login` without losing multi-context grants.
+
+### 10.3 Fake SSO Harness, Security/E2E Tests & Stage 10 Review
+
+- Security unit tests (`service/tests/test_identity_oidc.py`, `service/tests/test_identity_saml.py`):
+  OIDC SSRF/alg/trailing-slash/`nonce`/`azp`/`kid` rotation; SAML XSW, comment-truncation,
+  dual-signature, `ID`/`Id`/`id`/`xml:id` collision, `DOCTYPE`/XXE, SHA-1 rejection, untrusted
+  `KeyInfo`, wrong `Audience`/`Recipient`/`InResponseTo`, expired conditions, replay, rollover cert
+  rotation, 2-hop `SameSite=Lax` multi-context preservation, `engage_purge_expired`,
+  `engage_reencrypt_secrets`, and `engage_doctor`.
+- Update `frontend/src/components/auth/LoginPage.tsx` fallback copy (`"Use your institution or LMS
+  account."`); add `ENGAGE_TEST_FAKE_SSO=1` + `DEBUG=1` fake OIDC & SAML IdP endpoints (`urls.py`,
+  `vite.config.ts`, `playwright.config.ts` with `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1`,
+  `test_deployment.py`) and `frontend/e2e/sso-providers.spec.ts` (with `reseedDemoData()`).
+- **Independent review:** `gemini-4-hydrogen-xhigh` review of Stage 10 diff, `make qa`,
+  PostgreSQL 16 `make test-postgres`, `uv lock --check`, `tutor-plugin/tests`,
+  `makemigrations --check --dry-run`, and Playwright Chromium.
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
-**R1 — Course-aware layer.** Planned in detail as **Stage 6** above (Open edX connector, mirror
-models, course spaces, recommendations, instructor events, Deep Linking).
+**R1 — Course-aware layer.** DONE as **Stage 6** above.
 
-**R2 — Moodle.** Planned in detail as **Stage 7** above (Dynamic Registration, `local_engage`
-companion plugin, Moodle connector).
+**R2 — Moodle.** Planned as **Stage 7** (`PARTIAL`: remote CI & HTTPS Deep Linking remain open).
 
-**R3 — Portable LTI Advantage.** DONE as **Stage 8** above (OAuth 2.0 client & Dynamic Registration
-scopes, NRPS 2.0 roster/course-space sync, AGS 2.0 attendance gradebook passback).
+**R3 — Portable LTI Advantage.** DONE as **Stage 8** above.
 
-**Later.** Canvas connector; institutional SAML/OIDC login providers.
+**R4 — Canvas integration.** Planned in detail as **Stage 9** above (`NEXT`).
+
+**R5 — Institutional SAML 2.0 & generic OIDC login providers.** Planned in detail as **Stage 10**
+above (`PLANNED`).
+
+**Later.** Additional LMS REST adapters (e.g. Brightspace).
 
 ## Risks
 
