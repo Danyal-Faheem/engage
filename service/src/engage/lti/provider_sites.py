@@ -119,11 +119,19 @@ def provider_matches_registration_for_transfer(
         source: Superseded registration currently holding ``provider``.
 
     Returns:
-        True when ``provider`` is an LMS-native provider matching ``target.issuer`` and, for the
-        shared Canvas issuer, both registrations and ``provider`` belong to the same concrete
-        institution site.
+        True when ``provider`` is safe to carry across when ``target`` supersedes ``source``:
+        institutional (OIDC/SAML) providers transfer whenever both registrations represent the
+        same LMS tenant, while LMS-native providers must also match ``target.issuer`` (and the
+        concrete Canvas institution site for the shared Canvas issuer).
     """
-    if provider is None or not provider_matches_issuer_site(provider, target.issuer):
+    if provider is None:
+        return False
+    if provider.kind not in LoginProvider.LMS_KINDS:
+        if normalized_site(target.issuer) != CANVAS_SHARED_ISSUER:
+            return normalized_site(target.issuer) == normalized_site(source.issuer)
+        target_tenant = canvas_tenant_site(target)
+        return target_tenant is not None and canvas_tenant_site(source) == target_tenant
+    if not provider_matches_issuer_site(provider, target.issuer):
         return False
     if normalized_site(target.issuer) != CANVAS_SHARED_ISSUER:
         return True

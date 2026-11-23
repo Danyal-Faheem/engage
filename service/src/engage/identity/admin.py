@@ -10,10 +10,61 @@ from .models import LoginProvider, ProviderAccount
 class LoginProviderAdmin(admin.ModelAdmin):
     """Admin configuration for LoginProvider."""
 
-    list_display = ("name", "kind", "base_url", "client_id", "enabled", "updated_at")
+    list_display = (
+        "name",
+        "kind",
+        "site_summary_display",
+        "client_id",
+        "enabled",
+        "updated_at",
+    )
     list_filter = ("kind", "enabled")
-    search_fields = ("name", "base_url", "client_id")
+    search_fields = ("name", "base_url", "issuer", "client_id")
     readonly_fields = ("created_at", "updated_at", "secret_status")
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": ("name", "kind", "enabled"),
+            },
+        ),
+        (
+            "LMS OAuth Settings",
+            {
+                "fields": ("base_url", "internal_base_url"),
+            },
+        ),
+        (
+            "OIDC Settings",
+            {
+                "fields": ("issuer", "discovery_url", "scopes"),
+            },
+        ),
+        (
+            "Client Credentials",
+            {
+                "fields": ("client_id", "client_secret_env", "secret_status"),
+            },
+        ),
+        (
+            "Timestamps",
+            {
+                "fields": ("created_at", "updated_at"),
+            },
+        ),
+    )
+
+    @admin.display(description="Site / Issuer")
+    def site_summary_display(self, obj: LoginProvider) -> str:
+        """Return the provider's base URL or OIDC issuer for list display.
+
+        Args:
+            obj: The login provider.
+
+        Returns:
+            Primary site or issuer URL string.
+        """
+        return obj.site_summary
 
     @admin.display(description="Secret source")
     def secret_status(self, obj: LoginProvider) -> str:

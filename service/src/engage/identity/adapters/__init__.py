@@ -7,6 +7,7 @@ from engage.identity.models import LoginProvider
 from .base import OAuthAdapter, OAuthExchangeError, Profile
 from .canvas import CanvasOAuthAdapter, CanvasOAuthError
 from .moodle import MoodleOAuthAdapter, MoodleOAuthError
+from .oidc import OidcIdentityAdapter, OidcIdentityError
 from .openedx import OpenEdxOAuthAdapter, OpenEdxOAuthError
 
 
@@ -20,6 +21,7 @@ def get_adapter(provider: LoginProvider) -> OAuthAdapter:
         OAuthAdapter instance.
 
     Raises:
+        NotImplementedError: If provider kind is ``saml`` (handled outside OAuthAdapter).
         ValueError: If provider kind is unsupported.
     """
     if provider.kind == "openedx":
@@ -28,16 +30,22 @@ def get_adapter(provider: LoginProvider) -> OAuthAdapter:
         return MoodleOAuthAdapter(provider)
     if provider.kind == "canvas":
         return CanvasOAuthAdapter(provider)
+    if provider.kind == "oidc":
+        return OidcIdentityAdapter(provider)
+    if provider.kind == "saml":
+        raise NotImplementedError("SAML authentication does not use OAuthAdapter.")
     raise ValueError(f"Unsupported login provider kind: {provider.kind}")
 
 
 __all__ = [
-    "MoodleOAuthAdapter",
-    "MoodleOAuthError",
     "CanvasOAuthAdapter",
     "CanvasOAuthError",
+    "MoodleOAuthAdapter",
+    "MoodleOAuthError",
     "OAuthAdapter",
     "OAuthExchangeError",
+    "OidcIdentityAdapter",
+    "OidcIdentityError",
     "OpenEdxOAuthAdapter",
     "OpenEdxOAuthError",
     "Profile",

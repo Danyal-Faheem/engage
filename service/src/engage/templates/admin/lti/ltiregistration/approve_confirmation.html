@@ -60,7 +60,7 @@
       </td>
       <td>
         {% if row.registration.login_provider %}
-          {{ row.registration.login_provider }}<br><code>{{ row.registration.login_provider.base_url }}</code>
+          {{ row.registration.login_provider }}{% if row.registration.login_provider.site_summary %}<br><code>{{ row.registration.login_provider.site_summary }}</code>{% endif %}
           {% if row.provider_site_mismatch %}
           <br><strong>Warning:</strong> login provider address does not match the issuer.
           {% endif %}

@@ -46,6 +46,7 @@ from engage.http_guard import (
     resolve_pinned,
     url_is_under_site,
 )
+from engage.identity.models import LoginProvider
 
 from .models import LTIDeployment, LTIRegistration, RegistrationInvite
 from .provider_sites import provider_matches_issuer_site
@@ -585,6 +586,8 @@ def _check_invite_provider_matches_issuer(invite: RegistrationInvite, issuer: st
             normalized base URL differs from the normalized issuer.
     """
     if invite.login_provider is None:
+        return
+    if invite.login_provider.kind not in LoginProvider.LMS_KINDS:
         return
     if not provider_matches_issuer_site(invite.login_provider, issuer):
         raise RegistrationError(

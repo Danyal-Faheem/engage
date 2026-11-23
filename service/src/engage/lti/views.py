@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import logging
 import secrets
 import uuid
@@ -35,8 +33,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from engage.connectors.services import note_launch
 from engage.http_guard import _DEFAULT_PORTS, _HOST_PATTERN, _is_ip_literal
-from engage.identity.adapters import get_adapter
-from engage.identity.models import OAuthAttempt
+from engage.identity.flows import initiate_provider_login, render_identity_error
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
 
 from .ags import bind_coupled_event_line_item
@@ -180,9 +177,7 @@ def _registration_frame_origins(registration: LTIRegistration) -> list[str]:
     return origins
 
 
-def _lms_frame_policy(
-    registration: LTIRegistration, *extra_origins: str | None
-) -> str:
+def _lms_frame_policy(registration: LTIRegistration, *extra_origins: str | None) -> str:
     """Build the frame-ancestors policy for the registration serving an LTI response.
 
     Args:
@@ -220,9 +215,7 @@ def _invalid(message: str = "Invalid LTI request", status_code: int = 400) -> Ht
         HttpResponse with the given error message and status code.
     """
     response = (
-        HttpResponseForbidden(message)
-        if status_code == 403
-        else HttpResponseBadRequest(message)
+        HttpResponseForbidden(message) if status_code == 403 else HttpResponseBadRequest(message)
     )
     response["Content-Security-Policy"] = "frame-ancestors 'none'"
     return response
@@ -541,51 +534,21 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
                 return response
 
             provider = pending.registration.login_provider
-            if not request.session.session_key:
-                request.session.save()
-            request.session["_auth_init"] = timezone.now().isoformat()
-            request.session.modified = True
-            session_key = request.session.session_key
-            if not session_key:
-                return _invalid("Session could not be initialized.")
-            session_binding = _digest(session_key)
-
-            adapter = get_adapter(provider)
-            code_verifier = secrets.token_urlsafe(64)[:128] if adapter.uses_pkce else ""
-            if code_verifier:
-                verifier_digest = hashlib.sha256(code_verifier.encode()).digest()
-                code_challenge = base64.urlsafe_b64encode(verifier_digest).decode().rstrip("=")
-            else:
-                code_challenge = ""
-
-            state = secrets.token_hex(32)
-            state_hash = _digest(state)
+            if not provider.enabled:
+                return render_identity_error(
+                    request,
+                    code="provider_disabled",
+                    detail="The requested authentication provider is not available.",
+                    status_code=404,
+                    title="Provider Not Available",
+                )
             next_path = f"/c/{pending.context.id}/" if pending.context else "/"
-
-            pending.consumed_at = timezone.now()
-            pending.save(update_fields=["consumed_at"])
-
-            OAuthAttempt.objects.create(
-                provider=provider,
-                state_hash=state_hash,
-                code_verifier=code_verifier,
-                session_binding=session_binding,
-                pending_launch=pending,
+            return initiate_provider_login(
+                request,
+                provider,
                 next_path=next_path,
-                expires_at=timezone.now() + timedelta(minutes=5),
+                pending_launch=pending,
             )
-
-            redirect_uri = request.build_absolute_uri(
-                reverse("identity:callback", kwargs={"provider_id": provider.id})
-            )
-            auth_url = adapter.authorize_url(state, code_challenge, redirect_uri)
-
-            if pending.context:
-                note_launch(pending.context)
-
-            response = redirect(auth_url)
-            response["X-Frame-Options"] = "DENY"
-            return response
 
         # No login_provider configured: LTI-only fallback
         try:

@@ -184,6 +184,7 @@ def test_canvas_connector_validates_account_id_and_lms_provider_kind() -> None:
         kind="oidc",
         name="Campus SSO",
         base_url="https://id.example.edu",
+        issuer="https://id.example.edu",
         client_id="campus-client",
         client_secret_env="OIDC_LOGIN_SECRET",
     )

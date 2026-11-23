@@ -18,8 +18,9 @@ from django.utils import timezone
 
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
+from engage.http_guard import GuardError, parse_target
 from engage.identity.adapters import get_adapter as get_login_adapter
-from engage.identity.models import LoginProvider
+from engage.identity.models import LoginProvider, is_loopback_host
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
 from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
@@ -324,6 +325,71 @@ class Command(BaseCommand):
         else:
             self._fail(f"{problem.detail} The Moodle connect wizard refuses pushes until fixed.")
 
+    def _check_oidc_login_provider(self, provider: LoginProvider, *, skip_network: bool) -> None:
+        """Validate an enabled OIDC LoginProvider's URLs, credentials, scopes, and discovery.
+
+        Args:
+            provider: Enabled OIDC LoginProvider instance.
+            skip_network: Whether to skip probing the discovery endpoint.
+        """
+        label = f"LoginProvider '{provider.name}' ({provider.pk})"
+        try:
+            get_login_adapter(provider)
+        except ValueError:
+            self._fail(f"LoginProvider '{provider.name}' has an unsupported login provider kind.")
+            return
+
+        if not provider.issuer.strip():
+            self._fail(f"{label}: OIDC issuer URL is empty.")
+        if not provider.client_id.strip():
+            self._fail(f"{label}: OIDC client_id is empty.")
+
+        urls_valid = True
+        for field_label, url in (
+            ("issuer", provider.issuer),
+            ("discovery_url", provider.discovery_url),
+        ):
+            if not url:
+                continue
+            try:
+                target = parse_target(url, allow_http=True)
+            except GuardError:
+                self._fail(f"{label}: invalid OIDC {field_label} URL.")
+                urls_valid = False
+                continue
+            if target.scheme == "http" and not (settings.DEBUG or is_loopback_host(target.host)):
+                self._fail(
+                    f"{label}: OIDC {field_label} must use https:// outside local development."
+                )
+                urls_valid = False
+
+        if provider.client_secret_env or provider.client_secret_encrypted:
+            self._check_stored_secret(
+                label,
+                provider.client_secret_env,
+                provider.secret_source,
+                provider.client_secret,
+                provider.client_secret_encrypted,
+            )
+        else:
+            self._warn(
+                f"{label}: no client secret configured (valid only for public PKCE OIDC clients)."
+            )
+
+        if provider.scopes.strip() and "openid" not in provider.scopes.split():
+            self._warn(f"{label}: scopes '{provider.scopes}' missing 'openid'.")
+
+        if not skip_network and urls_valid and provider.issuer.strip():
+            probe_url = (
+                provider.discovery_url
+                or f"{provider.issuer.rstrip('/')}/.well-known/openid-configuration"
+            )
+            self._probe_reachability(
+                probe_url,
+                label=f"LoginProvider '{provider.name}' OIDC discovery",
+                is_jwks=False,
+            )
+
     def check_login_providers_and_lti(self, skip_network: bool) -> None:
         """Validate LoginProvider, LTI, and Connector configuration and health.
 
@@ -340,6 +406,17 @@ class Command(BaseCommand):
             self._warn("No enabled login providers or LTI tools are configured.")
 
         for provider in providers:
+            if provider.kind == "saml":
+                self._warn(
+                    f"LoginProvider '{provider.name}' ({provider.pk}): "
+                    "SAML 2.0 support is pending Milestone 10.2."
+                )
+                continue
+
+            if provider.kind == "oidc":
+                self._check_oidc_login_provider(provider, skip_network=skip_network)
+                continue
+
             try:
                 get_login_adapter(provider)
             except ValueError:

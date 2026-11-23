@@ -16,6 +16,7 @@ members = ["service", "tutor-plugin"]
 dev = [
     "django-stubs[compatible-mypy]>=5.1,<6",
     "djangorestframework-stubs[compatible-mypy]>=3.15,<4",
+    "lxml-stubs>=0.5.1",
     "mypy>=1.13,<2",
     "pytest>=8.3,<9",
     "pytest-django>=4.9,<5",

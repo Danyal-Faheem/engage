@@ -131,18 +131,22 @@ def _foreign_endpoints(registration: LTIRegistration) -> list[str]:
 
 
 def _provider_site_mismatch(registration: LTIRegistration) -> bool:
-    """Return whether a registration's paired login provider points to a different site URL.
+    """Return whether an LMS-native paired login provider points to a different site URL.
+
+    Institutional OIDC and SAML providers reside on their own IdP host and are excluded from
+    LMS-host mismatch warnings.
 
     Args:
         registration: The registration awaiting approval.
 
     Returns:
-        True when ``login_provider`` is set and its normalized ``base_url`` differs from
-        the normalized ``issuer`` (or either URL is invalid).
+        True when ``login_provider`` is an LMS-native provider whose normalized ``base_url``
+        differs from the normalized ``issuer`` (or either URL is invalid).
     """
-    return bool(registration.login_provider) and not provider_matches_issuer_site(
-        registration.login_provider, registration.issuer
-    )
+    provider = registration.login_provider
+    if provider is None or provider.kind not in LoginProvider.LMS_KINDS:
+        return False
+    return not provider_matches_issuer_site(provider, registration.issuer)
 
 
 @admin.register(LTIRegistration)

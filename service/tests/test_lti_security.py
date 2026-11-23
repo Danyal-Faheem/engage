@@ -645,9 +645,7 @@ def test_lti_login_frames_only_static_and_current_registration_origins(
 
 
 @pytest.mark.django_db
-def test_launch_split_return_origin_is_in_frame_ancestors(
-    client, monkeypatch, settings
-):
+def test_launch_split_return_origin_is_in_frame_ancestors(client, monkeypatch, settings):
     from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
 
     settings.DEBUG = False
@@ -719,9 +717,10 @@ def test_launch_does_not_add_unsafe_return_origin_to_frame_ancestors(
     assert response.status_code == 303
     assert response["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
     parsed_return_url = urlsplit(return_url)
-    assert f"{parsed_return_url.scheme}://{parsed_return_url.netloc}" not in response[
-        "Content-Security-Policy"
-    ]
+    assert (
+        f"{parsed_return_url.scheme}://{parsed_return_url.netloc}"
+        not in response["Content-Security-Policy"]
+    )
 
 
 @pytest.mark.django_db
@@ -1510,6 +1509,7 @@ def test_provider_issuer_site_match_is_kind_aware_and_preserves_canvas_exception
         kind="oidc",
         name="Institutional OIDC",
         base_url="https://idp.example.test",
+        issuer="https://idp.example.test",
         client_id="oidc-client",
         client_secret_env="OIDC_SECRET",
     )
@@ -1533,6 +1533,7 @@ def test_institutional_provider_origin_is_not_added_to_lti_trust(
         kind="oidc",
         name="Institutional OIDC",
         base_url="https://idp.example.test",
+        issuer="https://idp.example.test",
         client_id="oidc-client",
         client_secret_env="OIDC_SECRET",
     )
@@ -1574,15 +1575,9 @@ def test_canvas_login_provider_is_added_to_service_frame_and_return_trust(settin
         login_provider=provider,
     )
 
-    assert is_allowed_service_url(
-        "https://school.instructure.com/api/lti/courses/1/names", reg
-    )
-    assert not is_allowed_service_url(
-        "https://other.instructure.com/api/lti/courses/1/names", reg
-    )
-    assert not is_allowed_service_url(
-        "http://school.instructure.com/api/lti/courses/1/names", reg
-    )
+    assert is_allowed_service_url("https://school.instructure.com/api/lti/courses/1/names", reg)
+    assert not is_allowed_service_url("https://other.instructure.com/api/lti/courses/1/names", reg)
+    assert not is_allowed_service_url("http://school.instructure.com/api/lti/courses/1/names", reg)
 
     frame_policy = _lms_frame_policy(reg)
     assert "https://school.instructure.com" in frame_policy
