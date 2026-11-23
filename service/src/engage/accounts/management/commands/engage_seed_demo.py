@@ -55,6 +55,7 @@ FAKE_OPENEDX_PATH = f"{FAKE_LMS_PATH}/openedx"
 FAKE_ADMIN_PASSWORD = "admin"
 FAKE_LEARNER_PASSWORD = "student"
 DEMO_COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
+DEMO_SECOND_COURSE_KEY = "course-v1:Engage+DATA101+2026_T1"
 # Fixed id, so the picker can be opened directly and the e2e suite can name it.
 DEMO_DEEP_LINK_SESSION_ID = uuid.UUID("e3a1c5d7-2b4f-4c6e-8a9b-0d1e2f3a4b5c")
 # (display name, email, LMS user id, username) of the classmates who joined the robotics club.
@@ -103,6 +104,11 @@ class Command(BaseCommand):
                 "lab event. Combine with --flush, because old mirror rows are not removed."
             ),
         )
+        parser.add_argument(
+            "--multi-context-course",
+            action="store_true",
+            help="Also seed a second mirrored course for multi-context E2E coverage.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Execute the seeding process.
@@ -118,6 +124,9 @@ class Command(BaseCommand):
         backend_url: str = options["backend_url"].rstrip("/")
         flush: bool = options["flush"]
         untracked: bool = options["untracked_course"]
+        multi_context_course: bool = options["multi_context_course"]
+        if multi_context_course and untracked:
+            raise CommandError("--multi-context-course cannot be combined with --untracked-course")
 
         with transaction.atomic():
             if flush:
@@ -403,7 +412,13 @@ class Command(BaseCommand):
 
             self.stdout.write("5. Seeding Open edX course data...")
             self._seed_course_data(
-                provider, learner, robotics, base_url, backend_url, untracked=untracked
+                provider,
+                learner,
+                robotics,
+                base_url,
+                backend_url,
+                untracked=untracked,
+                multi_context_course=multi_context_course,
             )
 
             self.stdout.write("6. Seeding Calendar Token...")
@@ -518,6 +533,7 @@ class Command(BaseCommand):
         backend_url: str,
         *,
         untracked: bool,
+        multi_context_course: bool,
     ) -> None:
         """Seed the Open edX demo course: connector, mirror rows, spaces, LTI context and picker.
 
@@ -539,6 +555,7 @@ class Command(BaseCommand):
             base_url: Browser-facing origin, without a trailing slash.
             backend_url: Origin that the Engage server uses to reach itself, without a slash.
             untracked: Seed the course without its roster, spaces or lab event.
+            multi_context_course: Also seed a second mirrored course for multi-context E2E tests.
         """
         now = timezone.now()
         if settings.ENABLE_FAKE_LMS:
@@ -673,6 +690,42 @@ class Command(BaseCommand):
 
             reconcile_spaces(course)
             course.refresh_from_db()
+
+            if multi_context_course:
+                second_context, _ = LTIContext.objects.update_or_create(
+                    deployment=deployment,
+                    context_id=DEMO_SECOND_COURSE_KEY,
+                    defaults={"title": "Introduction to Data Science", "label": "DATA101"},
+                )
+                second_course, _ = Course.objects.update_or_create(
+                    connector=connector,
+                    external_id=DEMO_SECOND_COURSE_KEY,
+                    defaults={
+                        "title": "Introduction to Data Science",
+                        "short_code": "DATA101",
+                        "starts_at": now - timedelta(days=30),
+                        "ends_at": now + timedelta(days=120),
+                        "status": Course.Status.ACTIVE,
+                        "missing_since": None,
+                        "tracked": True,
+                        "synced_at": now,
+                        "lti_context": second_context,
+                    },
+                )
+                learner_external_user = ExternalUser.objects.get(
+                    connector=connector, external_user_id="1"
+                )
+                Enrollment.objects.update_or_create(
+                    course=second_course,
+                    external_user=learner_external_user,
+                    defaults={
+                        "role": Enrollment.Role.LEARNER,
+                        "is_active": True,
+                        "ended_at": None,
+                        "last_seen_at": now,
+                    },
+                )
+                reconcile_spaces(second_course)
 
         # The classmates' club membership is a club fact, so it is seeded in both modes.
         for peer in peers:

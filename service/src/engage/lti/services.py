@@ -379,15 +379,16 @@ def resolve_registration(issuer: str, client_id: str) -> LTIRegistration:
     Raises:
         RegistrationNotFound: If no unique enabled registration is found.
     """
+    registrations = LTIRegistration.objects.select_related("login_provider")
     if not client_id:
-        candidates = LTIRegistration.objects.filter(issuer=issuer, enabled=True)
+        candidates = registrations.filter(issuer=issuer, enabled=True)
         if candidates.count() == 1:
             candidate = candidates.first()
             if candidate is not None:
                 return candidate
         raise RegistrationNotFound
     try:
-        return LTIRegistration.objects.get(issuer=issuer, client_id=client_id, enabled=True)
+        return registrations.get(issuer=issuer, client_id=client_id, enabled=True)
     except LTIRegistration.DoesNotExist as exc:
         raise RegistrationNotFound from exc
 

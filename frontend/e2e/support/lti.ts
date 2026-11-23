@@ -18,6 +18,8 @@ export const COURSE_EVENT_NAME = "Robotics Lab 1: Sensors and State";
 export const LINK_LEARNER_LAUNCH = "Open Intro to Robotics as learner";
 export const LINK_DEEP_LINK = "Add content to Intro to Robotics";
 export const LINK_DEEP_LINK_MULTIPLE = "Add several items to Intro to Robotics";
+export const SECOND_COURSE_KEY = "course-v1:Engage+DATA101+2026_T1";
+export const SECOND_COURSE_NAME = "Introduction to Data Science";
 
 const CONTEXT_PATH = /\/c\/[0-9a-f-]{36}\/$/;
 const DEEP_LINK_PATH = /\/deep-link\/[0-9a-f-]{36}$/;
@@ -60,6 +62,25 @@ async function launch(
  */
 export async function launchCourseAsLearner(context: BrowserContext): Promise<Page> {
   const tab = await launch(context, LINK_LEARNER_LAUNCH, "Learner", CONTEXT_PATH);
+  await expect(tab.getByTestId("user-menu")).toBeVisible();
+  return tab;
+}
+
+/**
+ * Launches another course through LTI in a context where the learner is already signed in.
+ *
+ * @param context - Browser context holding the existing Engage login.
+ * @param courseKey - Fake LMS course key to launch.
+ * @returns The new tab, showing the course context home.
+ */
+export async function launchCourseAsSignedInLearner(
+  context: BrowserContext,
+  courseKey: string,
+): Promise<Page> {
+  const tab = await context.newPage();
+  const query = new URLSearchParams({ persona: "learner", kind: "resource", course: courseKey });
+  await tab.goto(`/fake_lms/launch/?${query.toString()}`);
+  await tab.waitForURL(CONTEXT_PATH);
   await expect(tab.getByTestId("user-menu")).toBeVisible();
   return tab;
 }

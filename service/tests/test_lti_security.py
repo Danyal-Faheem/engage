@@ -245,6 +245,13 @@ def test_login_rejects_cross_origin_target(client, registration):
 def test_launch_consumes_attempt_and_creates_identity_and_grant(
     client, monkeypatch, registration, deployment
 ):
+    LTIRegistration.objects.create(
+        issuer="https://unrelated.example.test",
+        client_id="unrelated-client",
+        auth_login_url="https://unrelated.example.test/oidc/auth",
+        auth_token_url="https://unrelated.example.test/oauth/token",
+        platform_jwks_url="https://unrelated.example.test/.well-known/jwks.json",
+    )
     attempt = _attempt(registration)
     client.cookies[CORRELATION_COOKIE] = "binding-1"
     monkeypatch.setattr(
@@ -257,6 +264,7 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
     assert response.status_code == 303
     assert response["Location"].startswith("/lti/continue/")
     assert response["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
+    assert "unrelated.example.test" not in response["Content-Security-Policy"]
     attempt.refresh_from_db()
     assert attempt.consumed_at is not None
     assert PendingLaunch.objects.count() == 1
@@ -560,10 +568,22 @@ def test_non_lti_responses_forbid_framing(client, path):
 
 
 @pytest.mark.django_db
-def test_lti_login_frames_only_static_and_enabled_registration_origins(
+def test_lti_login_frames_only_static_and_current_registration_origins(
     client, settings, registration
 ):
-    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu/"]
+    LTIRegistration.objects.create(
+        issuer="https://unrelated.example.test",
+        client_id="unrelated-client",
+        auth_login_url="https://unrelated.example.test/oidc/auth",
+        auth_token_url="https://unrelated.example.test/oauth/token",
+        platform_jwks_url="https://unrelated.example.test/.well-known/jwks.json",
+    )
+    settings.LTI_FRAME_ANCESTORS = [
+        " https://Custom-LMS.edu:443/course;session=1 ",
+        "https://custom-lms.edu/another-path",
+        "https://bad.example;invalid/path",
+        "not an origin",
+    ]
     args = {
         "iss": registration.issuer,
         "client_id": registration.client_id,
@@ -575,10 +595,143 @@ def test_lti_login_frames_only_static_and_enabled_registration_origins(
     assert response["Content-Security-Policy"] == (
         f"frame-ancestors https://custom-lms.edu {registration.issuer}"
     )
+    assert "unrelated.example.test" not in response["Content-Security-Policy"]
 
     registration.enabled = False
     registration.save(update_fields=["enabled"])
     response = client.get("/lti/login/", args)
+    assert response.status_code == 400
+    assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.django_db
+def test_launch_split_return_origin_is_in_frame_ancestors(
+    client, monkeypatch, settings
+):
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu/"]
+    registration = LTIRegistration.objects.create(
+        issuer="https://school.edu",
+        client_id="canvas-split-client",
+        auth_login_url="https://school.edu/oidc/auth",
+        auth_token_url="https://school.edu/oauth/token",
+        platform_jwks_url="https://school.edu/.well-known/jwks.json",
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="canvas-1")
+    LTIRegistration.objects.create(
+        issuer="https://unrelated.example.test",
+        client_id="unrelated-client",
+        auth_login_url="https://unrelated.example.test/oidc/auth",
+        auth_token_url="https://unrelated.example.test/oauth/token",
+        platform_jwks_url="https://unrelated.example.test/.well-known/jwks.json",
+    )
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LAUNCH_PRESENTATION_CLAIM] = {
+        "document_target": "window",
+        "return_url": "https://canvas.school.edu/courses/1",
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+
+    assert response.status_code == 303
+    assert response["Content-Security-Policy"] == (
+        "frame-ancestors https://custom-lms.edu https://school.edu https://canvas.school.edu"
+    )
+    assert "unrelated.example.test" not in response["Content-Security-Policy"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "return_url",
+    [
+        "http://lms.example.test/courses/1",
+        "https://unrelated.example.test/courses/1",
+    ],
+)
+def test_launch_does_not_add_unsafe_return_origin_to_frame_ancestors(
+    client, monkeypatch, settings, registration, deployment, return_url
+):
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
+
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    settings.LTI_FRAME_ANCESTORS = []
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LAUNCH_PRESENTATION_CLAIM] = {"return_url": return_url}
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+
+    assert response.status_code == 303
+    assert response["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
+    parsed_return_url = urlsplit(return_url)
+    assert f"{parsed_return_url.scheme}://{parsed_return_url.netloc}" not in response[
+        "Content-Security-Policy"
+    ]
+
+
+@pytest.mark.django_db
+def test_launch_adds_deep_link_return_origin_to_frame_ancestors(
+    client, monkeypatch, settings, registration, deployment
+):
+    from engage.lti.services import (
+        DEEP_LINKING_REQUEST_MESSAGE,
+        DEEP_LINKING_SETTINGS_CLAIM,
+    )
+
+    settings.LTI_FRAME_ANCESTORS = []
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LTI_MESSAGE_TYPE_CLAIM] = DEEP_LINKING_REQUEST_MESSAGE
+    claims[LTI_ROLES_CLAIM] = [f"{ROLE_PREFIX}Instructor"]
+    claims[DEEP_LINKING_SETTINGS_CLAIM] = {
+        "deep_link_return_url": "https://canvas.lms.example.test/deep-link/return",
+        "accept_types": ["ltiResourceLink"],
+        "accept_presentation_document_targets": ["window"],
+    }
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+
+    assert response.status_code == 303
+    assert response["Content-Security-Policy"] == (
+        f"frame-ancestors {registration.issuer} https://canvas.lms.example.test"
+    )
+
+
+@pytest.mark.django_db
+def test_invalid_launch_disallows_framing_even_when_registrations_exist(
+    client, settings, registration
+):
+    settings.LTI_FRAME_ANCESTORS = ["https://static.example.test"]
+    LTIRegistration.objects.create(
+        issuer="https://other-lms.example.test",
+        client_id="other-client",
+        auth_login_url="https://other-lms.example.test/oidc/auth",
+        auth_token_url="https://other-lms.example.test/oauth/token",
+        platform_jwks_url="https://other-lms.example.test/.well-known/jwks.json",
+    )
+
+    response = client.post("/lti/launch/", {"state": "missing", "id_token": "opaque"})
+
     assert response.status_code == 400
     assert response["Content-Security-Policy"] == "frame-ancestors 'none'"
 
@@ -1321,8 +1474,15 @@ def test_subpath_issuer_with_matching_auth_login_origin_preserves_subpath_isolat
 @pytest.mark.django_db
 def test_split_issuer_csp_frame_ancestors_across_lti_views(client, settings) -> None:
     """Split tenant origin is included in frame-ancestors on login, deep-link return, and picker."""
-    settings.LTI_FRAME_ANCESTORS = []
+    settings.LTI_FRAME_ANCESTORS = ["https://custom-lms.edu/"]
 
+    LTIRegistration.objects.create(
+        issuer="https://unrelated.example.test",
+        client_id="unrelated-client-csp",
+        auth_login_url="https://unrelated.example.test/oidc/auth",
+        auth_token_url="https://unrelated.example.test/oauth/token",
+        platform_jwks_url="https://unrelated.example.test/.well-known/jwks.json",
+    )
     provider = LoginProvider.objects.create(
         kind="openedx",
         name="Vanity Portal",
@@ -1353,9 +1513,11 @@ def test_split_issuer_csp_frame_ancestors_across_lti_views(client, settings) -> 
     )
     assert login_res.status_code == 302
     login_csp = login_res["Content-Security-Policy"]
+    assert "https://custom-lms.edu" in login_csp
     assert "https://canvas.instructure.com" in login_csp
     assert "https://school.instructure.com" in login_csp
     assert "https://lms.university.edu" in login_csp
+    assert "unrelated.example.test" not in login_csp
 
     # 2. deep_link_return_view includes split tenant origin and vanity origin in frame-ancestors
     return_session = DeepLinkSession.objects.create(
@@ -1372,11 +1534,15 @@ def test_split_issuer_csp_frame_ancestors_across_lti_views(client, settings) -> 
     return_res = client.get(f"/lti/deep-link/{return_session.id}/return/")
     assert return_res.status_code == 200
     expected_ancestors = (
-        "frame-ancestors https://canvas.instructure.com "
+        "frame-ancestors https://custom-lms.edu https://canvas.instructure.com "
         "https://school.instructure.com https://lms.university.edu;"
     )
     return_csp = return_res["Content-Security-Policy"]
     assert expected_ancestors in return_csp
+    assert "unrelated.example.test" not in return_csp
+    assert return_res["Referrer-Policy"] == "no-referrer"
+    assert "no-store" in return_res["Cache-Control"]
+    assert "base-uri 'none'" in return_csp
 
     # 3. deep_link_picker_view includes split tenant origin and vanity origin in frame-ancestors
     raw_picker_token = "framed-split-issuer-token"
@@ -1394,4 +1560,68 @@ def test_split_issuer_csp_frame_ancestors_across_lti_views(client, settings) -> 
     assert picker_res.status_code == 200
     picker_csp = picker_res["Content-Security-Policy"]
     assert expected_ancestors in picker_csp
+    assert "unrelated.example.test" not in picker_csp
     assert "form-action 'self' https://school.instructure.com" in picker_csp
+
+
+@pytest.mark.django_db
+def test_deep_link_return_view_rejects_non_http_return_url(client):
+    instructor = User.objects.create_user(email="dl_bad_url@example.com")
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.test",
+        client_id="dl-bad-url-client",
+        auth_login_url="https://lms.example.test/oidc/auth",
+        auth_token_url="https://lms.example.test/oauth/token",
+        platform_jwks_url="https://lms.example.test/.well-known/jwks.json",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-bad-url")
+    ctx = LTIContext.objects.create(deployment=dep, context_id="ctx-bad-url", title="Course")
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=reg,
+        deployment=dep,
+        context=ctx,
+        return_url="javascript://lms.example.test/%0aalert(1)",
+        signed_jwt="signed-jwt",
+        consumed_at=timezone.now(),
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    client.force_login(instructor)
+    res = client.get(f"/lti/deep-link/{session.id}/return/")
+    assert res.status_code == 400
+
+
+@pytest.mark.django_db
+def test_launch_view_landing_and_post_attempt_failure_csp(
+    client, monkeypatch, settings, registration, deployment
+):
+    from engage.lti.services import LAUNCH_PRESENTATION_CLAIM
+
+    settings.LTI_FRAME_ANCESTORS = []
+    LTIRegistration.objects.create(
+        issuer="https://unrelated.example.test",
+        client_id="unrelated-client",
+        auth_login_url="https://unrelated.example.test/oidc/auth",
+        auth_token_url="https://unrelated.example.test/oauth/token",
+        platform_jwks_url="https://unrelated.example.test/.well-known/jwks.json",
+    )
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment)
+    claims[LAUNCH_PRESENTATION_CLAIM] = {"document_target": "iframe"}
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    ok_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert ok_res.status_code == 200
+    assert ok_res["Referrer-Policy"] == "no-referrer"
+    assert "no-store" in ok_res["Cache-Control"]
+    assert ok_res["Content-Security-Policy"] == f"frame-ancestors {registration.issuer}"
+
+    # Failure after resolving attempt still returns frame-ancestors 'none'
+    client.cookies[CORRELATION_COOKIE] = "wrong-binding"
+    fail_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert fail_res.status_code == 400
+    assert fail_res["Content-Security-Policy"] == "frame-ancestors 'none'"

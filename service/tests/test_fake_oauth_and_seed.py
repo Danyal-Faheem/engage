@@ -25,9 +25,17 @@ from engage.accounts.management.commands.engage_seed_demo import (
     DEMO_DEEP_LINK_SESSION_ID,
     DEMO_LMS_URL,
     DEMO_PEERS,
+    DEMO_SECOND_COURSE_KEY,
 )
 from engage.accounts.models import User
-from engage.connectors.models import Connector, Course, CourseGroup, ExternalUser, Program
+from engage.connectors.models import (
+    Connector,
+    Course,
+    CourseGroup,
+    Enrollment,
+    ExternalUser,
+    Program,
+)
 from engage.connectors.services import course_data_for
 from engage.events.models import (
     Attendance,
@@ -104,6 +112,34 @@ def test_engage_seed_demo_command_idempotence() -> None:
 
     # Verify idempotency by calling command again without error
     call_command("engage_seed_demo")
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_engage_seed_demo_multi_context_course() -> None:
+    """Verify multi-context seeding creates DATA101 and rejects the untracked combination."""
+    call_command("engage_seed_demo", flush=True, multi_context_course=True)
+
+    course = Course.objects.select_related("connector", "lti_context").get(
+        external_id=DEMO_SECOND_COURSE_KEY
+    )
+    assert course.short_code == "DATA101"
+    assert course.tracked
+    assert course.lti_context is not None
+    assert course.lti_context.context_id == DEMO_SECOND_COURSE_KEY
+    assert course.space is not None
+    learner = ExternalUser.objects.get(connector=course.connector, external_user_id="1")
+    enrollment = Enrollment.objects.get(course=course, external_user=learner)
+    assert enrollment.role == Enrollment.Role.LEARNER
+    assert enrollment.is_active
+
+    with pytest.raises(
+        CommandError,
+        match="--multi-context-course cannot be combined with --untracked-course",
+    ):
+        call_command("engage_seed_demo", multi_context_course=True, untracked_course=True)
+
+    assert Course.objects.filter(pk=course.pk).exists()
 
 
 @pytest.mark.django_db

@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
-import re
 import secrets
 import uuid
 from datetime import timedelta
@@ -78,8 +77,6 @@ from .services import (
 from .tool_keys import active_and_recent_public_jwks
 
 logger = logging.getLogger(__name__)
-
-NETLOC_RE = re.compile(r"^[a-zA-Z0-9.-]+(:[0-9]+)?$")
 
 
 def _is_safe_same_origin_path(path: str) -> bool:
@@ -182,21 +179,25 @@ def _registration_frame_origins(registration: LTIRegistration) -> list[str]:
     return origins
 
 
-def _lms_frame_policy() -> str:
-    """Build the frame-ancestors policy that lets registered LMS platforms frame LTI responses.
+def _lms_frame_policy(
+    registration: LTIRegistration, *extra_origins: str | None
+) -> str:
+    """Build the frame-ancestors policy for the registration serving an LTI response.
+
+    Args:
+        registration: The LTI registration for this response.
+        extra_origins: Additional origins already validated from this launch.
 
     Returns:
-        A CSP ``frame-ancestors`` directive listing static and enabled registration origins.
+        A CSP ``frame-ancestors`` directive listing static, registration, and extra origins.
     """
-    sources = [source.rstrip("/") for source in settings.LTI_FRAME_ANCESTORS if source]
-    for issuer, auth_login_url, provider_base_url in LTIRegistration.objects.filter(
-        enabled=True
-    ).values_list("issuer", "auth_login_url", "login_provider__base_url"):
-        for url in (issuer, auth_login_url, provider_base_url):
-            if url:
-                origin = _safe_origin(url)
-                if origin:
-                    sources.append(origin)
+    sources = [
+        origin
+        for source in settings.LTI_FRAME_ANCESTORS
+        if isinstance(source, str) and (origin := _safe_origin(source))
+    ]
+    sources.extend(_registration_frame_origins(registration))
+    sources.extend(origin for origin in extra_origins if origin)
     unique = list(dict.fromkeys(sources))
     return f"frame-ancestors {' '.join(unique)}" if unique else "frame-ancestors 'none'"
 
@@ -217,9 +218,13 @@ def _invalid(message: str = "Invalid LTI request", status_code: int = 400) -> Ht
     Returns:
         HttpResponse with the given error message and status code.
     """
-    if status_code == 403:
-        return HttpResponseForbidden(message)
-    return HttpResponseBadRequest(message)
+    response = (
+        HttpResponseForbidden(message)
+        if status_code == 403
+        else HttpResponseBadRequest(message)
+    )
+    response["Content-Security-Policy"] = "frame-ancestors 'none'"
+    return response
 
 
 @csrf_exempt
@@ -258,13 +263,14 @@ def login_view(request: HttpRequest) -> HttpResponse:
                 request.COOKIES.get(CORRELATION_COOKIE), transaction_data.browser_binding
             ),
         )
-        response["Content-Security-Policy"] = _lms_frame_policy()
+        response["Content-Security-Policy"] = _lms_frame_policy(registration)
         return response
     except LTIError:
         return _invalid()
 
 
 @csrf_exempt
+@never_cache
 @xframe_options_exempt
 @sensitive_post_parameters()
 @sensitive_variables()
@@ -416,11 +422,17 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                 "lti/launch_landing.html",
                 {"continue_url": continue_url, "context": context},
             )
+            response["Referrer-Policy"] = "no-referrer"
 
         set_correlation_cookie(
             response, request, append_correlation_binding(raw_cookie, correlation)
         )
-        response["Content-Security-Policy"] = _lms_frame_policy()
+        deep_link_return = (launch.deep_linking or {}).get("return_url")
+        response["Content-Security-Policy"] = _lms_frame_policy(
+            attempt.registration,
+            _safe_origin(launch.return_url),
+            _safe_origin(deep_link_return) if isinstance(deep_link_return, str) else None,
+        )
         return response
 
     except (
@@ -604,6 +616,7 @@ def jwks_view(request: HttpRequest) -> JsonResponse:
 
 
 @csrf_exempt
+@never_cache
 @xframe_options_exempt
 @require_http_methods(["GET", "POST"])
 def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpResponse:
@@ -634,23 +647,11 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
     if not jwt_token:
         return HttpResponseBadRequest("Missing required JWT parameter.")
 
-    parsed = urlsplit(session.return_url)
-    issuer_parsed = urlsplit(session.registration.issuer)
-
-    if not NETLOC_RE.match(parsed.netloc) or not NETLOC_RE.match(issuer_parsed.netloc):
+    return_origin = _safe_origin(session.return_url)
+    issuer_origin = _safe_origin(session.registration.issuer)
+    if return_origin is None or issuer_origin is None:
         return HttpResponseBadRequest("Invalid origin host.")
 
-    return_origin = f"{parsed.scheme}://{parsed.netloc}"
-    validated_return_origin = _safe_origin(session.return_url)
-    frame_ancestors = list(
-        dict.fromkeys(
-            [
-                *_registration_frame_origins(session.registration),
-                *([validated_return_origin] if validated_return_origin else []),
-            ]
-        )
-    )
-    frame_policy = " ".join(frame_ancestors) if frame_ancestors else "'none'"
     script_nonce = secrets.token_urlsafe(16)
 
     escaped_return_url = escape(session.return_url)
@@ -677,9 +678,10 @@ def deep_link_return_view(request: HttpRequest, session_id: uuid.UUID) -> HttpRe
     )
     response = HttpResponse(html, content_type="text/html; charset=utf-8")
     response["Content-Security-Policy"] = (
-        f"default-src 'none'; frame-ancestors {frame_policy}; "
-        f"script-src 'nonce-{script_nonce}'; form-action {return_origin};"
+        f"default-src 'none'; {_lms_frame_policy(session.registration, return_origin)}; "
+        f"script-src 'nonce-{script_nonce}'; form-action {return_origin}; base-uri 'none';"
     )
+    response["Referrer-Policy"] = "no-referrer"
     return response
 
 
@@ -715,18 +717,9 @@ def deep_link_picker_view(request: HttpRequest, token: str) -> HttpResponse:
         return denied
     response = render(request, "index.html")
     return_origin = _safe_origin(session.return_url)
-    frame_ancestors = list(
-        dict.fromkeys(
-            [
-                *_registration_frame_origins(session.registration),
-                *([return_origin] if return_origin else []),
-            ]
-        )
-    )
-    frame_policy = " ".join(frame_ancestors) if frame_ancestors else "'none'"
     form_policy = f"'self' {return_origin}" if return_origin else "'self'"
     response["Content-Security-Policy"] = (
-        f"frame-ancestors {frame_policy}; form-action {form_policy}"
+        f"{_lms_frame_policy(session.registration, return_origin)}; form-action {form_policy}"
     )
     response["Referrer-Policy"] = "no-referrer"
     return response

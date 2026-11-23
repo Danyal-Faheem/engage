@@ -70,9 +70,11 @@ export function runManage(args: string): string {
  *
  * @property untrackedCourse - Seed the demo course discovered but not tracked, with no mirror rows
  *   and no course space. A spec then tracks it and runs the real sync.
+ * @property multiContextCourse - Also seed a second mirrored course for multi-context LTI tests.
  */
 export interface ReseedOptions {
   untrackedCourse?: boolean;
+  multiContextCourse?: boolean;
 }
 
 /**
@@ -87,7 +89,11 @@ export interface ReseedOptions {
  * @param options - Seed variant. The default seeds the course already tracked and mirrored.
  */
 export function reseedDemoData(options: ReseedOptions = {}): void {
+  if (options.untrackedCourse && options.multiContextCourse) {
+    throw new Error("The untracked and multi-context course seed variants cannot be combined");
+  }
   runManage("flush --noinput");
   const untracked = options.untrackedCourse ? " --untracked-course" : "";
-  runManage(`engage_seed_demo --backend-url ${FRONTEND_URL}${untracked}`);
+  const multiContext = options.multiContextCourse ? " --multi-context-course" : "";
+  runManage(`engage_seed_demo --backend-url ${FRONTEND_URL}${untracked}${multiContext}`);
 }

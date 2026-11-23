@@ -25,10 +25,13 @@ KEY_ID = "fake-lms-test-key"
 CLIENT_ID = "engage-demo-lti"
 DEPLOYMENT_ID = "demo-deployment"
 COURSE_KEY = "course-v1:Engage+ROBO101+2026_T1"
+# A second mirrored course used only by multi-context E2E coverage.
+SECOND_COURSE_KEY = "course-v1:Engage+DATA101+2026_T1"
 # A course that Engage does not mirror. Its launches show the plain directory, not a course space.
 UNMIRRORED_COURSE_KEY = "course-v1:Engage+CS101+2026_T1"
 COURSES: dict[str, tuple[str, str]] = {
     COURSE_KEY: ("Intro to Robotics", "ROBO101"),
+    SECOND_COURSE_KEY: ("Introduction to Data Science", "DATA101"),
     UNMIRRORED_COURSE_KEY: ("CS101 Introduction to Computing", "CS101"),
 }
 
