@@ -11,11 +11,11 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
-from engage.identity.models import validate_secret_env_name
+from engage.identity.models import LoginProvider, validate_secret_env_name
 from engage.secret_store import describe_secret_source, resolve_client_secret
 
 EXTERNAL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]*$")
-NATIVE_LOGIN_PROVIDER_KINDS = frozenset({"openedx", "moodle", "canvas"})
+NATIVE_LOGIN_PROVIDER_KINDS = LoginProvider.LMS_KINDS
 
 
 class Connector(models.Model):

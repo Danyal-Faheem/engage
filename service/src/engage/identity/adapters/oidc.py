@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Hashable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import jwt
@@ -19,7 +19,10 @@ from django.utils.crypto import constant_time_compare
 from engage.http_guard import GuardError, guarded_request, parse_target
 from engage.identity.models import LoginProvider
 
-from .base import OAuthExchangeError, Profile
+from .base import LaunchSubjectCheck, OAuthExchangeError, Profile
+
+if TYPE_CHECKING:
+    from engage.lti.models import PendingLaunch
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +248,19 @@ class OidcIdentityAdapter:
     """Generic OIDC Authorization Code + PKCE + ID Token adapter."""
 
     uses_pkce = True
+
+    def verify_launch_subject(self, profile: Profile, pending: PendingLaunch) -> LaunchSubjectCheck:
+        """Require explicit confirmation for institutional OIDC first-time LTI linking.
+
+        Args:
+            profile: Sanitized user profile returned by OIDC.
+            pending: Pending LTI launch awaiting binding.
+
+        Returns:
+            Always ``"confirm_required"`` because institutional OIDC subjects are distinct from
+            LMS LTI subjects.
+        """
+        return "confirm_required"
 
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the OIDC adapter for a LoginProvider.

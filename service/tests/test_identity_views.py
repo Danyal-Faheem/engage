@@ -2,6 +2,7 @@
 
 import hashlib
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -462,3 +463,345 @@ def test_providers_view_headers_and_disabled(
     data = res.json()
     assert len(data) == 1
     assert data[0]["id"] == str(login_provider.id)
+
+
+@pytest.mark.django_db
+def test_openedx_launch_subject_verification_match_mismatch_and_absent(
+    client: Client,
+    login_provider: LoginProvider,
+    lti_registration: LTIRegistration,
+) -> None:
+    """Open edX verifies lms_user_id case-insensitively against username and skips when absent."""
+    deployment = LTIDeployment.objects.create(
+        registration=lti_registration, deployment_id="dep-edx"
+    )
+
+    def run_callback(state: str, lms_user_id: str, subject: str, profile: Profile) -> Any:
+        pending = PendingLaunch.objects.create(
+            token_hash=hashlib.sha256(f"tok-{state}".encode()).hexdigest(),
+            correlation_hash=hashlib.sha256(f"corr-{state}".encode()).hexdigest(),
+            registration=lti_registration,
+            deployment=deployment,
+            subject=subject,
+            lms_user_id=lms_user_id,
+            resource_link_id="rl-1",
+            expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+        )
+        client.get(reverse("identity:login", kwargs={"provider_id": login_provider.id}))
+        session_key = client.session.session_key or ""
+        OAuthAttempt.objects.create(
+            provider=login_provider,
+            state_hash=hashlib.sha256(state.encode()).hexdigest(),
+            code_verifier="verifier",
+            session_binding=hashlib.sha256(session_key.encode()).hexdigest(),
+            pending_launch=pending,
+            next_path="/",
+            expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+        )
+        with patch.object(OpenEdxOAuthAdapter, "exchange", return_value=profile):
+            return client.get(
+                reverse("identity:callback", kwargs={"provider_id": login_provider.id}),
+                {"code": "c", "state": state},
+            )
+
+    profile = Profile(
+        external_user_id="42",
+        username="Alice_EdX",
+        email="alice@example.edu",
+        name="Alice",
+    )
+
+    mismatch = run_callback("s-mismatch", "other_user", "edx-sub-1", profile)
+    assert mismatch.status_code == 409
+    assert not LTIIdentity.objects.filter(
+        registration=lti_registration, subject="edx-sub-1"
+    ).exists()
+
+    matched = run_callback("s-match", "alice_edx", "edx-sub-2", profile)
+    assert matched.status_code == 302
+    assert LTIIdentity.objects.filter(registration=lti_registration, subject="edx-sub-2").exists()
+
+    absent = run_callback("s-absent", "", "edx-sub-3", profile)
+    assert absent.status_code == 302
+    assert LTIIdentity.objects.filter(registration=lti_registration, subject="edx-sub-3").exists()
+
+
+@pytest.mark.django_db
+def test_oidc_first_binding_confirmation_confirm_repeat_cancel_and_token_security(
+    client: Client,
+) -> None:
+    """First-time OIDC LTI linking requires confirmation; repeat is silent; cancel stays off."""
+    import re
+
+    from engage.identity.adapters.oidc import OidcIdentityAdapter
+    from engage.lti.models import LTIContext
+
+    oidc = LoginProvider.objects.create(
+        kind="oidc",
+        name="Campus OIDC",
+        issuer="https://idp.example.edu",
+        client_id="oidc-client",
+        enabled=True,
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-oidc-conf",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+        login_provider=oidc,
+        enabled=True,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx = LTIContext.objects.create(deployment=dep, context_id="c1", title="Algorithms 101")
+
+    def start_oidc_callback(test_client: Client, state: str, subject: str) -> Any:
+        pending = PendingLaunch.objects.create(
+            token_hash=hashlib.sha256(f"tok-{state}".encode()).hexdigest(),
+            correlation_hash=hashlib.sha256(f"corr-{state}".encode()).hexdigest(),
+            registration=reg,
+            deployment=dep,
+            context=ctx,
+            subject=subject,
+            resource_link_id="rl-1",
+            expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+        )
+        with patch.object(
+            OidcIdentityAdapter, "authorize_url", return_value="https://idp.example.edu/auth"
+        ):
+            test_client.get(reverse("identity:login", kwargs={"provider_id": oidc.id}))
+        attempt = OAuthAttempt.objects.filter(provider=oidc).order_by("-created_at").first()
+        assert attempt is not None
+        attempt.state_hash = hashlib.sha256(state.encode()).hexdigest()
+        attempt.pending_launch = pending
+        attempt.next_path = f"/c/{ctx.id}/"
+        attempt.save(update_fields=["state_hash", "pending_launch", "next_path"])
+        prof = Profile(
+            external_user_id="sso-1",
+            username="sso1",
+            email="sso1@example.edu",
+            name="SSO User",
+        )
+        with patch.object(OidcIdentityAdapter, "exchange", return_value=prof):
+            return test_client.get(
+                reverse("identity:callback", kwargs={"provider_id": oidc.id}),
+                {"code": "code", "state": state},
+            )
+
+    # 1. Cancel flow: leaves user anonymous and creates no LTIIdentity.
+    cancel_client = Client()
+    prompt_redir1 = start_oidc_callback(cancel_client, "st-cancel", "sub-cancel")
+    assert prompt_redir1.status_code == 302
+    assert prompt_redir1["Location"] == reverse("identity:confirm_link")
+    prompt1 = cancel_client.get(reverse("identity:confirm_link"))
+    assert prompt1.status_code == 200
+    assert "no-store" in prompt1["Cache-Control"]
+    assert prompt1["X-Frame-Options"] == "DENY"
+    assert prompt1["Referrer-Policy"] == "same-origin"
+    assert b"Algorithms 101" in prompt1.content
+    assert b"Campus OIDC" in prompt1.content
+    assert "_auth_user_id" not in cancel_client.session
+    tok1 = re.search(rb'name="token"\s+value="([^"]+)"', prompt1.content)
+    assert tok1 is not None
+
+    cancel_res = cancel_client.post(
+        reverse("identity:confirm_link"),
+        {"token": tok1.group(1).decode("ascii"), "decision": "cancel"},
+    )
+    assert cancel_res.status_code == 302
+    assert cancel_res["Location"] == "/login"
+    assert "_auth_user_id" not in cancel_client.session
+    assert not LTIIdentity.objects.filter(registration=reg, subject="sub-cancel").exists()
+
+    # Replaying canceled token fails with 400 state_invalid.
+    replay_cancel = cancel_client.post(
+        reverse("identity:confirm_link"),
+        {"token": tok1.group(1).decode("ascii"), "decision": "confirm"},
+        HTTP_ACCEPT="application/json",
+    )
+    assert replay_cancel.status_code == 400
+    assert replay_cancel.json()["error"] == "state_invalid"
+
+    # 2. Bad token consumes/rejects with 400 state_invalid, and CSRF check is enforced.
+    bad_client = Client()
+    prompt_bad_redir = start_oidc_callback(bad_client, "st-bad", "sub-bad")
+    assert prompt_bad_redir.status_code == 302
+    prompt_bad = bad_client.get(reverse("identity:confirm_link"))
+    assert prompt_bad.status_code == 200
+    bad_res = bad_client.post(
+        reverse("identity:confirm_link"),
+        {"token": "wrong-token", "decision": "confirm"},
+        HTTP_ACCEPT="application/json",
+    )
+    assert bad_res.status_code == 400
+    assert bad_res.json()["error"] == "state_invalid"
+    assert not LTIIdentity.objects.filter(registration=reg, subject="sub-bad").exists()
+
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_post = csrf_client.post(
+        reverse("identity:confirm_link"), {"token": "x", "decision": "confirm"}
+    )
+    assert csrf_post.status_code == 403
+    assert csrf_client.get(reverse("identity:confirm_link")).status_code == 400
+
+    # 3. Confirm flow -> links LTIIdentity & logs in; repeat launch is silent.
+    prompt_redir2 = start_oidc_callback(client, "st-confirm", "sub-confirm")
+    assert prompt_redir2.status_code == 302
+    prompt2 = client.get(reverse("identity:confirm_link"))
+    assert prompt2.status_code == 200
+    tok2 = re.search(rb'name="token"\s+value="([^"]+)"', prompt2.content)
+    assert tok2 is not None
+    token_str = tok2.group(1).decode("ascii")
+
+    confirm_res = client.post(
+        reverse("identity:confirm_link"),
+        {"token": token_str, "decision": "confirm"},
+    )
+    assert confirm_res.status_code == 302
+    assert confirm_res["Location"] == f"/c/{ctx.id}/"
+    assert "_auth_user_id" in client.session
+    assert LTIIdentity.objects.filter(registration=reg, subject="sub-confirm").exists()
+
+    # Replaying confirm token returns 400 state_invalid.
+    replay_confirm = client.post(
+        reverse("identity:confirm_link"),
+        {"token": token_str, "decision": "confirm"},
+        HTTP_ACCEPT="application/json",
+    )
+    assert replay_confirm.status_code == 400
+    assert replay_confirm.json()["error"] == "state_invalid"
+
+    # Repeat launch for the same bound subject skips confirmation silently.
+    repeat_res = start_oidc_callback(client, "st-repeat", "sub-confirm")
+    assert repeat_res.status_code == 302
+    assert repeat_res["Location"] == f"/c/{ctx.id}/"
+
+
+@pytest.mark.django_db
+def test_oidc_adoptable_orphan_lti_identity_requires_confirmation() -> None:
+    """Adoptable orphan LTIIdentity prompts confirmation; non-orphan refuses with 409."""
+    import re
+
+    from engage.identity.adapters.oidc import OidcIdentityAdapter
+    from engage.lti.models import LTIContext
+    from engage.organizations.models import Membership, Organization
+
+    oidc = LoginProvider.objects.create(
+        kind="oidc",
+        name="Campus OIDC",
+        issuer="https://idp.example.edu",
+        client_id="oidc-orphan-client",
+        enabled=True,
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-oidc-orphan",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+        login_provider=oidc,
+        enabled=True,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-orphan")
+    ctx = LTIContext.objects.create(deployment=dep, context_id="c-orphan", title="Robotics 101")
+
+    orphan_user = User.objects.create_user(email=None, display_name="Orphan Student")
+    orphan_identity = LTIIdentity.objects.create(
+        registration=reg,
+        subject="sub-orphan",
+        user=orphan_user,
+    )
+    club = Organization.objects.create(slug="robotics-club", name="Robotics Club")
+    Membership.objects.create(organization=club, user=orphan_user, role="member")
+
+    def start_callback(test_client: Client, state: str, subject: str) -> Any:
+        pending = PendingLaunch.objects.create(
+            token_hash=hashlib.sha256(f"tok-{state}".encode()).hexdigest(),
+            correlation_hash=hashlib.sha256(f"corr-{state}".encode()).hexdigest(),
+            registration=reg,
+            deployment=dep,
+            context=ctx,
+            subject=subject,
+            resource_link_id="rl-1",
+            expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+        )
+        with patch.object(
+            OidcIdentityAdapter, "authorize_url", return_value="https://idp.example.edu/auth"
+        ):
+            test_client.get(reverse("identity:login", kwargs={"provider_id": oidc.id}))
+        attempt = OAuthAttempt.objects.filter(provider=oidc).order_by("-created_at").first()
+        assert attempt is not None
+        attempt.state_hash = hashlib.sha256(state.encode()).hexdigest()
+        attempt.pending_launch = pending
+        attempt.next_path = f"/c/{ctx.id}/"
+        attempt.save(update_fields=["state_hash", "pending_launch", "next_path"])
+        prof = Profile(
+            external_user_id="sso-adopter",
+            username="adopter",
+            email="adopter@example.edu",
+            name="Adopter User",
+        )
+        with patch.object(OidcIdentityAdapter, "exchange", return_value=prof):
+            return test_client.get(
+                reverse("identity:callback", kwargs={"provider_id": oidc.id}),
+                {"code": "code", "state": state},
+            )
+
+    # 1. Cancel leaves the orphan LTIIdentity and club membership untouched.
+    cancel_client = Client()
+    redir = start_callback(cancel_client, "st-orphan-cancel", "sub-orphan")
+    assert redir.status_code == 302
+    assert redir["Location"] == reverse("identity:confirm_link")
+    prompt = cancel_client.get(reverse("identity:confirm_link"))
+    assert prompt.status_code == 200
+    tok = re.search(rb'name="token"\s+value="([^"]+)"', prompt.content)
+    assert tok is not None
+
+    cancel_res = cancel_client.post(
+        reverse("identity:confirm_link"),
+        {"token": tok.group(1).decode("ascii"), "decision": "cancel"},
+    )
+    assert cancel_res.status_code == 302
+    assert cancel_res["Location"] == "/login"
+    assert "_auth_user_id" not in cancel_client.session
+    orphan_identity.refresh_from_db()
+    orphan_user.refresh_from_db()
+    assert orphan_identity.user_id == orphan_user.pk
+    assert orphan_user.is_active is True
+    assert Membership.objects.filter(organization=club, user=orphan_user).exists()
+
+    # 2. Confirm adopts the orphan LTIIdentity + membership onto the SSO user.
+    confirm_client = Client()
+    redir2 = start_callback(confirm_client, "st-orphan-confirm", "sub-orphan")
+    assert redir2.status_code == 302
+    assert redir2["Location"] == reverse("identity:confirm_link")
+    prompt2 = confirm_client.get(reverse("identity:confirm_link"))
+    assert prompt2.status_code == 200
+    tok2 = re.search(rb'name="token"\s+value="([^"]+)"', prompt2.content)
+    assert tok2 is not None
+
+    confirm_res = confirm_client.post(
+        reverse("identity:confirm_link"),
+        {"token": tok2.group(1).decode("ascii"), "decision": "confirm"},
+    )
+    assert confirm_res.status_code == 302
+    assert confirm_res["Location"] == f"/c/{ctx.id}/"
+    adopter_id = confirm_client.session.get("_auth_user_id")
+    assert adopter_id is not None
+    orphan_identity.refresh_from_db()
+    orphan_user.refresh_from_db()
+    assert str(orphan_identity.user_id) == str(adopter_id)
+    assert orphan_user.is_active is False
+    assert Membership.objects.filter(organization=club, user_id=adopter_id).exists()
+
+    # 3. A non-orphan LTIIdentity conflict still refuses adoption with 409.
+    non_orphan_owner = User.objects.create_user(
+        email="owner@example.edu", display_name="Real Owner"
+    )
+    LTIIdentity.objects.create(registration=reg, subject="sub-owned", user=non_orphan_owner)
+    conflict_client = Client()
+    conflict_res = start_callback(conflict_client, "st-non-orphan", "sub-owned")
+    assert conflict_res.status_code == 409
+    assert LTIIdentity.objects.get(registration=reg, subject="sub-owned").user_id == (
+        non_orphan_owner.pk
+    )

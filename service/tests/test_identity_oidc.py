@@ -878,9 +878,29 @@ def test_lti_continue_and_callback_with_oidc_provider_distinct_subjects(
             {"code": "code-lti-1", "state": state},
         )
 
-    assert cb_res.status_code == 302
-    assert cb_res["Location"] == f"/c/{ctx.id}/events/1234/"
-    mock_dest.assert_called_once()
+        assert cb_res.status_code == 302
+        assert cb_res["Location"] == reverse("identity:confirm_link")
+        prompt_res = client.get(cb_res["Location"])
+        assert prompt_res.status_code == 200
+        assert b"Confirm account link" in prompt_res.content
+        assert b"Continue and link account" in prompt_res.content
+        assert not LTIIdentity.objects.filter(
+            registration=reg, subject="lti-opaque-sub-999"
+        ).exists()
+
+        import re as _re
+
+        token_match = _re.search(rb'name="token"\s+value="([^"]+)"', prompt_res.content)
+        assert token_match is not None
+        confirm_token = token_match.group(1).decode("ascii")
+
+        confirm_res = client.post(
+            reverse("identity:confirm_link"),
+            {"token": confirm_token, "decision": "confirm"},
+        )
+        assert confirm_res.status_code == 302
+        assert confirm_res["Location"] == f"/c/{ctx.id}/events/1234/"
+        mock_dest.assert_called_once()
 
     user = User.objects.get(email="alice@example.edu")
     assert LTIIdentity.objects.filter(

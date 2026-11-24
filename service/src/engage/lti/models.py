@@ -247,7 +247,7 @@ class LTIContext(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     deployment = models.ForeignKey(LTIDeployment, on_delete=models.PROTECT, related_name="contexts")
     context_id = models.CharField(max_length=512)
-    canvas_course_id = models.CharField(max_length=255, blank=True, default="")
+    lms_course_id = models.CharField(max_length=255, blank=True, default="")
     title = models.CharField(max_length=500, blank=True)
     label = models.CharField(max_length=255, blank=True)
     context_type = models.JSONField(default=list, blank=True)
@@ -361,6 +361,7 @@ class PendingLaunch(models.Model):
         LTIDeployment, on_delete=models.CASCADE, related_name="pending_launches"
     )
     subject = models.CharField(max_length=512)
+    lms_user_id = models.CharField(max_length=255, blank=True, default="")
     context = models.ForeignKey(
         LTIContext,
         on_delete=models.CASCADE,

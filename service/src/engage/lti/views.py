@@ -34,6 +34,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from engage.connectors.services import note_launch
 from engage.http_guard import _DEFAULT_PORTS, _HOST_PATTERN, _is_ip_literal
 from engage.identity.flows import initiate_provider_login, render_identity_error
+from engage.identity.models import LoginProvider
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
 
 from .ags import bind_coupled_event_line_item
@@ -166,7 +167,7 @@ def _registration_frame_origins(registration: LTIRegistration) -> list[str]:
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
-        and registration.login_provider.kind in {"openedx", "moodle", "canvas"}
+        and registration.login_provider.kind in LoginProvider.LMS_KINDS
     ):
         candidates.append(registration.login_provider.base_url)
     origins: list[str] = []
@@ -321,7 +322,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                     defaults={
                         "title": launch.context_title,
                         "label": launch.context_label,
-                        "canvas_course_id": launch.canvas_course_id,
+                        "lms_course_id": launch.lms_course_id,
                         "context_type": list(launch.context_type),
                         "nrps_memberships_url": launch.nrps_memberships_url,
                         "nrps_versions": list(launch.nrps_versions),
@@ -334,7 +335,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                     for field, value in (
                         ("title", launch.context_title),
                         ("label", launch.context_label),
-                        ("canvas_course_id", launch.canvas_course_id),
+                        ("lms_course_id", launch.lms_course_id),
                         ("context_type", list(launch.context_type)),
                         ("nrps_memberships_url", launch.nrps_memberships_url),
                         ("nrps_versions", list(launch.nrps_versions)),
@@ -372,6 +373,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                 registration=attempt.registration,
                 deployment=deployment,
                 subject=launch.subject,
+                lms_user_id=launch.lms_user_id,
                 context=context,
                 resource_link_id=launch.resource_link_id,
                 recognized_roles=list(launch.recognized_roles),

@@ -19,8 +19,9 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
+from engage.accounts.models import User
 from engage.connectors.services import note_launch
-from engage.identity.adapters import get_adapter
+from engage.identity.adapters import get_adapter, verify_launch_subject
 from engage.identity.adapters.base import OAuthAdapter, OAuthExchangeError, Profile
 from engage.identity.models import LoginProvider, OAuthAttempt, SAMLAttempt, SAMLProviderConfig
 from engage.identity.saml import SAMLConfigurationError, build_authn_request_redirect
@@ -28,9 +29,10 @@ from engage.identity.services import (
     IdentityConflictError,
     InactiveUserError,
     attach_lti_identity,
+    is_adoptable_lti_orphan,
     resolve_provider_user,
 )
-from engage.lti.models import PendingLaunch
+from engage.lti.models import LTIIdentity, PendingLaunch
 from engage.lti.services import (
     PublicUrlNotConfiguredError,
     append_correlation_binding,
@@ -365,6 +367,58 @@ def initiate_provider_login(
     return response
 
 
+PENDING_LTI_LINK_SESSION_KEY = "_engage_pending_lti_link"
+
+
+def complete_lti_session_login(
+    request: HttpRequest,
+    pending_launch: PendingLaunch,
+    user: User,
+    *,
+    next_path: str = "/",
+) -> HttpResponse:
+    """Attach LTI identity, establish the session grant, and redirect to the launch target.
+
+    Args:
+        request: Incoming HTTP request.
+        pending_launch: Validated PendingLaunch record to bind and consume.
+        user: Resolved active Engage User account.
+        next_path: Fallback destination path when no context or deep link target applies.
+
+    Returns:
+        HTTP redirect to the launch destination, or a 409 error response on identity conflict.
+    """
+    try:
+        user = attach_lti_identity(pending_launch, user)
+        if pending_launch.consumed_at is None:
+            pending_launch.consumed_at = timezone.now()
+            pending_launch.save(update_fields=["consumed_at"])
+        issue_launch_grant(request, pending_launch, user)
+    except IdentityConflictError as exc:
+        return render_identity_error(
+            request,
+            code="identity_conflict",
+            detail=str(exc),
+            status_code=409,
+            title="Account Linking Conflict",
+        )
+
+    if pending_launch.context:
+        note_launch(pending_launch.context, user=user)
+
+    if pending_launch.message_type == "LtiDeepLinkingRequest" or pending_launch.engage_target:
+        target_url = resolve_post_launch_destination(pending_launch, user)
+    else:
+        target_url = f"/c/{pending_launch.context.id}/" if pending_launch.context else next_path
+
+    if not is_safe_same_origin_path(target_url):
+        target_url = "/"
+
+    response = redirect(target_url)
+    response["X-Frame-Options"] = "DENY"
+    return response
+
+
 def complete_provider_login(
     request: HttpRequest,
     provider: LoginProvider,
@@ -383,7 +437,7 @@ def complete_provider_login(
         pending_launch: Optional PendingLaunch linked to the sign-in attempt.
 
     Returns:
-        HTTP redirect to the target Engage path, or rendered error response.
+        HTTP redirect to the target Engage path, confirmation screen, or rendered error response.
     """
     sanitized_profile = _sanitize_profile(profile)
     if sanitized_profile is None:
@@ -394,6 +448,7 @@ def complete_provider_login(
             status_code=400,
         )
 
+    subject_check = "verified"
     if pending_launch is not None:
         if pending_launch.registration.login_provider_id != provider.pk:
             return render_identity_error(
@@ -409,23 +464,19 @@ def complete_provider_login(
                 detail="The associated launch session has expired. Please initiate sign-in again.",
                 status_code=400,
             )
-
-    # A Moodle launch subject and the local_oauth2 subject are the same Moodle user id. If they
-    # differ, the person signing in is not the person who launched, so refuse before any account
-    # is created or linked.
-    if (
-        pending_launch is not None
-        and provider.kind == "moodle"
-        and sanitized_profile.external_user_id != pending_launch.subject
-    ):
-        logger.warning("Moodle OAuth subject differs from the launch subject for %s", provider.id)
-        return render_identity_error(
-            request,
-            code="identity_conflict",
-            detail="The account you signed in with does not match the LMS user who launched.",
-            status_code=409,
-            title="Account Linking Conflict",
-        )
+        subject_check = verify_launch_subject(provider, sanitized_profile, pending_launch)
+        if subject_check == "mismatch":
+            logger.warning(
+                "External provider subject differs from LTI launch user for provider=%s",
+                provider.id,
+            )
+            return render_identity_error(
+                request,
+                code="identity_conflict",
+                detail="The account you signed in with does not match the LMS user who launched.",
+                status_code=409,
+                title="Account Linking Conflict",
+            )
 
     try:
         user = resolve_provider_user(provider, sanitized_profile)
@@ -439,34 +490,43 @@ def complete_provider_login(
         )
 
     if pending_launch is not None:
-        try:
-            user = attach_lti_identity(pending_launch, user)
-            pending_launch.consumed_at = timezone.now()
-            pending_launch.save(update_fields=["consumed_at"])
-            issue_launch_grant(request, pending_launch, user)
-        except IdentityConflictError as exc:
-            return render_identity_error(
-                request,
-                code="identity_conflict",
-                detail=str(exc),
-                status_code=409,
-                title="Account Linking Conflict",
+        if subject_check == "confirm_required":
+            existing_lti = (
+                LTIIdentity.objects.select_related("user")
+                .filter(
+                    registration=pending_launch.registration,
+                    subject=pending_launch.subject,
+                )
+                .first()
             )
+            if existing_lti is None or (
+                existing_lti.user_id != user.id and is_adoptable_lti_orphan(existing_lti)
+            ):
+                confirm_token = secrets.token_urlsafe(32)
+                safe_next = next_path if is_safe_same_origin_path(next_path) else "/"
+                request.session[PENDING_LTI_LINK_SESSION_KEY] = {
+                    "token": confirm_token,
+                    "pending_launch_id": str(pending_launch.id),
+                    "provider_id": str(provider.id),
+                    "user_id": str(user.id),
+                    "next_path": safe_next,
+                    "expires_at": pending_launch.expires_at.isoformat(),
+                }
+                request.session.modified = True
+                request.session.save()
+                response = redirect(reverse("identity:confirm_link"))
+                response["Cache-Control"] = "no-store"
+                response["Pragma"] = "no-cache"
+                response["X-Frame-Options"] = "DENY"
+                response["Referrer-Policy"] = "no-referrer"
+                return response
 
-        if pending_launch.context:
-            note_launch(pending_launch.context, user=user)
-
-        if pending_launch.message_type == "LtiDeepLinkingRequest" or pending_launch.engage_target:
-            target_url = resolve_post_launch_destination(pending_launch, user)
-        else:
-            target_url = f"/c/{pending_launch.context.id}/" if pending_launch.context else next_path
-
-        if not is_safe_same_origin_path(target_url):
-            target_url = "/"
-
-        response = redirect(target_url)
-        response["X-Frame-Options"] = "DENY"
-        return response
+        return complete_lti_session_login(
+            request,
+            pending_launch,
+            user,
+            next_path=next_path,
+        )
 
     auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     request.session.cycle_key()

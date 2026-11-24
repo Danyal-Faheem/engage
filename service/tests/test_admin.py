@@ -9,7 +9,7 @@ from engage.connectors.models import Connector, SiteGroup, SyncJob
 from engage.events.models import Event
 from engage.events.services import create_event
 from engage.identity.models import LoginProvider
-from engage.lti.models import LTIRegistration
+from engage.lti.models import LaunchGrant, LTIDeployment, LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     archive_organization,
@@ -345,3 +345,73 @@ def test_lti_registration_admin_exposes_and_validates_allowed_service_origins(
     assert good.status_code == 302
     reg.refresh_from_db()
     assert reg.allowed_service_origins == ["https://tenant.instructure.com"]
+
+
+@pytest.mark.django_db
+def test_lti_identity_admin_unlink_action_revokes_grants_deletes_and_logs(
+    admin_client: Client,
+    admin_user: User,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """unlink_lti_identities revokes matching LaunchGrants, deletes identities, and logs."""
+    import logging
+
+    reg1 = LTIRegistration.objects.create(
+        issuer="https://lms1.example.edu",
+        client_id="c1",
+        auth_login_url="https://lms1.example.edu/login",
+        auth_token_url="https://lms1.example.edu/token",
+        platform_jwks_url="https://lms1.example.edu/jwks",
+    )
+    reg2 = LTIRegistration.objects.create(
+        issuer="https://lms2.example.edu",
+        client_id="c2",
+        auth_login_url="https://lms2.example.edu/login",
+        auth_token_url="https://lms2.example.edu/token",
+        platform_jwks_url="https://lms2.example.edu/jwks",
+    )
+    dep1 = LTIDeployment.objects.create(registration=reg1, deployment_id="d1")
+    dep2 = LTIDeployment.objects.create(registration=reg2, deployment_id="d2")
+    learner = User.objects.create_user(email="learner@example.edu")
+    id1 = LTIIdentity.objects.create(registration=reg1, subject="sub-1", user=learner)
+    id2 = LTIIdentity.objects.create(registration=reg2, subject="sub-2", user=learner)
+
+    grant1 = LaunchGrant.objects.create(
+        user=learner,
+        session_key="sess-1",
+        registration=reg1,
+        deployment=dep1,
+        resource_link_id="rl-1",
+        expires_at=datetime.now(tz=UTC) + timedelta(hours=1),
+    )
+    grant2 = LaunchGrant.objects.create(
+        user=learner,
+        session_key="sess-2",
+        registration=reg2,
+        deployment=dep2,
+        resource_link_id="rl-2",
+        expires_at=datetime.now(tz=UTC) + timedelta(hours=1),
+    )
+
+    caplog.set_level(logging.INFO, logger="engage.lti.admin")
+    response = admin_client.post(
+        reverse("admin:lti_ltiidentity_changelist"),
+        {"action": "unlink_lti_identities", "_selected_action": [str(id1.pk)]},
+        follow=True,
+    )
+
+    assert response.status_code == 200
+    assert not LTIIdentity.objects.filter(pk=id1.pk).exists()
+    assert LTIIdentity.objects.filter(pk=id2.pk).exists()
+
+    grant1.refresh_from_db()
+    grant2.refresh_from_db()
+    assert grant1.revoked_at is not None
+    assert grant2.revoked_at is None
+
+    records = [r for r in caplog.records if r.name == "engage.lti.admin"]
+    assert len(records) == 1
+    assert getattr(records[0], "actor_id", None) == str(admin_user.pk)
+    assert getattr(records[0], "registration_ids", None) == [str(reg1.pk)]
+    assert getattr(records[0], "user_ids", None) == [str(learner.pk)]
+    assert getattr(records[0], "unlinked_count", None) == 1

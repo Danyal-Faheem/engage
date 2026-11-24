@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from engage.identity.models import LoginProvider
 
-from .base import OAuthAdapter, OAuthExchangeError, Profile
+from .base import LaunchSubjectCheck, OAuthAdapter, OAuthExchangeError, Profile
 from .canvas import CanvasOAuthAdapter, CanvasOAuthError
 from .moodle import MoodleOAuthAdapter, MoodleOAuthError
 from .oidc import OidcIdentityAdapter, OidcIdentityError
 from .openedx import OpenEdxOAuthAdapter, OpenEdxOAuthError
+
+if TYPE_CHECKING:
+    from engage.lti.models import PendingLaunch
 
 
 def get_adapter(provider: LoginProvider) -> OAuthAdapter:
@@ -37,9 +42,28 @@ def get_adapter(provider: LoginProvider) -> OAuthAdapter:
     raise ValueError(f"Unsupported login provider kind: {provider.kind}")
 
 
+def verify_launch_subject(
+    provider: LoginProvider, profile: Profile, pending: PendingLaunch
+) -> LaunchSubjectCheck:
+    """Verify whether an authenticated provider profile matches the pending LTI launch user.
+
+    Args:
+        provider: LoginProvider that verified the user.
+        profile: Sanitized user profile returned by the provider.
+        pending: Pending LTI launch awaiting identity binding.
+
+    Returns:
+        ``"verified"``, ``"mismatch"``, or ``"confirm_required"``.
+    """
+    if provider.kind == "saml":
+        return "confirm_required"
+    return get_adapter(provider).verify_launch_subject(profile, pending)
+
+
 __all__ = [
     "CanvasOAuthAdapter",
     "CanvasOAuthError",
+    "LaunchSubjectCheck",
     "MoodleOAuthAdapter",
     "MoodleOAuthError",
     "OAuthAdapter",
@@ -50,4 +74,5 @@ __all__ = [
     "OpenEdxOAuthError",
     "Profile",
     "get_adapter",
+    "verify_launch_subject",
 ]

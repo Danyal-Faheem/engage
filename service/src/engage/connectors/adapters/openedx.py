@@ -74,7 +74,7 @@ import logging
 import re
 from collections.abc import Iterator, Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote_plus
 
 from requests.auth import HTTPBasicAuth
@@ -94,6 +94,9 @@ from engage.connectors.http import (
     ConnectorHttpError,
 )
 from engage.connectors.models import Connector, Course
+
+if TYPE_CHECKING:
+    from engage.lti.models import LTIContext
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +186,17 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
                 Capability.GROUPS,
             }
         )
+
+    def external_course_id_for(self, context: LTIContext) -> str | None:
+        """Return the Open edX course key carried in the LTI context.
+
+        Args:
+            context: LTI context from a launch.
+
+        Returns:
+            ``context.context_id`` or ``None`` when blank.
+        """
+        return context.context_id or None
 
     def get_token(self, token_type: str = TOKEN_TYPE_BEARER) -> tuple[str, int]:
         """Fetch an OAuth2 access token of the requested type using client_credentials.

@@ -23,7 +23,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.connectors.adapters import Capability
+from engage.connectors.adapters import Capability, get_adapter
 from engage.connectors.adapters.base import (
     RemoteCourse,
     RemoteEnrollment,
@@ -3673,8 +3673,8 @@ def test_canvas_note_launch_uses_mapped_id_and_skips_unmapped_context() -> None:
     assert not Course.objects.filter(connector=connector).exists()
     assert not Course.objects.filter(external_id=context.context_id).exists()
 
-    context.canvas_course_id = "42"
-    context.save(update_fields=["canvas_course_id"])
+    context.lms_course_id = "42"
+    context.save(update_fields=["lms_course_id"])
     note_launch(context)
 
     course = Course.objects.get(connector=connector, external_id="42")
@@ -3734,8 +3734,8 @@ def test_canvas_note_launch_handover_waits_for_mapped_id() -> None:
         connector=canvas_connector, external_id=context.context_id
     ).exists()
 
-    context.canvas_course_id = "42"
-    context.save(update_fields=["canvas_course_id"])
+    context.lms_course_id = "42"
+    context.save(update_fields=["lms_course_id"])
     note_launch(context)
 
     native_course = Course.objects.get(connector=canvas_connector, external_id="42")
@@ -4071,7 +4071,7 @@ def test_canvas_discovery_and_sync_hand_over_nrps_context_via_canvas_course_id(
     context = LTIContext.objects.create(
         deployment=deployment,
         context_id="opaque",
-        canvas_course_id="42",
+        lms_course_id="42",
         title="Canvas Biology",
         label="BIO42",
         nrps_memberships_url="https://school.instructure.com/api/lti/courses/42/names_and_roles",
@@ -4180,7 +4180,7 @@ def test_canvas_discovery_and_sync_hand_over_nrps_context_via_canvas_course_id(
     unlinked_ctx = LTIContext.objects.create(
         deployment=deployment,
         context_id="opaque-99",
-        canvas_course_id="99",
+        lms_course_id="99",
         title="Canvas Chem",
     )
     chem_course = Course.objects.create(
@@ -4192,3 +4192,86 @@ def test_canvas_discovery_and_sync_hand_over_nrps_context_via_canvas_course_id(
     reconcile_spaces(chem_course)
     chem_course.refresh_from_db()
     assert chem_course.lti_context == unlinked_ctx
+
+
+@pytest.mark.django_db
+def test_connector_adapters_external_course_id_for_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All ConnectorAdapter implementations implement external_course_id_for cleanly."""
+    monkeypatch.setenv("ADAPTER_CONTRACT_SECRET", "secret")
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="contract-client",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx_with_lms_id = LTIContext.objects.create(
+        deployment=dep,
+        context_id="opaque-ctx",
+        lms_course_id="999",
+        nrps_memberships_url="https://lms.example.edu/nrps/999",
+    )
+    ctx_without_lms_id = LTIContext.objects.create(
+        deployment=dep,
+        context_id="course-v1:EdX+CS101+2026",
+        lms_course_id="",
+        nrps_memberships_url="",
+    )
+
+    openedx_lp = LoginProvider.objects.create(
+        kind="openedx",
+        name="edX",
+        base_url="https://edx.example.edu",
+        client_id="edx-c",
+        client_secret_env="ADAPTER_CONTRACT_SECRET",
+    )
+    openedx_conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="edX",
+        login_provider=openedx_lp,
+        registration=reg,
+        base_url="https://edx.example.edu",
+        client_id="edx-c",
+        client_secret_env="ADAPTER_CONTRACT_SECRET",
+    )
+    moodle_conn = Connector.objects.create(
+        kind=Connector.Kind.MOODLE,
+        name="Moodle",
+        registration=reg,
+        base_url="https://lms.example.edu",
+        client_secret_env="ADAPTER_CONTRACT_SECRET",
+    )
+    canvas_lp = LoginProvider.objects.create(
+        kind="canvas",
+        name="Canvas",
+        base_url="https://canvas.example.edu",
+        client_id="canv-c",
+        client_secret_env="ADAPTER_CONTRACT_SECRET",
+    )
+    canvas_conn = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name="Canvas",
+        login_provider=canvas_lp,
+        registration=reg,
+        base_url="https://canvas.example.edu",
+        client_id="canv-c",
+        client_secret_env="ADAPTER_CONTRACT_SECRET",
+    )
+    nrps_conn = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="NRPS",
+        registration=reg,
+        base_url="https://lms.example.edu",
+    )
+
+    assert get_adapter(openedx_conn).external_course_id_for(ctx_without_lms_id) == (
+        "course-v1:EdX+CS101+2026"
+    )
+    assert get_adapter(moodle_conn).external_course_id_for(ctx_with_lms_id) == "opaque-ctx"
+    assert get_adapter(canvas_conn).external_course_id_for(ctx_with_lms_id) == "999"
+    assert get_adapter(canvas_conn).external_course_id_for(ctx_without_lms_id) is None
+    assert get_adapter(nrps_conn).external_course_id_for(ctx_with_lms_id) == "dep-1:opaque-ctx"
+    assert get_adapter(nrps_conn).external_course_id_for(ctx_without_lms_id) is None

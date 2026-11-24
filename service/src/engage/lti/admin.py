@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, cast
 
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count, QuerySet
+from django.db import transaction
+from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import path
+from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
@@ -40,6 +43,8 @@ from .services import (
     create_registration_invite,
     registration_invite_url,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class RegistrationInviteForm(forms.Form):
@@ -478,6 +483,50 @@ class LTIIdentityAdmin(admin.ModelAdmin):
     list_select_related = ("registration", "user")
     search_fields = ("registration__issuer", "registration__client_id", "user__display_name")
     readonly_fields = ("registration", "user", "subject", "created_at", "last_seen_at")
+    actions = ("unlink_lti_identities",)
+
+    @admin.action(description="Unlink selected LTI identities", permissions=["delete"])
+    def unlink_lti_identities(self, request: HttpRequest, queryset: QuerySet[LTIIdentity]) -> None:
+        """Revoke active session launch grants and delete the selected LTI identities.
+
+        Args:
+            request: The current admin request.
+            queryset: Selected ``LTIIdentity`` rows to unlink.
+        """
+        with transaction.atomic():
+            identities = list(
+                queryset.select_for_update(of=("self",)).values_list(
+                    "id", "user_id", "registration_id"
+                )
+            )
+            if not identities:
+                return
+            now = timezone.now()
+            grant_filter = Q()
+            for user_id, reg_id in {(uid, rid) for _, uid, rid in identities}:
+                grant_filter |= Q(user_id=user_id, registration_id=reg_id)
+            LaunchGrant.objects.filter(grant_filter, revoked_at__isnull=True).update(revoked_at=now)
+            identity_ids = [identity_id for identity_id, _, _ in identities]
+            unlinked_count, _ = LTIIdentity.objects.filter(pk__in=identity_ids).delete()
+
+        registration_ids = sorted({str(reg_id) for _, _, reg_id in identities})
+        user_ids = sorted({str(user_id) for _, user_id, _ in identities})
+        logger.info(
+            "Staff unlinked %s LTI identities (actor=%s)",
+            unlinked_count,
+            request.user.pk,
+            extra={
+                "actor_id": str(request.user.pk),
+                "registration_ids": registration_ids,
+                "user_ids": user_ids,
+                "unlinked_count": unlinked_count,
+            },
+        )
+        self.message_user(
+            request,
+            f"Unlinked {unlinked_count} LTI identity(ies) and revoked active launch grants.",
+            messages.SUCCESS,
+        )
 
 
 @admin.register(LTIContext)

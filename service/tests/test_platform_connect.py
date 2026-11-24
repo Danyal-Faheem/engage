@@ -798,3 +798,98 @@ def test_sensitive_variables_decorators_present(registration: LTIRegistration) -
             break
         fn = getattr(fn, "__wrapped__", None)
     assert found_view_vars == ("body",)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("provider_kind", ["oidc", "saml"])
+def test_moodle_connect_push_succeeds_when_registration_paired_with_institutional_sso(
+    provider_kind: str,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """Moodle Connect preserves paired OIDC/SAML providers and creates an LTI-linked connector."""
+    sso_provider = LoginProvider.objects.create(
+        kind=provider_kind,
+        name=f"Campus {provider_kind.upper()}",
+        issuer="https://idp.example.edu" if provider_kind == "oidc" else "",
+        client_id="sso-client" if provider_kind == "oidc" else "",
+        enabled=True,
+    )
+    reg = LTIRegistration.objects.create(
+        issuer=ISSUER,
+        client_id=f"moodle-{provider_kind}-client",
+        auth_login_url=f"{ISSUER}/mod/lti/auth.php",
+        auth_token_url=f"{ISSUER}/mod/lti/token.php",
+        platform_jwks_url=f"{ISSUER}/mod/lti/certs.php",
+        login_provider=sso_provider,
+        source=LTIRegistration.Source.DYNAMIC,
+        enabled=True,
+    )
+    body = _body()
+    with django_capture_on_commit_callbacks(execute=True):
+        response = _post(body, _token(body, aud=reg.client_id))
+
+    assert response.status_code == 200, response.content
+    connector = Connector.objects.get(registration=reg)
+    assert connector.kind == Connector.Kind.MOODLE
+    assert connector.login_provider is None
+    connector.full_clean()
+
+    reg.refresh_from_db()
+    assert reg.login_provider == sso_provider
+    assert response.json() == {
+        "status": "connected",
+        "connector_id": str(connector.pk),
+        "login_provider_id": None,
+    }
+
+    # Second push preserves registration.login_provider, and request_sync queues cleanly.
+    from engage.connectors.models import Course
+    from engage.connectors.services import request_sync
+
+    Course.objects.create(
+        connector=connector,
+        external_id="42",
+        title="Moodle 101",
+        tracked=True,
+    )
+    second_body = _body(ws_token="rotated-ws-token-0123456789")
+    second_resp = _post(second_body, _token(second_body, aud=reg.client_id))
+    assert second_resp.status_code == 200
+    assert second_resp.json()["login_provider_id"] is None
+    reg.refresh_from_db()
+    assert reg.login_provider == sso_provider
+
+    job = request_sync(connector)
+    assert job is not None
+    assert SyncJob.objects.filter(connector=connector, status=SyncJob.Status.QUEUED).exists()
+
+
+@pytest.mark.django_db
+def test_moodle_connect_push_clears_stale_connector_login_provider_after_sso_switch(
+    registration: LTIRegistration,
+) -> None:
+    """Switching a dynamic registration from Moodle SSO to OIDC clears connector.login_provider."""
+    initial_body = _body()
+    initial_res = _post(initial_body, _token(initial_body))
+    assert initial_res.status_code == 200
+    connector = Connector.objects.get(registration=registration)
+    assert connector.login_provider is not None
+    assert connector.login_provider.kind == "moodle"
+
+    oidc_provider = LoginProvider.objects.create(
+        kind="oidc",
+        name="Campus OIDC",
+        issuer="https://idp.example.edu",
+        client_id="campus-oidc-client",
+        enabled=True,
+    )
+    registration.login_provider = oidc_provider
+    registration.save(update_fields=["login_provider", "updated_at"])
+
+    rotated_body = _body(ws_token="rotated-after-oidc-switch-012345")
+    repushed = _post(rotated_body, _token(rotated_body))
+    assert repushed.status_code == 200
+    assert repushed.json()["login_provider_id"] is None
+    connector.refresh_from_db()
+    assert connector.login_provider is None
+    connector.full_clean()

@@ -451,6 +451,18 @@ def test_canvas_callback_end_to_end_adopts_lti_identity_without_persisting_token
         {"state": state, "code": "canvas-auth-code"},
     )
     assert callback_resp.status_code == 302
+    assert callback_resp["Location"] == reverse("identity:confirm_link")
+    prompt_resp = client.get(callback_resp["Location"])
+    assert prompt_resp.status_code == 200
+    import re
+
+    tok = re.search(rb'name="token"\s+value="([^"]+)"', prompt_resp.content)
+    assert tok is not None
+    confirm_resp = client.post(
+        reverse("identity:confirm_link"),
+        {"token": tok.group(1).decode("ascii"), "decision": "confirm"},
+    )
+    assert confirm_resp.status_code == 302
 
     account = ProviderAccount.objects.get(provider=provider, external_user_id="42")
     oauth_user = account.user
@@ -475,3 +487,162 @@ def test_canvas_callback_end_to_end_adopts_lti_identity_without_persisting_token
     )
     assert access_token not in persisted_blob
     assert refresh_token not in persisted_blob
+
+
+@pytest.mark.django_db
+def test_canvas_launch_subject_verification_match_mismatch_and_absent_confirmation(
+    client: Client,
+    provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Canvas checks OAuth user ID against lms_user_id and prompts when lms_user_id is absent."""
+    import re
+
+    registration = LTIRegistration.objects.create(
+        issuer="https://canvas.instructure.com",
+        client_id="lti-canvas-subject-check",
+        auth_login_url=f"{BASE}/api/lti/authorize_redirect",
+        auth_token_url=f"{BASE}/login/oauth2/token",
+        platform_jwks_url="https://canvas.instructure.com/api/lti/security/jwks",
+        platform_family="canvas",
+        login_provider=provider,
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="dep-sub")
+    context = LTIContext.objects.create(
+        deployment=deployment, context_id="ctx-sub", lms_course_id="101"
+    )
+
+    def stub_canvas(user_id: int) -> Any:
+        def fake_req(method: str, url: str, **_kwargs: Any) -> MagicMock:
+            resp = MagicMock()
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            resp.status_code = 200
+            payload = (
+                {"access_token": "tok", "user": {"id": user_id, "name": f"User {user_id}"}}
+                if method == "POST"
+                else {"id": user_id, "login_id": f"u{user_id}", "name": f"User {user_id}"}
+            )
+            resp.iter_content.return_value = [json.dumps(payload).encode()]
+            return resp
+
+        return fake_req
+
+    def launch_and_callback(token: str, subject: str, lms_user_id: str, oauth_uid: int) -> Any:
+        corr = f"corr-{token}"
+        PendingLaunch.objects.create(
+            token_hash=_digest(token),
+            correlation_hash=_digest(corr),
+            registration=registration,
+            deployment=deployment,
+            context=context,
+            subject=subject,
+            lms_user_id=lms_user_id,
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+        client.cookies[CORRELATION_COOKIE] = append_correlation_binding("", corr)
+        cont = client.get(f"/lti/continue/{token}/")
+        assert cont.status_code == 302
+        state = parse_qs(urlsplit(cont["Location"]).query)["state"][0]
+        with patch(
+            "engage.identity.adapters.canvas.requests.request",
+            stub_canvas(oauth_uid),
+        ):
+            return client.get(
+                reverse("identity:callback", kwargs={"provider_id": provider.pk}),
+                {"state": state, "code": "code"},
+            )
+
+    # 1. Mismatch (attacker launches with spoofed/other lms_user_id != OAuth user 42) -> 409.
+    mismatch_res = launch_and_callback("tok-mismatch", "lti-sub-1", "999", 42)
+    assert mismatch_res.status_code == 409
+    assert not LTIIdentity.objects.filter(registration=registration, subject="lti-sub-1").exists()
+    assert "_auth_user_id" not in client.session
+
+    # 2. Match (lms_user_id == OAuth user 42) -> silent 302 login & LTIIdentity bound.
+    match_res = launch_and_callback("tok-match", "lti-sub-match", "42", 42)
+    assert match_res.status_code == 302
+    assert LTIIdentity.objects.filter(registration=registration, subject="lti-sub-match").exists()
+
+    # 3. Absent canvas_user_id (lms_user_id == "") -> confirmation screen, then silent on repeat.
+    fresh_client = Client()
+    confirm_redir = launch_and_callback_with(
+        fresh_client,
+        provider,
+        registration,
+        deployment,
+        context,
+        "tok-confirm",
+        "lti-sub-noconf",
+        "",
+        77,
+        stub_canvas,
+    )
+    assert confirm_redir.status_code == 302
+    assert confirm_redir["Location"] == reverse("identity:confirm_link")
+    confirm_page = fresh_client.get(confirm_redir["Location"])
+    assert confirm_page.status_code == 200
+    assert b"Continue and link account" in confirm_page.content
+    assert "_auth_user_id" not in fresh_client.session
+    assert not LTIIdentity.objects.filter(
+        registration=registration, subject="lti-sub-noconf"
+    ).exists()
+
+    match = re.search(rb'name="token"\s+value="([^"]+)"', confirm_page.content)
+    assert match is not None
+    done = fresh_client.post(
+        reverse("identity:confirm_link"),
+        {"token": match.group(1).decode("ascii"), "decision": "confirm"},
+    )
+    assert done.status_code == 302
+    assert LTIIdentity.objects.filter(registration=registration, subject="lti-sub-noconf").exists()
+
+    # Repeat launch for the same bound subject skips confirmation silently in a fresh browser.
+    repeat_client = Client()
+    repeat_res = launch_and_callback_with(
+        repeat_client,
+        provider,
+        registration,
+        deployment,
+        context,
+        "tok-repeat",
+        "lti-sub-noconf",
+        "",
+        77,
+        stub_canvas,
+    )
+    assert repeat_res.status_code == 302
+
+
+def launch_and_callback_with(
+    client: Client,
+    provider: LoginProvider,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    token: str,
+    subject: str,
+    lms_user_id: str,
+    oauth_uid: int,
+    stub_canvas: Any,
+) -> Any:
+    corr = f"corr-{token}"
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest(corr),
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        subject=subject,
+        lms_user_id=lms_user_id,
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = append_correlation_binding("", corr)
+    cont = client.get(f"/lti/continue/{token}/")
+    assert cont.status_code == 302
+    state = parse_qs(urlsplit(cont["Location"]).query)["state"][0]
+    with patch("engage.identity.adapters.canvas.requests.request", stub_canvas(oauth_uid)):
+        return client.get(
+            reverse("identity:callback", kwargs={"provider_id": provider.pk}),
+            {"state": state, "code": "code"},
+        )

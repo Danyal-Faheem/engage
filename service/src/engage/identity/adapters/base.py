@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from engage.lti.models import PendingLaunch
+
+LaunchSubjectCheck = Literal["verified", "mismatch", "confirm_required"]
 
 
 @dataclass(frozen=True)
@@ -62,5 +67,17 @@ class OAuthAdapter(Protocol):
 
         Raises:
             IdentityError: If token exchange or profile extraction fails.
+        """
+        ...
+
+    def verify_launch_subject(self, profile: Profile, pending: PendingLaunch) -> LaunchSubjectCheck:
+        """Verify whether an authenticated profile matches the launching LMS user.
+
+        Args:
+            profile: Sanitized user profile returned by this adapter.
+            pending: Pending LTI launch awaiting identity completion.
+
+        Returns:
+            ``"verified"``, ``"mismatch"``, or ``"confirm_required"``.
         """
         ...

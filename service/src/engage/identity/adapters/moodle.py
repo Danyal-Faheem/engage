@@ -28,7 +28,7 @@ import base64
 import hashlib
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 import jwt
@@ -40,7 +40,10 @@ from engage.http_guard import GuardError, ResponseTooLarge, guarded_request, rea
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration
 
-from .base import OAuthExchangeError, Profile
+from .base import LaunchSubjectCheck, OAuthExchangeError, Profile
+
+if TYPE_CHECKING:
+    from engage.lti.models import PendingLaunch
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +149,18 @@ class MoodleOAuthAdapter:
     """OAuth2 authorization-code adapter for Moodle sites running ``local_oauth2``."""
 
     uses_pkce = True
+
+    def verify_launch_subject(self, profile: Profile, pending: PendingLaunch) -> LaunchSubjectCheck:
+        """Verify that Moodle's OAuth subject equals the LTI launch subject.
+
+        Args:
+            profile: Sanitized user profile returned by Moodle OAuth2.
+            pending: Pending LTI launch awaiting binding.
+
+        Returns:
+            ``"verified"`` if subjects match, else ``"mismatch"``.
+        """
+        return "verified" if profile.external_user_id == pending.subject else "mismatch"
 
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the adapter.

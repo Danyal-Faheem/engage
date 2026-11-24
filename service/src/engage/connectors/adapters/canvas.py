@@ -8,7 +8,7 @@ import urllib.parse
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
 import requests
@@ -31,6 +31,9 @@ from .base import (
     RemoteGroup,
     RemoteMember,
 )
+
+if TYPE_CHECKING:
+    from engage.lti.models import LTIContext
 
 _CANVAS_ID = EXTERNAL_ID_PATTERN
 CANVAS_ALLOWLIST: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -138,6 +141,17 @@ class CanvasConnectorAdapter(ConnectorAdapter):
                 Capability.USER_IDS_IN_ROSTER,
             }
         )
+
+    def external_course_id_for(self, context: LTIContext) -> str | None:
+        """Return the Canvas REST course ID captured on ``context``, never ``context_id``.
+
+        Args:
+            context: LTI context from a launch.
+
+        Returns:
+            ``context.lms_course_id`` or ``None`` when absent.
+        """
+        return context.lms_course_id or None
 
     def _base_url(self) -> str:
         """Return the base URL selected by ConnectorHttpClient.

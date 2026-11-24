@@ -13,8 +13,11 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.connectors.adapters import (
+    NRPS_DEFAULT_PAGE_LIMIT,
     NRPS_MEDIA_TYPE,
     NRPS_READONLY_SCOPE,
+    NRPS_RESPONSE_MAX_BYTES,
+    CanvasConnectorAdapter,
     Capability,
     NrpsConnectorAdapter,
     get_adapter,
@@ -29,6 +32,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.connectors.services import SyncResult, sync_course
+from engage.http_guard import ResponseTooLarge
 from engage.lti.admin import LTIContextAdmin
 from engage.lti.advantage import AdvantageResponse, LTIAdvantageError, LTIAdvantageTokenError
 from engage.lti.models import (
@@ -308,11 +312,11 @@ def test_nrps_adapter_pagination_preserves_query_and_strips_pii(
     lti_context: LTIContext,
 ) -> None:
     """Multi-page folded Link pagination preserves query strings and strips all PII."""
-    page1_url = lti_context.nrps_memberships_url
+    page1_url = f"{lti_context.nrps_memberships_url}&limit={NRPS_DEFAULT_PAGE_LIMIT}"
     page2_url = (
         f"{ISSUER}/mod/lti/services.php/CourseSection/42/bindings/1/memberships?page=2&rlid=9"
     )
-    seen_calls: list[tuple[str, list[str], dict[str, str]]] = []
+    seen_calls: list[tuple[str, list[str], dict[str, str], int]] = []
 
     def fake_advantage_request(
         reg: LTIRegistration,
@@ -321,8 +325,9 @@ def test_nrps_adapter_pagination_preserves_query_and_strips_pii(
         *,
         scopes: list[str],
         headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
     ) -> AdvantageResponse:
-        seen_calls.append((url, list(scopes), dict(headers or {})))
+        seen_calls.append((url, list(scopes), dict(headers or {}), max_bytes))
         if url == page1_url:
             return _json_response(
                 {
@@ -379,6 +384,7 @@ def test_nrps_adapter_pagination_preserves_query_and_strips_pii(
     assert [c[0] for c in seen_calls] == [page1_url, page2_url]
     assert seen_calls[0][1] == [NRPS_READONLY_SCOPE]
     assert seen_calls[0][2]["Accept"] == NRPS_MEDIA_TYPE
+    assert seen_calls[0][3] == NRPS_RESPONSE_MAX_BYTES
     assert [
         (e.member.external_user_id, e.member.username, e.role, e.is_active) for e in enrollments
     ] == [
@@ -492,6 +498,7 @@ def test_nrps_adapter_rejects_cross_origin_next_link_before_request(
         *,
         scopes: list[str],
         headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
     ) -> AdvantageResponse:
         called_urls.append(url)
         return _json_response(
@@ -518,7 +525,7 @@ def test_nrps_adapter_cycle_guard_and_max_pages(
     lti_context: LTIContext,
 ) -> None:
     """Pagination aborts on Link cycle and enforces max_pages."""
-    url1 = lti_context.nrps_memberships_url
+    url1 = f"{lti_context.nrps_memberships_url}&limit={NRPS_DEFAULT_PAGE_LIMIT}"
     url2 = f"{ISSUER}/mod/lti/services.php/CourseSection/42/bindings/1/memberships?page=2"
 
     def cyclic_request(
@@ -528,6 +535,7 @@ def test_nrps_adapter_cycle_guard_and_max_pages(
         *,
         scopes: list[str],
         headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
     ) -> AdvantageResponse:
         next_u = url2 if url == url1 else url1
         return _json_response({"members": []}, headers={"link": f'<{next_u}>; rel="next"'})
@@ -548,6 +556,7 @@ def test_nrps_adapter_cycle_guard_and_max_pages(
         *,
         scopes: list[str],
         headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
     ) -> AdvantageResponse:
         nonlocal page_counter
         page_counter += 1
@@ -764,6 +773,7 @@ def test_sync_course_nrps_abandons_when_concurrent_handover_detaches_course(
         *,
         scopes: list[str],
         headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
     ) -> AdvantageResponse:
         # Simulate native handover running during the HTTP fetch phase
         Course.objects.filter(pk=nrps_course.pk).update(lti_context=None, tracked=False)
@@ -779,3 +789,306 @@ def test_sync_course_nrps_abandons_when_concurrent_handover_detaches_course(
     assert res.status == "skipped"
     assert res.error_code == "nrps_detached"
     assert not Enrollment.objects.filter(course=nrps_course).exists()
+
+
+@pytest.mark.django_db
+def test_nrps_role_mapping_skips_non_enrolled_and_keeps_paired_staff(
+    nrps_connector: Connector,
+    nrps_course: Course,
+) -> None:
+    """Learner/Student/Member map to learner; Mentor/Observer/standalone ContentDeveloper skip."""
+    payload = {
+        "members": [
+            {
+                "user_id": "u-learner",
+                "roles": ["http://purl.imsglobal.org/vocab/lis/v2/membership#Learner"],
+            },
+            {
+                "user_id": "u-student",
+                "roles": ["http://purl.imsglobal.org/vocab/lis/v2/membership#Student"],
+            },
+            {"user_id": "u-member", "roles": ["Member"]},
+            {
+                "user_id": "u-mentor",
+                "roles": ["http://purl.imsglobal.org/vocab/lis/v2/membership#Mentor"],
+            },
+            {
+                "user_id": "u-observer",
+                "roles": ["http://purl.imsglobal.org/vocab/lis/v2/membership#Observer"],
+            },
+            {"user_id": "u-cd-only", "roles": ["ContentDeveloper"]},
+            {"user_id": "u-mgr-only", "roles": ["Manager"]},
+            {
+                "user_id": "u-cd-inst",
+                "roles": [
+                    "http://purl.imsglobal.org/vocab/lis/v2/membership#ContentDeveloper",
+                    "http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor",
+                ],
+            },
+        ]
+    }
+    adapter = NrpsConnectorAdapter(nrps_connector)
+    with patch(
+        "engage.connectors.adapters.lti_nrps.advantage_request",
+        return_value=_json_response(payload),
+    ):
+        enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
+
+    assert [(e.member.external_user_id, e.role) for e in enrollments] == [
+        ("u-learner", "learner"),
+        ("u-student", "learner"),
+        ("u-member", "learner"),
+        ("u-cd-inst", "teaching_staff"),
+    ]
+
+
+@pytest.mark.django_db
+def test_observer_parity_between_nrps_and_canvas_adapters(
+    registration: LTIRegistration,
+    nrps_connector: Connector,
+    nrps_course: Course,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both NrpsConnectorAdapter and CanvasConnectorAdapter exclude Observer roles."""
+    monkeypatch.setenv("CANVAS_PARITY_TOKEN", "canvas-tok")
+    canvas_conn = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name="Canvas Parity",
+        registration=registration,
+        base_url="https://canvas.example.edu",
+        internal_base_url="http://canvas.internal",
+        client_id="canvas-id",
+        client_secret_env="CANVAS_PARITY_TOKEN",
+    )
+
+    nrps_payload = {
+        "members": [
+            {"user_id": "u-student", "roles": ["Learner"]},
+            {"user_id": "u-observer", "roles": ["Observer"]},
+        ]
+    }
+    with patch(
+        "engage.connectors.adapters.lti_nrps.advantage_request",
+        return_value=_json_response(nrps_payload),
+    ):
+        nrps_ids = [
+            e.member.external_user_id
+            for e in NrpsConnectorAdapter(nrps_connector).iter_enrollments(nrps_course.external_id)
+        ]
+
+    from unittest.mock import MagicMock
+
+    canvas_resp = MagicMock()
+    canvas_resp.status_code = 200
+    canvas_resp.headers = {}
+    canvas_resp.content = json.dumps(
+        [
+            {"type": "StudentEnrollment", "user_id": "u-student", "enrollment_state": "active"},
+            {"type": "ObserverEnrollment", "user_id": "u-observer", "enrollment_state": "active"},
+        ]
+    ).encode("utf-8")
+    canvas_client = MagicMock()
+    canvas_client.max_pages = 50
+    canvas_client.get.return_value = canvas_resp
+    canvas_ids = [
+        e.member.external_user_id
+        for e in CanvasConnectorAdapter(canvas_conn, client=canvas_client).iter_enrollments("101")
+    ]
+
+    assert nrps_ids == ["u-student"]
+    assert canvas_ids == ["u-student"]
+
+
+@pytest.mark.django_db
+def test_nrps_large_paginated_roster_20000_members_and_limit_query_handling(
+    nrps_connector: Connector,
+    nrps_course: Course,
+    lti_context: LTIContext,
+) -> None:
+    """A 20,000-member roster across 40 pages succeeds and preserves query params / limit."""
+    total_pages = 40
+    per_page = 500
+    lti_context.nrps_memberships_url = (
+        f"{ISSUER}/nrps/memberships?"
+        "role=http%3A%2F%2Fpurl.imsglobal.org%2Fvocab%2Flis%2Fv2%2Fmembership%23Learner"
+    )
+    lti_context.save(update_fields=["nrps_memberships_url"])
+
+    seen_urls: list[str] = []
+
+    def paged_request(
+        reg: LTIRegistration,
+        method: str,
+        url: str,
+        *,
+        scopes: list[str],
+        headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
+    ) -> AdvantageResponse:
+        seen_urls.append(url)
+        page_idx = len(seen_urls)
+        start = (page_idx - 1) * per_page
+        members = [
+            {"user_id": f"u-{i}", "roles": ["Learner"]} for i in range(start, start + per_page)
+        ]
+        hdrs = (
+            {"link": f'</nrps/memberships?page={page_idx + 1}>; rel="next"'}
+            if page_idx < total_pages
+            else {}
+        )
+        return _json_response({"members": members}, headers=hdrs)
+
+    adapter = NrpsConnectorAdapter(nrps_connector)
+    with patch(
+        "engage.connectors.adapters.lti_nrps.advantage_request",
+        side_effect=paged_request,
+    ):
+        enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
+
+    assert len(enrollments) == total_pages * per_page
+    assert len(seen_urls) == total_pages
+    assert "limit=500" in seen_urls[0]
+    assert "role=" in seen_urls[0]
+    assert seen_urls[1] == f"{ISSUER}/nrps/memberships?page=2"
+
+    # Existing limit parameter is preserved without duplication.
+    lti_context.nrps_memberships_url = f"{ISSUER}/nrps/memberships?role=Learner&limit=200"
+    lti_context.save(update_fields=["nrps_memberships_url"])
+    with patch(
+        "engage.connectors.adapters.lti_nrps.advantage_request",
+        return_value=_json_response({"members": []}),
+    ) as mock_adv:
+        list(adapter.iter_enrollments(nrps_course.external_id))
+    assert mock_adv.call_args.args[2] == f"{ISSUER}/nrps/memberships?role=Learner&limit=200"
+
+
+@pytest.mark.django_db
+def test_nrps_relative_next_link_resolution_and_invalid_links(
+    nrps_connector: Connector,
+    nrps_course: Course,
+) -> None:
+    """Relative next links resolve against current_url; off-origin or bad chars fail forbidden."""
+    calls: list[str] = []
+
+    def rel_request(
+        reg: LTIRegistration,
+        method: str,
+        url: str,
+        *,
+        scopes: list[str],
+        headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
+    ) -> AdvantageResponse:
+        calls.append(url)
+        if len(calls) == 1:
+            return _json_response(
+                {"members": [{"user_id": "u1", "roles": ["Learner"]}]},
+                headers={"link": '</courses/1/members?page=2>; rel="next"'},
+            )
+        return _json_response({"members": [{"user_id": "u2", "roles": ["Learner"]}]})
+
+    adapter = NrpsConnectorAdapter(nrps_connector)
+    with patch("engage.connectors.adapters.lti_nrps.advantage_request", side_effect=rel_request):
+        enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
+
+    assert [e.member.external_user_id for e in enrollments] == ["u1", "u2"]
+    assert calls[1] == f"{ISSUER}/courses/1/members?page=2"
+
+    for bad_link in (
+        '<https://evil.example.com/nrps?page=2>; rel="next"',
+        '<//evil.example.com/nrps?page=2>; rel="next"',
+        '</courses/1/members\n?page=2>; rel="next"',
+    ):
+        with patch(
+            "engage.connectors.adapters.lti_nrps.advantage_request",
+            return_value=_json_response({"members": []}, headers={"link": bad_link}),
+        ):
+            with pytest.raises(ConnectorHttpError) as exc_info:
+                list(adapter.iter_enrollments(nrps_course.external_id))
+        assert exc_info.value.error_code == "forbidden"
+
+
+@pytest.mark.django_db
+def test_nrps_oversized_response_under_guarded_transport_maps_to_too_large(
+    registration: LTIRegistration,
+    nrps_connector: Connector,
+    nrps_course: Course,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Oversized guarded NRPS response translates ResponseTooLarge to too_large."""
+    registration.source = LTIRegistration.Source.DYNAMIC
+    registration.save(update_fields=["source"])
+
+    def oversized_guard(*args: Any, **kwargs: Any) -> Any:
+        raise ResponseTooLarge(NRPS_RESPONSE_MAX_BYTES)
+
+    adapter = NrpsConnectorAdapter(nrps_connector)
+    with (
+        patch("engage.lti.advantage.fetch_service_token", return_value="svc-tok"),
+        patch("engage.lti.advantage.guarded_request", side_effect=oversized_guard),
+    ):
+        with pytest.raises(ConnectorHttpError) as exc_info:
+            list(adapter.iter_enrollments(nrps_course.external_id))
+    assert exc_info.value.error_code == "too_large"
+
+
+@pytest.mark.django_db
+def test_nrps_limit_skipped_when_url_near_max_length_and_small_page_pagination(
+    nrps_connector: Connector,
+    nrps_course: Course,
+    lti_context: LTIContext,
+) -> None:
+    """Near-1000-char URLs keep valid length, and small LMS pages can paginate up to limit."""
+    from engage.lti.advantage import MAX_SERVICE_URL_LENGTH
+
+    base = f"{ISSUER}/nrps/memberships?"
+    long_url = base + "x=" + ("a" * (MAX_SERVICE_URL_LENGTH - len(base) - 4))
+    assert len(long_url) <= MAX_SERVICE_URL_LENGTH
+    assert len(long_url) + len("&limit=500") > MAX_SERVICE_URL_LENGTH
+    lti_context.nrps_memberships_url = long_url
+    lti_context.save(update_fields=["nrps_memberships_url"])
+
+    adapter = NrpsConnectorAdapter(nrps_connector)
+    with patch(
+        "engage.connectors.adapters.lti_nrps.advantage_request",
+        return_value=_json_response({"members": []}),
+    ) as mock_adv:
+        list(adapter.iter_enrollments(nrps_course.external_id))
+    assert mock_adv.call_args.args[2] == long_url
+
+    # Platform capping pages to 50 members succeeds past 105 pages under default max_pages=None.
+    lti_context.nrps_memberships_url = f"{ISSUER}/nrps/memberships"
+    lti_context.save(update_fields=["nrps_memberships_url"])
+    total_pages = 110
+    per_page = 50
+    seen_pages = 0
+
+    def small_paged_request(
+        reg: LTIRegistration,
+        method: str,
+        url: str,
+        *,
+        scopes: list[str],
+        headers: dict[str, str] | None = None,
+        max_bytes: int = 0,
+    ) -> AdvantageResponse:
+        nonlocal seen_pages
+        seen_pages += 1
+        start = (seen_pages - 1) * per_page
+        members = [
+            {"user_id": f"small-{i}", "roles": ["Learner"]} for i in range(start, start + per_page)
+        ]
+        hdrs = (
+            {"link": f'</nrps/memberships?page={seen_pages + 1}>; rel="next"'}
+            if seen_pages < total_pages
+            else {}
+        )
+        return _json_response({"members": members}, headers=hdrs)
+
+    with patch(
+        "engage.connectors.adapters.lti_nrps.advantage_request",
+        side_effect=small_paged_request,
+    ):
+        enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
+    assert len(enrollments) == total_pages * per_page
+    assert seen_pages == total_pages

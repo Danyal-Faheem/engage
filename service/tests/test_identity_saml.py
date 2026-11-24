@@ -1241,7 +1241,21 @@ def test_saml_two_hop_preserves_existing_session_and_launch_grant_across_cross_s
     browser.cookies[settings.SESSION_COOKIE_NAME] = session_cookie_val
     comp_res = browser.get(complete_url, secure=True)
     assert comp_res.status_code == 302
-    assert comp_res["Location"] == f"/c/{ctx2.id}/"
+    assert comp_res["Location"] == reverse("identity:confirm_link")
+    prompt_res = browser.get(comp_res["Location"], secure=True)
+    assert prompt_res.status_code == 200
+    assert b"Continue and link account" in prompt_res.content
+
+    comp_doc = etree.HTML(prompt_res.content)
+    confirm_token = comp_doc.xpath("//input[@name='token']")[0].get("value")
+    assert confirm_token
+    confirm_res = browser.post(
+        reverse("identity:confirm_link"),
+        {"token": confirm_token, "decision": "confirm"},
+        secure=True,
+    )
+    assert confirm_res.status_code == 302
+    assert confirm_res["Location"] == f"/c/{ctx2.id}/"
 
     # Both LaunchGrants (Course 1 prior + Course 2 new) are active under the cycled session!
     final_session_digest = hashlib.sha256(
@@ -1688,3 +1702,83 @@ def test_saml_ecdsa_sp_authn_request_and_ecdsa_idp_assertion(
     assert comp_res.status_code == 302
     assert comp_res["Location"] == "/events/"
     assert ProviderAccount.objects.filter(provider=provider, external_user_id="ec-user-42").exists()
+
+
+@pytest.mark.django_db
+def test_saml_first_binding_confirmation_cancel_preserves_unlinked_and_anonymous() -> None:
+    """Canceling /auth/confirm-link/ after SAML auth creates no LTIIdentity and stays anonymous."""
+    _, idp_key_pem, idp_cert_pem = _generate_rsa_cert("idp.example.edu")
+    provider, config = _create_saml_provider(
+        idp_cert_pem=idp_cert_pem,
+        email_attribute="mail",
+        display_name_attribute="displayName",
+    )
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-saml-cancel",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+        login_provider=provider,
+        enabled=True,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-cancel")
+    ctx = LTIContext.objects.create(deployment=dep, context_id="course-cancel", title="Cancel 101")
+
+    raw_token = "pending-tok-saml-cancel"
+    raw_corr = "corr-saml-cancel"
+    PendingLaunch.objects.create(
+        token_hash=_digest(raw_token),
+        correlation_hash=_digest(raw_corr),
+        registration=reg,
+        deployment=dep,
+        context=ctx,
+        subject="lti-saml-cancel-sub",
+        resource_link_id="rl-cancel",
+        recognized_roles=["Learner"],
+        expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    browser = Client()
+    browser.cookies[CORRELATION_COOKIE] = raw_corr
+
+    cont_res = browser.get(reverse("lti:continue", kwargs={"token": raw_token}), secure=True)
+    assert cont_res.status_code == 302
+    authn_doc, relay_state, _ = _extract_authn_request_from_location(cont_res["Location"])
+    req_id = authn_doc.get("ID")
+    assert req_id
+
+    resp_xml = _build_saml_response_element(
+        config,
+        in_response_to=req_id,
+        nameid="saml-cancel-user",
+        attributes={"mail": "cancel@example.edu", "displayName": "Cancel User"},
+        sign_assertion=True,
+        idp_key_pem=idp_key_pem,
+        idp_cert_pem=idp_cert_pem,
+    )
+    acs_res = browser.post(
+        reverse("identity:saml_acs", kwargs={"provider_id": provider.id}),
+        {"SAMLResponse": _encode_xml(resp_xml), "RelayState": relay_state},
+        secure=True,
+    )
+    assert acs_res.status_code == 303
+
+    comp_res = browser.get(acs_res["Location"], secure=True)
+    assert comp_res.status_code == 302
+    assert comp_res["Location"] == reverse("identity:confirm_link")
+    prompt_res = browser.get(comp_res["Location"], secure=True)
+    assert prompt_res.status_code == 200
+    assert "_auth_user_id" not in browser.session
+
+    comp_doc = etree.HTML(prompt_res.content)
+    confirm_token = comp_doc.xpath("//input[@name='token']")[0].get("value")
+    assert confirm_token
+    cancel_res = browser.post(
+        reverse("identity:confirm_link"),
+        {"token": confirm_token, "decision": "cancel"},
+        secure=True,
+    )
+    assert cancel_res.status_code == 302
+    assert cancel_res["Location"] == "/login"
+    assert "_auth_user_id" not in browser.session
+    assert not LTIIdentity.objects.filter(registration=reg, subject="lti-saml-cancel-sub").exists()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 import requests
@@ -14,7 +14,10 @@ from engage.http_guard import GuardError, ResponseTooLarge, guarded_request, rea
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIRegistration
 
-from .base import OAuthExchangeError, Profile
+from .base import LaunchSubjectCheck, OAuthExchangeError, Profile
+
+if TYPE_CHECKING:
+    from engage.lti.models import PendingLaunch
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +138,21 @@ class CanvasOAuthAdapter:
     """OAuth2 authorization-code adapter for a Canvas institution."""
 
     uses_pkce = False
+
+    def verify_launch_subject(self, profile: Profile, pending: PendingLaunch) -> LaunchSubjectCheck:
+        """Verify Canvas OAuth user ID against ``pending.lms_user_id`` when available.
+
+        Args:
+            profile: Sanitized user profile returned by Canvas OAuth2.
+            pending: Pending LTI launch awaiting binding.
+
+        Returns:
+            ``"verified"`` when matched, ``"mismatch"`` on conflict, or ``"confirm_required"``
+            when the launch carried no ``canvas_user_id`` custom parameter.
+        """
+        if pending.lms_user_id:
+            return "verified" if profile.external_user_id == pending.lms_user_id else "mismatch"
+        return "confirm_required"
 
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the adapter with a Canvas LoginProvider.

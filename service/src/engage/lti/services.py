@@ -80,6 +80,7 @@ LTI_TARGET_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/target_link_uri"
 LTI_ROLES_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/roles"
 LTI_CONTEXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/context"
 LTI_CUSTOM_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/custom"
+LTI_EXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/ext"
 LTI_NRPS_CLAIM = "https://purl.imsglobal.org/spec/lti-nrps/claim/namesroleservice"
 LTI_AGS_CLAIM = "https://purl.imsglobal.org/spec/lti-ags/claim/endpoint"
 LAUNCH_PRESENTATION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/launch_presentation"
@@ -362,7 +363,8 @@ class ValidatedLaunch:
     ags_lineitems_url: str = ""
     ags_lineitem_url: str = ""
     ags_scopes: tuple[str, ...] = ()
-    canvas_course_id: str = ""
+    lms_course_id: str = ""
+    lms_user_id: str = ""
 
 
 def _digest(value: str) -> str:
@@ -1098,7 +1100,7 @@ def _validate_issuer_return_url(
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
-        and registration.login_provider.kind in {"openedx", "moodle", "canvas"}
+        and registration.login_provider.kind in LoginProvider.LMS_KINDS
     ):
         base_url = registration.login_provider.base_url
         if base_url:
@@ -1312,16 +1314,49 @@ def validate_launch_claims(
 
     resource_link_id = ""
     engage_target = ""
-    canvas_course_id = ""
+    lms_course_id = ""
+    lms_user_id = ""
     deep_linking: dict[str, Any] | None = None
     is_canvas_registration = (
         registration.platform_family.casefold() == "canvas"
         or (
-            registration.login_provider is not None
-            and registration.login_provider.kind == "canvas"
+            registration.login_provider is not None and registration.login_provider.kind == "canvas"
         )
         or _normalized_site(registration.issuer) == CANVAS_SHARED_ISSUER
     )
+    is_openedx_registration = registration.platform_family.casefold() == "openedx" or (
+        registration.login_provider is not None and registration.login_provider.kind == "openedx"
+    )
+
+    custom = claims.get(LTI_CUSTOM_CLAIM)
+    if isinstance(custom, dict) and is_canvas_registration:
+        raw_canvas_user_id = custom.get("canvas_user_id")
+        if raw_canvas_user_id is not None and raw_canvas_user_id != "$Canvas.user.id":
+            if (
+                isinstance(raw_canvas_user_id, bool)
+                or not isinstance(raw_canvas_user_id, str | int)
+                or not (uid_text := str(raw_canvas_user_id).strip())
+                or len(uid_text) > 255
+                or any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in uid_text)
+            ):
+                raise LTIValidationError("Canvas user ID is invalid.")
+            lms_user_id = uid_text
+
+    if is_openedx_registration:
+        ext_claim = claims.get(LTI_EXT_CLAIM)
+        raw_username: Any = ext_claim.get("user_username") if isinstance(ext_claim, dict) else None
+        if not isinstance(raw_username, str) or not raw_username.strip():
+            raw_username = claims.get("preferred_username")
+        if isinstance(raw_username, str):
+            cleaned_username = raw_username.strip()
+            if (
+                cleaned_username
+                and len(cleaned_username) <= 255
+                and not any(
+                    ord(ch) <= 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in cleaned_username
+                )
+            ):
+                lms_user_id = cleaned_username
 
     if message_type == RESOURCE_LAUNCH_MESSAGE:
         resource_link = claims.get(LTI_RESOURCE_LINK_CLAIM)
@@ -1329,7 +1364,6 @@ def validate_launch_claims(
             raise LTIValidationError
         resource_link_id = _required_string(resource_link, "id", max_length=512)
 
-        custom = claims.get(LTI_CUSTOM_CLAIM)
         if isinstance(custom, dict):
             raw_target = custom.get("engage_target", "")
             if isinstance(raw_target, str) and len(raw_target) <= 64:
@@ -1342,7 +1376,7 @@ def validate_launch_claims(
                     or not _CANVAS_COURSE_ID.fullmatch(str(raw_canvas_course_id))
                 ):
                     raise LTIValidationError("Canvas course ID is invalid.")
-                canvas_course_id = str(raw_canvas_course_id)
+                lms_course_id = str(raw_canvas_course_id)
 
     elif message_type == DEEP_LINKING_REQUEST_MESSAGE:
         if not ELEVATED_ROLES.intersection(recognized_roles):
@@ -1456,7 +1490,8 @@ def validate_launch_claims(
         ags_lineitems_url=ags_lineitems_url,
         ags_lineitem_url=ags_lineitem_url,
         ags_scopes=ags_scopes,
-        canvas_course_id=canvas_course_id,
+        lms_course_id=lms_course_id,
+        lms_user_id=lms_user_id,
     )
 
 
@@ -1819,9 +1854,7 @@ def approve_registration(
                     locked.login_provider_id is None
                     and old.login_provider_id is not None
                     and old.login_provider is not None
-                    and provider_matches_registration_for_transfer(
-                        old.login_provider, locked, old
-                    )
+                    and provider_matches_registration_for_transfer(old.login_provider, locked, old)
                 ):
                     locked.login_provider_id = old.login_provider_id
                     locked.login_provider = old.login_provider

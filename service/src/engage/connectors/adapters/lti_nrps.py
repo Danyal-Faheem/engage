@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import math
 from collections.abc import Iterator, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from django.conf import settings
 
@@ -13,6 +16,7 @@ from engage.connectors.http import ConnectorHttpError, _extract_next_link, endpo
 from engage.connectors.models import Connector, Course
 from engage.http_guard import origin_of
 from engage.lti.advantage import (
+    MAX_SERVICE_URL_LENGTH,
     LTIAdvantageError,
     LTIAdvantageTokenError,
     advantage_request,
@@ -29,10 +33,15 @@ from .base import (
     RemoteMember,
 )
 
+if TYPE_CHECKING:
+    from engage.lti.models import LTIContext
+
 logger = logging.getLogger(__name__)
 
 NRPS_READONLY_SCOPE = "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly"
 NRPS_MEDIA_TYPE = "application/vnd.ims.lti-nrps.v2.membershipcontainer+json"
+NRPS_DEFAULT_PAGE_LIMIT = 500
+NRPS_RESPONSE_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_MAX_PAGES = 50
 MAX_EXTERNAL_USER_ID_LENGTH = 512
 
@@ -41,10 +50,52 @@ _MEMBERSHIP_URI_PREFIXES = (
     "https://purl.imsglobal.org/vocab/lis/v2/membership",
 )
 _STAFF_CONTEXT_ROLES = frozenset({"Instructor", "TeachingAssistant", "Administrator"})
-_LEARNER_CONTEXT_ROLES = frozenset(
-    {"Learner", "Student", "Member", "ContentDeveloper", "Manager", "Mentor", "Observer"}
-)
+_LEARNER_CONTEXT_ROLES = frozenset({"Learner", "Student", "Member"})
 _ALLOWED_CONTEXT_ROLES = _STAFF_CONTEXT_ROLES | _LEARNER_CONTEXT_ROLES
+
+
+def nrps_course_external_id(deployment_id: str, context_id: str) -> str:
+    """Build a bounded unique ``Course.external_id`` for an LTI NRPS course.
+
+    Args:
+        deployment_id: LTI deployment identifier.
+        context_id: LTI context identifier.
+
+    Returns:
+        Bounded external identifier up to 255 characters.
+    """
+    raw = f"{deployment_id}:{context_id}"
+    if len(raw) <= 255:
+        return raw
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return f"{raw[:190]}:{digest}"
+
+
+def _with_page_limit(url: str, page_limit: int) -> str:
+    """Append ``limit=<page_limit>`` to ``url`` when no ``limit`` parameter is set.
+
+    Args:
+        url: Initial NRPS memberships URL.
+        page_limit: Desired page size limit.
+
+    Returns:
+        URL with ``limit`` appended while preserving existing query parameters, or the original
+        ``url`` if ``limit`` is already set, ``page_limit <= 0``, or appending exceeds
+        ``MAX_SERVICE_URL_LENGTH``.
+    """
+    if page_limit <= 0:
+        return url
+    parts = urlsplit(url)
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    if any(key == "limit" for key, _ in params):
+        return url
+    params.append(("limit", str(page_limit)))
+    candidate = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment)
+    )
+    if len(candidate) > MAX_SERVICE_URL_LENGTH:
+        return url
+    return candidate
 
 
 def _map_nrps_roles(raw_roles: Any) -> Literal["teaching_staff", "learner"] | None:
@@ -52,8 +103,10 @@ def _map_nrps_roles(raw_roles: Any) -> Literal["teaching_staff", "learner"] | No
 
     Only ``vocab/lis/v2/membership`` context roles (including sub-roles such as
     ``membership/Instructor#PrimaryInstructor``) and bare context role names are inspected.
-    System (``system/person#...``), institution (``institution/person#...``), empty, and
-    unrecognized roles are ignored so platform-only accounts are neither enrolled nor escalated.
+    System (``system/person#...``), institution (``institution/person#...``), ``Mentor``,
+    ``Observer``, standalone ``ContentDeveloper``/``Manager``, empty, and unrecognized roles are
+    ignored so non-enrolled accounts are neither enrolled nor escalated. ``ContentDeveloper``
+    or ``Manager`` paired with a staff role still maps to ``"teaching_staff"``.
 
     Args:
         raw_roles: Raw ``roles`` value from an NRPS member dictionary.
@@ -135,15 +188,23 @@ def _translate_advantage_error(exc: LTIAdvantageError, *, endpoint: str = "") ->
 class NrpsConnectorAdapter(ConnectorAdapter):
     """Connector adapter for LTI Advantage NRPS 2.0 course membership rosters."""
 
-    def __init__(self, connector: Connector, *, max_pages: int = DEFAULT_MAX_PAGES) -> None:
+    def __init__(
+        self,
+        connector: Connector,
+        *,
+        max_pages: int | None = None,
+        page_limit: int = NRPS_DEFAULT_PAGE_LIMIT,
+    ) -> None:
         """Initialize the NRPS adapter.
 
         Args:
             connector: Target ``Connector`` instance with ``kind == Connector.Kind.LTI_NRPS``.
-            max_pages: Maximum pagination pages to fetch per roster sync.
+            max_pages: Optional override for maximum pagination pages per roster sync.
+            page_limit: Desired page size limit appended to the initial memberships URL.
         """
         self.connector = connector
-        self.max_pages = max_pages
+        self._max_pages = max_pages
+        self.page_limit = page_limit
 
     def capabilities(self) -> frozenset[Capability]:
         """Return the capabilities supported by this adapter.
@@ -152,6 +213,19 @@ class NrpsConnectorAdapter(ConnectorAdapter):
             Frozenset containing ``ENROLLMENTS`` and ``USER_IDS_IN_ROSTER``.
         """
         return frozenset({Capability.ENROLLMENTS, Capability.USER_IDS_IN_ROSTER})
+
+    def external_course_id_for(self, context: LTIContext) -> str | None:
+        """Return the NRPS course external ID when the context has an NRPS memberships URL.
+
+        Args:
+            context: LTI context from a launch.
+
+        Returns:
+            Bounded ``deployment_id:context_id`` external ID, or ``None`` if NRPS is unconfigured.
+        """
+        if not context.nrps_memberships_url:
+            return None
+        return nrps_course_external_id(context.deployment.deployment_id, context.context_id)
 
     def get_course(self, external_id: str) -> RemoteCourse | None:
         """Unsupported for NRPS connectors (no course catalogue endpoint)."""
@@ -248,8 +322,13 @@ class NrpsConnectorAdapter(ConnectorAdapter):
             ) from exc
 
         max_enrollments = int(getattr(settings, "ENGAGE_SYNC_MAX_ENROLLMENTS", 50000))
+        effective_max_pages = (
+            self._max_pages
+            if self._max_pages is not None
+            else max(DEFAULT_MAX_PAGES, math.ceil(max_enrollments / 50) + 5)
+        )
         seen_urls: set[str] = set()
-        current_url: str | None = initial_url
+        current_url: str | None = _with_page_limit(initial_url, self.page_limit)
         page_count = 0
         emitted = 0
 
@@ -263,7 +342,7 @@ class NrpsConnectorAdapter(ConnectorAdapter):
             seen_urls.add(current_url)
 
             page_count += 1
-            if page_count > self.max_pages:
+            if page_count > effective_max_pages:
                 raise ConnectorHttpError(
                     "too_large",
                     message="Exceeded maximum NRPS page count limit",
@@ -278,6 +357,7 @@ class NrpsConnectorAdapter(ConnectorAdapter):
                     current_url,
                     scopes=[NRPS_READONLY_SCOPE],
                     headers={"Accept": NRPS_MEDIA_TYPE},
+                    max_bytes=NRPS_RESPONSE_MAX_BYTES,
                 )
             except LTIAdvantageError as exc:
                 raise _translate_advantage_error(exc, endpoint=endpoint) from exc
@@ -375,8 +455,16 @@ class NrpsConnectorAdapter(ConnectorAdapter):
                 if emitted > max_enrollments:
                     return
 
-            next_url = _extract_next_link(resp.headers.get("link", ""))
-            if next_url is not None:
+            raw_next = _extract_next_link(resp.headers.get("link", ""))
+            next_url: str | None = None
+            if raw_next is not None:
+                if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in raw_next):
+                    raise ConnectorHttpError(
+                        "forbidden",
+                        message="NRPS pagination next URL contains invalid characters",
+                        endpoint=endpoint,
+                    )
+                next_url = urljoin(current_url, raw_next)
                 try:
                     next_origin = origin_of(next_url)
                 except ValueError as exc:
@@ -402,4 +490,11 @@ class NrpsConnectorAdapter(ConnectorAdapter):
             current_url = next_url
 
 
-__all__ = ["NRPS_MEDIA_TYPE", "NRPS_READONLY_SCOPE", "NrpsConnectorAdapter"]
+__all__ = [
+    "NRPS_DEFAULT_PAGE_LIMIT",
+    "NRPS_MEDIA_TYPE",
+    "NRPS_READONLY_SCOPE",
+    "NRPS_RESPONSE_MAX_BYTES",
+    "NrpsConnectorAdapter",
+    "nrps_course_external_id",
+]

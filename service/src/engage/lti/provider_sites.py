@@ -157,7 +157,7 @@ def provider_matches_issuer_site(provider: LoginProvider | None, issuer: str) ->
     Returns:
         Whether the provider is an LMS-native provider for the issuer.
     """
-    if provider is None or provider.kind not in {"openedx", "moodle", "canvas"}:
+    if provider is None or provider.kind not in LoginProvider.LMS_KINDS:
         return False
     try:
         provider_site = normalize_site_url(provider.base_url)

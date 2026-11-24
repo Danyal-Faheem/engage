@@ -15,7 +15,14 @@ from .base import (
     SiteGroupAdapter,
 )
 from .canvas import CANVAS_ALLOWLIST, CanvasConnectorAdapter
-from .lti_nrps import NRPS_MEDIA_TYPE, NRPS_READONLY_SCOPE, NrpsConnectorAdapter
+from .lti_nrps import (
+    NRPS_DEFAULT_PAGE_LIMIT,
+    NRPS_MEDIA_TYPE,
+    NRPS_READONLY_SCOPE,
+    NRPS_RESPONSE_MAX_BYTES,
+    NrpsConnectorAdapter,
+    nrps_course_external_id,
+)
 from .moodle import MOODLE_ALLOWLIST, MOODLE_FUNCTIONS, MoodleConnectorAdapter
 from .openedx import OPENEDX_ALLOWLIST, OpenEdxConnectorAdapter
 
@@ -49,9 +56,12 @@ __all__ = [
     "MOODLE_ALLOWLIST",
     "MOODLE_FUNCTIONS",
     "MoodleConnectorAdapter",
+    "NRPS_DEFAULT_PAGE_LIMIT",
     "NRPS_MEDIA_TYPE",
     "NRPS_READONLY_SCOPE",
+    "NRPS_RESPONSE_MAX_BYTES",
     "NrpsConnectorAdapter",
+    "nrps_course_external_id",
     "RemoteSiteGroup",
     "SiteGroupAdapter",
     "OPENEDX_ALLOWLIST",

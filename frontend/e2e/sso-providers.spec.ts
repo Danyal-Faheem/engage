@@ -154,7 +154,7 @@ test.describe("institutional SSO (OIDC + SAML 2.0)", () => {
       `engage_seed_fake_sso --base-url ${FRONTEND_URL} --backend-url ${BACKEND_URL} --link-lti-provider saml`,
     );
 
-    // 3. Fresh browser context launches ROBO101 -> authenticates via Campus SAML -> adopts orphan identity & membership.
+    // 3. Fresh browser context launches ROBO101 -> authenticates via Campus SAML -> confirms orphan adoption & membership.
     const ssoContext = await browser.newContext();
     const page = await ssoContext.newPage();
     await page.goto("/fake_lms/launch/?persona=learner&kind=resource");
@@ -162,6 +162,10 @@ test.describe("institutional SSO (OIDC + SAML 2.0)", () => {
       page.getByRole("heading", { level: 1, name: "Sign In with Campus SAML" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Campus Student" }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Confirm account link" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Continue and link account" }).click();
     await page.waitForURL(/\/c\/[0-9a-f-]{36}\/$/);
     await expect(page.getByTestId("user-menu")).toBeVisible();
 
@@ -187,6 +191,10 @@ test.describe("institutional SSO (OIDC + SAML 2.0)", () => {
       page.getByRole("heading", { level: 1, name: "Sign In with Campus SAML" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Campus Student" }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Confirm account link" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Continue and link account" }).click();
     await page.waitForURL(/\/c\/[0-9a-f-]{36}\/$/);
     await expect(page.getByTestId("user-menu")).toBeVisible();
 

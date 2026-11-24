@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import jwt
@@ -14,7 +14,10 @@ from django.core.cache import cache
 
 from engage.identity.models import LoginProvider
 
-from .base import OAuthExchangeError, Profile
+from .base import LaunchSubjectCheck, OAuthExchangeError, Profile
+
+if TYPE_CHECKING:
+    from engage.lti.models import PendingLaunch
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +39,25 @@ class OpenEdxOAuthAdapter:
     JWKS_CACHE_TIMEOUT = 600
     JWKS_NEGATIVE_CACHE_TIMEOUT = 60
     uses_pkce = True
+
+    def verify_launch_subject(self, profile: Profile, pending: PendingLaunch) -> LaunchSubjectCheck:
+        """Verify Open edX OAuth identity against ``pending.lms_user_id`` when available.
+
+        Args:
+            profile: Sanitized user profile returned by Open edX OAuth2.
+            pending: Pending LTI launch awaiting binding.
+
+        Returns:
+            ``"verified"`` when matched or when no Open edX username claim was sent;
+            ``"mismatch"`` when ``pending.lms_user_id`` disagrees.
+        """
+        if pending.lms_user_id:
+            if profile.external_user_id == pending.lms_user_id or (
+                profile.username and profile.username.casefold() == pending.lms_user_id.casefold()
+            ):
+                return "verified"
+            return "mismatch"
+        return "verified"
 
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the adapter with a LoginProvider instance.

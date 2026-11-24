@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Confirm Account Link - Engage</title>
+  <style>
+    :root {
+      --bg: #fafaf9;
+      --card-bg: #ffffff;
+      --text-main: #1c1917;
+      --text-muted: #57534e;
+      --border: #e7e5e4;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --warn-bg: #fefce8;
+      --warn-border: #fde047;
+      --warn-text: #713f12;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0c0a09;
+        --card-bg: #1c1917;
+        --text-main: #f5f5f4;
+        --text-muted: #d6d3d1;
+        --border: #292524;
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --warn-bg: #422006;
+        --warn-border: #854d0e;
+        --warn-text: #fef08a;
+      }
+    }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg);
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      box-sizing: border-box;
+    }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 32px;
+      max-width: 460px;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    p {
+      margin: 0 0 16px;
+      font-size: 16px;
+      line-height: 1.5;
+      color: var(--text-muted);
+    }
+    .details {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    .details dt {
+      font-weight: 600;
+      color: var(--text-main);
+      margin-top: 8px;
+    }
+    .details dt:first-child {
+      margin-top: 0;
+    }
+    .details dd {
+      margin: 2px 0 0;
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+    .notice {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 14px;
+      line-height: 1.45;
+      margin-bottom: 20px;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 44px;
+      box-sizing: border-box;
+      padding: 12px 20px;
+      font-size: 16px;
+      font-weight: 600;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .btn-primary {
+      color: #ffffff;
+      background-color: var(--accent);
+    }
+    .btn-primary:hover {
+      background-color: var(--accent-hover);
+    }
+    .btn-secondary {
+      color: var(--text-main);
+      background-color: var(--card-bg);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover {
+      background-color: var(--bg);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Confirm account link</h1>
+    <p>Verify that you started this LMS launch before linking it to your Engage account.</p>
+
+    <dl class="details">
+      <dt>Signed in as</dt>
+      <dd>{{ user_display_name }}{% if user_email %} ({{ user_email }}){% endif %}</dd>
+      <dt>Identity provider</dt>
+      <dd>{{ provider_name }}</dd>
+      {% if course_title %}
+      <dt>Course</dt>
+      <dd>{{ course_title }}</dd>
+      {% endif %}
+      <dt>LMS issuer</dt>
+      <dd>{{ issuer }}</dd>
+    </dl>
+
+    <div class="notice">
+      Linking connects future launches from this LMS course user to your Engage account. Only continue if you just launched Engage from your LMS.
+    </div>
+
+    <form method="post" action="{% url 'identity:confirm_link' %}" class="actions">
+      {% csrf_token %}
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" name="decision" value="confirm" class="btn btn-primary">
+        Continue and link account
+      </button>
+      <button type="submit" name="decision" value="cancel" class="btn btn-secondary">
+        Cancel
+      </button>
+    </form>
+  </main>
+</body>
+</html>

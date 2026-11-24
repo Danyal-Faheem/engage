@@ -32,6 +32,7 @@ from engage.http_guard import (
     read_capped_body,
     url_is_under_site,
 )
+from engage.identity.models import LoginProvider
 
 from .models import LTIRegistration, ToolKey
 from .services import _matches_issuer_site, _parse_url_origin
@@ -260,7 +261,7 @@ def is_allowed_service_url(url: str, registration: LTIRegistration) -> bool:
     if (
         getattr(registration, "login_provider_id", None) is not None
         and registration.login_provider is not None
-        and registration.login_provider.kind in {"openedx", "moodle", "canvas"}
+        and registration.login_provider.kind in LoginProvider.LMS_KINDS
         and registration.login_provider.base_url
     ):
         candidate_sites.append((registration.login_provider.base_url, True))
@@ -642,7 +643,12 @@ def advantage_request(
                     allow_private=_allow_private(),
                     timeout=SERVICE_TIMEOUT,
                 )
-            except (GuardError, ResponseTooLarge):
+            except ResponseTooLarge:
+                raise LTIAdvantageError(
+                    "response_too_large",
+                    detail="LTI service response exceeded maximum allowed size.",
+                ) from None
+            except GuardError:
                 raise LTIAdvantageError(
                     "service_request_failed", detail="LTI service request failed."
                 ) from None

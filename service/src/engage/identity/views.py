@@ -6,14 +6,14 @@ import hashlib
 import logging
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
-from django.shortcuts import redirect
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
@@ -23,9 +23,12 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from engage.accounts.models import User
 from engage.identity.adapters import get_adapter
 from engage.identity.adapters.base import OAuthExchangeError, Profile
 from engage.identity.flows import (
+    PENDING_LTI_LINK_SESSION_KEY,
+    complete_lti_session_login,
     complete_provider_login,
     get_saml_flow_cookie,
     initiate_provider_login,
@@ -40,7 +43,8 @@ from engage.identity.saml import (
     render_sp_metadata,
     verify_saml_response,
 )
-from engage.lti.models import LaunchGrant
+from engage.identity.services import is_adoptable_lti_orphan
+from engage.lti.models import LaunchGrant, LTIIdentity, PendingLaunch
 from engage.lti.services import (
     PublicUrlNotConfiguredError,
     correlation_matches,
@@ -261,6 +265,203 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
         next_path=attempt.next_path,
         pending_launch=attempt.pending_launch,
     )
+
+
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+@never_cache
+@xframe_options_deny
+@sensitive_post_parameters("token")
+@sensitive_variables("stored_token", "posted_token")
+def confirm_lti_link_view(request: HttpRequest) -> HttpResponse:
+    """Display, confirm, or cancel a pending first-time LTI-to-account binding.
+
+    Args:
+        request: Incoming GET or POST request for the confirmation step.
+
+    Returns:
+        Confirmation page on GET, redirect to the launch destination on confirm, ``/login`` on
+        cancel, or a rendered error response when the state is missing, invalid, or expired.
+    """
+
+    def _invalid_state() -> HttpResponse:
+        err = render_identity_error(
+            request,
+            code="state_invalid",
+            detail="Your account linking confirmation expired or is invalid. Please launch again.",
+            status_code=400,
+        )
+        err["Referrer-Policy"] = "same-origin"
+        err["Cache-Control"] = "no-store"
+        err["Pragma"] = "no-cache"
+        return err
+
+    def _parse_payload(
+        raw_payload: object,
+    ) -> tuple[str, datetime, uuid.UUID, uuid.UUID, uuid.UUID, str] | None:
+        if not isinstance(raw_payload, dict):
+            return None
+        token = raw_payload.get("token")
+        if not isinstance(token, str) or not token:
+            return None
+        try:
+            expires_at = datetime.fromisoformat(str(raw_payload.get("expires_at")))
+            pending_id = uuid.UUID(str(raw_payload.get("pending_launch_id")))
+            provider_id = uuid.UUID(str(raw_payload.get("provider_id")))
+            user_id = uuid.UUID(str(raw_payload.get("user_id")))
+        except (TypeError, ValueError):
+            return None
+        if timezone.is_naive(expires_at):
+            return None
+        return (
+            token,
+            expires_at,
+            pending_id,
+            provider_id,
+            user_id,
+            str(raw_payload.get("next_path") or "/"),
+        )
+
+    if request.method == "GET":
+        parsed = _parse_payload(request.session.get(PENDING_LTI_LINK_SESSION_KEY))
+        now = timezone.now()
+        if parsed is None or parsed[1] <= now:
+            return _invalid_state()
+        stored_token, _expires_at, pending_id, provider_id, user_id, _next_path = parsed
+        pending = (
+            PendingLaunch.objects.select_related("registration", "context")
+            .filter(pk=pending_id)
+            .first()
+        )
+        provider = LoginProvider.objects.filter(pk=provider_id, enabled=True).first()
+        user = User.objects.filter(pk=user_id).first()
+        if (
+            pending is None
+            or pending.expires_at <= now
+            or not pending.registration.enabled
+            or pending.registration.login_provider_id != provider_id
+            or provider is None
+            or user is None
+        ):
+            return _invalid_state()
+        existing_lti = (
+            LTIIdentity.objects.select_related("user")
+            .filter(registration=pending.registration, subject=pending.subject)
+            .first()
+        )
+        if existing_lti is not None and (
+            existing_lti.user_id == user.id or not is_adoptable_lti_orphan(existing_lti)
+        ):
+            return _invalid_state()
+        if not user.is_active:
+            err = render_identity_error(
+                request,
+                code="user_inactive",
+                detail="Your user account has been deactivated. Please contact an administrator.",
+                status_code=403,
+                title="Account Inactive",
+            )
+            err["Referrer-Policy"] = "same-origin"
+            err["Cache-Control"] = "no-store"
+            err["Pragma"] = "no-cache"
+            return err
+
+        course_title = pending.context.title if pending.context and pending.context.title else ""
+        response = render(
+            request,
+            "identity/confirm_lti_link.html",
+            {
+                "token": stored_token,
+                "user_display_name": user.display_name,
+                "user_email": user.email,
+                "provider_name": provider.name,
+                "course_title": course_title,
+                "issuer": pending.registration.issuer,
+            },
+        )
+        response["Cache-Control"] = "no-store"
+        response["Pragma"] = "no-cache"
+        response["X-Frame-Options"] = "DENY"
+        response["Referrer-Policy"] = "same-origin"
+        return response
+
+    payload = request.session.pop(PENDING_LTI_LINK_SESSION_KEY, None)
+    request.session.modified = True
+    parsed = _parse_payload(payload)
+    now = timezone.now()
+    if parsed is None or parsed[1] <= now:
+        return _invalid_state()
+    stored_token, _expires_at, pending_id, provider_id, user_id, next_path = parsed
+
+    posted_token = request.POST.get("token", "")
+    if (
+        not isinstance(posted_token, str)
+        or not posted_token
+        or not secrets.compare_digest(posted_token, stored_token)
+    ):
+        return _invalid_state()
+
+    decision = request.POST.get("decision", "")
+    if decision == "cancel":
+        response = redirect("/login")
+        response["X-Frame-Options"] = "DENY"
+        response["Referrer-Policy"] = "same-origin"
+        response["Cache-Control"] = "no-store"
+        return response
+    if decision != "confirm":
+        return _invalid_state()
+
+    with transaction.atomic():
+        pending = (
+            PendingLaunch.objects.select_for_update(of=("self",))
+            .select_related("registration", "deployment", "context")
+            .filter(pk=pending_id)
+            .first()
+        )
+        if (
+            pending is None
+            or pending.expires_at <= now
+            or not pending.registration.enabled
+            or pending.registration.login_provider_id != provider_id
+            or not LoginProvider.objects.filter(pk=provider_id, enabled=True).exists()
+        ):
+            return _invalid_state()
+
+        user = User.objects.filter(pk=user_id).first()
+        if user is None:
+            return _invalid_state()
+        if not user.is_active:
+            err = render_identity_error(
+                request,
+                code="user_inactive",
+                detail="Your user account has been deactivated. Please contact an administrator.",
+                status_code=403,
+                title="Account Inactive",
+            )
+            err["Referrer-Policy"] = "same-origin"
+            err["Cache-Control"] = "no-store"
+            return err
+
+        existing_lti = (
+            LTIIdentity.objects.select_for_update(of=("self",))
+            .select_related("user")
+            .filter(registration=pending.registration, subject=pending.subject)
+            .first()
+        )
+        if existing_lti is not None and (
+            existing_lti.user_id == user.id or not is_adoptable_lti_orphan(existing_lti)
+        ):
+            return _invalid_state()
+
+    response = complete_lti_session_login(
+        request,
+        pending,
+        user,
+        next_path=next_path,
+    )
+    response["Referrer-Policy"] = "same-origin"
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_GET

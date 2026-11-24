@@ -31,6 +31,28 @@ class InactiveUserError(IdentityError):
     """Raised when an existing account is deactivated."""
 
 
+def is_adoptable_lti_orphan(identity: LTIIdentity, *, user: User | None = None) -> bool:
+    """Return whether an ``LTIIdentity`` belongs to an adoptable unlinked LTI orphan account.
+
+    Args:
+        identity: Existing ``LTIIdentity`` candidate.
+        user: Optional pre-locked or pre-loaded ``User`` owning ``identity``.
+
+    Returns:
+        ``True`` if the owning account is active, email-less, non-staff, has no linked external
+        provider accounts, and owns no other ``LTIIdentity`` records.
+    """
+    owner = user if user is not None else identity.user
+    return (
+        owner.is_active is True
+        and owner.email is None
+        and not owner.is_staff
+        and not owner.is_superuser
+        and not ProviderAccount.objects.filter(user=owner).exists()
+        and not owner.lti_identities.exclude(pk=identity.pk).exists()
+    )
+
+
 def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
     """Resolve or create an Engage User from an external OAuth2 profile.
 
@@ -243,14 +265,7 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             locked_oauth_user = users_by_id[oauth_user.pk]
 
             # Adoption safety guard: only true unlinked LTI orphans can be adopted
-            is_orphan = (
-                old_user.is_active is True
-                and old_user.email is None
-                and not old_user.is_staff
-                and not old_user.is_superuser
-                and not ProviderAccount.objects.filter(user=old_user).exists()
-                and not old_user.lti_identities.exclude(pk=existing_identity.pk).exists()
-            )
+            is_orphan = is_adoptable_lti_orphan(existing_identity, user=old_user)
 
             if not is_orphan:
                 logger.warning(

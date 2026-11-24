@@ -247,7 +247,10 @@ def build_registration_request(
         ],
     }
     if canvas:
-        tool_configuration["custom_parameters"] = {"canvas_course_id": "$Canvas.course.id"}
+        tool_configuration["custom_parameters"] = {
+            "canvas_course_id": "$Canvas.course.id",
+            "canvas_user_id": "$Canvas.user.id",
+        }
     return {
         "application_type": "web",
         "response_types": ["id_token"],

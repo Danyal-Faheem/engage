@@ -832,3 +832,26 @@ def test_advantage_request_manual_session_rejects_oversize_and_redirect(
             max_bytes=512,
         )
     assert size_err.value.code == "response_too_large"
+
+
+@pytest.mark.django_db
+def test_advantage_request_guarded_transport_maps_response_too_large() -> None:
+    """Guarded dynamic registrations surface ResponseTooLarge as response_too_large."""
+    rotate_tool_key()
+    reg = _make_registration(source=LTIRegistration.Source.DYNAMIC)
+    with (
+        mock.patch("engage.lti.advantage.fetch_service_token", return_value="tok"),
+        mock.patch(
+            "engage.lti.advantage.guarded_request",
+            side_effect=http_guard.ResponseTooLarge(1024),
+        ),
+    ):
+        with pytest.raises(LTIAdvantageError) as exc_info:
+            advantage_request(
+                reg,
+                "GET",
+                f"{reg.issuer}/nrps",
+                scopes=[NRPS_SCOPE],
+                max_bytes=1024,
+            )
+    assert exc_info.value.code == "response_too_large"

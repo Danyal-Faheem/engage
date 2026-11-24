@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from django.test import Client
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -307,7 +308,7 @@ def test_canvas_launch_persists_and_refreshes_validated_course_id(
     first_response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
     assert first_response.status_code == 303
     context = LTIContext.objects.get(deployment=deployment, context_id="context-1")
-    assert context.canvas_course_id == "42"
+    assert context.lms_course_id == "42"
 
     second_attempt = _attempt(registration, state="state-2", nonce="nonce-2")
     second_claims = _claims(attempt=second_attempt, deployment=deployment)
@@ -320,7 +321,7 @@ def test_canvas_launch_persists_and_refreshes_validated_course_id(
 
     assert second_response.status_code == 303
     context.refresh_from_db()
-    assert context.canvas_course_id == "43"
+    assert context.lms_course_id == "43"
 
 
 @pytest.mark.django_db
@@ -1421,7 +1422,7 @@ def test_canvas_course_custom_claim_is_a_single_segment_id(
 
     launch = validate_launch_claims(claims, registration, attempt)
 
-    assert launch.canvas_course_id == "731"
+    assert launch.lms_course_id == "731"
 
 
 @pytest.mark.django_db
@@ -1454,7 +1455,7 @@ def test_non_canvas_custom_canvas_course_id_is_ignored(
 
     launch = validate_launch_claims(claims, registration, attempt)
 
-    assert launch.canvas_course_id == ""
+    assert launch.lms_course_id == ""
 
 
 @pytest.mark.django_db
@@ -1477,7 +1478,7 @@ def test_manual_canvas_shared_issuer_without_family_or_provider_captures_course_
 
     launch = validate_launch_claims(claims, reg, attempt)
 
-    assert launch.canvas_course_id == "842"
+    assert launch.lms_course_id == "842"
 
     bad_attempt = _attempt(reg, state="state-2", nonce="nonce-2")
     bad_claims = _claims(attempt=bad_attempt, deployment=dep)
@@ -1867,3 +1868,68 @@ def test_launch_view_landing_and_post_attempt_failure_csp(
     fail_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
     assert fail_res.status_code == 400
     assert fail_res["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+@pytest.mark.django_db
+def test_canvas_user_id_extraction_and_validation(
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+) -> None:
+    """Canvas canvas_user_id custom claim is validated and ignores literal placeholder."""
+    registration.platform_family = "canvas"
+    registration.save(update_fields=["platform_family"])
+
+    # 1. Valid numeric or string canvas_user_id persists onto PendingLaunch.
+    attempt1 = _attempt(registration)
+    claims1 = _claims(attempt=attempt1, deployment=deployment)
+    claims1[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "42", "canvas_user_id": 2001}
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    monkeypatch.setattr("engage.lti.views.validate_signed_launch", lambda req, reg: claims1)
+
+    res1 = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert res1.status_code == 303
+    assert PendingLaunch.objects.get().lms_user_id == "2001"
+
+    # 2. Literal unsubstituted $Canvas.user.id is ignored cleanly (empty lms_user_id).
+    attempt2 = _attempt(registration, state="state-2", nonce="nonce-2")
+    claims2 = _claims(attempt=attempt2, deployment=deployment)
+    claims2[LTI_CUSTOM_CLAIM] = {"canvas_user_id": "$Canvas.user.id"}
+    launch2 = validate_launch_claims(claims2, registration, attempt2)
+    assert launch2.lms_user_id == ""
+
+    # 3. Malformed bool / whitespace / overlong canvas_user_id raises LTIValidationError.
+    for bad_uid in (True, "", "bad user", "u\n1", "x" * 256, ["1"]):
+        bad_attempt = _attempt(registration, state=f"bad-{bad_uid!r}", nonce="nonce-2")
+        bad_claims = _claims(attempt=bad_attempt, deployment=deployment)
+        bad_claims[LTI_CUSTOM_CLAIM] = {"canvas_user_id": bad_uid}
+        with pytest.raises(LTIValidationError, match="Canvas user ID is invalid"):
+            validate_launch_claims(bad_claims, registration, bad_attempt)
+
+
+@pytest.mark.django_db
+def test_openedx_username_extraction_prefers_ext_and_falls_back_to_preferred_username(
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+) -> None:
+    """Open edX registrations extract ext.user_username or preferred_username into lms_user_id."""
+    from engage.lti.services import LTI_EXT_CLAIM
+
+    registration.platform_family = "openedx"
+    registration.save(update_fields=["platform_family"])
+
+    a1 = _attempt(registration, state="edx-s1", nonce="nonce-2")
+    c1 = _claims(attempt=a1, deployment=deployment)
+    c1[LTI_EXT_CLAIM] = {"user_username": "staff_alice"}
+    c1["preferred_username"] = "ignored_fallback"
+    assert validate_launch_claims(c1, registration, a1).lms_user_id == "staff_alice"
+
+    a2 = _attempt(registration, state="edx-s2", nonce="nonce-2")
+    c2 = _claims(attempt=a2, deployment=deployment)
+    c2["preferred_username"] = "student_bob"
+    assert validate_launch_claims(c2, registration, a2).lms_user_id == "student_bob"
+
+    a3 = _attempt(registration, state="edx-s3", nonce="nonce-2")
+    c3 = _claims(attempt=a3, deployment=deployment)
+    assert validate_launch_claims(c3, registration, a3).lms_user_id == ""

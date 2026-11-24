@@ -215,9 +215,7 @@ def _fetch_jwks(registration: LTIRegistration) -> list[Any]:
                 if 300 <= response.status_code < 400 or response.status_code >= 400:
                     raise ConnectError("jwks_unavailable")
                 check_declared_length(response.headers.get("Content-Length"), JWKS_MAX_BYTES)
-                raw = read_capped_body(
-                    response.iter_content(STREAM_CHUNK_SIZE), JWKS_MAX_BYTES
-                )
+                raw = read_capped_body(response.iter_content(STREAM_CHUNK_SIZE), JWKS_MAX_BYTES)
             document = json.loads(raw)
             if not isinstance(document, dict):
                 raise ValueError
@@ -538,6 +536,8 @@ def _apply_connector(
     credentials: _Credentials,
     provider: LoginProvider | None,
     name: str,
+    *,
+    clear_login_provider: bool = False,
 ) -> tuple[Connector, bool]:
     """Create or update the Moodle connector for a registration.
 
@@ -546,6 +546,8 @@ def _apply_connector(
         credentials: Validated credentials.
         provider: The paired login provider, if any.
         name: Display name.
+        clear_login_provider: Clear any existing ``connector.login_provider`` when the paired
+            registration uses a non-LMS login provider.
 
     Returns:
         The saved connector and whether it was created.
@@ -580,6 +582,8 @@ def _apply_connector(
     connector.registration = registration
     if provider is not None:
         connector.login_provider = provider
+    elif clear_login_provider:
+        connector.login_provider = None
     if created:
         connector.enabled = True
     elif connector.client_secret_env and os.environ.get(connector.client_secret_env):
@@ -659,11 +663,25 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
         credentials = _parse_credentials(body, locked)
         host = origin_of(credentials.base_url)[1]
         name = credentials.site_name or f"Moodle ({host})"
+        clear_connector_provider = False
         try:
-            provider = (
-                _apply_provider(locked, credentials, name) if credentials.oauth_client_id else None
+            if (
+                locked.login_provider is not None
+                and locked.login_provider.kind not in LoginProvider.LMS_KINDS
+            ):
+                provider = None
+                clear_connector_provider = True
+            elif credentials.oauth_client_id:
+                provider = _apply_provider(locked, credentials, name)
+            else:
+                provider = None
+            connector, created = _apply_connector(
+                locked,
+                credentials,
+                provider,
+                name,
+                clear_login_provider=clear_connector_provider,
             )
-            connector, created = _apply_connector(locked, credentials, provider, name)
         except SecretStoreError as err:
             raise ConnectError(err.code if err.code in _ERRORS else "secrets_key_invalid") from None
         transaction.on_commit(lambda: _queue_sync(connector))

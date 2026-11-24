@@ -400,7 +400,8 @@ def test_canvas_registration_without_a_deployment_id_creates_no_deployment(
     assert LTIDeployment.objects.count() == 0
     assert canvas.posts[0].body is not None
     assert canvas.posts[0].body[TOOL_CLAIM]["custom_parameters"] == {
-        "canvas_course_id": "$Canvas.course.id"
+        "canvas_course_id": "$Canvas.course.id",
+        "canvas_user_id": "$Canvas.user.id",
     }
 
 
@@ -453,7 +454,8 @@ def test_canvas_registration_accepts_a_canvas_provider_for_shared_issuer(
     assert registration.login_provider == provider
     assert canvas.posts[0].body is not None
     assert canvas.posts[0].body[TOOL_CLAIM]["custom_parameters"] == {
-        "canvas_course_id": "$Canvas.course.id"
+        "canvas_course_id": "$Canvas.course.id",
+        "canvas_user_id": "$Canvas.user.id",
     }
 
 

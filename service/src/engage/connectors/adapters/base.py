@@ -6,7 +6,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from engage.lti.models import LTIContext
 
 
 class Capability(StrEnum):
@@ -133,6 +136,17 @@ class ConnectorAdapter(Protocol):
 
         Returns:
             Frozenset of Capability values.
+        """
+        ...
+
+    def external_course_id_for(self, context: LTIContext) -> str | None:
+        """Return the upstream course external ID for an LTI launch context, if resolvable.
+
+        Args:
+            context: LTI context from a launch.
+
+        Returns:
+            Course ``external_id`` string for this connector, or ``None`` if unavailable.
         """
         ...
 

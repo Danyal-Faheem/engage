@@ -63,13 +63,16 @@ import logging
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
 from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
 from engage.connectors.models import Connector, Course
 from engage.lti.models import LTIRegistration
+
+if TYPE_CHECKING:
+    from engage.lti.models import LTIContext
 
 from .base import (
     Capability,
@@ -204,6 +207,17 @@ class MoodleConnectorAdapter(ConnectorAdapter):
                 Capability.LTI_SUBJECT_IS_USER_ID,
             }
         )
+
+    def external_course_id_for(self, context: LTIContext) -> str | None:
+        """Return the Moodle course ID carried in the LTI context.
+
+        Args:
+            context: LTI context from a launch.
+
+        Returns:
+            ``context.context_id`` or ``None`` when blank.
+        """
+        return context.context_id or None
 
     @staticmethod
     def _staff_roles() -> frozenset[str]:

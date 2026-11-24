@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import hashlib
 import logging
 import uuid
 from collections.abc import Collection
@@ -23,6 +22,7 @@ from engage.connectors.adapters import (
     RemoteGroup,
     SiteGroupAdapter,
     get_adapter,
+    nrps_course_external_id,
 )
 from engage.connectors.http import ConnectorHttpError
 from engage.connectors.models import (
@@ -176,23 +176,28 @@ def reconcile_spaces(course: Course, *, reactivate: bool = False) -> SpaceChange
         course.lti_context_id is None
         and course.connector.registration_id is not None
         and course.connector.kind != Connector.Kind.LTI_NRPS
-        and (course.connector.kind != Connector.Kind.CANVAS or bool(course.external_id))
+        and bool(course.external_id)
     ):
-        context_match = (
-            models.Q(canvas_course_id=course.external_id)
-            if course.connector.kind == Connector.Kind.CANVAS
-            else models.Q(context_id=course.external_id)
-        )
-        ctx = (
-            LTIContext.objects.filter(
-                context_match,
+        adapter = get_adapter(course.connector)
+        candidate_contexts = (
+            LTIContext.objects.select_related("deployment")
+            .filter(
+                models.Q(lms_course_id=course.external_id)
+                | models.Q(context_id=course.external_id),
                 deployment__registration=course.connector.registration,
             )
             .filter(
                 models.Q(course__isnull=True)
                 | models.Q(course__connector__kind=Connector.Kind.LTI_NRPS)
             )
-            .first()
+        )
+        ctx = next(
+            (
+                candidate
+                for candidate in candidate_contexts
+                if adapter.external_course_id_for(candidate) == course.external_id
+            ),
+            None,
         )
         if ctx is not None:
             try:
@@ -2242,15 +2247,6 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
 USER_LAUNCH_RETRY_WINDOW = datetime.timedelta(minutes=5)
 
 
-def _nrps_course_external_id(deployment_id: str, context_id: str) -> str:
-    """Build a bounded unique ``Course.external_id`` for an NRPS course."""
-    raw = f"{deployment_id}:{context_id}"
-    if len(raw) <= 255:
-        return raw
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    return f"{raw[:190]}:{digest}"
-
-
 def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     """Process an LTI launch event and ensure course tracking and synchronization.
 
@@ -2316,64 +2312,68 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
             .order_by("-finished_at")
             .values("finished_at")[:1]
         )
-    course_matches = models.Q(external_id=context.context_id) & ~models.Q(
-        connector__kind=Connector.Kind.CANVAS
-    )
-    if context.canvas_course_id:
-        course_matches |= models.Q(
-            connector__kind=Connector.Kind.CANVAS,
-            external_id=context.canvas_course_id,
-        )
-    course: Course | None = (
-        Course.objects.filter(
-            connector__registration__deployments=context.deployment_id,
-            connector__auto_track_launched_courses=True,
-            connector__enabled=True,
-        )
-        .filter(
-            course_matches | models.Q(connector__kind=Connector.Kind.LTI_NRPS, lti_context=context)
-        )
-        .annotate(
-            _is_native=Case(
-                When(connector__kind=Connector.Kind.LTI_NRPS, then=models.Value(1)),
+    connectors = list(
+        Connector.objects.filter(registration__deployments=context.deployment_id)
+        .select_related("registration")
+        .order_by(
+            Case(
+                When(kind=Connector.Kind.LTI_NRPS, then=models.Value(1)),
                 default=models.Value(0),
                 output_field=models.IntegerField(),
             ),
-            _is_canvas_match=Case(
-                When(
-                    connector__kind=Connector.Kind.CANVAS,
-                    external_id=context.canvas_course_id,
-                    then=models.Value(0),
-                ),
-                default=models.Value(1),
-                output_field=models.IntegerField(),
-            ),
-            **annotations,
+            "created_at",
         )
-        .select_related("connector")
-        .order_by("_is_canvas_match", "_is_native", "created_at")
-        .first()
     )
+    active_auto_connectors: list[tuple[Connector, str]] = []
+    for conn in connectors:
+        if not conn.enabled or not conn.auto_track_launched_courses:
+            continue
+        if conn.kind == Connector.Kind.LTI_NRPS and (
+            not context.nrps_memberships_url
+            or conn.registration is None
+            or not conn.registration.auth_token_url
+        ):
+            continue
+        ext_id = get_adapter(conn).external_course_id_for(context)
+        if ext_id is not None:
+            active_auto_connectors.append((conn, ext_id))
 
-    if course is not None and course.connector.kind == Connector.Kind.LTI_NRPS:
-        native_connector = (
-            Connector.objects.filter(
-                registration__deployments=context.deployment_id,
-                enabled=True,
-                auto_track_launched_courses=True,
+    course: Course | None = None
+    if active_auto_connectors or any(
+        conn.kind == Connector.Kind.LTI_NRPS and conn.enabled and conn.auto_track_launched_courses
+        for conn in connectors
+    ):
+        course_matches = models.Q(connector__kind=Connector.Kind.LTI_NRPS, lti_context=context)
+        for conn, ext_id in active_auto_connectors:
+            course_matches |= models.Q(connector=conn, external_id=ext_id)
+        course = (
+            Course.objects.filter(
+                connector__registration__deployments=context.deployment_id,
+                connector__auto_track_launched_courses=True,
+                connector__enabled=True,
             )
-            .exclude(kind=Connector.Kind.LTI_NRPS)
-            .order_by("created_at")
+            .filter(course_matches)
+            .annotate(
+                _is_native=Case(
+                    When(connector__kind=Connector.Kind.LTI_NRPS, then=models.Value(1)),
+                    default=models.Value(0),
+                    output_field=models.IntegerField(),
+                ),
+                **annotations,
+            )
+            .select_related("connector")
+            .order_by("_is_native", "created_at")
             .first()
         )
-        if native_connector is not None and (
-            native_connector.kind != Connector.Kind.CANVAS or context.canvas_course_id
-        ):
-            native_external_id = (
-                context.canvas_course_id
-                if native_connector.kind == Connector.Kind.CANVAS
-                else context.context_id
-            )
+
+    if course is not None and course.connector.kind == Connector.Kind.LTI_NRPS:
+        native_candidates = [
+            (conn, ext_id)
+            for conn, ext_id in active_auto_connectors
+            if conn.kind != Connector.Kind.LTI_NRPS
+        ]
+        if native_candidates:
+            native_connector, native_external_id = native_candidates[0]
             try:
                 with transaction.atomic():
                     native_course = Course.objects.create(
@@ -2398,44 +2398,14 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                     course = existing_native
 
     if course is None:
-        connectors = list(
-            Connector.objects.filter(registration__deployments=context.deployment_id)
-            .select_related("registration")
-            .order_by(
-                Case(
-                    When(kind=Connector.Kind.LTI_NRPS, then=models.Value(1)),
-                    default=models.Value(0),
-                    output_field=models.IntegerField(),
-                ),
-                "created_at",
-            )
-        )
         if connectors:
-            eligible = [
-                c
-                for c in connectors
-                if c.enabled
-                and c.auto_track_launched_courses
-                and (c.kind != Connector.Kind.CANVAS or context.canvas_course_id)
-            ]
-            if not eligible:
+            if not active_auto_connectors:
                 return
-            connector = eligible[0]
-            if connector.kind == Connector.Kind.CANVAS:
-                ext_id = context.canvas_course_id
-                course_title = context.title
-                course_short_code = context.label
-            elif connector.kind == Connector.Kind.LTI_NRPS:
-                reg = connector.registration
-                if not context.nrps_memberships_url or reg is None or not reg.auth_token_url:
-                    return
-                ext_id = _nrps_course_external_id(
-                    context.deployment.deployment_id, context.context_id
-                )
+            connector, ext_id = active_auto_connectors[0]
+            if connector.kind == Connector.Kind.LTI_NRPS:
                 course_title = (context.title or context.label or context.context_id)[:500]
                 course_short_code = context.label[:64]
             else:
-                ext_id = context.context_id
                 course_title = context.title
                 course_short_code = context.label
 
@@ -2515,7 +2485,7 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 if existing_connector is None:
                     return
                 connector = existing_connector
-            ext_id = _nrps_course_external_id(deployment.deployment_id, context.context_id)
+            ext_id = nrps_course_external_id(deployment.deployment_id, context.context_id)
             try:
                 with transaction.atomic():
                     course = Course.objects.create(
