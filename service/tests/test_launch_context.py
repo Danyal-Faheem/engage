@@ -130,7 +130,7 @@ def test_association_requires_csrf_and_elevated_launch(launch_context):
     )
     org_list = csrf_client.get("/api/v1/organizations/")
     assert org_list.status_code == 200
-    token = csrf_client.cookies["csrftoken"].value
+    token = csrf_client.cookies[settings.CSRF_COOKIE_NAME].value
     response = csrf_client.post(
         associate_url,
         data=payload,

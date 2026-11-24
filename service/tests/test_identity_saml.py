@@ -1144,7 +1144,7 @@ def test_saml_secure_cookie_uses_host_prefix_in_production() -> None:
 
 @pytest.mark.django_db
 def test_saml_two_hop_preserves_existing_session_and_launch_grant_across_cross_site_post() -> None:
-    """Simulate cross-site POST (no sessionid cookie) followed by same-site 303 GET hop."""
+    """Simulate cross-site POST (no session cookie) followed by same-site 303 GET hop."""
     _, idp_key_pem, idp_cert_pem = _generate_rsa_cert("idp.example.edu")
     provider, config = _create_saml_provider(
         idp_cert_pem=idp_cert_pem,
@@ -1190,7 +1190,7 @@ def test_saml_two_hop_preserves_existing_session_and_launch_grant_across_cross_s
     req_for_grant = type("Req", (), {"session": session, "user": user})()
     prior_grant = issue_launch_grant(req_for_grant, prior_launch, user)
     session.save()
-    browser.cookies["sessionid"] = session.session_key or ""
+    browser.cookies[settings.SESSION_COOKIE_NAME] = session.session_key or ""
 
     # Now user launches Course 2 from LMS -> PendingLaunch + lti:continue
     raw_token2 = "pending-tok-course2"
@@ -1215,9 +1215,9 @@ def test_saml_two_hop_preserves_existing_session_and_launch_grant_across_cross_s
     assert req_id
 
     flow_cookie_val = browser.cookies[SAML_FLOW_COOKIE_SECURE].value
-    session_cookie_val = browser.cookies["sessionid"].value
+    session_cookie_val = browser.cookies[settings.SESSION_COOKIE_NAME].value
 
-    # Cross-site POST to /auth/saml/acs/: simulate SameSite=Lax dropping sessionid!
+    # Cross-site POST to /auth/saml/acs/: simulate SameSite=Lax dropping session cookie!
     cross_site_client = Client()
     cross_site_client.cookies[SAML_FLOW_COOKIE_SECURE] = flow_cookie_val
     resp_xml = _build_saml_response_element(
@@ -1237,14 +1237,16 @@ def test_saml_two_hop_preserves_existing_session_and_launch_grant_across_cross_s
     assert acs_res.status_code == 303
     complete_url = acs_res["Location"]
 
-    # Same-site top-level GET /auth/saml/complete/<token>/: sends sessionid & flow cookie!
-    browser.cookies["sessionid"] = session_cookie_val
+    # Same-site top-level GET /auth/saml/complete/<token>/: sends session & flow cookie!
+    browser.cookies[settings.SESSION_COOKIE_NAME] = session_cookie_val
     comp_res = browser.get(complete_url, secure=True)
     assert comp_res.status_code == 302
     assert comp_res["Location"] == f"/c/{ctx2.id}/"
 
     # Both LaunchGrants (Course 1 prior + Course 2 new) are active under the cycled session!
-    final_session_digest = hashlib.sha256(browser.cookies["sessionid"].value.encode()).hexdigest()
+    final_session_digest = hashlib.sha256(
+        browser.cookies[settings.SESSION_COOKIE_NAME].value.encode()
+    ).hexdigest()
     prior_grant.refresh_from_db()
     assert prior_grant.revoked_at is None
     assert LaunchGrant.objects.filter(

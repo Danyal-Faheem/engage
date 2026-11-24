@@ -20,6 +20,12 @@ def test_static_root_is_relative_to_the_configured_base_dir() -> None:
     assert settings.STATIC_ROOT == settings.BASE_DIR / "staticfiles"
 
 
+def test_cookie_names_are_isolated_from_lms_defaults() -> None:
+    """Engage uses non-default cookie names to avoid colliding with parent-domain LMS cookies."""
+    assert settings.SESSION_COOKIE_NAME == "engage_sessionid"
+    assert settings.CSRF_COOKIE_NAME == "engage_csrftoken"
+
+
 @pytest.mark.parametrize(
     "secret",
     [None, "CHANGE_ME", "CHANGE_ME_generate_a_long_random_value", "local-development-only"],
@@ -771,11 +777,11 @@ def test_insecure_local_sets_non_secure_session_and_csrf_cookies(
     ):
         session_res = client.get(f"/auth/login/{provider.id}/")
         assert session_res.status_code == 302
-        assert "sessionid" in session_res.cookies
-        assert not session_res.cookies["sessionid"]["secure"]
+        assert settings.SESSION_COOKIE_NAME in session_res.cookies
+        assert not session_res.cookies[settings.SESSION_COOKIE_NAME]["secure"]
 
         client.force_login(user)
         csrf_res = client.get("/api/v1/auth/me/")
         assert csrf_res.status_code == 200
-        assert "csrftoken" in csrf_res.cookies
-        assert not csrf_res.cookies["csrftoken"]["secure"]
+        assert settings.CSRF_COOKIE_NAME in csrf_res.cookies
+        assert not csrf_res.cookies[settings.CSRF_COOKIE_NAME]["secure"]

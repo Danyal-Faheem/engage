@@ -1102,8 +1102,8 @@ def test_e2e_plain_http_launch_to_oauth_callback_under_insecure_local(
     continue_res = client.get(launch_res["Location"], secure=False)
     assert continue_res.status_code == 302
     assert continue_res["Location"].startswith("http://lms.example.test/oauth2/authorize")
-    assert "sessionid" in continue_res.cookies
-    assert not continue_res.cookies["sessionid"]["secure"]
+    assert settings.SESSION_COOKIE_NAME in continue_res.cookies
+    assert not continue_res.cookies[settings.SESSION_COOKIE_NAME]["secure"]
     oauth_state = parse_qs(urlsplit(continue_res["Location"]).query)["state"][0]
 
     class _StubAdapter:

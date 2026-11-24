@@ -31,7 +31,7 @@ import type {
 } from "../types";
 
 /**
- * Reads the Django CSRF token from the `csrftoken` cookie.
+ * Reads the Django CSRF token from the `engage_csrftoken` cookie.
  *
  * @returns CSRF token string or null if not found.
  */
@@ -39,7 +39,7 @@ export function getCsrfToken(): string | null {
   if (typeof document === "undefined") {
     return null;
   }
-  const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+  const match = document.cookie.match(/(?:^|;\s*)engage_csrftoken=([^;]*)/);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 

@@ -311,10 +311,14 @@ LOGIN_URL = "/login"
 LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/"
 
+# Distinct from Django defaults so an LMS on a parent domain (e.g. Open edX Tutor's
+# sessionid/csrftoken scoped to LMS_HOST) does not collide with engage.<lms_host>.
+SESSION_COOKIE_NAME = "engage_sessionid"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = not (DEBUG or ENGAGE_INSECURE_LOCAL)
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = 8 * 60 * 60
+CSRF_COOKIE_NAME = "engage_csrftoken"
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = not (DEBUG or ENGAGE_INSECURE_LOCAL)
 # Only trust X-Forwarded-Proto when a proxy we run sets it; otherwise clients can spoof it.

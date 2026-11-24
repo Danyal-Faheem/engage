@@ -701,11 +701,11 @@ def test_session_auth_csrf_enforcement_and_bootstrap(staff_user: User, learner_u
     assert rejected.status_code == 403
     assert "CSRF" in str(rejected.content)
 
-    # 2. GET /api/v1/auth/me/ sets the csrftoken cookie via ensure_csrf_cookie
+    # 2. GET /api/v1/auth/me/ sets the CSRF cookie via ensure_csrf_cookie
     me_res = csrf_client.get("/api/v1/auth/me/")
     assert me_res.status_code == 200
-    assert "csrftoken" in csrf_client.cookies
-    csrf_token = csrf_client.cookies["csrftoken"].value
+    assert settings.CSRF_COOKIE_NAME in csrf_client.cookies
+    csrf_token = csrf_client.cookies[settings.CSRF_COOKIE_NAME].value
 
     # 3. Unsafe POST with invalid CSRF token is rejected with 403 Forbidden
     bad_token_res = csrf_client.post(
@@ -2089,7 +2089,7 @@ def test_spa_catchall_route(client: Any) -> None:
     assert client.post("/events/").status_code == 405
 
     # Home view sets csrf cookie
-    assert client.get("/").cookies["csrftoken"].value
+    assert client.get("/").cookies[settings.CSRF_COOKIE_NAME].value
 
 
 @pytest.mark.django_db

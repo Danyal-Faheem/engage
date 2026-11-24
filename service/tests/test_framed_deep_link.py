@@ -12,6 +12,7 @@ from typing import Any
 
 import jwt
 import pytest
+from django.conf import settings
 from django.test import Client
 from django.utils import timezone
 
@@ -176,7 +177,7 @@ def test_launch_detects_framed_deep_linking_from_sec_fetch_dest(
     assert "?c=" in response["Location"]
     pending = PendingLaunch.objects.get()
     assert pending.document_target == "iframe"
-    assert "sessionid" not in response.cookies
+    assert settings.SESSION_COOKIE_NAME not in response.cookies
 
 
 @pytest.mark.django_db
@@ -208,8 +209,8 @@ def test_continue_framed_writes_no_session_and_no_grant(
     response = client.get(f"/lti/continue/{token}/?c={correlation}")
 
     assert response.status_code == 302
-    assert "sessionid" not in response.cookies
-    assert "csrftoken" not in response.cookies
+    assert settings.SESSION_COOKIE_NAME not in response.cookies
+    assert settings.CSRF_COOKIE_NAME not in response.cookies
     from django.contrib.sessions.models import Session
 
     assert Session.objects.count() == 0
@@ -425,7 +426,7 @@ def test_token_gives_no_access_to_any_other_api(
 
     # DRF answers 403 for anonymous callers on session-only endpoints; never 2xx.
     assert response.status_code in (401, 403)
-    assert "sessionid" not in response.cookies
+    assert settings.SESSION_COOKIE_NAME not in response.cookies
 
 
 @pytest.mark.django_db
@@ -689,7 +690,7 @@ def test_session_callers_still_get_a_csrf_cookie_and_token_callers_do_not(
     _elevated_grant(client, owner, context)
     res = client.get(f"/api/v1/deep-links/{session.id}/")
     assert res.status_code == 200
-    assert "csrftoken" in res.cookies
+    assert settings.CSRF_COOKIE_NAME in res.cookies
 
 
 @pytest.mark.django_db
