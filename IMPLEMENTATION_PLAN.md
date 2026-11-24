@@ -15,10 +15,10 @@ Acceptance criteria are never edited to match results; open items stay open unti
 |---|---|---|
 | 0 | Repository housekeeping | DONE |
 | 1 | Stabilise: security, correctness, CI | DONE |
-| 2 | Identity, login and launch (backend) | PARTIAL — 2.8 live `tutor dev` flows verified (2026-11-21); 2nd-course multi-context & review open |
+| 2 | Identity, login and launch (backend) | DONE (2026-11-24) — 2.8 live `tutor dev` + `tutor local` Open edX drill & Stage 2.8 multi-context E2E verified; cookie isolation fix `a667641` |
 | 3 | Frontend rebuild | PARTIAL — 3.9 Chromium & WebKit Playwright suites pass locally (Firefox sandbox-blocked locally; runs in CI) |
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
-| 5 | Installable v0.1 | PARTIAL — 5.5 release gates open |
+| 5 | Installable v0.1 | PARTIAL — `tutor local` Open edX drill passed (`a667641`); `0.1.0-rc.1` pre-release & clean remote VM gate next |
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
 | 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | DONE (2026-11-22) |
@@ -593,7 +593,10 @@ Gate: stage 3 parity checklist complete.
 ### 5.2 Tutor plugin — PARTIAL
 - Pull, push, and conditional build hooks registered in `tutor-plugin/tutorengage/plugin.py`: `_engage_build_from_source` builds from `service/Dockerfile` when `ENGAGE_SOURCE_DIR` is set, and otherwise uses `ENGAGE_DOCKER_IMAGE` (`ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}`, not yet published).
 - `ENGAGE_INSECURE_LOCAL` (default `False`) added to `CONFIG_DEFAULTS`, compose patches, and `commands.py::import_demo_course` (`ENABLE_HTTPS=False` can now drop `Secure` on session, CSRF, and LTI correlation cookies for local plain-HTTP testing; refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`; warned by `engage_doctor`).
-- **Open:** `import-demo-course` supports Docker Compose contexts only (no k8s); the `ENABLE_HTTPS` requirement remains a warning rather than hard-enforced; live browser login over plain-HTTP `tutor local` with `ENGAGE_INSECURE_LOCAL=true` remains unverified (Stage 5.5).
+- **Resolved & verified (2026-11-24, `a667641`):**
+  - Renamed Engage session and CSRF cookies to `engage_sessionid` and `engage_csrftoken` (`service/src/engage/project/settings.py`, `frontend/src/lib/api.ts`) to prevent parent-domain Open edX cookie collisions under `engage.local.openedx.io`.
+  - Live `tutor local` (`ENGAGE_INSECURE_LOCAL=true`) Open edX production-mode drill passed all 6 browser checks (`prod_smoke@example.com`): direct Open edX OAuth2 login, synced `Engage Demo Course` space, event RSVP + 6-digit PIN self check-in, `.ics` download (`200`), `"My activity"`, and new-tab LTI 1.3 launch (`CourseBar` + `/api/v1/auth/me/` contexts), with DB verification confirming `1` `User`, `1` `ProviderAccount`, and `1` `LTIIdentity`. Verified container `UID 999`, non-superuser `engage_app` PostgreSQL role, env-only provider/connector secrets, and `engage_doctor` (`13 passed, 3 warnings, 0 failures` — only expected local plain-HTTP / `ENGAGE_INSECURE_LOCAL` / DR-HTTPS warnings).
+- **Open:** `import-demo-course` supports Docker Compose contexts only (no k8s); the `ENABLE_HTTPS` requirement remains a warning rather than hard-enforced.
 - Dynamic demo course templating: `tutor engage import-demo-course [--env dev|local]` in `commands.py` dynamically unpacks the course archive in memory, replaces hardcoded LTI URLs with the active scheme and `ENGAGE_HOST`, sanitizes PAX headers, and streams the tar archive via standard input pipe (`_stream_tar_to_docker_compose`) directly to CMS modulestore without base64 shell argument overflow. Modulestore blocks are updated and published; default `admin` and `student` users are enrolled.
 - Idempotent platform init tasks (`tasks/engage/init` and `tasks/lms/init`): queries existing OAuth2 applications and LTI 1.3 registrations, preserving operator-disabled states (`enabled=False`) while configuring required credentials and internal/external endpoints.
 - Removed dead `engage/apps` template target.
@@ -618,14 +621,13 @@ Gate: stage 3 parity checklist complete.
 
 Original gates (restored; these must pass before tagging):
 - Clean VM: `pip install tutor-contrib-engage && tutor plugins enable engage && tutor local launch && tutor engage import-demo-course --env local`
-  → new-tab launch and silent LMS login work, no manual steps. **Not met** (no published
-  image or package; never run).
+  → new-tab launch and silent LMS login work, no manual steps. **Preparing `v0.1.0-rc.1` pre-release tag** (local `tutor local` Open edX drill passed on `a667641`; clean HTTPS remote VM install pending published `v0.1.0-rc.1` / `v0.1.0` artifacts).
 - Clean Compose install from `.env.example` (`docker compose build`, `engage-init`, `/healthz` healthy, non-root `uid=999`, `engage_app` non-superuser, `engage_doctor --skip-network` clean apart from no providers configured): **Verified locally (2026-11-20); clean remote VM still unverified.**
 - Backup/restore drill (`pg_dump` / `pg_restore` + `engage-init`) on the Compose install: **Verified locally (2026-11-20); fixed `README.md` `pg_restore` invocation (omitting spurious `-`).**
 - Freeze identifiers and schema; tag `v0.1.0`; decide on making the repo and package public.
-  **Not met.**
+  **In progress:** workspace packages and `local_engage` bumped to `0.1.0-rc.1` (`v0.1.0-rc.1` pre-release ahead of final `v0.1.0`).
 
-Evidence (2026-11-21): `make qa` green (`ruff check .`, `mypy` across 129 source files, SQLite `1357 passed, 19 skipped`, `frontend-api-check`, Biome across 91 files, `tsc --noEmit`, Vitest `5 files / 177 tests`, `vite build`), isolated `tutor-plugin/tests` `98 passed`, `makemigrations --check --dry-run` clean, PostgreSQL 16 `1376 passed`, Compose install + `pg_dump`/`pg_restore` drill verified locally, `docker compose config` valid, version sync at `0.1.0`.
+Evidence (2026-11-24): GitHub Actions green on `b6dc039` (`CI` `45282979895` `12/12`, `Moodle plugin` `45282979935` `6/6`, `Moodle e2e` `45282981913` `2/2`); `make qa` green on `a667641`; live `tutor local` Open edX production-mode drill passed; version sync bumped to `0.1.0-rc.1`.
 
 ---
 

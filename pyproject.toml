@@ -1,6 +1,6 @@
 [project]
 name = "engage-workspace"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 description = "uv workspace for the Engage campus platform"
 requires-python = ">=3.11,<3.12"
 dependencies = []

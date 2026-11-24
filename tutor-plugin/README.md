@@ -79,7 +79,6 @@ During initialization tasks (`do init`), the plugin automatically:
 
 `tutor dev` and `tutor local` both run an `engage-worker` service. It executes `engage_sync --loop`, which polls for queued course sync jobs every `ENGAGE_WORKER_INTERVAL` seconds.
 
-- **Published image:** the `0.1.0` image does not include `engage_sync`, so the worker would restart in a loop. Set `ENGAGE_SYNC_ENABLED=false` until you run an image built from source or a release that includes it.
 - **Startup order:** `do init` runs as a separate job that migrates the database, and Compose cannot wait for it. The worker starts after `engage-postgres` is healthy and restarts until `do init` has run. Restarts before that are expected.
 - **Dev override:** the dev `engage-worker` mirrors the dev `engage` service, with the source mounts, `DJANGO_DEBUG=1` and `PYTHONPATH=/app/service/src`, so it runs the checkout's code.
 - **Kubernetes is not supported.** The plugin adds no Kubernetes resources, so `tutor k8s` deploys neither Engage nor the worker. `tutor engage import-demo-course` also runs only with Docker Compose.

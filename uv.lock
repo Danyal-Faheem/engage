@@ -444,7 +444,7 @@ wheels = [
 
 [[package]]
 name = "engage-service"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "service" }
 dependencies = [
     { name = "authlib" },
@@ -485,7 +485,7 @@ requires-dist = [
 
 [[package]]
 name = "engage-workspace"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { virtual = "." }
 
 [package.dev-dependencies]
@@ -1288,7 +1288,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/ee/16/8ee18cf617be627e9
 
 [[package]]
 name = "tutor-contrib-engage"
-version = "0.1.0"
+version = "0.1.0rc1"
 source = { editable = "tutor-plugin" }
 dependencies = [
     { name = "tutor" },

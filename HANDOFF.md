@@ -9,11 +9,11 @@ and per-stage open items; this file records where work currently stands and how 
   Stage 10 and CI fixes). Stages 0–8 plus **Stage 9 (Canvas Integration)** and **Stage 10
   (Institutional SAML 2.0 & Generic OIDC Login Providers)** are implemented, reviewed, and
   verified on `main`.
-- **Stages 0, 1, 4, 6, 8, 9, and 10 are DONE. Stages 2, 3, 5, and 7 remain PARTIAL** until
-  live staging external-platform smoke tests and Stage 5.5 release gates close (see open items).
-- **Not release-ready yet:** no `v0.1.0` tag, no published GHCR image or PyPI packages; live
-  external staging tests (real Canvas, institutional SAML/OIDC IdP, Moodle HTTPS Deep Linking)
-  and Stage 5.5 Tutor remote install remain open.
+- **Stages 0, 1, 2, 4, 6, 8, 9, and 10 are DONE. Stages 3, 5, and 7 remain PARTIAL** until
+  live external staging tests, HTTPS remote install, and `v0.1.0` final release gates close.
+- **Preparing pre-release `v0.1.0-rc.1` (version bumped from `0.1.0` to `0.1.0-rc.1`):**
+  live `tutor local` Open edX production-mode drill passed (`a667641`); remote HTTPS Open edX, real
+  Canvas, institutional SAML/OIDC IdP, and Moodle HTTPS Deep Linking staging checks remain open.
 - Product direction (settled): open-source, self-hosted, one institution per install;
   React-only product UI; "Log in with your LMS" or institutional SAML 2.0 / OIDC login provider
   with every LTI launch bound to the SSO user; LTI-only fallback; launches open a new top-level
@@ -55,6 +55,19 @@ and per-stage open items; this file records where work currently stands and how 
   - Fixed `local_engage` PHPUnit duplicate `clientid` failure (`lti_tool_manager_test.php`),
     restored `#[CoversClass]` placement above class docblocks across all 10 PHP test files for Moodle
     4.5 `phpcs`, and resolved PHPMD unused `$first` in `provisioner_test.php`.
+  - GitHub Actions green on `b6dc039`: `CI` (`45282979895`, `12/12`), `Moodle plugin`
+    (`45282979935`, `6/6`), `Moodle e2e` (`45282981913`, `2/2`).
+- **Open edX `tutor local` Production-Mode Drill & Cookie Isolation (`a667641`, `0.1.0-rc.1`):**
+  - Renamed Engage session/CSRF cookies to `engage_sessionid` and `engage_csrftoken` (`a667641`) to
+    prevent parent-domain Open edX cookie collisions on `engage.local.openedx.io`.
+  - Verified live `tutor local` (`ENGAGE_INSECURE_LOCAL=true`, UID `999`, non-superuser
+    `engage_app`, env-only secrets, `engage_doctor` `13 passed, 3 warnings, 0 failures`) across
+    direct `"Sign in with Open edX"` OAuth2 (`prod_smoke@example.com`), synced `"Engage Demo Course"`,
+    event RSVP + 6-digit PIN self check-in, `.ics` download (`200`), `"My activity"`, new-tab
+    LTI 1.3 launch (`/c/<uuid>/`), and single-user DB identity binding (`1` `User`, `1`
+    `ProviderAccount`, `1` `LTIIdentity`).
+  - Removed stale `0.1.0` `engage_sync` note in `tutor-plugin/README.md` and bumped synchronized
+    package/plugin versions to `0.1.0-rc.1`.
 
 ### Verification receipts (2026-11-24)
 - **PostgreSQL 16 (`make test-postgres`):** `1645 passed, 0 skipped`.
