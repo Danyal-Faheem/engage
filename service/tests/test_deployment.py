@@ -499,9 +499,10 @@ def test_compose_init_bootstraps_the_tool_key_before_doctor() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     compose = (repo_root / "compose.yml").read_text(encoding="utf-8")
     migrate = compose.index("python service/manage.py migrate --noinput")
+    cachetable = compose.index("python service/manage.py createcachetable")
     rotate = compose.index("python service/manage.py engage_rotate_tool_key --if-missing")
     doctor = compose.index("python service/manage.py engage_doctor")
-    assert migrate < rotate < doctor
+    assert migrate < cachetable < rotate < doctor
 
 
 @pytest.mark.parametrize(("debug", "expected"), [("1", "http://testserver"), ("0", "")])
@@ -634,7 +635,11 @@ def test_public_base_url_rejects_values_that_would_corrupt_built_urls(value: str
             ["https://engage.example.edu", "https://localhost", "https://127.0.0.1"],
         ),
         (
-            {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "1"},
+            {
+                "DJANGO_DEBUG": "0",
+                "ENGAGE_INSECURE_LOCAL": "1",
+                "ENGAGE_PUBLIC_BASE_URL": "http://localhost:8000",
+            },
             False,
             [
                 "http://engage.example.edu",
@@ -646,7 +651,11 @@ def test_public_base_url_rejects_values_that_would_corrupt_built_urls(value: str
             ],
         ),
         (
-            {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "true"},
+            {
+                "DJANGO_DEBUG": "0",
+                "ENGAGE_INSECURE_LOCAL": "true",
+                "ENGAGE_PUBLIC_BASE_URL": "http://localhost:8000",
+            },
             False,
             [
                 "http://engage.example.edu",
@@ -700,19 +709,72 @@ def test_insecure_local_rejects_https_public_base_url() -> None:
     )
 
 
-def test_insecure_local_accepts_http_public_base_url() -> None:
-    """ENGAGE_INSECURE_LOCAL=1 works with an http:// public URL under DJANGO_DEBUG=0."""
+@pytest.mark.parametrize(
+    "public_url",
+    [
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://engage.local",
+        "http://engage.local.openedx.io",
+    ],
+)
+def test_insecure_local_accepts_http_public_base_url(public_url: str) -> None:
+    """ENGAGE_INSECURE_LOCAL=1 works with local/private http:// URLs under DJANGO_DEBUG=0."""
     result = _read_setting(
         "ENGAGE_PUBLIC_BASE_URL",
         {
             "DJANGO_DEBUG": "0",
             "ENGAGE_INSECURE_LOCAL": "1",
-            "ENGAGE_PUBLIC_BASE_URL": "http://engage.example.edu",
+            "ENGAGE_PUBLIC_BASE_URL": public_url,
         },
     )
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == "http://engage.example.edu"
+    assert json.loads(result.stdout) == public_url
+
+
+@pytest.mark.parametrize(
+    ("public_url", "expected_error"),
+    [
+        ("", "ENGAGE_INSECURE_LOCAL requires ENGAGE_PUBLIC_BASE_URL"),
+        (
+            "http://engage.example.com",
+            "ENGAGE_INSECURE_LOCAL is only permitted for loopback, private, or "
+            "local development hosts.",
+        ),
+        (
+            "http://8.8.8.8",
+            "ENGAGE_INSECURE_LOCAL is only permitted for loopback, private, or "
+            "local development hosts.",
+        ),
+        (
+            "http://testserver",
+            "ENGAGE_INSECURE_LOCAL is only permitted for loopback, private, or "
+            "local development hosts.",
+        ),
+        (
+            "http://0.0.0.0:8000",
+            "ENGAGE_INSECURE_LOCAL is only permitted for loopback, private, or "
+            "local development hosts.",
+        ),
+        (
+            "http://[::]:8000",
+            "ENGAGE_INSECURE_LOCAL is only permitted for loopback, private, or "
+            "local development hosts.",
+        ),
+    ],
+)
+def test_insecure_local_rejects_empty_or_public_base_url_in_prod(
+    public_url: str, expected_error: str
+) -> None:
+    """ENGAGE_INSECURE_LOCAL=1 in prod refuses empty URLs and non-local/public hosts."""
+    env: dict[str, str | None] = {"DJANGO_DEBUG": "0", "ENGAGE_INSECURE_LOCAL": "1"}
+    if public_url:
+        env["ENGAGE_PUBLIC_BASE_URL"] = public_url
+    result = _read_setting("ENGAGE_INSECURE_LOCAL", env)
+
+    assert result.returncode != 0
+    assert expected_error in result.stderr
 
 
 def test_release_workflow_uses_least_privilege_permissions_and_gates_on_verify() -> None:
@@ -748,6 +810,7 @@ def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
         assert env_vars["ENGAGE_INSECURE_LOCAL"] == "${ENGAGE_INSECURE_LOCAL:-0}"
         assert env_vars["ENGAGE_SECRETS_KEY"] == "${ENGAGE_SECRETS_KEY:-}"
         assert env_vars["ENGAGE_CACHE_DIR"] == "${ENGAGE_CACHE_DIR:-}"
+        assert env_vars["ENGAGE_CACHE_URL"] == "${ENGAGE_CACHE_URL:-}"
 
 
 @pytest.mark.django_db
@@ -785,3 +848,91 @@ def test_insecure_local_sets_non_secure_session_and_csrf_cookies(
         assert csrf_res.status_code == 200
         assert settings.CSRF_COOKIE_NAME in csrf_res.cookies
         assert not csrf_res.cookies[settings.CSRF_COOKIE_NAME]["secure"]
+
+
+def test_production_cache_defaults_to_database_cache() -> None:
+    """When DJANGO_DEBUG=0 and no cache URL/dir is set, CACHES defaults to DatabaseCache."""
+    result = _read_setting(
+        "CACHES",
+        {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_URL": None, "ENGAGE_CACHE_DIR": None},
+    )
+    assert result.returncode == 0, result.stderr
+    caches = json.loads(result.stdout)
+    assert caches["default"]["BACKEND"] == "django.core.cache.backends.db.DatabaseCache"
+    assert caches["default"]["LOCATION"] == "engage_cache"
+
+
+@pytest.mark.parametrize("cache_url", ["redis://redis:6379/0", "rediss://redis.internal:6380/1"])
+def test_cache_url_configures_redis_cache(cache_url: str) -> None:
+    """Valid redis:// or rediss:// ENGAGE_CACHE_URL configures and initializes Django RedisCache."""
+    code = (
+        "import json, os, django; "
+        "os.environ['DJANGO_SETTINGS_MODULE'] = 'engage.project.settings'; "
+        "django.setup(); "
+        "from django.conf import settings; "
+        "from django.core.cache import caches; "
+        "client = caches['default']._cache; "
+        "print(json.dumps({'caches': settings.CACHES, 'client': type(client).__name__}))"
+    )
+    result = _run_with_settings(code, {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_URL": cache_url})
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["caches"]["default"]["BACKEND"] == "django.core.cache.backends.redis.RedisCache"
+    assert payload["caches"]["default"]["LOCATION"] == cache_url
+    assert payload["client"] == "RedisCacheClient"
+
+
+@pytest.mark.parametrize(
+    "bad_url", ["memcached://127.0.0.1:11211", "redis://", "http://redis:6379"]
+)
+def test_cache_url_rejects_invalid_scheme_or_missing_host(bad_url: str) -> None:
+    """Unsupported schemes or missing host in ENGAGE_CACHE_URL raise ImproperlyConfigured."""
+    result = _read_setting("CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_URL": bad_url})
+    assert result.returncode != 0
+    assert "ENGAGE_CACHE_URL" in result.stderr
+
+
+def test_cache_dir_accepts_owned_0700_directory_and_creates_missing_dir(tmp_path: Path) -> None:
+    """Owned 0o700 ENGAGE_CACHE_DIR and auto-created missing dir configure FileBasedCache."""
+    existing = tmp_path / "owned-cache"
+    existing.mkdir(mode=0o700)
+    existing.chmod(0o700)
+    res_existing = _read_setting("CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_DIR": str(existing)})
+    assert res_existing.returncode == 0, res_existing.stderr
+    caches = json.loads(res_existing.stdout)
+    assert caches["default"]["BACKEND"] == "django.core.cache.backends.filebased.FileBasedCache"
+    assert caches["default"]["LOCATION"] == str(existing.resolve())
+
+    missing = tmp_path / "auto-created-cache"
+    res_missing = _read_setting("CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_DIR": str(missing)})
+    assert res_missing.returncode == 0, res_missing.stderr
+    assert missing.is_dir()
+    assert (missing.stat().st_mode & 0o077) == 0
+
+
+def test_cache_dir_rejects_symlink_relative_and_permissive_dirs(tmp_path: Path) -> None:
+    """ENGAGE_CACHE_DIR rejects symlinks, relative paths, non-dirs, and 0o755 directories."""
+    target = tmp_path / "target"
+    target.mkdir(mode=0o700)
+    symlink = tmp_path / "symlink-cache"
+    symlink.symlink_to(target)
+    res_sym = _read_setting("CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_DIR": str(symlink)})
+    assert res_sym.returncode != 0
+    assert "ENGAGE_CACHE_DIR" in res_sym.stderr
+
+    permissive = tmp_path / "permissive-cache"
+    permissive.mkdir(mode=0o755)
+    permissive.chmod(0o755)
+    res_perm = _read_setting("CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_DIR": str(permissive)})
+    assert res_perm.returncode != 0
+    assert "ENGAGE_CACHE_DIR" in res_perm.stderr
+
+    res_rel = _read_setting("CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_DIR": "relative-cache"})
+    assert res_rel.returncode != 0
+    assert "ENGAGE_CACHE_DIR" in res_rel.stderr
+
+    res_dotdot = _read_setting(
+        "CACHES", {"DJANGO_DEBUG": "0", "ENGAGE_CACHE_DIR": f"{tmp_path}/../dotdot-cache"}
+    )
+    assert res_dotdot.returncode != 0
+    assert "ENGAGE_CACHE_DIR" in res_dotdot.stderr

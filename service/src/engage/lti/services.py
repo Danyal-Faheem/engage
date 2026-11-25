@@ -1788,7 +1788,11 @@ def same_issuer_registrations(registration: LTIRegistration) -> list[LTIRegistra
 
 
 def approve_registration(
-    registration: LTIRegistration, *, approved_by: User, supersede_same_issuer: bool = False
+    registration: LTIRegistration,
+    *,
+    approved_by: User,
+    supersede_same_issuer: bool = False,
+    nrps_auto_mirror: bool | None = None,
 ) -> bool:
     """Enable a registration that staff have reviewed.
 
@@ -1802,6 +1806,8 @@ def approve_registration(
         supersede_same_issuer: When True, disable other registrations for the same normalized
             issuer site and move their login provider (if compatible and unset), connectors,
             and non-conflicting LTI identities to this registration.
+        nrps_auto_mirror: Optional override for ``nrps_auto_mirror`` set from the approval
+            confirmation form. ``None`` preserves the registration's existing value.
 
     Returns:
         True if the registration was disabled and is now enabled, False if it already was.
@@ -1873,7 +1879,11 @@ def approve_registration(
                 ).update(registration=locked)
                 superseded_count += 1
             locked.enabled = True
-            locked.save(update_fields=["enabled", "login_provider", "updated_at"])
+            update_fields = ["enabled", "login_provider", "updated_at"]
+            if nrps_auto_mirror is not None:
+                locked.nrps_auto_mirror = nrps_auto_mirror
+                update_fields.append("nrps_auto_mirror")
+            locked.save(update_fields=update_fields)
         else:
             locked = (
                 LTIRegistration.objects.select_for_update(of=("self",))
@@ -1883,11 +1893,16 @@ def approve_registration(
             if locked.enabled:
                 return False
             locked.enabled = True
-            locked.save(update_fields=["enabled", "updated_at"])
+            update_fields = ["enabled", "updated_at"]
+            if nrps_auto_mirror is not None:
+                locked.nrps_auto_mirror = nrps_auto_mirror
+                update_fields.append("nrps_auto_mirror")
+            locked.save(update_fields=update_fields)
 
     registration.enabled = True
     registration.login_provider_id = locked.login_provider_id
     registration.login_provider = locked.login_provider
+    registration.nrps_auto_mirror = locked.nrps_auto_mirror
     if superseded_count:
         logger.info(
             "LTI registration approved: registration=%s family=%s by=%s superseded=%s",

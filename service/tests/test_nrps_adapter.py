@@ -266,6 +266,35 @@ def test_launch_discards_invalid_or_off_origin_nrps_claim_without_failing(
     assert validated.nrps_versions == ()
 
 
+@pytest.mark.django_db
+def test_launch_discards_http_nrps_claim_when_debug_false_even_with_insecure_local(
+    settings: Any,
+) -> None:
+    """Plain-HTTP NRPS service URLs require DEBUG=True even when ENGAGE_INSECURE_LOCAL=True."""
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = True
+    http_reg = LTIRegistration.objects.create(
+        issuer="http://localhost:8100",
+        client_id="nrps-http-client",
+        auth_login_url="http://localhost:8100/mod/lti/auth.php",
+        auth_token_url="http://localhost:8100/mod/lti/token.php",
+        platform_jwks_url="http://localhost:8100/mod/lti/certs.php",
+    )
+    dep = LTIDeployment.objects.create(registration=http_reg, deployment_id="dep-http")
+    attempt = _attempt(http_reg)
+    claims = _claims(
+        attempt,
+        dep,
+        nrps_claim={
+            "context_memberships_url": "http://localhost:8100/mod/lti/services.php/nrps",
+            "service_versions": ["2.0"],
+        },
+    )
+    validated = validate_launch_claims(claims, http_reg, attempt)
+    assert validated.nrps_memberships_url == ""
+    assert validated.nrps_versions == ()
+
+
 # ---------------------------------------------------------------------------------------------
 # NrpsConnectorAdapter capabilities, check(), pagination, roles, & error translation
 # ---------------------------------------------------------------------------------------------

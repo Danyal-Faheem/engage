@@ -4275,3 +4275,214 @@ def test_connector_adapters_external_course_id_for_contract(
     assert get_adapter(canvas_conn).external_course_id_for(ctx_without_lms_id) is None
     assert get_adapter(nrps_conn).external_course_id_for(ctx_with_lms_id) == "dep-1:opaque-ctx"
     assert get_adapter(nrps_conn).external_course_id_for(ctx_without_lms_id) is None
+
+
+@pytest.mark.django_db
+def test_note_launch_refuses_to_flip_already_bound_course_lti_context(
+    connector: Connector,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A second deployment/context matching an already-bound Course preserves its lti_context."""
+    import logging
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://flip.example.edu",
+        client_id="flip-client",
+        auth_login_url="https://flip.example.edu/auth",
+        auth_token_url="https://flip.example.edu/token",
+        platform_jwks_url="https://flip.example.edu/jwks",
+    )
+    connector.registration = reg
+    connector.save(update_fields=["registration"])
+    dep1 = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    dep2 = LTIDeployment.objects.create(registration=reg, deployment_id="dep-2")
+    ctx1 = LTIContext.objects.create(
+        deployment=dep1, context_id="course-bound-1", title="Bound Course", label="BC1"
+    )
+    ctx2 = LTIContext.objects.create(
+        deployment=dep2, context_id="course-bound-1", title="Other Dep Course", label="BC1"
+    )
+    course = Course.objects.create(
+        connector=connector,
+        external_id="course-bound-1",
+        title="Bound Course",
+        tracked=True,
+        lti_context=ctx1,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="engage.connectors.services"):
+        note_launch(ctx2)
+
+    course.refresh_from_db()
+    assert course.lti_context == ctx1
+    assert any(
+        "refusing handover" in rec.message and str(course.pk) in rec.message
+        for rec in caplog.records
+    )
+
+    # An untracked Course already bound to ctx1 must stay tracked=False on conflicting launch
+    caplog.clear()
+    course.tracked = False
+    course.save(update_fields=["tracked"])
+    with caplog.at_level(logging.WARNING, logger="engage.connectors.services"):
+        note_launch(ctx2)
+
+    course.refresh_from_db()
+    assert course.tracked is False
+    assert course.lti_context == ctx1
+    assert any("refusing handover" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.django_db
+def test_hand_over_deactivates_nrps_enrollments_and_refuses_bound_native(
+    test_login_provider: LoginProvider,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Handover deactivates NRPS enrollments; bound native course refuses handover intact."""
+    import logging
+
+    from django.db import transaction
+
+    from engage.connectors.services import _hand_over_lti_context
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://ho-enroll.example.edu",
+        client_id="ho-enroll-client",
+        auth_login_url="https://ho-enroll.example.edu/auth",
+        auth_token_url="https://ho-enroll.example.edu/token",
+        platform_jwks_url="https://ho-enroll.example.edu/jwks",
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-1")
+    ctx1 = LTIContext.objects.create(
+        deployment=dep, context_id="course-ho-e1", title="NRPS Course", label="HOE1"
+    )
+    ctx2 = LTIContext.objects.create(
+        deployment=dep, context_id="course-ho-e2", title="Second Context", label="HOE2"
+    )
+    nrps_conn = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="NRPS",
+        registration=reg,
+        base_url="https://ho-enroll.example.edu",
+    )
+    nrps_course = Course.objects.create(
+        connector=nrps_conn, external_id="dep-1:course-ho-e1", lti_context=ctx1, tracked=True
+    )
+    ext_user = ExternalUser.objects.create(connector=nrps_conn, external_user_id="nrps-u1")
+    enrollment = Enrollment.objects.create(
+        course=nrps_course, external_user=ext_user, role=Enrollment.Role.LEARNER, is_active=True
+    )
+
+    native_conn = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Native",
+        login_provider=test_login_provider,
+        registration=reg,
+        base_url="https://ho-enroll.example.edu",
+        client_id="native-ho",
+        client_secret_env="NATIVE_HO_SECRET",
+        enabled=True,
+    )
+    native_course = Course.objects.create(
+        connector=native_conn, external_id="course-ho-e1", lti_context=None, tracked=True
+    )
+
+    with transaction.atomic():
+        _hand_over_lti_context(native_course, ctx1)
+
+    nrps_course.refresh_from_db()
+    native_course.refresh_from_db()
+    enrollment.refresh_from_db()
+    assert nrps_course.lti_context is None
+    assert nrps_course.tracked is False
+    assert enrollment.is_active is False
+    assert enrollment.ended_at is not None
+    assert native_course.lti_context == ctx1
+
+    # Attempting to hand over a second NRPS context to the already-bound native_course refuses
+    nrps_course2 = Course.objects.create(
+        connector=nrps_conn, external_id="dep-1:course-ho-e2", lti_context=ctx2, tracked=True
+    )
+    with caplog.at_level(logging.WARNING, logger="engage.connectors.services"):
+        with transaction.atomic():
+            _hand_over_lti_context(native_course, ctx2)
+
+    native_course.refresh_from_db()
+    nrps_course2.refresh_from_db()
+    assert native_course.lti_context == ctx1
+    assert nrps_course2.lti_context == ctx2
+    assert nrps_course2.tracked is True
+    assert any("refusing handover" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.django_db
+def test_note_launch_respects_nrps_auto_mirror_flag() -> None:
+    """nrps_auto_mirror gates new NRPS connector/course creation while syncing existing courses."""
+    reg_off = LTIRegistration.objects.create(
+        issuer="https://nrps-off.example.edu",
+        client_id="nrps-off-client",
+        auth_login_url="https://nrps-off.example.edu/auth",
+        auth_token_url="https://nrps-off.example.edu/token",
+        platform_jwks_url="https://nrps-off.example.edu/jwks",
+        nrps_auto_mirror=False,
+    )
+    dep_off = LTIDeployment.objects.create(registration=reg_off, deployment_id="dep-off")
+    ctx_off = LTIContext.objects.create(
+        deployment=dep_off,
+        context_id="course-off-1",
+        title="NRPS Disabled",
+        label="OFF1",
+        nrps_memberships_url="https://nrps-off.example.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+
+    note_launch(ctx_off)
+    assert not Connector.objects.filter(registration=reg_off).exists()
+    assert not Course.objects.filter(lti_context=ctx_off).exists()
+
+    # Even if an LTI_NRPS connector exists, a new NRPS course is not created while disabled
+    nrps_conn_off = Connector.objects.create(
+        kind=Connector.Kind.LTI_NRPS,
+        name="Pre-existing NRPS",
+        registration=reg_off,
+        base_url="https://nrps-off.example.edu",
+        enabled=True,
+        auto_track_launched_courses=True,
+    )
+    note_launch(ctx_off)
+    assert not Course.objects.filter(connector=nrps_conn_off).exists()
+
+    # When nrps_auto_mirror=True, note_launch creates NRPS connector + course and queues sync;
+    # toggling nrps_auto_mirror=False later keeps syncing the already-mirrored NRPS course.
+    reg_on = LTIRegistration.objects.create(
+        issuer="https://nrps-on.example.edu",
+        client_id="nrps-on-client",
+        auth_login_url="https://nrps-on.example.edu/auth",
+        auth_token_url="https://nrps-on.example.edu/token",
+        platform_jwks_url="https://nrps-on.example.edu/jwks",
+        nrps_auto_mirror=True,
+    )
+    dep_on = LTIDeployment.objects.create(registration=reg_on, deployment_id="dep-on")
+    ctx_on = LTIContext.objects.create(
+        deployment=dep_on,
+        context_id="course-on-1",
+        title="NRPS Enabled",
+        label="ON1",
+        nrps_memberships_url="https://nrps-on.example.edu/nrps/1",
+        nrps_versions=["2.0"],
+    )
+
+    note_launch(ctx_on)
+    conn_on = Connector.objects.get(registration=reg_on, kind=Connector.Kind.LTI_NRPS)
+    course_on = Course.objects.get(connector=conn_on, lti_context=ctx_on)
+    assert SyncJob.objects.filter(course=course_on, status=SyncJob.Status.QUEUED).count() == 1
+
+    # Disable nrps_auto_mirror and age synced_at; existing NRPS course must still queue sync
+    reg_on.nrps_auto_mirror = False
+    reg_on.save(update_fields=["nrps_auto_mirror"])
+    SyncJob.objects.filter(course=course_on).delete()
+    course_on.synced_at = timezone.now() - datetime.timedelta(minutes=30)
+    course_on.save(update_fields=["synced_at"])
+
+    note_launch(ctx_on)
+    assert SyncJob.objects.filter(course=course_on, status=SyncJob.Status.QUEUED).count() == 1

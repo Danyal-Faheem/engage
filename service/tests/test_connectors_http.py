@@ -288,10 +288,38 @@ def test_token_caching_and_expiration(connector: Connector, allowlist: Any) -> N
     assert token2 == "token-12345"
     assert fetch_mock.call_count == 1
 
-    # Verify cache key exists, scoped to the token type
-    cached_val = cache.get(f"connector:{connector.id}:token:bearer")
-    assert cached_val == "token-12345"
-    assert cache.get(f"connector:{connector.id}:token:jwt") is None
+    # Verify cache key exists, scoped to the connector config and token type
+    bearer_key = client._token_cache_key(TOKEN_TYPE_BEARER)
+    jwt_key = client._token_cache_key(TOKEN_TYPE_JWT)
+    assert bearer_key.startswith(f"connector:{connector.id}:")
+    assert bearer_key.endswith(":token:bearer")
+    assert cache.get(bearer_key) == "token-12345"
+    assert cache.get(jwt_key) is None
+
+
+def test_token_cache_key_isolates_connector_url_and_client_id_changes(
+    connector: Connector, allowlist: Any
+) -> None:
+    """Changing base_url, internal_base_url, or client_id isolates cached tokens."""
+    cache.clear()
+    client = ConnectorHttpClient(connector, allowlist)
+    fetch_mock = MagicMock(side_effect=["tok-1", "tok-2", "tok-3", "tok-4"])
+
+    def fetcher(_kind: str) -> tuple[str, int]:
+        return (fetch_mock(), 3600)
+
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetcher) == "tok-1"
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetcher) == "tok-1"
+
+    connector.base_url = "https://other-lms.example.edu"
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetcher) == "tok-2"
+
+    connector.internal_base_url = "http://other-internal:8000"
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetcher) == "tok-3"
+
+    connector.client_id = "new-client-id"
+    assert client.get_access_token(TOKEN_TYPE_BEARER, fetcher) == "tok-4"
+    assert fetch_mock.call_count == 4
 
 
 def test_token_cache_is_independent_per_type(connector: Connector, allowlist: Any) -> None:
@@ -366,7 +394,7 @@ def test_401_refreshes_only_the_token_type_that_was_refused(
         session=mock_session,
     )
     client.get_access_token(TOKEN_TYPE_BEARER, fetch_mock)
-    cache.set(f"connector:{connector.id}:token:jwt", "jwt-stale", timeout=3600)
+    cache.set(client._token_cache_key(TOKEN_TYPE_JWT), "jwt-stale", timeout=3600)
 
     assert client.get("/api/enrollment/v1/enrollments").status_code == 200
     assert mock_session.request.call_args_list[0].kwargs["headers"]["Authorization"] == (
@@ -376,7 +404,7 @@ def test_401_refreshes_only_the_token_type_that_was_refused(
         "JWT jwt-fresh"
     )
     assert fetch_mock.call_args_list == [((TOKEN_TYPE_BEARER,),), ((TOKEN_TYPE_JWT,),)]
-    assert cache.get(f"connector:{connector.id}:token:bearer") == "bearer-fresh"
+    assert cache.get(client._token_cache_key(TOKEN_TYPE_BEARER)) == "bearer-fresh"
 
 
 def test_401_cache_clearing_and_retry_once(connector: Connector, allowlist: Any) -> None:

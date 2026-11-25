@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import email.utils
+import hashlib
 import json as json_lib
 import logging
 import re
@@ -379,13 +380,24 @@ class ConnectorHttpClient:
     def _token_cache_key(self, token_type: str) -> str:
         """Return the cache key for one token type of this connector.
 
+        Includes a digest of the connector's target URLs and client ID so config edits
+        immediately isolate stale cached tokens.
+
         Args:
             token_type: "bearer" or "jwt".
 
         Returns:
-            Cache key, unique per connector and token type.
+            Cache key, unique per connector configuration and token type.
         """
-        return f"connector:{self.connector.id}:token:{token_type}"
+        target_key = "\0".join(
+            (
+                self.connector.base_url or "",
+                self.connector.internal_base_url or "",
+                self.connector.client_id or "",
+            )
+        )
+        target_digest = hashlib.sha256(target_key.encode("utf-8")).hexdigest()[:16]
+        return f"connector:{self.connector.id}:{target_digest}:token:{token_type}"
 
     def get_access_token(
         self,

@@ -109,14 +109,14 @@ def mock_session() -> MagicMock:
 def adapter(connector: Connector, mock_session: MagicMock) -> OpenEdxConnectorAdapter:
     """Provide an OpenEdxConnectorAdapter with mocked session."""
     cache.clear()
-    # Seed both token types so no test consumes a mocked response as a token request.
-    cache.set(f"connector:{connector.id}:token:bearer", "test-bearer-token", timeout=3600)
-    cache.set(f"connector:{connector.id}:token:jwt", "test-jwt-token", timeout=3600)
     client = ConnectorHttpClient(
         connector=connector,
         allowlist=OPENEDX_ALLOWLIST,
         session=mock_session,
     )
+    # Seed both token types so no test consumes a mocked response as a token request.
+    cache.set(client._token_cache_key(TOKEN_TYPE_BEARER), "test-bearer-token", timeout=3600)
+    cache.set(client._token_cache_key(TOKEN_TYPE_JWT), "test-jwt-token", timeout=3600)
     return OpenEdxConnectorAdapter(connector, client=client)
 
 
@@ -774,11 +774,11 @@ def test_every_endpoint_sends_the_scheme_it_accepts(
 
 
 def test_jwt_401_refreshes_only_the_jwt(
-    connector: Connector, adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
+    adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
 ) -> None:
     """An expired JWT is replaced on its own, and the cached opaque token is left alone."""
-    cache.set(f"connector:{connector.id}:token:jwt", "jwt-expired", timeout=3600)
-    cache.set(f"connector:{connector.id}:token:bearer", "opaque-live", timeout=3600)
+    cache.set(adapter.client._token_cache_key(TOKEN_TYPE_JWT), "jwt-expired", timeout=3600)
+    cache.set(adapter.client._token_cache_key(TOKEN_TYPE_BEARER), "opaque-live", timeout=3600)
     fake_lms.reject_once.add("JWT jwt-expired")
 
     assert adapter.get_course(COURSE_ID) is not None
@@ -791,23 +791,23 @@ def test_jwt_401_refreshes_only_the_jwt(
     # Teams still uses the untouched opaque token, with no new token request.
     assert list(adapter.iter_groups(COURSE_ID))
     assert fake_lms.token_requests == [TOKEN_TYPE_JWT]
-    assert cache.get(f"connector:{connector.id}:token:bearer") == "opaque-live"
+    assert cache.get(adapter.client._token_cache_key(TOKEN_TYPE_BEARER)) == "opaque-live"
     assert ("GET", "GET /api/team/v0/teams/", "Bearer opaque-live") in fake_lms.calls
 
 
 def test_bearer_401_refreshes_only_the_opaque_token(
-    connector: Connector, adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
+    adapter: OpenEdxConnectorAdapter, fake_lms: FakeOpenEdxLms
 ) -> None:
     """A rejected Teams token is replaced on its own, and the cached JWT is left alone."""
-    cache.set(f"connector:{connector.id}:token:jwt", "jwt-live", timeout=3600)
-    cache.set(f"connector:{connector.id}:token:bearer", "opaque-expired", timeout=3600)
+    cache.set(adapter.client._token_cache_key(TOKEN_TYPE_JWT), "jwt-live", timeout=3600)
+    cache.set(adapter.client._token_cache_key(TOKEN_TYPE_BEARER), "opaque-expired", timeout=3600)
     fake_lms.reject_once.add("Bearer opaque-expired")
 
     assert list(adapter.iter_groups(COURSE_ID))
     assert fake_lms.token_requests == [TOKEN_TYPE_BEARER]
     assert ("GET", "GET /api/team/v0/teams/", f"Bearer {OPAQUE_ISSUED}") in fake_lms.calls
-    assert cache.get(f"connector:{connector.id}:token:jwt") == "jwt-live"
-    assert cache.get(f"connector:{connector.id}:token:bearer") == OPAQUE_ISSUED
+    assert cache.get(adapter.client._token_cache_key(TOKEN_TYPE_JWT)) == "jwt-live"
+    assert cache.get(adapter.client._token_cache_key(TOKEN_TYPE_BEARER)) == OPAQUE_ISSUED
 
 
 def test_get_token_requests_the_type_it_is_asked_for(

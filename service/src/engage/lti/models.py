@@ -37,6 +37,13 @@ class LTIRegistration(models.Model):
         related_name="lti_registrations",
     )
     enabled = models.BooleanField(default=True)
+    nrps_auto_mirror = models.BooleanField(
+        default=True,
+        help_text=(
+            "Automatically create and sync course spaces via LTI NRPS 2.0 on first launch "
+            "when no native connector applies."
+        ),
+    )
     # Dynamic Registration creates the row with enabled=False; staff approve it in admin.
     source = models.CharField(max_length=16, choices=Source.choices, default=Source.MANUAL)
     platform_family = models.CharField(max_length=64, blank=True, default="")

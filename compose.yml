@@ -35,6 +35,7 @@ services:
       ENGAGE_INSECURE_LOCAL: ${ENGAGE_INSECURE_LOCAL:-0}
       ENGAGE_SECRETS_KEY: ${ENGAGE_SECRETS_KEY:-}
       ENGAGE_CACHE_DIR: ${ENGAGE_CACHE_DIR:-}
+      ENGAGE_CACHE_URL: ${ENGAGE_CACHE_URL:-}
       DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       DATABASE_ADMIN_URL: "postgresql://${POSTGRES_ADMIN_USER:-engage_admin}:${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       APP_PUBLIC_HOSTS: ${APP_PUBLIC_HOSTS:-localhost,127.0.0.1}
@@ -51,7 +52,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["sh", "-c", "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor"]
+    command: ["sh", "-c", "python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py createcachetable && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor"]
 
   engage:
     image: ${ENGAGE_IMAGE:-engage:local}
@@ -64,6 +65,7 @@ services:
       ENGAGE_INSECURE_LOCAL: ${ENGAGE_INSECURE_LOCAL:-0}
       ENGAGE_SECRETS_KEY: ${ENGAGE_SECRETS_KEY:-}
       ENGAGE_CACHE_DIR: ${ENGAGE_CACHE_DIR:-}
+      ENGAGE_CACHE_URL: ${ENGAGE_CACHE_URL:-}
       GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-30}
       DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"

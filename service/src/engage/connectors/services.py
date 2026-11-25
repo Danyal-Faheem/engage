@@ -80,6 +80,16 @@ def _hand_over_lti_context(native_course: Course, context: LTIContext) -> None:
         .select_related("space")
         .get(pk=native_course.pk)
     )
+    if locked_native.lti_context_id == context.id:
+        return
+    if locked_native.lti_context_id is not None:
+        logger.warning(
+            "Course %s is already linked to LTIContext %s; refusing handover to %s",
+            locked_native.pk,
+            locked_native.lti_context_id,
+            context.id,
+        )
+        return
     nrps_course = (
         Course.objects.select_for_update(of=("self",))
         .select_related("space")
@@ -89,6 +99,9 @@ def _hand_over_lti_context(native_course: Course, context: LTIContext) -> None:
     )
     transferred_space: Organization | None = None
     if nrps_course is not None:
+        Enrollment.objects.filter(course=nrps_course, is_active=True).update(
+            is_active=False, ended_at=timezone.now()
+        )
         nrps_space = nrps_course.space
         nrps_course.lti_context = None
         nrps_course.tracked = False
@@ -108,19 +121,16 @@ def _hand_over_lti_context(native_course: Course, context: LTIContext) -> None:
                     locked_space.status = Organization.Status.ARCHIVED
                     locked_space.save(update_fields=["status", "updated_at"])
 
-    native_update_fields: list[str] = []
-    if locked_native.lti_context_id != context.id:
-        locked_native.lti_context = context
-        native_update_fields.append("lti_context")
+    native_update_fields: list[str] = ["lti_context"]
+    locked_native.lti_context = context
     if transferred_space is not None:
         native_update_fields.append("space")
-    if native_update_fields:
-        locked_native.save(update_fields=[*native_update_fields, "updated_at"])
-        native_course.lti_context = context
-        native_course.lti_context_id = context.id
-        if transferred_space is not None:
-            native_course.space = transferred_space
-            native_course.space_id = transferred_space.pk
+    locked_native.save(update_fields=[*native_update_fields, "updated_at"])
+    native_course.lti_context = context
+    native_course.lti_context_id = context.id
+    if transferred_space is not None:
+        native_course.space = transferred_space
+        native_course.space_id = transferred_space.pk
 
 
 @transaction.atomic
@@ -2403,6 +2413,8 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 return
             connector, ext_id = active_auto_connectors[0]
             if connector.kind == Connector.Kind.LTI_NRPS:
+                if connector.registration is None or not connector.registration.nrps_auto_mirror:
+                    return
                 course_title = (context.title or context.label or context.context_id)[:500]
                 course_short_code = context.label[:64]
             else:
@@ -2452,7 +2464,11 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 pk=context.deployment_id
             )
             registration = deployment.registration
-            if not context.nrps_memberships_url or not registration.auth_token_url:
+            if (
+                not registration.nrps_auto_mirror
+                or not context.nrps_memberships_url
+                or not registration.auth_token_url
+            ):
                 return
             try:
                 base_url = normalize_site_url(registration.issuer)
@@ -2505,10 +2521,15 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 if course is None:
                     return
 
-    if not course.tracked:
-        course.tracked = True
-        course.save(update_fields=["tracked"])
     if course.lti_context_id != context.id:
+        if course.lti_context_id is not None:
+            logger.warning(
+                "Course %s is already linked to LTIContext %s; refusing handover to %s",
+                course.pk,
+                course.lti_context_id,
+                context.id,
+            )
+            return
         if course.connector.kind != Connector.Kind.LTI_NRPS:
             try:
                 with transaction.atomic():
@@ -2520,10 +2541,28 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
                 with transaction.atomic():
                     if Course.objects.filter(lti_context=context).exclude(pk=course.pk).exists():
                         return
-                    course.lti_context = context
-                    course.save(update_fields=["lti_context"])
+                    locked_nrps = Course.objects.select_for_update(of=("self",)).get(pk=course.pk)
+                    if locked_nrps.lti_context_id is not None:
+                        if locked_nrps.lti_context_id != context.id:
+                            logger.warning(
+                                "Course %s is already linked to LTIContext %s; "
+                                "refusing handover to %s",
+                                locked_nrps.pk,
+                                locked_nrps.lti_context_id,
+                                context.id,
+                            )
+                            return
+                    else:
+                        locked_nrps.lti_context = context
+                        locked_nrps.save(update_fields=["lti_context", "updated_at"])
+                        course.lti_context = context
+                        course.lti_context_id = context.id
             except IntegrityError:
                 return
+
+    if not course.tracked:
+        course.tracked = True
+        course.save(update_fields=["tracked"])
 
     recent_failure = bool(getattr(course, "recent_failure", False))
     # A course created or re-read by this launch has no annotation. It counts as mirrored and as

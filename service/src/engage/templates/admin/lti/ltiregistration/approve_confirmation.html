@@ -87,6 +87,13 @@
     </label>
   </p>
   {% endif %}
+  <input type="hidden" name="nrps_auto_mirror_present" value="1">
+  <p>
+    <label for="id_nrps_auto_mirror">
+      <input type="checkbox" id="id_nrps_auto_mirror" name="nrps_auto_mirror" value="yes" checked>
+      Automatically mirror launched courses via LTI NRPS 2.0 when no native LMS connector applies (creates course spaces and syncs rosters on first launch)
+    </label>
+  </p>
   <div class="submit-row">
     <input type="submit" class="default" value="Approve and enable">
     <a href="{% url 'admin:lti_ltiregistration_changelist' %}" class="button cancel-link">Cancel</a>

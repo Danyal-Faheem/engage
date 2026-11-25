@@ -415,3 +415,24 @@ def test_lti_identity_admin_unlink_action_revokes_grants_deletes_and_logs(
     assert getattr(records[0], "registration_ids", None) == [str(reg1.pk)]
     assert getattr(records[0], "user_ids", None) == [str(learner.pk)]
     assert getattr(records[0], "unlinked_count", None) == 1
+
+
+@pytest.mark.django_db
+def test_lti_registration_admin_exposes_nrps_auto_mirror(admin_client: Client) -> None:
+    """LTIRegistrationAdmin changelist and change form expose nrps_auto_mirror."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://nrps-admin.example.edu",
+        client_id="nrps-admin-client",
+        auth_login_url="https://nrps-admin.example.edu/auth",
+        auth_token_url="https://nrps-admin.example.edu/token",
+        platform_jwks_url="https://nrps-admin.example.edu/jwks",
+        nrps_auto_mirror=False,
+    )
+    changelist = admin_client.get(reverse("admin:lti_ltiregistration_changelist"))
+    assert changelist.status_code == 200
+    assert b"nrps_auto_mirror" in changelist.content
+
+    change_url = reverse("admin:lti_ltiregistration_change", args=[reg.pk])
+    change_page = admin_client.get(change_url)
+    assert change_page.status_code == 200
+    assert b"nrps_auto_mirror" in change_page.content

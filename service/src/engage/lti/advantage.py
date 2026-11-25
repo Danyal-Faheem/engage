@@ -93,7 +93,7 @@ class AdvantageResponse:
 
 def _allow_http() -> bool:
     """Return whether plain HTTP service URLs are allowed in this environment."""
-    return bool(settings.DEBUG or getattr(settings, "ENGAGE_INSECURE_LOCAL", False))
+    return bool(settings.DEBUG)
 
 
 def _allow_private() -> bool:
@@ -310,10 +310,12 @@ def _normalize_scopes(scopes: Sequence[str]) -> tuple[str, ...]:
 def _token_cache_key(
     registration: LTIRegistration, token_url: str, sorted_scopes: tuple[str, ...]
 ) -> str:
-    """Build the cache key scoped to registration, token endpoint URL, and sorted scopes."""
+    """Build the cache key scoped to registration, issuer, client, token URL, and scopes."""
     scope_digest = hashlib.sha256(" ".join(sorted_scopes).encode("utf-8")).hexdigest()
-    url_digest = hashlib.sha256(token_url.encode("utf-8")).hexdigest()[:16]
-    return f"engage:lti:adv_token:{registration.pk}:{url_digest}:{scope_digest}"
+    target_digest = hashlib.sha256(
+        f"{registration.issuer}\0{registration.client_id}\0{token_url}".encode()
+    ).hexdigest()[:16]
+    return f"engage:lti:adv_token:{registration.pk}:{target_digest}:{scope_digest}"
 
 
 def _parse_expires_in(raw: Any) -> int:

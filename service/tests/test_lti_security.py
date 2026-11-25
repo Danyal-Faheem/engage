@@ -290,14 +290,30 @@ def test_launch_consumes_attempt_and_creates_identity_and_grant(
 def test_canvas_launch_persists_and_refreshes_validated_course_id(
     client: Any,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     registration: LTIRegistration,
     deployment: LTIDeployment,
 ) -> None:
-    """The validated Canvas course substitution reaches newly created and refreshed contexts."""
+    """lms_course_id is populated when initially empty, then never overwritten on conflict."""
+    import logging
+
     registration.platform_family = "canvas"
     registration.save(update_fields=["platform_family"])
     client.cookies[CORRELATION_COOKIE] = "binding-1"
 
+    # Launch 1: no canvas_course_id yet -> lms_course_id stays empty
+    attempt_0 = _attempt(registration, state="state-0", nonce="nonce-2")
+    claims_0 = _claims(attempt=attempt_0, deployment=deployment)
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims_0,
+    )
+    res_0 = client.post("/lti/launch/", {"state": "state-0", "id_token": "opaque"})
+    assert res_0.status_code == 303
+    context = LTIContext.objects.get(deployment=deployment, context_id="context-1")
+    assert context.lms_course_id == ""
+
+    # Launch 2: fills previously empty lms_course_id
     first_attempt = _attempt(registration)
     first_claims = _claims(attempt=first_attempt, deployment=deployment)
     first_claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "42"}
@@ -307,9 +323,10 @@ def test_canvas_launch_persists_and_refreshes_validated_course_id(
     )
     first_response = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
     assert first_response.status_code == 303
-    context = LTIContext.objects.get(deployment=deployment, context_id="context-1")
+    context.refresh_from_db()
     assert context.lms_course_id == "42"
 
+    # Launch 3: conflicting canvas_course_id must NOT overwrite bound lms_course_id
     second_attempt = _attempt(registration, state="state-2", nonce="nonce-2")
     second_claims = _claims(attempt=second_attempt, deployment=deployment)
     second_claims[LTI_CUSTOM_CLAIM] = {"canvas_course_id": "43"}
@@ -317,11 +334,16 @@ def test_canvas_launch_persists_and_refreshes_validated_course_id(
         "engage.lti.views.validate_signed_launch",
         lambda request, configured: second_claims,
     )
-    second_response = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
+    with caplog.at_level(logging.WARNING, logger="engage.lti.views"):
+        second_response = client.post("/lti/launch/", {"state": "state-2", "id_token": "opaque"})
 
     assert second_response.status_code == 303
     context.refresh_from_db()
-    assert context.lms_course_id == "43"
+    assert context.lms_course_id == "42"
+    assert any(
+        "Ignoring conflicting lms_course_id" in rec.message and str(context.pk) in rec.message
+        for rec in caplog.records
+    )
 
 
 @pytest.mark.django_db

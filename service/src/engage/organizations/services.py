@@ -1137,14 +1137,16 @@ def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[st
         enrollments__is_active=True,
     ).values("id")
 
-    # Programs viewer is actively enrolled in (any course in program)
+    # Programs viewer is actively enrolled in (any tracked course in program)
     viewer_program_ids = Program.objects.filter(
+        courses__tracked=True,
         courses__enrollments__external_user__user=user,
         courses__enrollments__is_active=True,
     ).values("id")
 
-    # All courses belonging to those shared programs
+    # All tracked courses belonging to those shared programs
     program_course_ids = Course.objects.filter(
+        tracked=True,
         programs__in=viewer_program_ids,
     ).values("id")
 
@@ -1152,6 +1154,7 @@ def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[st
     course_peers = (
         Enrollment.objects.filter(
             course__in=viewer_course_ids,
+            course__tracked=True,
             is_active=True,
             external_user__user__isnull=False,
             external_user__user__share_course_signals=True,
@@ -1163,6 +1166,7 @@ def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[st
     all_peers = (
         Enrollment.objects.filter(
             Q(course__in=viewer_course_ids) | Q(course__in=program_course_ids),
+            course__tracked=True,
             is_active=True,
             external_user__user__isnull=False,
             external_user__user__share_course_signals=True,

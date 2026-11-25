@@ -213,11 +213,13 @@ def test_engage_init_task_renders_login_provider(tutor_config):
     assert "python service/manage.py engage_purge_expired" in rendered
     assert "python service/manage.py engage_doctor" in rendered
 
-    # Verify execution order: engage_doctor runs AFTER shell configuration
+    # Verify execution order: migrate -> createcachetable -> engage_purge_expired -> shell -> doctor
+    migrate_idx = rendered.index("python service/manage.py migrate --noinput")
+    cachetable_idx = rendered.index("python service/manage.py createcachetable")
     purge_idx = rendered.index("python service/manage.py engage_purge_expired")
     shell_idx = rendered.index("python service/manage.py shell -c")
     doctor_idx = rendered.index("python service/manage.py engage_doctor")
-    assert purge_idx < shell_idx < doctor_idx
+    assert migrate_idx < cachetable_idx < purge_idx < shell_idx < doctor_idx
 
     # Verify embedded python script in engage task is syntactically valid python
     engage_python_match = re.search(r"shell -c '([\s\S]+?)'(?:\s*&&|$)", rendered)
@@ -641,3 +643,49 @@ def test_dev_compose_omits_insecure_local_because_debug_is_enabled(tutor_config)
 
     assert env_vars["DJANGO_DEBUG"] == "1"
     assert "ENGAGE_INSECURE_LOCAL" not in env_vars
+
+
+@pytest.mark.parametrize(
+    ("enable_https", "expected_scheme"),
+    [
+        ("false", "http"),
+        ("0", "http"),
+        ("no", "http"),
+        ("true", "https"),
+        ("1", "https"),
+        ("yes", "https"),
+        ("on", "https"),
+    ],
+)
+def test_enable_https_string_values_render_consistent_scheme_across_all_templates(
+    tutor_config, enable_https, expected_scheme
+):
+    """String ENABLE_HTTPS values ('false'/'0' vs '1'/'true') set scheme across all templates."""
+    import tutorengage.plugin
+
+    _, env, config = tutor_config
+    rendered_config = {**config, "ENABLE_HTTPS": enable_https}
+
+    for template, service in (
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ):
+        document = yaml.safe_load(env.render_file(rendered_config, *template))
+        public_url = document["services"][service]["environment"]["ENGAGE_PUBLIC_BASE_URL"]
+        assert public_url.startswith(f"{expected_scheme}://")
+
+    engage_rendered = env.render_str(
+        rendered_config, tutorengage.plugin.ENGAGE_INIT_PATH.read_text(encoding="utf-8")
+    )
+    assert f'"{expected_scheme}://{config["LMS_HOST"]}"' in engage_rendered
+
+    lms_rendered = env.render_str(
+        rendered_config, tutorengage.plugin.LMS_INIT_PATH.read_text(encoding="utf-8")
+    )
+    expected_callback = (
+        f"{expected_scheme}://{config['ENGAGE_HOST']}/auth/callback/"
+        f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
+    )
+    assert expected_callback in lms_rendered

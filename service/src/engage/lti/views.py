@@ -342,7 +342,19 @@ def launch_view(request: HttpRequest) -> HttpResponse:
                         ("ags_lineitems_url", launch.ags_lineitems_url),
                         ("ags_scopes", list(launch.ags_scopes)),
                     ):
-                        if value and getattr(context, field) != value:
+                        if not value:
+                            continue
+                        existing_value = getattr(context, field)
+                        if field == "lms_course_id" and existing_value and existing_value != value:
+                            logger.warning(
+                                "Ignoring conflicting lms_course_id on LTIContext %s "
+                                "(existing=%s, incoming=%s ignored)",
+                                context.pk,
+                                existing_value,
+                                value,
+                            )
+                            continue
+                        if existing_value != value:
                             setattr(context, field, value)
                             changed.append(field)
                     if changed:

@@ -10,7 +10,7 @@ engage-job:
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     DATABASE_ADMIN_URL: "postgresql://{{ ENGAGE_DB_ADMIN_USER }}:{{ ENGAGE_DB_ADMIN_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
-    ENGAGE_PUBLIC_BASE_URL: "{% if ENABLE_HTTPS %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}"
+    ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
   depends_on:

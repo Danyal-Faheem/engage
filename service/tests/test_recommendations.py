@@ -261,9 +261,7 @@ def test_candidate_filters(
     )
     course_space = ensure_space(course_a)
 
-    club_archived = create_organization(
-        staff_user, slug="archived-club", name="Archived Club"
-    )
+    club_archived = create_organization(staff_user, slug="archived-club", name="Archived Club")
 
     # 3 peers join all of them
     for i in range(3):
@@ -578,3 +576,42 @@ def test_no_subquery_in_filter(
         sql = q["sql"].upper()
         assert "FILTER (" not in sql
         assert "FILTER(WHERE" not in sql
+
+
+@pytest.mark.django_db
+def test_recommendations_exclude_untracked_and_handed_over_course_enrollments(
+    staff_user: User,
+    viewer_user: User,
+    connector: Connector,
+    course_a: Course,
+    course_b: Course,
+) -> None:
+    """Peers enrolled only in untracked (e.g. handed-over NRPS) courses are excluded."""
+    untracked_course = Course.objects.create(
+        connector=connector,
+        external_id="course-untracked-1",
+        title="Detached NRPS Course",
+        short_code="DET1",
+        tracked=False,
+    )
+    program = Program.objects.create(name="Shared Program")
+    program.courses.add(untracked_course, course_b)
+
+    _enroll(connector, course_a, viewer_user)
+    _enroll(connector, untracked_course, viewer_user)
+
+    club = create_organization(staff_user, slug="untracked-club", name="Untracked Club")
+    for i in range(3):
+        peer = User.objects.create_user(email=f"ut_peer_{i}@campus.edu", display_name=f"UT {i}")
+        _enroll(connector, untracked_course, peer)
+        _enroll(connector, course_b, peer)
+        create_membership_for_staff(staff_user, club, peer, state=Membership.State.ACTIVE)
+
+    assert recommended_organizations_for(viewer_user) == []
+
+    # Even if viewer has another tracked course in the program, peers only in untracked course_b
+    # must not count.
+    course_b.tracked = False
+    course_b.save(update_fields=["tracked"])
+    program.courses.add(course_a)
+    assert recommended_organizations_for(viewer_user) == []

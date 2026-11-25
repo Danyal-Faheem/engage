@@ -242,7 +242,7 @@ def test_is_allowed_service_url_enforces_https_and_origin_rules(settings: Any) -
     assert is_allowed_service_url("http://school.instructure.com/api/lti", reg) is False
     assert is_allowed_service_url("http://token.canvaslms.com/api/lti", reg) is False
 
-    # HTTP works only when DEBUG/ENGAGE_INSECURE_LOCAL is True AND matched origin uses http
+    # HTTP works only when DEBUG is True AND matched origin uses http
     http_reg = _make_registration(
         issuer="http://localhost:8100",
         client_id="local-moodle",
@@ -254,6 +254,10 @@ def test_is_allowed_service_url_enforces_https_and_origin_rules(settings: Any) -
     assert is_allowed_service_url("http://localhost:8100/mod/lti/services.php", http_reg) is True
     assert is_allowed_service_url("http://tenant.local:8200/nrps", http_reg) is True
     settings.DEBUG = False
+    # Even with ENGAGE_INSECURE_LOCAL=True, Advantage HTTP calls require DEBUG=True.
+    settings.ENGAGE_INSECURE_LOCAL = True
+    assert is_allowed_service_url("http://localhost:8100/mod/lti/services.php", http_reg) is False
+    assert is_allowed_service_url("http://tenant.local:8200/nrps", http_reg) is False
     settings.ENGAGE_INSECURE_LOCAL = False
     assert is_allowed_service_url("http://localhost:8100/mod/lti/services.php", http_reg) is False
     assert is_allowed_service_url("http://tenant.local:8200/nrps", http_reg) is False
@@ -398,6 +402,26 @@ def test_fetch_service_token_caches_valid_token_and_handles_url_change(
         third = fetch_service_token(reg, [NRPS_SCOPE, AGS_LINEITEM_SCOPE])
         assert third == "tok-2"
         assert len(server.requests) == 2
+
+
+@pytest.mark.django_db
+def test_token_cache_key_isolates_issuer_and_client_id_changes() -> None:
+    """Changing registration issuer, client_id, or auth_token_url produces distinct cache keys."""
+    from engage.lti.advantage import _token_cache_key
+
+    reg = _make_registration()
+    scopes = (NRPS_SCOPE,)
+    base_key = _token_cache_key(reg, reg.auth_token_url, scopes)
+
+    reg.issuer = "https://other-lms.example.edu"
+    assert _token_cache_key(reg, reg.auth_token_url, scopes) != base_key
+
+    reg.issuer = "https://lms.example.edu"
+    reg.client_id = "other-client"
+    assert _token_cache_key(reg, reg.auth_token_url, scopes) != base_key
+
+    reg.client_id = "client-1"
+    assert _token_cache_key(reg, "https://lms.example.edu/token-v2", scopes) != base_key
 
 
 @pytest.mark.django_db
@@ -608,6 +632,16 @@ def test_manual_session_enforces_https_in_prod_and_total_deadline(
         trusted_internal_jwks_url="http://intranet.local/jwks",
         source=LTIRegistration.Source.MANUAL,
     )
+    # Manual session rejects HTTP when DEBUG=False even if ENGAGE_INSECURE_LOCAL=True
+    settings.ENGAGE_INSECURE_LOCAL = True
+    with pytest.raises(LTIAdvantageTokenError) as http_insecure_err:
+        fetch_service_token(manual_http_reg, [NRPS_SCOPE])
+    assert http_insecure_err.value.code == "invalid_url"
+    with pytest.raises(LTIAdvantageError) as service_insecure_err:
+        advantage_request(manual_http_reg, "GET", "http://intranet.local/nrps", scopes=[NRPS_SCOPE])
+    assert service_insecure_err.value.code == "disallowed_service_url"
+
+    settings.ENGAGE_INSECURE_LOCAL = False
     with pytest.raises(LTIAdvantageTokenError) as http_err:
         fetch_service_token(manual_http_reg, [NRPS_SCOPE])
     assert http_err.value.code == "invalid_url"

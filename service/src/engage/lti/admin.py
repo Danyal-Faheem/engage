@@ -165,9 +165,10 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
         "source",
         "login_provider",
         "enabled",
+        "nrps_auto_mirror",
         "updated_at",
     )
-    list_filter = ("enabled", "source", "platform_family", "login_provider")
+    list_filter = ("enabled", "nrps_auto_mirror", "source", "platform_family", "login_provider")
     list_select_related = ("login_provider",)
     search_fields = ("issuer", "client_id", "platform_family")
     readonly_fields = (
@@ -215,10 +216,16 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
                         )
                         return None
                     seen_keys.add(key)
+            nrps_auto_mirror: bool | None = None
+            if "nrps_auto_mirror_present" in request.POST:
+                nrps_auto_mirror = bool(request.POST.get("nrps_auto_mirror"))
             approved = 0
             for registration in pending:
                 if approve_registration(
-                    registration, approved_by=approver, supersede_same_issuer=supersede
+                    registration,
+                    approved_by=approver,
+                    supersede_same_issuer=supersede,
+                    nrps_auto_mirror=nrps_auto_mirror,
                 ):
                     approved += 1
             skipped = queryset.count() - approved

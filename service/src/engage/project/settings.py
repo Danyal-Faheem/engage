@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
-import tempfile
+import stat
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -219,15 +220,90 @@ def _database_from_url() -> dict[str, object]:
 
 DATABASES = {"default": _database_from_url()}
 
+
+def _check_cache_dir_stat(st: os.stat_result) -> None:
+    """Verify cache directory stat metadata satisfies ownership and permission rules.
+
+    Args:
+        st: ``os.lstat`` result for the candidate cache directory.
+
+    Raises:
+        ImproperlyConfigured: If the path is a symlink, not a directory, owned by another UID,
+            or group/world-accessible.
+    """
+    if stat.S_ISLNK(st.st_mode):
+        raise ImproperlyConfigured("ENGAGE_CACHE_DIR must not be a symlink")
+    if not stat.S_ISDIR(st.st_mode):
+        raise ImproperlyConfigured("ENGAGE_CACHE_DIR must be a directory")
+    if st.st_uid != os.geteuid():
+        raise ImproperlyConfigured("ENGAGE_CACHE_DIR must be owned by the current user")
+    if stat.S_IMODE(st.st_mode) & 0o077 != 0:
+        raise ImproperlyConfigured("ENGAGE_CACHE_DIR must not be group- or world-accessible")
+
+
+def _validated_cache_dir(raw_path: str) -> str:
+    """Validate or securely create the file-based cache directory.
+
+    Args:
+        raw_path: Raw ``ENGAGE_CACHE_DIR`` path string.
+
+    Returns:
+        Validated directory path string.
+
+    Raises:
+        ImproperlyConfigured: If the path is relative, a symlink, not a directory, owned by
+            another user, or has group/other permission bits set.
+    """
+    path = Path(raw_path)
+    if not path.is_absolute():
+        raise ImproperlyConfigured("ENGAGE_CACHE_DIR must be an absolute path")
+    if ".." in path.parts:
+        raise ImproperlyConfigured("ENGAGE_CACHE_DIR must not contain '..' path segments")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            st = os.lstat(path)
+        except OSError as exc:
+            raise ImproperlyConfigured(f"Unable to initialize ENGAGE_CACHE_DIR: {exc}") from exc
+    except OSError as exc:
+        raise ImproperlyConfigured(f"Unable to inspect ENGAGE_CACHE_DIR: {exc}") from exc
+    _check_cache_dir_stat(st)
+    return str(path.resolve())
+
+
+ENGAGE_CACHE_URL = _env("ENGAGE_CACHE_URL")
 ENGAGE_CACHE_DIR = _env("ENGAGE_CACHE_DIR")
-if ENGAGE_CACHE_DIR or not DEBUG:
+if ENGAGE_CACHE_URL:
+    try:
+        _cache_parsed = urlparse(ENGAGE_CACHE_URL)
+        _ = _cache_parsed.port
+    except ValueError:
+        raise ImproperlyConfigured("ENGAGE_CACHE_URL has an invalid port") from None
+    if _cache_parsed.scheme not in {"redis", "rediss"} or not _cache_parsed.hostname:
+        raise ImproperlyConfigured(
+            "ENGAGE_CACHE_URL must use the redis:// or rediss:// scheme with a host"
+        )
     CACHES: dict[str, dict[str, object]] = {
         "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": ENGAGE_CACHE_URL,
+        }
+    }
+elif ENGAGE_CACHE_DIR:
+    CACHES = {
+        "default": {
             "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-            "LOCATION": ENGAGE_CACHE_DIR
-            or str(
-                Path(tempfile.gettempdir()) / f"engage-cache-{getattr(os, 'getuid', lambda: 0)()}"
-            ),
+            "LOCATION": _validated_cache_dir(ENGAGE_CACHE_DIR),
+            "OPTIONS": {"MAX_ENTRIES": 10000},
+        }
+    }
+elif not DEBUG:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "engage_cache",
             "OPTIONS": {"MAX_ENTRIES": 10000},
         }
     }
@@ -397,16 +473,57 @@ def _validated_public_base_url(value: str) -> str:
     return value
 
 
+def _is_local_insecure_host(host: str) -> bool:
+    """Return whether ``host`` is a loopback, private, link-local, or local dev host.
+
+    Args:
+        host: Hostname or IP address parsed from ``ENGAGE_PUBLIC_BASE_URL``.
+
+    Returns:
+        True when the host is safe for ``ENGAGE_INSECURE_LOCAL``, False for public hosts.
+    """
+    normalized = host.strip().rstrip(".").lower()
+    if not normalized:
+        return False
+    try:
+        ip = ipaddress.ip_address(normalized)
+    except ValueError:
+        pass
+    else:
+        return not ip.is_unspecified and (ip.is_loopback or ip.is_private or ip.is_link_local)
+    if normalized == "localhost" or normalized.endswith(".localhost"):
+        return True
+    if normalized.endswith(".local") and normalized != ".local":
+        return True
+    if normalized == "local.openedx.io" or normalized.endswith(".local.openedx.io"):
+        return True
+    if normalized == "testserver":
+        return bool(DEBUG)
+    return False
+
+
 # Deep Linking launch URLs and Dynamic Registration URLs are built from this, never from the request
 # Host header. The placeholder is only a development default; outside DEBUG it stays empty, and
 # engage_doctor fails until the operator sets the public address.
 ENGAGE_PUBLIC_BASE_URL = _validated_public_base_url(
     _env("ENGAGE_PUBLIC_BASE_URL", "http://testserver" if DEBUG else "")
 )
-if ENGAGE_INSECURE_LOCAL and ENGAGE_PUBLIC_BASE_URL.lower().startswith("https://"):
-    raise ImproperlyConfigured(
-        "ENGAGE_INSECURE_LOCAL cannot be enabled when ENGAGE_PUBLIC_BASE_URL uses https://"
-    )
+if ENGAGE_INSECURE_LOCAL:
+    if not ENGAGE_PUBLIC_BASE_URL:
+        raise ImproperlyConfigured(
+            "ENGAGE_INSECURE_LOCAL requires ENGAGE_PUBLIC_BASE_URL to be set to a "
+            "local http:// address."
+        )
+    if ENGAGE_PUBLIC_BASE_URL.lower().startswith("https://"):
+        raise ImproperlyConfigured(
+            "ENGAGE_INSECURE_LOCAL cannot be enabled when ENGAGE_PUBLIC_BASE_URL uses https://"
+        )
+    _public_host = urlparse(ENGAGE_PUBLIC_BASE_URL).hostname or ""
+    if not _is_local_insecure_host(_public_host):
+        raise ImproperlyConfigured(
+            "ENGAGE_INSECURE_LOCAL is only permitted for loopback, private, or "
+            "local development hosts."
+        )
 
 # LTI Dynamic Registration refuses openid_configuration and registration URLs that resolve to
 # loopback, private or link-local addresses. This switch lifts that for a moodle-docker CI stack

@@ -2572,3 +2572,108 @@ def test_dynamic_registration_scope_negotiation_across_platform_configurations(
     assert omitted_fake.posts[0].body["scope"] == ""
     parsed = validate_platform_configuration(omitted_fixture.config, omitted_fixture.config_url)
     assert parsed.scopes_supported is None
+
+
+def test_approve_and_enable_confirmation_and_nrps_auto_mirror_flag(
+    admin_client: Client,
+    pending_registration: LTIRegistration,
+) -> None:
+    """GET shows NRPS auto-mirror checkbox; POST honors checked, unchecked, and legacy requests."""
+    get_res = _approve_post(admin_client, [pending_registration])
+    assert get_res.status_code == 200
+    body = get_res.content.decode()
+    assert 'name="nrps_auto_mirror_present" value="1"' in body
+    assert 'id="id_nrps_auto_mirror"' in body
+    assert "LTI NRPS 2.0" in body
+    assert "checked" in body
+
+    # Unchecked POST sets nrps_auto_mirror=False
+    unchecked_res = _approve_post(
+        admin_client,
+        [pending_registration],
+        post="yes",
+        nrps_auto_mirror_present="1",
+    )
+    assert unchecked_res.status_code == 302
+    pending_registration.refresh_from_db()
+    assert pending_registration.enabled is True
+    assert pending_registration.nrps_auto_mirror is False
+
+    # Checked POST sets nrps_auto_mirror=True even if previously False
+    second = LTIRegistration.objects.create(
+        issuer="https://nrps-checked.example.edu",
+        client_id="client-checked",
+        auth_login_url="https://nrps-checked.example.edu/auth",
+        auth_token_url="https://nrps-checked.example.edu/token",
+        platform_jwks_url="https://nrps-checked.example.edu/jwks",
+        enabled=False,
+        nrps_auto_mirror=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    checked_res = _approve_post(
+        admin_client,
+        [second],
+        post="yes",
+        nrps_auto_mirror_present="1",
+        nrps_auto_mirror="yes",
+    )
+    assert checked_res.status_code == 302
+    second.refresh_from_db()
+    assert second.enabled is True
+    assert second.nrps_auto_mirror is True
+
+    # Legacy POST without nrps_auto_mirror_present preserves existing nrps_auto_mirror
+    legacy = LTIRegistration.objects.create(
+        issuer="https://nrps-legacy.example.edu",
+        client_id="client-legacy",
+        auth_login_url="https://nrps-legacy.example.edu/auth",
+        auth_token_url="https://nrps-legacy.example.edu/token",
+        platform_jwks_url="https://nrps-legacy.example.edu/jwks",
+        enabled=False,
+        nrps_auto_mirror=False,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+    legacy_res = _approve_post(admin_client, [legacy], post="yes")
+    assert legacy_res.status_code == 302
+    legacy.refresh_from_db()
+    assert legacy.enabled is True
+    assert legacy.nrps_auto_mirror is False
+
+
+def test_approve_and_enable_supersede_with_unchecked_nrps_auto_mirror(
+    admin_client: Client,
+) -> None:
+    """approve_and_enable applies supersede_same_issuer and unchecked nrps_auto_mirror together."""
+    existing = LTIRegistration.objects.create(
+        issuer="https://combo.example.edu",
+        client_id="old-combo-client",
+        auth_login_url="https://combo.example.edu/auth",
+        auth_token_url="https://combo.example.edu/token",
+        platform_jwks_url="https://combo.example.edu/jwks",
+        enabled=True,
+    )
+    pending = LTIRegistration.objects.create(
+        issuer="https://combo.example.edu",
+        client_id="new-combo-client",
+        auth_login_url="https://combo.example.edu/auth",
+        auth_token_url="https://combo.example.edu/token",
+        platform_jwks_url="https://combo.example.edu/jwks",
+        enabled=False,
+        nrps_auto_mirror=True,
+        source=LTIRegistration.Source.DYNAMIC,
+    )
+
+    response = _approve_post(
+        admin_client,
+        [pending],
+        post="yes",
+        supersede_same_issuer="yes",
+        nrps_auto_mirror_present="1",
+    )
+
+    assert response.status_code == 302
+    existing.refresh_from_db()
+    pending.refresh_from_db()
+    assert existing.enabled is False
+    assert pending.enabled is True
+    assert pending.nrps_auto_mirror is False
