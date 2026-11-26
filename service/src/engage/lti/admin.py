@@ -352,6 +352,28 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
         )
         return _invite_created_response(self, request, registration_invite_url(token))
 
+    def save_model(
+        self, request: HttpRequest, obj: LTIRegistration, form: Any, change: bool
+    ) -> None:
+        """Back-fill queued AGS score jobs when enabling a disabled LTI registration.
+
+        Args:
+            request: The current admin request.
+            obj: The registration being saved.
+            form: The admin model form.
+            change: Whether an existing registration is being updated.
+        """
+        old_enabled: bool | None = None
+        if change:
+            old_enabled = (
+                LTIRegistration.objects.filter(pk=obj.pk).values_list("enabled", flat=True).first()
+            )
+        super().save_model(request, obj, form, change)
+        if old_enabled is False and obj.enabled is True:
+            from .ags import backfill_ags_scores_for_registration
+
+            backfill_ags_scores_for_registration(obj)
+
     def has_add_invite_permission(self, request: HttpRequest) -> bool:
         """Check that the user may mint registration invites.
 

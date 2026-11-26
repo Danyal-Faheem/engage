@@ -436,6 +436,13 @@ Moodle opens "Select content" in a modal iframe, and the LMS may only accept the
 - Submitting the selection consumes the session. A replayed or expired token is refused. Moodle must be able to fetch Engage's `/lti/jwks/` over public HTTPS to accept the response.
 - Course associations ("discovery hints") are written only when the subject already has an Engage user.
 
+#### AGS Gradebook Passback
+
+When an event is linked to an LTI context via Deep Linking (`accept_lineitem`) or a coupled launch (`ags_lineitem_url`), Engage syncs attendance changes asynchronously to the platform's Assignment and Grade Services (AGS 2.0) line item on a `0.0` to `1.0` scale (`scoreMaximum: 1.0`):
+
+- **Check-in (`present`)**: submits `scoreGiven: 1.0`.
+- **Void (`voided`)**: submits `scoreGiven: 0.0` (`void = 0`) rather than deleting the LMS gradebook column or score cell, so the LMS keeps a monotonic timestamped record of the change.
+
 ### LTI Advantage Dynamic Registration
 
 An LMS that supports LTI Advantage Dynamic Registration (Moodle 3.10+, Canvas, Brightspace) can register with Engage from one URL, with no hand-copied keys. Open edX does not support it, so it keeps the Tutor-provisioned registration.

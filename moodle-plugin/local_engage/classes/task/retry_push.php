@@ -17,6 +17,7 @@
 namespace local_engage\task;
 
 use local_engage\connect_wizard;
+use local_engage\push_result;
 
 /**
  * Retries the credential push while Engage has not approved the registration yet.
@@ -39,11 +40,15 @@ class retry_push extends \core\task\scheduled_task {
     }
 
     /**
-     * Push again when the wizard is waiting for approval.
+     * Push again when the wizard is waiting for approval or hit a transient unreachable error.
      */
     public function execute(): void {
         $wizard = new connect_wizard();
-        if ($wizard->get_state() === connect_wizard::STATE_WAITING_APPROVAL) {
+        $state = $wizard->get_state();
+        $lasterror = $wizard->get_last_error();
+        $isunreachable = $state === connect_wizard::STATE_ERROR
+            && ($lasterror['code'] ?? '') === push_result::UNREACHABLE;
+        if ($state === connect_wizard::STATE_WAITING_APPROVAL || $isunreachable) {
             $wizard->retry_push();
         }
     }

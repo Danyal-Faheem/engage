@@ -238,6 +238,29 @@ final class connect_wizard_test extends \advanced_testcase {
     }
 
     /**
+     * The scheduled task also retries when the wizard is in STATE_ERROR with UNREACHABLE.
+     */
+    public function test_retry_task_retries_unreachable_error(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        set_config('baseurl', self::ORIGIN, 'local_engage');
+        $this->register_tool();
+        [$wizard] = $this->wizard([self::response('pending')]);
+        $wizard->finish_setup();
+
+        set_config('wizardstate', connect_wizard::STATE_ERROR, 'local_engage');
+        set_config('lasterror', push_result::UNREACHABLE, 'local_engage');
+        set_config('lasterrordetail', 'timed out', 'local_engage');
+
+        $task = new \local_engage\task\retry_push();
+        $task->execute();
+
+        // Real curl cannot reach engage.example.edu, proving retry_push() actually ran and refreshed the error.
+        $this->assertSame(connect_wizard::STATE_ERROR, (new connect_wizard())->get_state());
+        $this->assertSame(push_result::UNREACHABLE, (new connect_wizard())->get_last_error()['code']);
+    }
+
+    /**
      * A refused push puts the wizard in the error state with the Engage error code.
      */
     public function test_error_state(): void {

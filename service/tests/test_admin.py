@@ -6,10 +6,23 @@ from django.urls import reverse
 
 from engage.accounts.models import User
 from engage.connectors.models import Connector, SiteGroup, SyncJob
-from engage.events.models import Event
-from engage.events.services import create_event
-from engage.identity.models import LoginProvider
-from engage.lti.models import LaunchGrant, LTIDeployment, LTIIdentity, LTIRegistration
+from engage.events.models import ContextEvent, Event
+from engage.events.services import (
+    check_in_registration,
+    create_event,
+    publish_event,
+    register_for_event,
+)
+from engage.identity.models import EMAIL_ADDRESS_NAMEID_FORMAT, LoginProvider
+from engage.lti.models import (
+    AgsScoreJob,
+    EventLineItem,
+    LaunchGrant,
+    LTIContext,
+    LTIDeployment,
+    LTIIdentity,
+    LTIRegistration,
+)
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     archive_organization,
@@ -436,3 +449,144 @@ def test_lti_registration_admin_exposes_nrps_auto_mirror(admin_client: Client) -
     change_page = admin_client.get(change_url)
     assert change_page.status_code == 200
     assert b"nrps_auto_mirror" in change_page.content
+
+
+def _generate_test_cert_pem() -> str:
+    """Generate a self-signed X.509 certificate PEM string for SAML admin tests."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(tz=UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "idp.example.edu")]))
+        .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "idp.example.edu")]))
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
+@pytest.mark.django_db
+def test_login_provider_admin_warns_on_email_address_nameid_without_subject_attribute(
+    admin_client: Client,
+) -> None:
+    """Saving SAML config with emailAddress NameID and empty subject_attribute emits a warning."""
+    cert_pem = _generate_test_cert_pem()
+    add_url = reverse("admin:identity_loginprovider_add")
+
+    base_payload = {
+        "name": "Campus SAML Email",
+        "kind": "saml",
+        "enabled": "on",
+        "saml_config-TOTAL_FORMS": "1",
+        "saml_config-INITIAL_FORMS": "0",
+        "saml_config-MIN_NUM_FORMS": "0",
+        "saml_config-MAX_NUM_FORMS": "1",
+        "saml_config-0-idp_entity_id": "https://idp.example.edu/metadata",
+        "saml_config-0-idp_sso_url": "https://idp.example.edu/sso",
+        "saml_config-0-idp_x509_cert_pem": cert_pem,
+        "saml_config-0-want_assertions_signed": "on",
+        "saml_config-0-nameid_format": EMAIL_ADDRESS_NAMEID_FORMAT,
+        "saml_config-0-subject_attribute": "",
+        "saml_config-0-clock_skew_seconds": "120",
+    }
+
+    warn_res = admin_client.post(add_url, base_payload, follow=True)
+    assert warn_res.status_code == 200
+    assert (
+        "Warning: using the emailAddress NameID format without a stable subject_attribute"
+        in warn_res.content.decode()
+    )
+
+    safe_res = admin_client.post(
+        add_url,
+        {
+            **base_payload,
+            "name": "Campus SAML UID",
+            "saml_config-0-subject_attribute": "uid",
+        },
+        follow=True,
+    )
+    assert safe_res.status_code == 200
+    assert (
+        "Warning: using the emailAddress NameID format without a stable subject_attribute"
+        not in safe_res.content.decode()
+    )
+
+
+@pytest.mark.django_db
+def test_lti_registration_admin_enable_backfills_ags_score_jobs(
+    admin_client: Client, admin_user: User
+) -> None:
+    """Enabling a disabled LTIRegistration in admin back-fills AGS score jobs."""
+    reg = LTIRegistration.objects.create(
+        issuer="https://ags-admin.example.edu",
+        client_id="ags-admin-client",
+        auth_login_url="https://ags-admin.example.edu/auth",
+        auth_token_url="https://ags-admin.example.edu/token",
+        platform_jwks_url="https://ags-admin.example.edu/jwks",
+        enabled=False,
+    )
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-admin")
+    ctx = LTIContext.objects.create(
+        deployment=dep,
+        context_id="ctx-admin",
+        title="Admin Course",
+        ags_lineitems_url="https://ags-admin.example.edu/lineitems",
+    )
+    org = create_organization(admin_user, slug="ags-admin-club", name="AGS Admin Club")
+    event = create_event(
+        admin_user,
+        org,
+        title="AGS Admin Event",
+        starts_at=datetime.now(tz=UTC) + timedelta(days=1),
+        ends_at=datetime.now(tz=UTC) + timedelta(days=1, hours=2),
+    )
+    event = publish_event(admin_user, event)
+    ContextEvent.objects.create(context=ctx, event=event, created_by=admin_user)
+    li = EventLineItem.objects.create(
+        event=event,
+        context=ctx,
+        resource_link_id="rl-admin",
+        lineitem_url="https://ags-admin.example.edu/lineitems/1",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    learner = User.objects.create_user(email="ags-admin-learner@example.edu")
+    LTIIdentity.objects.create(registration=reg, subject="sub-admin-1", user=learner)
+    Membership.objects.create(organization=org, user=learner, state=Membership.State.ACTIVE)
+    LaunchGrant.objects.create(
+        user=learner,
+        session_key="sess-admin-1",
+        registration=reg,
+        deployment=dep,
+        context=ctx,
+        resource_link_id="rl-admin",
+        issued_at=datetime.now(tz=UTC) - timedelta(hours=1),
+        expires_at=datetime.now(tz=UTC) + timedelta(hours=2),
+    )
+    ev_reg = register_for_event(event, learner)
+    check_in_registration(admin_user, ev_reg)
+    assert not AgsScoreJob.objects.filter(line_item=li, user=learner).exists()
+
+    res = admin_client.post(
+        reverse("admin:lti_ltiregistration_change", args=[reg.pk]),
+        {
+            "issuer": reg.issuer,
+            "client_id": reg.client_id,
+            "auth_login_url": reg.auth_login_url,
+            "auth_token_url": reg.auth_token_url,
+            "platform_jwks_url": reg.platform_jwks_url,
+            "enabled": "on",
+        },
+    )
+    assert res.status_code == 302
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+    assert job.status == AgsScoreJob.Status.QUEUED
+    assert job.target_state == AgsScoreJob.TargetState.PRESENT

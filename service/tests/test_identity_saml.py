@@ -31,6 +31,7 @@ from signxml import XMLSigner, methods
 from engage import secret_store
 from engage.identity.flows import SAML_FLOW_COOKIE_INSECURE, SAML_FLOW_COOKIE_SECURE
 from engage.identity.models import (
+    EMAIL_ADDRESS_NAMEID_FORMAT,
     PERSISTENT_NAMEID_FORMAT,
     TRANSIENT_NAMEID_FORMAT,
     LoginProvider,
@@ -196,7 +197,7 @@ def _build_saml_response_element(
     audience: str | None = None,
     status_value: str = "urn:oasis:names:tc:SAML:2.0:status:Success",
     nameid: str | None = "saml-user-001",
-    nameid_format: str = PERSISTENT_NAMEID_FORMAT,
+    nameid_format: str | None = PERSISTENT_NAMEID_FORMAT,
     attributes: dict[str, str | list[str]] | None = None,
     now: datetime | None = None,
     issue_instant: datetime | None = None,
@@ -251,9 +252,8 @@ def _build_saml_response_element(
 
     subject = etree.SubElement(assertion, f"{{{SAML_NS_ASSERTION}}}Subject")
     if nameid is not None:
-        nameid_el = etree.SubElement(
-            subject, f"{{{SAML_NS_ASSERTION}}}NameID", Format=nameid_format
-        )
+        nameid_attrs = {"Format": nameid_format} if nameid_format is not None else {}
+        nameid_el = etree.SubElement(subject, f"{{{SAML_NS_ASSERTION}}}NameID", **nameid_attrs)
         nameid_el.text = nameid
 
     sc = etree.SubElement(
@@ -1782,3 +1782,94 @@ def test_saml_first_binding_confirmation_cancel_preserves_unlinked_and_anonymous
     assert cancel_res["Location"] == "/login"
     assert "_auth_user_id" not in browser.session
     assert not LTIIdentity.objects.filter(registration=reg, subject="lti-saml-cancel-sub").exists()
+
+
+@pytest.mark.django_db
+def test_saml_nameid_format_enforced_unless_subject_attribute_configured() -> None:
+    """Reject missing or mismatched NameID Format when subject_attribute is empty."""
+    _, idp_key_pem, idp_cert_pem = _generate_rsa_cert("idp.example.edu")
+    _, config = _create_saml_provider(
+        idp_cert_pem=idp_cert_pem,
+        nameid_format=PERSISTENT_NAMEID_FORMAT,
+        subject_attribute="",
+    )
+    now = datetime.now(tz=UTC)
+
+    # Matching NameID Format passes
+    matching_el = _build_saml_response_element(
+        config,
+        in_response_to="_req_match",
+        nameid="user-match",
+        nameid_format=PERSISTENT_NAMEID_FORMAT,
+        now=now,
+        sign_assertion=True,
+        idp_key_pem=idp_key_pem,
+        idp_cert_pem=idp_cert_pem,
+    )
+    matched = verify_saml_response(
+        config,
+        saml_response_b64=_encode_xml(matching_el),
+        expected_request_id="_req_match",
+        now=now,
+    )
+    assert matched.profile.external_user_id == "user-match"
+
+    # Mismatched NameID Format fails
+    mismatched_el = _build_saml_response_element(
+        config,
+        in_response_to="_req_mismatch",
+        nameid="user@example.edu",
+        nameid_format=EMAIL_ADDRESS_NAMEID_FORMAT,
+        now=now,
+        sign_assertion=True,
+        idp_key_pem=idp_key_pem,
+        idp_cert_pem=idp_cert_pem,
+    )
+    with pytest.raises(SAMLVerificationError, match="NameID Format does not match"):
+        verify_saml_response(
+            config,
+            saml_response_b64=_encode_xml(mismatched_el),
+            expected_request_id="_req_mismatch",
+            now=now,
+        )
+
+    # Missing NameID Format attribute fails
+    missing_fmt_el = _build_saml_response_element(
+        config,
+        in_response_to="_req_missing_fmt",
+        nameid="user-no-fmt",
+        nameid_format=None,
+        now=now,
+        sign_assertion=True,
+        idp_key_pem=idp_key_pem,
+        idp_cert_pem=idp_cert_pem,
+    )
+    with pytest.raises(SAMLVerificationError, match="NameID Format does not match"):
+        verify_saml_response(
+            config,
+            saml_response_b64=_encode_xml(missing_fmt_el),
+            expected_request_id="_req_missing_fmt",
+            now=now,
+        )
+
+    # With subject_attribute configured, mismatched NameID Format is allowed
+    config.subject_attribute = "uid"
+    config.save(update_fields=["subject_attribute"])
+    attr_el = _build_saml_response_element(
+        config,
+        in_response_to="_req_attr",
+        nameid="user@example.edu",
+        nameid_format=EMAIL_ADDRESS_NAMEID_FORMAT,
+        attributes={"uid": "stable-uid-123"},
+        now=now,
+        sign_assertion=True,
+        idp_key_pem=idp_key_pem,
+        idp_cert_pem=idp_cert_pem,
+    )
+    attr_res = verify_saml_response(
+        config,
+        saml_response_b64=_encode_xml(attr_el),
+        expected_request_id="_req_attr",
+        now=now,
+    )
+    assert attr_res.profile.external_user_id == "stable-uid-123"

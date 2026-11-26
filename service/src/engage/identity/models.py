@@ -414,6 +414,7 @@ class OAuthAttempt(models.Model):
 
 TRANSIENT_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient"
 PERSISTENT_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"
+EMAIL_ADDRESS_NAMEID_FORMAT = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
 
 
 class SAMLProviderConfig(models.Model):
@@ -462,6 +463,11 @@ class SAMLProviderConfig(models.Model):
         max_length=255,
         blank=True,
         default=PERSISTENT_NAMEID_FORMAT,
+        help_text=(
+            "Expected SAML Subject NameID format URI. Using emailAddress without a stable "
+            "subject_attribute relies on mutable email identifiers and can reassign accounts if "
+            "an email address changes or is reused."
+        ),
     )
     subject_attribute = models.CharField(max_length=255, blank=True, default="")
     username_attribute = models.CharField(max_length=255, blank=True, default="")

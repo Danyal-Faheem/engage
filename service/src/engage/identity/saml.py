@@ -892,6 +892,11 @@ def verify_saml_response(
             raise SAMLVerificationError(
                 "Transient SAML NameID cannot be used without a stable subject_attribute."
             )
+        expected_format = config.nameid_format.strip()
+        if expected_format and nameid_format != expected_format:
+            raise SAMLVerificationError(
+                f"SAML Subject NameID Format does not match configured format ({expected_format})."
+            )
         external_user_id = nameid_value
 
     if len(external_user_id) > 255:

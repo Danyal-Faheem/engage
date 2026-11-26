@@ -40,6 +40,7 @@ from engage.lti.ags import (
     LINEITEM_CONTAINER_MEDIA_TYPE,
     LINEITEM_MEDIA_TYPE,
     SCORE_MEDIA_TYPE,
+    backfill_ags_scores_for_registration,
     bind_coupled_event_line_item,
     build_scores_url,
     claim_next_ags_score_job,
@@ -1885,3 +1886,517 @@ def test_postgres_concurrent_attendance_bind_and_identity_adoption_no_deadlocks_
     assert not AgsScoreJob.objects.filter(line_item=li, user=orphan).exists()
     merged = AgsScoreJob.objects.get(line_item=li, user=oauth_user)
     assert merged.status == AgsScoreJob.Status.QUEUED
+
+
+@pytest.mark.django_db
+def test_lineitems_get_pagination_matches_on_second_page_with_relative_link(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Multi-page Link: rel=next pagination resolves relative URLs and matches on page 2."""
+    context.ags_scopes = [AGS_LINEITEM_READONLY_SCOPE, AGS_SCORE_SCOPE]
+    context.save(update_fields=["ags_scopes"])
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-page2",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-page2")
+    reg = register_for_event(event, learner)
+    check_in_registration(instructor, reg)
+
+    requested_urls: list[str] = []
+
+    def fake_request(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        requested_urls.append(f"{method} {url}")
+        if method == "GET" and "page=2" not in url:
+            return AdvantageResponse(
+                status_code=200,
+                headers={"Link": '</api/ags/101/lineitems?page=2>; rel="next"'},
+                body=json.dumps(
+                    [{"id": "https://lms.example.test/api/ags/101/lineitems/other"}]
+                ).encode(),
+            )
+        if method == "GET" and "page=2" in url:
+            return AdvantageResponse(
+                status_code=200,
+                headers={},
+                body=json.dumps(
+                    [
+                        {
+                            "id": "https://lms.example.test/api/ags/101/lineitems/found-on-p2",
+                            "resourceLinkId": "rl-page2",
+                        }
+                    ]
+                ).encode(),
+            )
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_request):
+        res = process_ags_score_job(
+            claim_next_ags_score_job(now=job.not_before + timedelta(seconds=1))  # type: ignore[arg-type]
+        )
+
+    assert res is not None
+    assert res.status == AgsScoreJob.Status.SUCCEEDED
+    li.refresh_from_db()
+    assert li.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/found-on-p2"
+    assert any(
+        "GET https://lms.example.test/api/ags/101/lineitems?page=2" == u for u in requested_urls
+    )
+    assert any(
+        "POST https://lms.example.test/api/ags/101/lineitems/found-on-p2/scores" == u
+        for u in requested_urls
+    )
+
+
+@pytest.mark.django_db
+def test_lineitems_get_pagination_rejects_cross_origin_and_cycles(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Reject off-origin and cyclic Link: rel=next pagination headers."""
+    context.ags_scopes = [AGS_LINEITEM_READONLY_SCOPE, AGS_SCORE_SCOPE]
+    context.save(update_fields=["ags_scopes"])
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-badpage",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-badpage")
+    reg = register_for_event(event, learner)
+    check_in_registration(instructor, reg)
+
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+    with patch(
+        "engage.lti.ags.advantage_request",
+        return_value=AdvantageResponse(
+            status_code=200,
+            headers={"Link": '<https://evil.example.test/lineitems?page=2>; rel="next"'},
+            body=b"[]",
+        ),
+    ):
+        res = process_ags_score_job(
+            claim_next_ags_score_job(now=job.not_before + timedelta(seconds=1))  # type: ignore[arg-type]
+        )
+    assert res is not None
+    assert res.status == AgsScoreJob.Status.SKIPPED
+    assert res.error_code == "disallowed_service_url"
+
+
+@pytest.mark.django_db
+def test_resolve_lineitem_url_rechecks_db_inside_lock_and_avoids_duplicate_post(
+    context: LTIContext,
+    event: Event,
+) -> None:
+    """Unit lock test: if another caller populates lineitem_url while waiting, no GET/POST runs."""
+    from contextlib import contextmanager
+
+    from engage.lti.ags import _lineitem_resolution_lock, _resolve_lineitem_url
+
+    context.ags_scopes = [AGS_LINEITEM_SCOPE, AGS_SCORE_SCOPE]
+    context.save(update_fields=["ags_scopes"])
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-lock-unit",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    stale_li = EventLineItem.objects.select_related(
+        "event",
+        "context",
+        "context__deployment",
+        "context__deployment__registration",
+    ).get(pk=li.pk)
+
+    @contextmanager
+    def simulate_concurrent_writer(line_item_pk: Any) -> Any:
+        with _lineitem_resolution_lock(line_item_pk):
+            EventLineItem.objects.filter(pk=line_item_pk).update(
+                lineitem_url="https://lms.example.test/api/ags/101/lineitems/winner"
+            )
+            yield
+
+    with (
+        patch("engage.lti.ags._lineitem_resolution_lock", side_effect=simulate_concurrent_writer),
+        patch("engage.lti.ags.advantage_request") as mock_req,
+    ):
+        resolved = _resolve_lineitem_url(stale_li)
+
+    assert resolved == "https://lms.example.test/api/ags/101/lineitems/winner"
+    mock_req.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_concurrent_resolve_lineitem_url_sends_single_post(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """PostgreSQL: concurrent jobs for the same EventLineItem send only ONE POST /lineitems."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL concurrency")
+
+    context.ags_scopes = [AGS_LINEITEM_SCOPE, AGS_SCORE_SCOPE]
+    context.save(update_fields=["ags_scopes"])
+
+    learner2 = User.objects.create_user(email="learner2-concurrent@example.edu")
+    _enroll_user(context, learner, "sub-conc-1")
+    _enroll_user(context, learner2, "sub-conc-2")
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-conc",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    reg1 = register_for_event(event, learner)
+    reg2 = register_for_event(event, learner2)
+    check_in_registration(instructor, reg1)
+    check_in_registration(instructor, reg2)
+
+    jobs = list(AgsScoreJob.objects.filter(line_item=li).order_by("pk"))
+    assert len(jobs) == 2
+    claim_time = max(j.not_before for j in jobs) + timedelta(seconds=1)
+    claimed1 = claim_next_ags_score_job(now=claim_time)
+    claimed2 = claim_next_ags_score_job(now=claim_time)
+    assert claimed1 is not None and claimed2 is not None
+
+    post_lineitems_count = 0
+    count_lock = threading.Lock()
+    entered_post = threading.Event()
+
+    def fake_request(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        nonlocal post_lineitems_count
+        if method == "GET":
+            return AdvantageResponse(status_code=200, headers={}, body=b"[]")
+        if method == "POST" and url == context.ags_lineitems_url:
+            entered_post.set()
+            with count_lock:
+                post_lineitems_count += 1
+            return AdvantageResponse(
+                status_code=201,
+                headers={},
+                body=json.dumps(
+                    {"id": "https://lms.example.test/api/ags/101/lineitems/single-post"}
+                ).encode(),
+            )
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    def run_job(job_obj: AgsScoreJob) -> AgsScoreJob | None:
+        close_old_connections()
+        try:
+            return process_ags_score_job(job_obj, now=timezone.now())
+        finally:
+            close_old_connections()
+
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_request):
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            f1 = executor.submit(run_job, claimed1)
+            assert entered_post.wait(timeout=5.0)
+            f2 = executor.submit(run_job, claimed2)
+            r1 = f1.result(timeout=10.0)
+            r2 = f2.result(timeout=10.0)
+
+    assert r1 is not None and r1.status == AgsScoreJob.Status.SUCCEEDED
+    assert r2 is not None and r2.status == AgsScoreJob.Status.SUCCEEDED
+    assert post_lineitems_count == 1
+
+
+@pytest.mark.django_db
+def test_multi_placement_resource_links_create_two_line_items_and_jobs(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Two distinct resource_link_id placements in one context get separate line items and jobs."""
+    ContextEvent.objects.create(context=context, event=event, created_by=instructor)
+    placeholder = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="",
+        status=EventLineItem.Status.PENDING_LINK,
+    )
+
+    with transaction.atomic():
+        li1 = bind_coupled_event_line_item(
+            context=context,
+            engage_target=f"event:{event.id}",
+            resource_link_id="rl-place-1",
+            ags_lineitem_url="https://lms.example.test/api/ags/101/lineitems/p1",
+            recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        )
+        li2 = bind_coupled_event_line_item(
+            context=context,
+            engage_target=f"event:{event.id}",
+            resource_link_id="rl-place-2",
+            ags_lineitem_url="https://lms.example.test/api/ags/101/lineitems/p2",
+            recognized_roles=[f"{ROLE_PREFIX}Instructor"],
+        )
+
+    assert li1 is not None and li1.pk == placeholder.pk
+    assert li2 is not None and li2.pk != placeholder.pk
+    assert EventLineItem.objects.filter(event=event, context=context).count() == 2
+
+    _enroll_user(context, learner, "sub-multi")
+    reg = register_for_event(event, learner)
+    att = check_in_registration(instructor, reg)
+    assert (
+        AgsScoreJob.objects.filter(
+            user=learner, target_state=AgsScoreJob.TargetState.PRESENT
+        ).count()
+        == 2
+    )
+
+    void_attendance(instructor, att)
+    assert (
+        AgsScoreJob.objects.filter(
+            user=learner, target_state=AgsScoreJob.TargetState.VOIDED
+        ).count()
+        == 2
+    )
+
+
+@pytest.mark.django_db
+def test_approve_registration_backfills_attendance_recorded_while_disabled(
+    registration: LTIRegistration,
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Check-in and void recorded while disabled back-fill when approve_registration enables it."""
+    from engage.lti.services import approve_registration
+
+    staff = User.objects.create_user(email="staff-backfill@example.edu", is_staff=True)
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-bf",
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/bf",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bf-1")
+    learner2 = User.objects.create_user(email="learner2-bf@example.edu")
+    _enroll_user(context, learner2, "sub-bf-2")
+
+    registration.enabled = False
+    registration.save(update_fields=["enabled"])
+
+    reg1 = register_for_event(event, learner)
+    check_in_registration(instructor, reg1)
+    reg2 = register_for_event(event, learner2)
+    att2 = check_in_registration(instructor, reg2)
+    void_attendance(instructor, att2)
+
+    assert AgsScoreJob.objects.filter(line_item=li).count() == 0
+    assert backfill_ags_scores_for_registration(registration) == 0
+
+    assert approve_registration(registration, approved_by=staff) is True
+
+    job1 = AgsScoreJob.objects.get(line_item=li, user=learner)
+    assert job1.status == AgsScoreJob.Status.QUEUED
+    assert job1.target_state == AgsScoreJob.TargetState.PRESENT
+
+    job2 = AgsScoreJob.objects.get(line_item=li, user=learner2)
+    assert job2.status == AgsScoreJob.Status.QUEUED
+    assert job2.target_state == AgsScoreJob.TargetState.VOIDED
+
+
+@pytest.mark.django_db
+def test_process_ags_score_job_picks_newest_lti_identity_by_last_seen_at(
+    registration: LTIRegistration,
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Multiple LTIIdentity rows for one user deterministically use the newest last_seen_at."""
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/ident",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    now = timezone.now()
+    old_id = LTIIdentity.objects.create(registration=registration, subject="sub-old", user=learner)
+    new_id = LTIIdentity.objects.create(registration=registration, subject="sub-new", user=learner)
+    LTIIdentity.objects.filter(pk=old_id.pk).update(last_seen_at=now - timedelta(days=2))
+    LTIIdentity.objects.filter(pk=new_id.pk).update(last_seen_at=now - timedelta(minutes=5))
+    LaunchGrant.objects.create(
+        user=learner,
+        session_key="sess-ident",
+        registration=registration,
+        deployment=context.deployment,
+        context=context,
+        resource_link_id="rl-ident",
+        issued_at=now - timedelta(hours=1),
+        expires_at=now + timedelta(hours=1),
+    )
+
+    reg = register_for_event(event, learner)
+    check_in_registration(instructor, reg)
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+
+    sent_user_ids: list[str] = []
+
+    def fake_request(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        sent_user_ids.append(kwargs["json_body"]["userId"])
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_request):
+        res = process_ags_score_job(
+            claim_next_ags_score_job(now=job.not_before + timedelta(seconds=1))  # type: ignore[arg-type]
+        )
+
+    assert res is not None and res.status == AgsScoreJob.Status.SUCCEEDED
+    assert sent_user_ids == ["sub-new"]
+
+
+@pytest.mark.django_db
+def test_resource_id_fallback_does_not_bind_to_other_placement_resource_link(
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Fallback (resourceId, tag) matching ignores entries bound to a different resourceLinkId."""
+    context.ags_scopes = [AGS_LINEITEM_SCOPE, AGS_SCORE_SCOPE]
+    context.save(update_fields=["ags_scopes"])
+
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-placement-a",
+        resource_id=f"engage:event:{event.id}",
+        tag="attendance",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-rl-guard")
+    reg = register_for_event(event, learner)
+    check_in_registration(instructor, reg)
+    job = AgsScoreJob.objects.get(line_item=li, user=learner)
+
+    created_payloads: list[dict[str, Any]] = []
+
+    def fake_request(
+        reg_obj: LTIRegistration, method: str, url: str, **kwargs: Any
+    ) -> AdvantageResponse:
+        if method == "GET":
+            return AdvantageResponse(
+                status_code=200,
+                headers={},
+                body=json.dumps(
+                    [
+                        {
+                            "id": "https://lms.example.test/api/ags/101/lineitems/other-placement",
+                            "resourceId": f"engage:event:{event.id}",
+                            "tag": "attendance",
+                            "resourceLinkId": "rl-placement-b",
+                        }
+                    ]
+                ).encode(),
+            )
+        if method == "POST" and url == context.ags_lineitems_url:
+            created_payloads.append(kwargs["json_body"])
+            return AdvantageResponse(
+                status_code=201,
+                headers={},
+                body=json.dumps(
+                    {"id": "https://lms.example.test/api/ags/101/lineitems/placement-a"}
+                ).encode(),
+            )
+        return AdvantageResponse(status_code=200, headers={}, body=b"{}")
+
+    with patch("engage.lti.ags.advantage_request", side_effect=fake_request):
+        res = process_ags_score_job(
+            claim_next_ags_score_job(now=job.not_before + timedelta(seconds=1))  # type: ignore[arg-type]
+        )
+
+    assert res is not None and res.status == AgsScoreJob.Status.SUCCEEDED
+    li.refresh_from_db()
+    assert li.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/placement-a"
+    assert len(created_payloads) == 1
+    assert created_payloads[0]["resourceLinkId"] == "rl-placement-a"
+
+
+@pytest.mark.django_db
+def test_backfill_requeues_registration_disabled_but_skips_unrelated_terminal_failures(
+    registration: LTIRegistration,
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+) -> None:
+    """Back-fill re-queues registration_disabled jobs and skips unchanged http_422 failures."""
+    from engage.lti.services import approve_registration
+
+    staff = User.objects.create_user(email="staff-bf-filter@example.edu", is_staff=True)
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        resource_link_id="rl-bf-filter",
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/bf-filter",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    learner2 = User.objects.create_user(email="learner2-bf-filter@example.edu")
+    _enroll_user(context, learner, "sub-bf-f1")
+    _enroll_user(context, learner2, "sub-bf-f2")
+
+    reg1 = register_for_event(event, learner)
+    check_in_registration(instructor, reg1)
+    reg2 = register_for_event(event, learner2)
+    check_in_registration(instructor, reg2)
+
+    now = timezone.now()
+    AgsScoreJob.objects.filter(line_item=li, user=learner).update(
+        status=AgsScoreJob.Status.FAILED,
+        error_code="registration_disabled",
+        error_detail="LTI registration is disabled.",
+        finished_at=now,
+    )
+    AgsScoreJob.objects.filter(line_item=li, user=learner2).update(
+        status=AgsScoreJob.Status.SKIPPED,
+        error_code="http_422",
+        error_detail="Platform returned non-retryable HTTP 422.",
+        finished_at=now,
+        event_timestamp=now + timedelta(seconds=10),
+    )
+
+    registration.enabled = False
+    registration.save(update_fields=["enabled"])
+
+    assert approve_registration(registration, approved_by=staff) is True
+
+    requeued = AgsScoreJob.objects.get(line_item=li, user=learner)
+    assert requeued.status == AgsScoreJob.Status.QUEUED
+    assert requeued.error_code == ""
+
+    untouched = AgsScoreJob.objects.get(line_item=li, user=learner2)
+    assert untouched.status == AgsScoreJob.Status.SKIPPED
+    assert untouched.error_code == "http_422"

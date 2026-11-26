@@ -64,6 +64,7 @@ final class oauth_client_manager_test extends \advanced_testcase {
             $this->assertNull(oauth_client_manager::provision_client($uri));
             $this->assertNull(oauth_client_manager::read_client());
             $this->assertFalse(oauth_client_manager::update_redirect_uri($uri));
+            $this->assertFalse(oauth_client_manager::delete_client());
             return;
         }
 
@@ -90,5 +91,9 @@ final class oauth_client_manager_test extends \advanced_testcase {
             $updateduri,
             $DB->get_field('local_oauth2_client', 'redirect_uri', ['client_id' => oauth_client_manager::OAUTH_CLIENT_ID])
         );
+
+        $this->assertTrue(oauth_client_manager::delete_client());
+        $this->assertFalse(oauth_client_manager::delete_client());
+        $this->assertNull(oauth_client_manager::read_client());
     }
 }

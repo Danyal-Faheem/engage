@@ -71,8 +71,15 @@ if ($action !== '' && data_submitted()) {
             );
             break;
         case 'disconnect':
-            $wizard->disconnect();
-            redirect($url, get_string('disconnected', 'local_engage'), null, notification::NOTIFY_SUCCESS);
+            try {
+                $wizard->disconnect();
+                redirect($url, get_string('disconnected', 'local_engage'), null, notification::NOTIFY_SUCCESS);
+            } catch (\moodle_exception $exception) {
+                if ($exception->errorcode !== 'result_busy') {
+                    throw $exception;
+                }
+                redirect($url, get_string('result_busy', 'local_engage'), null, notification::NOTIFY_ERROR);
+            }
             break;
     }
 }

@@ -77,4 +77,26 @@ final class connect_page_test extends \advanced_testcase {
         $this->assertStringContainsString('&lt;a href', $html);
         $this->assertStringNotContainsString('<a href="https://evil.example', $html);
     }
+
+    /**
+     * Wizard action forms disable submit controls on submit to prevent duplicate mutations.
+     */
+    public function test_action_forms_include_double_submit_guard(): void {
+        global $PAGE;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $PAGE->set_url('/local/engage/connect.php');
+        $PAGE->set_context(\context_system::instance());
+
+        $page = new \local_engage\output\connect_page(
+            new connect_wizard(),
+            new \moodle_url('/local/engage/connect.php')
+        );
+        $notconfiguredhtml = $page->render();
+        $this->assertStringContainsString('onsubmit="', $notconfiguredhtml);
+        $this->assertStringContainsString('b.disabled=true', $notconfiguredhtml);
+
+        $errorhtml = $this->render_error('boom');
+        $this->assertGreaterThanOrEqual(3, substr_count($errorhtml, 'b.disabled=true'));
+    }
 }

@@ -1,22 +1,33 @@
-"""LTI Advantage Assignment and Grade Services (AGS 2.0) attendance passback."""
+"""LTI Advantage Assignment and Grade Services (AGS 2.0) attendance passback.
+
+Attendance passback treats LMS gradebook cells as binary presence indicators on a 0..1 scale
+(``scoreMaximum`` = 1.0 by default): checking in submits ``scoreGiven: 1.0`` and voiding a
+check-in submits ``scoreGiven: 0.0`` (``void = 0``) rather than deleting the LMS gradebook column
+or score cell, preserving an explicit audit trail and monotonic timestamp ordering on the LMS.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import threading
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.connectors.http import _extract_next_link
 from engage.connectors.models import Enrollment
-from engage.events.models import ContextEvent, Event
+from engage.events.models import Attendance, ContextEvent, Event
+from engage.http_guard import origin_of
 from engage.organizations.models import Membership
 
 from .advantage import (
@@ -47,8 +58,43 @@ SCORE_MEDIA_TYPE = "application/vnd.ims.lis.v1.score+json"
 HUNG_JOB_TIMEOUT = timedelta(minutes=30)
 MAX_SCORE_ATTEMPTS = 5
 MAX_ERROR_DETAIL_LEN = 255
+MAX_LINEITEMS_PAGES = 50
 RETRYABLE_STATUS_CODES = frozenset({408, 409, 429})
 TERMINAL_SKIP_STATUS_CODES = frozenset({400, 403, 404, 415, 422})
+
+_LINEITEM_LOCKS_MUTEX = threading.Lock()
+_LINEITEM_LOCKS: dict[uuid.UUID, threading.Lock] = {}
+
+
+@contextmanager
+def _lineitem_resolution_lock(line_item_pk: uuid.UUID) -> Iterator[None]:
+    """Serialize AGS lineitem resolution per ``EventLineItem`` without holding open transactions.
+
+    Uses session-level PostgreSQL advisory locks on PostgreSQL connections and a process-local
+    mutex on non-PostgreSQL backends (such as SQLite in tests).
+
+    Args:
+        line_item_pk: Primary key of the ``EventLineItem`` being resolved.
+
+    Yields:
+        Control while holding the per-lineitem lock.
+    """
+    if connection.vendor == "postgresql":
+        digest = hashlib.sha256(f"ags_lineitem:{line_item_pk}".encode()).digest()[:8]
+        lock_key = int.from_bytes(digest, "big", signed=True)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s)", [lock_key])
+        try:
+            yield
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [lock_key])
+        return
+
+    with _LINEITEM_LOCKS_MUTEX:
+        lock = _LINEITEM_LOCKS.setdefault(line_item_pk, threading.Lock())
+    with lock:
+        yield
 
 
 class _LineItemResolutionError(Exception):
@@ -143,7 +189,10 @@ def upsert_event_line_item_intent(
         The existing or newly created ``EventLineItem``.
     """
     existing = (
-        EventLineItem.objects.select_for_update().filter(event=event, context=context).first()
+        EventLineItem.objects.select_for_update()
+        .filter(event=event, context=context)
+        .order_by("created_at", "pk")
+        .first()
     )
     resource_id = f"engage:event:{event.id}"
     label = event.title[:255]
@@ -161,7 +210,14 @@ def upsert_event_line_item_intent(
                     created_by=created_by,
                 )
         except IntegrityError:
-            existing = EventLineItem.objects.select_for_update().get(event=event, context=context)
+            existing = (
+                EventLineItem.objects.select_for_update()
+                .filter(event=event, context=context)
+                .order_by("created_at", "pk")
+                .first()
+            )
+            if existing is None:
+                raise
     if existing.status != EventLineItem.Status.DISABLED:
         existing.label = label
         existing.resource_id = resource_id
@@ -205,9 +261,15 @@ def bind_coupled_event_line_item(
 
     line_item = (
         EventLineItem.objects.select_for_update()
-        .filter(event_id=event_uuid, context=context)
+        .filter(event_id=event_uuid, context=context, resource_link_id=resource_link_id)
         .first()
     )
+    if line_item is None and resource_link_id:
+        line_item = (
+            EventLineItem.objects.select_for_update()
+            .filter(event_id=event_uuid, context=context, resource_link_id="")
+            .first()
+        )
     if line_item is None:
         if not ags_lineitem_url or not ELEVATED_ROLES.intersection(recognized_roles):
             return None
@@ -238,7 +300,7 @@ def bind_coupled_event_line_item(
         except IntegrityError:
             line_item = (
                 EventLineItem.objects.select_for_update()
-                .filter(event_id=event_uuid, context=context)
+                .filter(event_id=event_uuid, context=context, resource_link_id=resource_link_id)
                 .first()
             )
             if line_item is None:
@@ -466,10 +528,16 @@ def _match_lineitem_candidate(
             continue
         if line_item.resource_link_id and entry.get("resourceLinkId") == line_item.resource_link_id:
             return candidate_id
+        entry_link_id = entry.get("resourceLinkId")
         if (
             line_item.resource_id
             and entry.get("resourceId") == line_item.resource_id
             and (not line_item.tag or entry.get("tag") == line_item.tag)
+            and (
+                not line_item.resource_link_id
+                or not entry_link_id
+                or entry_link_id == line_item.resource_link_id
+            )
         ):
             return candidate_id
     return ""
@@ -529,49 +597,110 @@ def _query_lineitems_and_match(
     read_scope: str,
     line_item: EventLineItem,
 ) -> str:
-    """Query an AGS lineitems endpoint and return a matching validated lineitem URL or ``""``."""
+    """Query an AGS lineitems endpoint across ``Link: rel=next`` pages and return a match."""
     try:
-        resp = advantage_request(
-            registration,
-            "GET",
-            query_url,
-            scopes=[read_scope],
-            headers={"Accept": LINEITEM_CONTAINER_MEDIA_TYPE},
-        )
-    except Exception as exc:
-        retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
+        initial_origin = origin_of(query_url)
+    except ValueError as exc:
         raise _LineItemResolutionError(
-            code,
-            detail,
-            retryable=retryable and not auth_failed,
-            auth_failed=auth_failed,
+            "disallowed_service_url",
+            "Disallowed LTI service URL.",
+            retryable=False,
         ) from exc
 
-    if resp.status_code == 401:
-        raise _LineItemResolutionError(
-            "auth_failed",
-            "Platform rejected service token on lineitems lookup (HTTP 401).",
-            retryable=False,
-            auth_failed=True,
+    current_url: str | None = query_url
+    seen_urls: set[str] = set()
+    page_count = 0
+
+    while current_url is not None:
+        page_count += 1
+        if page_count > MAX_LINEITEMS_PAGES:
+            raise _LineItemResolutionError(
+                "too_many_pages",
+                f"AGS lineitems lookup exceeded {MAX_LINEITEMS_PAGES} pages.",
+                retryable=False,
+            )
+        seen_urls.add(current_url)
+
+        try:
+            resp = advantage_request(
+                registration,
+                "GET",
+                current_url,
+                scopes=[read_scope],
+                headers={"Accept": LINEITEM_CONTAINER_MEDIA_TYPE},
+            )
+        except Exception as exc:
+            retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
+            raise _LineItemResolutionError(
+                code,
+                detail,
+                retryable=retryable and not auth_failed,
+                auth_failed=auth_failed,
+            ) from exc
+
+        if resp.status_code == 401:
+            raise _LineItemResolutionError(
+                "auth_failed",
+                "Platform rejected service token on lineitems lookup (HTTP 401).",
+                retryable=False,
+                auth_failed=True,
+            )
+        if resp.status_code in RETRYABLE_STATUS_CODES or resp.status_code >= 500:
+            raise _LineItemResolutionError(
+                f"http_{resp.status_code}",
+                f"Platform returned transient HTTP {resp.status_code} on lineitems lookup.",
+                retryable=True,
+            )
+        if not (200 <= resp.status_code < 300):
+            raise _LineItemResolutionError(
+                f"http_{resp.status_code}",
+                f"Platform returned non-retryable HTTP {resp.status_code} on lineitems lookup.",
+                retryable=False,
+            )
+        try:
+            payload = json.loads(resp.body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            payload = None
+        if isinstance(payload, list):
+            matched = _match_lineitem_candidate(payload, line_item, registration)
+            if matched:
+                return matched
+
+        link_header = next(
+            (val for key, val in resp.headers.items() if key.lower() == "link"),
+            "",
         )
-    if resp.status_code in RETRYABLE_STATUS_CODES or resp.status_code >= 500:
-        raise _LineItemResolutionError(
-            f"http_{resp.status_code}",
-            f"Platform returned transient HTTP {resp.status_code} on lineitems lookup.",
-            retryable=True,
-        )
-    if not (200 <= resp.status_code < 300):
-        raise _LineItemResolutionError(
-            f"http_{resp.status_code}",
-            f"Platform returned non-retryable HTTP {resp.status_code} on lineitems lookup.",
-            retryable=False,
-        )
-    try:
-        payload = json.loads(resp.body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        payload = None
-    if isinstance(payload, list):
-        return _match_lineitem_candidate(payload, line_item, registration)
+        raw_next = _extract_next_link(link_header)
+        if raw_next is None:
+            return ""
+        if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in raw_next):
+            raise _LineItemResolutionError(
+                "disallowed_service_url",
+                "AGS lineitems pagination next URL contains invalid characters.",
+                retryable=False,
+            )
+        next_url = urljoin(current_url, raw_next)
+        try:
+            next_origin = origin_of(next_url)
+        except ValueError as exc:
+            raise _LineItemResolutionError(
+                "disallowed_service_url",
+                "AGS lineitems pagination next URL is malformed.",
+                retryable=False,
+            ) from exc
+        if next_origin != initial_origin or not is_allowed_service_url(next_url, registration):
+            raise _LineItemResolutionError(
+                "disallowed_service_url",
+                "AGS lineitems pagination next URL is outside allowed origin.",
+                retryable=False,
+            )
+        if next_url in seen_urls:
+            raise _LineItemResolutionError(
+                "pagination_cycle",
+                "AGS lineitems pagination cycle detected.",
+                retryable=False,
+            )
+        current_url = next_url
     return ""
 
 
@@ -607,117 +736,132 @@ def _resolve_lineitem_url(line_item: EventLineItem) -> str:
     if not read_scope:
         return ""
 
-    resolved_url = ""
-    if line_item.resource_link_id:
-        by_link_url = _build_lineitems_query_url(
-            context.ags_lineitems_url,
-            resource_link_id=line_item.resource_link_id,
-            resource_id="",
-            tag="",
+    with _lineitem_resolution_lock(line_item.pk):
+        fresh = (
+            EventLineItem.objects.filter(pk=line_item.pk).values("lineitem_url", "status").first()
         )
-        resolved_url = _query_lineitems_and_match(
-            registration,
-            by_link_url,
-            read_scope=read_scope,
-            line_item=line_item,
-        )
-
-    if not resolved_url and (line_item.resource_id or line_item.tag):
-        by_resource_url = _build_lineitems_query_url(
-            context.ags_lineitems_url,
-            resource_link_id="",
-            resource_id=line_item.resource_id,
-            tag=line_item.tag,
-        )
-        resolved_url = _query_lineitems_and_match(
-            registration,
-            by_resource_url,
-            read_scope=read_scope,
-            line_item=line_item,
-        )
-
-    if (
-        not resolved_url
-        and AGS_LINEITEM_SCOPE in scopes
-        and line_item.status != EventLineItem.Status.PENDING_LINK
-    ):
-        create_payload: dict[str, Any] = {
-            "scoreMaximum": float(line_item.score_maximum),
-            "label": line_item.label or line_item.event.title[:255],
-            "tag": line_item.tag or "attendance",
-        }
-        if line_item.resource_id:
-            create_payload["resourceId"] = line_item.resource_id
-        if line_item.resource_link_id:
-            create_payload["resourceLinkId"] = line_item.resource_link_id
-        try:
-            create_resp = advantage_request(
-                registration,
-                "POST",
-                context.ags_lineitems_url,
-                scopes=[AGS_LINEITEM_SCOPE],
-                headers={
-                    "Content-Type": LINEITEM_MEDIA_TYPE,
-                    "Accept": LINEITEM_MEDIA_TYPE,
-                },
-                json_body=create_payload,
-            )
-        except Exception as exc:
-            retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
-            raise _LineItemResolutionError(
-                code,
-                detail,
-                retryable=retryable and not auth_failed,
-                auth_failed=auth_failed,
-            ) from exc
-        if create_resp.status_code == 401:
-            raise _LineItemResolutionError(
-                "auth_failed",
-                "Platform rejected service token on lineitem creation (HTTP 401).",
-                retryable=False,
-                auth_failed=True,
-            )
-        if create_resp.status_code in RETRYABLE_STATUS_CODES or create_resp.status_code >= 500:
-            raise _LineItemResolutionError(
-                f"http_{create_resp.status_code}",
-                f"Platform returned transient HTTP {create_resp.status_code} on lineitem creation.",
-                retryable=True,
-            )
-        if not (200 <= create_resp.status_code < 300):
-            raise _LineItemResolutionError(
-                f"http_{create_resp.status_code}",
-                (
-                    f"Platform returned non-retryable HTTP {create_resp.status_code} "
-                    "on lineitem creation."
-                ),
-                retryable=False,
-            )
-        try:
-            created_data = json.loads(create_resp.body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            created_data = None
-        if isinstance(created_data, dict):
-            candidate_id = created_data.get("id")
-            if isinstance(candidate_id, str) and is_allowed_service_url(candidate_id, registration):
-                resolved_url = candidate_id
-
-    if not resolved_url:
-        return ""
-
-    with transaction.atomic():
-        locked_item = EventLineItem.objects.select_for_update().filter(pk=line_item.pk).first()
-        if locked_item is None or locked_item.status == EventLineItem.Status.DISABLED:
+        if fresh is None or fresh["status"] == EventLineItem.Status.DISABLED:
             return ""
-        changed: list[str] = []
-        if not locked_item.lineitem_url:
-            locked_item.lineitem_url = resolved_url
-            changed.append("lineitem_url")
-        if locked_item.status == EventLineItem.Status.PENDING_LINK:
-            locked_item.status = EventLineItem.Status.ACTIVE
-            changed.append("status")
-        if changed:
-            locked_item.save(update_fields=[*changed, "updated_at"])
-        return locked_item.lineitem_url
+        if fresh["lineitem_url"]:
+            return str(fresh["lineitem_url"])
+        line_item_status = str(fresh["status"])
+
+        resolved_url = ""
+        if line_item.resource_link_id:
+            by_link_url = _build_lineitems_query_url(
+                context.ags_lineitems_url,
+                resource_link_id=line_item.resource_link_id,
+                resource_id="",
+                tag="",
+            )
+            resolved_url = _query_lineitems_and_match(
+                registration,
+                by_link_url,
+                read_scope=read_scope,
+                line_item=line_item,
+            )
+
+        if not resolved_url and (line_item.resource_id or line_item.tag):
+            by_resource_url = _build_lineitems_query_url(
+                context.ags_lineitems_url,
+                resource_link_id="",
+                resource_id=line_item.resource_id,
+                tag=line_item.tag,
+            )
+            resolved_url = _query_lineitems_and_match(
+                registration,
+                by_resource_url,
+                read_scope=read_scope,
+                line_item=line_item,
+            )
+
+        if (
+            not resolved_url
+            and AGS_LINEITEM_SCOPE in scopes
+            and line_item_status != EventLineItem.Status.PENDING_LINK
+        ):
+            create_payload: dict[str, Any] = {
+                "scoreMaximum": float(line_item.score_maximum),
+                "label": line_item.label or line_item.event.title[:255],
+                "tag": line_item.tag or "attendance",
+            }
+            if line_item.resource_id:
+                create_payload["resourceId"] = line_item.resource_id
+            if line_item.resource_link_id:
+                create_payload["resourceLinkId"] = line_item.resource_link_id
+            try:
+                create_resp = advantage_request(
+                    registration,
+                    "POST",
+                    context.ags_lineitems_url,
+                    scopes=[AGS_LINEITEM_SCOPE],
+                    headers={
+                        "Content-Type": LINEITEM_MEDIA_TYPE,
+                        "Accept": LINEITEM_MEDIA_TYPE,
+                    },
+                    json_body=create_payload,
+                )
+            except Exception as exc:
+                retryable, auth_failed, code, detail = _handle_advantage_exception(exc)
+                raise _LineItemResolutionError(
+                    code,
+                    detail,
+                    retryable=retryable and not auth_failed,
+                    auth_failed=auth_failed,
+                ) from exc
+            if create_resp.status_code == 401:
+                raise _LineItemResolutionError(
+                    "auth_failed",
+                    "Platform rejected service token on lineitem creation (HTTP 401).",
+                    retryable=False,
+                    auth_failed=True,
+                )
+            if create_resp.status_code in RETRYABLE_STATUS_CODES or create_resp.status_code >= 500:
+                raise _LineItemResolutionError(
+                    f"http_{create_resp.status_code}",
+                    (
+                        f"Platform returned transient HTTP {create_resp.status_code} "
+                        "on lineitem creation."
+                    ),
+                    retryable=True,
+                )
+            if not (200 <= create_resp.status_code < 300):
+                raise _LineItemResolutionError(
+                    f"http_{create_resp.status_code}",
+                    (
+                        f"Platform returned non-retryable HTTP {create_resp.status_code} "
+                        "on lineitem creation."
+                    ),
+                    retryable=False,
+                )
+            try:
+                created_data = json.loads(create_resp.body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                created_data = None
+            if isinstance(created_data, dict):
+                candidate_id = created_data.get("id")
+                if isinstance(candidate_id, str) and is_allowed_service_url(
+                    candidate_id, registration
+                ):
+                    resolved_url = candidate_id
+
+        if not resolved_url:
+            return ""
+
+        with transaction.atomic():
+            locked_item = EventLineItem.objects.select_for_update().filter(pk=line_item.pk).first()
+            if locked_item is None or locked_item.status == EventLineItem.Status.DISABLED:
+                return ""
+            changed: list[str] = []
+            if not locked_item.lineitem_url:
+                locked_item.lineitem_url = resolved_url
+                changed.append("lineitem_url")
+            if locked_item.status == EventLineItem.Status.PENDING_LINK:
+                locked_item.status = EventLineItem.Status.ACTIVE
+                changed.append("status")
+            if changed:
+                locked_item.save(update_fields=[*changed, "updated_at"])
+            return locked_item.lineitem_url
 
 
 def recover_hung_ags_score_jobs(*, now: datetime | None = None) -> int:
@@ -1022,10 +1166,14 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
             now=current_now,
         )
 
-    identity = LTIIdentity.objects.filter(
-        registration=registration,
-        user_id=job.user_id,
-    ).first()
+    identity = (
+        LTIIdentity.objects.filter(
+            registration=registration,
+            user_id=job.user_id,
+        )
+        .order_by("-last_seen_at", "-created_at", "-pk")
+        .first()
+    )
     if identity is None:
         return _finalize_skip(
             job.pk,
@@ -1087,6 +1235,8 @@ def process_ags_score_job(job: AgsScoreJob, *, now: datetime | None = None) -> A
         )
 
     scores_url = build_scores_url(lineitem_url)
+    # Voiding attendance submits scoreGiven=0.0 (scoreMaximum=line_item.score_maximum) rather than
+    # deleting the LMS gradebook column or score cell.
     score_given = (
         float(line_item.score_maximum)
         if claimed_target_state == AgsScoreJob.TargetState.PRESENT
@@ -1222,3 +1372,203 @@ def process_next_ags_score_job(*, now: datetime | None = None) -> AgsScoreJob | 
     if job is None:
         return None
     return process_ags_score_job(job, now=current_now)
+
+
+def _upsert_backfill_score_job(
+    *,
+    line_item_id: uuid.UUID,
+    user_id: uuid.UUID,
+    target_state: str,
+    event_ts: datetime,
+    now: datetime,
+) -> bool:
+    """Create or re-queue one ``AgsScoreJob`` inside a lock-ordered transaction."""
+    with transaction.atomic():
+        locked_li = (
+            EventLineItem.objects.select_for_update(of=("self",))
+            .filter(
+                pk=line_item_id,
+                status__in=[
+                    EventLineItem.Status.PENDING_LINK,
+                    EventLineItem.Status.ACTIVE,
+                ],
+            )
+            .first()
+        )
+        if locked_li is None:
+            return False
+
+        job = (
+            AgsScoreJob.objects.select_for_update(of=("self",))
+            .filter(line_item=locked_li, user_id=user_id)
+            .first()
+        )
+        if job is None:
+            try:
+                with transaction.atomic():
+                    AgsScoreJob.objects.create(
+                        line_item=locked_li,
+                        user_id=user_id,
+                        revision=1,
+                        target_state=target_state,
+                        event_timestamp=event_ts,
+                        observed_at=now,
+                        status=AgsScoreJob.Status.QUEUED,
+                        not_before=max(now, event_ts),
+                    )
+                    return True
+            except IntegrityError:
+                job = AgsScoreJob.objects.select_for_update(of=("self",)).get(
+                    line_item=locked_li, user_id=user_id
+                )
+
+        floor_last = (
+            job.last_sent_timestamp.replace(microsecond=0) + timedelta(seconds=1)
+            if job.last_sent_timestamp is not None
+            else event_ts
+        )
+        floor_prev = job.event_timestamp.replace(microsecond=0) + timedelta(seconds=1)
+
+        if job.status == AgsScoreJob.Status.RUNNING:
+            if job.target_state == target_state:
+                return False
+            next_ts = max(event_ts, floor_last, floor_prev)
+            job.revision += 1
+            job.target_state = target_state
+            job.event_timestamp = next_ts
+            job.observed_at = now
+            job.not_before = max(now, next_ts)
+            job.save(
+                update_fields=[
+                    "revision",
+                    "target_state",
+                    "event_timestamp",
+                    "observed_at",
+                    "not_before",
+                    "updated_at",
+                ]
+            )
+            return True
+
+        blocked_disabled = job.error_code == "registration_disabled" and job.status in {
+            AgsScoreJob.Status.QUEUED,
+            AgsScoreJob.Status.FAILED,
+            AgsScoreJob.Status.SKIPPED,
+        }
+        state_changed = job.target_state != target_state
+        attendance_advanced = event_ts > job.event_timestamp and (
+            job.last_sent_timestamp is None
+            or event_ts.replace(microsecond=0)
+            >= job.last_sent_timestamp.replace(microsecond=0) + timedelta(seconds=1)
+        )
+        needs_requeue = blocked_disabled or state_changed or attendance_advanced
+        if not needs_requeue:
+            return False
+
+        next_ts = max(event_ts, floor_last, floor_prev)
+        job.revision += 1
+        job.target_state = target_state
+        job.event_timestamp = next_ts
+        job.observed_at = now
+        job.status = AgsScoreJob.Status.QUEUED
+        job.attempts = 0
+        job.claimed_at = None
+        job.finished_at = None
+        job.error_code = ""
+        job.error_detail = ""
+        job.not_before = max(now, next_ts)
+        job.save(
+            update_fields=[
+                "revision",
+                "target_state",
+                "event_timestamp",
+                "observed_at",
+                "status",
+                "attempts",
+                "claimed_at",
+                "finished_at",
+                "error_code",
+                "error_detail",
+                "not_before",
+                "updated_at",
+            ]
+        )
+        return True
+
+
+def backfill_ags_scores_for_registration(
+    registration: LTIRegistration,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Queue or re-queue AGS score jobs for attendance recorded while ``registration`` was disabled.
+
+    Args:
+        registration: Enabled ``LTIRegistration`` to back-fill.
+        now: Optional reference timestamp.
+
+    Returns:
+        Number of ``AgsScoreJob`` rows created or re-queued.
+    """
+    if not registration.enabled:
+        return 0
+
+    current_now = now or timezone.now()
+    line_items = list(
+        EventLineItem.objects.filter(
+            context__deployment__registration=registration,
+            status__in=[
+                EventLineItem.Status.PENDING_LINK,
+                EventLineItem.Status.ACTIVE,
+            ],
+        )
+        .select_related("context", "event")
+        .order_by("pk")
+    )
+    if not line_items:
+        return 0
+
+    identity_user_ids = set(
+        LTIIdentity.objects.filter(registration=registration).values_list("user_id", flat=True)
+    )
+    if not identity_user_ids:
+        return 0
+
+    event_ids = {li.event_id for li in line_items}
+    attendances_by_event: dict[uuid.UUID, list[Attendance]] = {}
+    attendance_qs = (
+        Attendance.objects.filter(registration__event_id__in=event_ids)
+        .filter(Q(checked_in_at__isnull=False) | Q(voided_at__isnull=False))
+        .select_related("registration")
+        .order_by("pk")
+    )
+    for att in attendance_qs:
+        if att.registration.user_id in identity_user_ids:
+            attendances_by_event.setdefault(att.registration.event_id, []).append(att)
+
+    count = 0
+    for line_item in line_items:
+        for att in attendances_by_event.get(line_item.event_id, ()):
+            user_id = att.registration.user_id
+            timestamps = [
+                ts for ts in (att.checked_in_at, att.voided_at, att.restored_at) if ts is not None
+            ]
+            if not timestamps:
+                continue
+            event_ts = max(timestamps)
+            if not _user_belongs_to_context(user_id, line_item.context, event_ts):
+                continue
+            target_state = (
+                AgsScoreJob.TargetState.VOIDED
+                if att.voided_at is not None
+                else AgsScoreJob.TargetState.PRESENT
+            )
+            if _upsert_backfill_score_job(
+                line_item_id=line_item.pk,
+                user_id=user_id,
+                target_state=target_state,
+                event_ts=event_ts,
+                now=current_now,
+            ):
+                count += 1
+    return count

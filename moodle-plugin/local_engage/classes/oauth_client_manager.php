@@ -139,6 +139,23 @@ class oauth_client_manager {
     }
 
     /**
+     * Delete the Engage OAuth client from local_oauth2, if it exists.
+     *
+     * @return bool Whether a client record was deleted.
+     */
+    public static function delete_client(): bool {
+        global $DB;
+        if (!self::is_available()) {
+            return false;
+        }
+        if (!$DB->record_exists('local_oauth2_client', ['client_id' => self::OAUTH_CLIENT_ID])) {
+            return false;
+        }
+        $DB->delete_records('local_oauth2_client', ['client_id' => self::OAUTH_CLIENT_ID]);
+        return true;
+    }
+
+    /**
      * Build the Engage OAuth callback URL for a login provider.
      *
      * @param string $engageorigin The normalised Engage origin.

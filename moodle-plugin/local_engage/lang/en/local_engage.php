@@ -89,6 +89,7 @@ $string['registerintro'] = 'Ask your Engage staff to create a registration invit
 $string['registerlink'] = 'Register Moodle with Engage';
 $string['registerpage'] = 'Register Moodle with Engage';
 $string['registrationdone'] = 'Engage has finished the registration step. Engage staff must now approve it. You can review the tool in <a href="{$a}">Manage tools</a>.';
+$string['result_busy'] = 'Another setup operation is already running. Try again in a moment.';
 $string['rotatecredentials'] = 'Rotate credentials';
 $string['rotationwarning'] = 'NOTE: this run replaced the previous web service token{$a}. Engage stops syncing until its environment holds the new value.';
 $string['settingsheading'] = 'Engage connection';

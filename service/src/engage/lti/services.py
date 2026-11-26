@@ -1903,6 +1903,11 @@ def approve_registration(
     registration.login_provider_id = locked.login_provider_id
     registration.login_provider = locked.login_provider
     registration.nrps_auto_mirror = locked.nrps_auto_mirror
+
+    from .ags import backfill_ags_scores_for_registration
+
+    backfill_ags_scores_for_registration(locked)
+
     if superseded_count:
         logger.info(
             "LTI registration approved: registration=%s family=%s by=%s superseded=%s",

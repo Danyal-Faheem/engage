@@ -31,6 +31,10 @@ use moodle_url;
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 class connect_page {
+    /** @var string Inline double-submit guard disabling submit controls on form submission. */
+    private const SUBMIT_GUARD = 'Array.from(this.querySelectorAll(\'button,input[type="submit"]\'))'
+        . '.forEach(function(b){b.disabled=true;});';
+
     /** @var connect_wizard The wizard. */
     private connect_wizard $wizard;
 
@@ -129,7 +133,10 @@ class connect_page {
      */
     private function invite_form(): string {
         global $OUTPUT;
-        $out = html_writer::start_tag('form', ['method' => 'post', 'action' => $this->url->out(false), 'class' => 'mb-4']);
+        $out = html_writer::start_tag('form', [
+            'method' => 'post', 'action' => $this->url->out(false),
+            'class' => 'mb-4', 'onsubmit' => self::SUBMIT_GUARD,
+        ]);
         $out .= $this->hidden('connect');
         $out .= html_writer::tag('label', get_string('inviteurl', 'local_engage'), ['for' => 'local-engage-inviteurl']);
         $out .= $OUTPUT->help_icon('inviteurl', 'local_engage');
@@ -153,7 +160,10 @@ class connect_page {
      * @return string HTML.
      */
     private function ip_form(string $action, string $labelid, string $buttonclass = 'btn-secondary'): string {
-        $out = html_writer::start_tag('form', ['method' => 'post', 'action' => $this->url->out(false), 'class' => 'mb-4']);
+        $out = html_writer::start_tag('form', [
+            'method' => 'post', 'action' => $this->url->out(false),
+            'class' => 'mb-4', 'onsubmit' => self::SUBMIT_GUARD,
+        ]);
         $out .= $this->hidden($action);
         $out .= html_writer::tag('label', get_string('iprestriction', 'local_engage'), ['for' => 'local-engage-ip-' . $action]);
         $out .= html_writer::empty_tag('input', [
@@ -179,7 +189,8 @@ class connect_page {
      */
     private function button_form(string $action, string $labelid, string $buttonclass = 'btn-secondary'): string {
         $out = html_writer::start_tag('form', [
-            'method' => 'post', 'action' => $this->url->out(false), 'class' => 'd-inline-block mr-2 mb-3',
+            'method' => 'post', 'action' => $this->url->out(false),
+            'class' => 'd-inline-block mr-2 mb-3', 'onsubmit' => self::SUBMIT_GUARD,
         ]);
         $out .= $this->hidden($action);
         $out .= html_writer::empty_tag('input', [

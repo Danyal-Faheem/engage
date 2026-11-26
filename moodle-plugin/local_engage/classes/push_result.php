@@ -43,6 +43,9 @@ class push_result {
     /** @var string Code when provisioning the connector account failed before any push. */
     public const PROVISION_FAILED = 'provision_failed';
 
+    /** @var string Code when another wizard operation already holds the lock. */
+    public const BUSY = 'busy';
+
     /** @var string[] Error codes Engage documents for the push endpoint. */
     public const ENGAGE_ERRORS = [
         'invalid_json', 'too_large', 'missing_assertion', 'invalid_assertion', 'unknown_registration',
@@ -97,6 +100,9 @@ class push_result {
      * @return string An identifier in the local_engage component.
      */
     public function get_string_identifier(): string {
+        if ($this->code === self::BUSY) {
+            return 'result_busy';
+        }
         $own = [self::CONNECTED, self::UNREACHABLE, self::BAD_RESPONSE, self::NOT_READY,
             self::PROVISION_FAILED];
         if (in_array($this->code, $own, true) || in_array($this->code, self::ENGAGE_ERRORS, true)) {

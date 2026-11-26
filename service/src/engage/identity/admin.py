@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.core.exceptions import ObjectDoesNotExist
 from django.http import HttpRequest
 
@@ -13,7 +13,12 @@ from engage.identity.saml import build_sp_urls
 from engage.lti.services import PublicUrlNotConfiguredError
 from engage.secret_store import SecretStoreError, encrypt, key_problem
 
-from .models import LoginProvider, ProviderAccount, SAMLProviderConfig
+from .models import (
+    EMAIL_ADDRESS_NAMEID_FORMAT,
+    LoginProvider,
+    ProviderAccount,
+    SAMLProviderConfig,
+)
 
 
 class SAMLProviderConfigForm(forms.ModelForm):
@@ -245,6 +250,34 @@ class LoginProviderAdmin(admin.ModelAdmin):
         except ObjectDoesNotExist:
             return ()
         return (SAMLProviderConfigInline,)
+
+    def save_formset(self, request: HttpRequest, form: Any, formset: Any, change: bool) -> None:
+        """Warn staff when saving a SAML config with emailAddress NameID and no subject_attribute.
+
+        Args:
+            request: The current admin request.
+            form: The parent LoginProvider form.
+            formset: The inline formset being saved.
+            change: Whether the parent LoginProvider is being updated.
+        """
+        super().save_formset(request, form, formset, change)
+        saved_instances = [
+            *getattr(formset, "new_objects", ()),
+            *(obj for obj, _ in getattr(formset, "changed_objects", ())),
+        ]
+        for instance in saved_instances:
+            if (
+                isinstance(instance, SAMLProviderConfig)
+                and instance.nameid_format == EMAIL_ADDRESS_NAMEID_FORMAT
+                and not instance.subject_attribute.strip()
+            ):
+                self.message_user(
+                    request,
+                    "Warning: using the emailAddress NameID format without a stable "
+                    "subject_attribute can reassign an account if the IdP reuses or changes an "
+                    "email address.",
+                    messages.WARNING,
+                )
 
     @admin.display(description="Site / Issuer")
     def site_summary_display(self, obj: LoginProvider) -> str:

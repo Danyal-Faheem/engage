@@ -607,8 +607,8 @@ class EventLineItem(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=("event", "context"),
-                name="lti_event_line_item_event_ctx_uniq",
+                fields=("event", "context", "resource_link_id"),
+                name="lti_event_line_item_event_ctx_link_uniq",
             )
         ]
         ordering = ("-created_at", "id")
