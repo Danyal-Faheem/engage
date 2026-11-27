@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import {
   BrowserRouter,
+  Link,
   Navigate,
   Outlet,
   Route,
@@ -17,12 +18,14 @@ import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
 import { ClubProfileView } from "./components/clubs/ClubProfileView";
 import { CourseContextHome } from "./components/clubs/CourseContextHome";
+import { AccessibilityPage } from "./components/common/AccessibilityPage";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
 import { DeepLinkPicker, FramedDeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
 import { EventDetailView } from "./components/events/EventDetailView";
 import { EventsFeed } from "./components/events/EventsFeed";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
+import { MySettingsView } from "./components/involvement/MySettingsView";
 import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
 import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
@@ -76,6 +79,16 @@ function AppShell() {
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-16">
           <Outlet />
         </main>
+        <footer className="border-t border-border bg-surface py-4">
+          <div className="mx-auto flex max-w-7xl items-center justify-end px-4 text-small text-muted sm:px-6 lg:px-8">
+            <Link
+              to="/accessibility"
+              className="inline-flex min-h-11 items-center text-link underline-offset-4 hover:underline"
+            >
+              Accessibility
+            </Link>
+          </div>
+        </footer>
       </div>
     </CourseContext.Provider>
   );
@@ -90,6 +103,9 @@ export default function App() {
             <Routes>
               {/* Standalone Login Screen */}
               <Route path="/login" element={<LoginPage />} />
+
+              {/* Public Accessibility Statement (reachable signed-in or signed-out) */}
+              <Route path="/accessibility" element={<AccessibilityPage />} />
 
               {/* Framed LTI Deep Linking picker: token-scoped, no session, no app shell */}
               <Route path="/lti/deep-link/:token/picker" element={<FramedDeepLinkPicker />} />
@@ -120,6 +136,7 @@ export default function App() {
                 <Route path="/events" element={<EventsFeed />} />
                 <Route path="/events/:id" element={<EventDetailView />} />
                 <Route path="/me" element={<MyInvolvementView />} />
+                <Route path="/me/settings" element={<MySettingsView />} />
 
                 {/* LTI Deep Linking picker, opened in a new top-level window from the LMS */}
                 <Route path="/deep-link/:sessionId" element={<DeepLinkPicker />} />
@@ -133,6 +150,7 @@ export default function App() {
                   <Route path="events" element={<EventsFeed />} />
                   <Route path="events/:id" element={<EventDetailView />} />
                   <Route path="me" element={<MyInvolvementView />} />
+                  <Route path="me/settings" element={<MySettingsView />} />
                   <Route path="*" element={<NotFoundPage />} />
                 </Route>
 

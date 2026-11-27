@@ -14,6 +14,7 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.models import AnonymousUser
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
@@ -37,6 +38,7 @@ from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
+from engage.accounts.privacy import erase_user, export_user_data
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.branding import resolve_theme
@@ -113,6 +115,8 @@ from .serializers import (
     RecommendationSerializer,
     RegistrationSerializer,
     ThemeSerializer,
+    UserAccountDeleteRequestSerializer,
+    UserAccountDeleteResponseSerializer,
     UserMeSerializer,
     UserPreferencesSerializer,
 )
@@ -606,7 +610,8 @@ class EventAttendanceCsvView(APIView):
             yield writer.writerow(columns)
             for reg in registrations.iterator():
                 u = reg.user
-                disp_name = u.display_name or str(u.id)
+                is_erased = u.deleted_at is not None
+                disp_name = "Former member" if is_erased else (u.display_name or str(u.id))
                 att = getattr(reg, "attendance", None)
                 if att and att.checked_in_at:
                     checked_in_str = att.checked_in_at.astimezone(tz).isoformat()
@@ -615,7 +620,7 @@ class EventAttendanceCsvView(APIView):
                 voided_str = "true" if (att and att.voided_at is not None) else "false"
 
                 if is_course_space:
-                    lms_uname = getattr(reg, "lms_username", "") or ""
+                    lms_uname = "" if is_erased else (getattr(reg, "lms_username", "") or "")
                     row = [
                         _sanitize_csv_cell(disp_name),
                         _sanitize_csv_cell(lms_uname),
@@ -812,6 +817,45 @@ class UserPreferencesView(APIView):
             {"share_course_signals": user.share_course_signals},
             status=status.HTTP_200_OK,
         )
+
+
+class UserDataExportView(APIView):
+    """Download a JSON export of all personal data held for the signed-in user."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_scope = "export"
+
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request: Request) -> Response:
+        """Build, audit, and return the caller's personal data export as JSON."""
+        user = cast(User, request.user)
+        payload = export_user_data(user)
+        record("user.exported", user, actor=user)
+        response = Response(payload, status=status.HTTP_200_OK)
+        response["Content-Disposition"] = 'attachment; filename="engage-data-export.json"'
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class UserAccountDeleteView(APIView):
+    """Permanently anonymize the signed-in user's account and end their session."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=UserAccountDeleteRequestSerializer,
+        responses={status.HTTP_200_OK: UserAccountDeleteResponseSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        """Validate typed ``DELETE`` confirmation, tombstone the user, and log out."""
+        serializer = UserAccountDeleteRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = cast(User, request.user)
+        erase_user(user, requested_by=user, reason="self_service")
+        auth_logout(request._request)
+        response = Response({"status": "erased"}, status=status.HTTP_200_OK)
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 @extend_schema_view(
@@ -1295,10 +1339,33 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             .order_by("-at", "-id")
         )
         page = self.paginate_queryset(events)
+        target_events = page if page is not None else list(events)
+        candidate_ids: list[uuid.UUID] = []
+        for ev in target_events:
+            if isinstance(ev.changes, dict) and "display_name" in ev.changes:
+                raw_uid = ev.changes.get("user_id")
+                if raw_uid is not None:
+                    try:
+                        candidate_ids.append(uuid.UUID(str(raw_uid)))
+                    except (ValueError, TypeError, AttributeError):
+                        continue
+        tombstoned_user_ids: set[str] = (
+            {
+                str(pk)
+                for pk in User.objects.filter(
+                    pk__in=candidate_ids, deleted_at__isnull=False
+                ).values_list("pk", flat=True)
+            }
+            if candidate_ids
+            else set()
+        )
+        serializer = AuditEventSerializer(
+            target_events,
+            many=True,
+            context={"tombstoned_user_ids": tombstoned_user_ids},
+        )
         if page is not None:
-            serializer = AuditEventSerializer(page, many=True)
             return self.get_paginated_response(serializer.data)
-        serializer = AuditEventSerializer(events, many=True)
         return Response(serializer.data)
 
     def _target_membership(self, request: Request, org: Organization) -> Membership:

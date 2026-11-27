@@ -71,9 +71,17 @@ export const MyInvolvementView: React.FC = () => {
   };
 
   const heading = (
-    <div>
-      <h1 className="text-title text-text">My activity</h1>
-      <p className="mt-1 text-body text-muted">{SUBTITLE}</p>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 className="text-title text-text">My activity</h1>
+        <p className="mt-1 text-body text-muted">{SUBTITLE}</p>
+      </div>
+      <Link
+        to={`${base}/me/settings`}
+        className="inline-flex min-h-(--control-height-touch) items-center justify-center rounded-control border border-control bg-surface px-4 text-small font-semibold text-text transition-colors hover:bg-surface-subtle"
+      >
+        Privacy &amp; account
+      </Link>
     </div>
   );
 

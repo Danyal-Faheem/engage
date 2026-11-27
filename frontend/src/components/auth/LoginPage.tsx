@@ -5,8 +5,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type React from "react";
 import { useEffect } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
+import { useBrand } from "../../hooks/useBrand";
 import { api } from "../../lib/api";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
@@ -38,6 +39,7 @@ export const LoginPage: React.FC = () => {
   const next = sanitizeNextPath(searchParams.get("next"));
 
   const { user, isLoading: isAuthLoading } = useAuth();
+  const brand = useBrand();
 
   const { data: providers, isLoading: isProvidersLoading } = useQuery({
     queryKey: ["auth", "providers"],
@@ -63,8 +65,8 @@ export const LoginPage: React.FC = () => {
     <div className="min-h-screen bg-surface-subtle flex flex-col justify-center items-center p-4">
       <main className="w-full max-w-sm space-y-6 rounded-card border border-border bg-surface p-6 sm:p-8">
         <div className="space-y-2">
-          <p className="text-small font-semibold text-muted">Engage</p>
-          <h1 className="text-title text-text">Sign in to Engage</h1>
+          <p className="text-small font-semibold text-muted">{brand.name}</p>
+          <h1 className="text-title text-text">Sign in to {brand.name}</h1>
           <p className="text-body text-muted">{helper}</p>
         </div>
 
@@ -89,6 +91,14 @@ export const LoginPage: React.FC = () => {
           )}
         </div>
       </main>
+      <footer className="mt-6 text-center">
+        <Link
+          to="/accessibility"
+          className="inline-flex min-h-11 items-center px-3 text-small font-semibold text-link underline-offset-4 hover:underline"
+        >
+          Accessibility
+        </Link>
+      </footer>
     </div>
   );
 };

@@ -382,3 +382,8 @@ export type Theme = components["schemas"]["Theme"];
  * Organization audit log entry returned by `GET /api/v1/organizations/{id}/audit-events/`.
  */
 export type AuditEvent = components["schemas"]["AuditEvent"];
+
+/**
+ * Response returned by `POST /api/v1/me/delete/` after self-service erasure.
+ */
+export type UserAccountDeleteResponse = components["schemas"]["UserAccountDeleteResponse"];

@@ -2,7 +2,7 @@
 
 Engage is an open-source ([AGPL-3.0](LICENSE)), self-hosted campus engagement platform designed for modern higher education institutions and learning communities. It unifies student organizations, clubs, audited memberships, event programming, capacity-locked RSVPs, and check-in attendance tracking.
 
-Engage bridges traditional residential campus life and online learning ecosystems through deep **LTI 1.3** and **OAuth 2.0** integration with Learning Management Systems (starting with **Open edX**, with Moodle and Canvas sequenced next). Every LTI launch cryptographically binds to the user's LMS account, providing frictionless single sign-on while preserving top-level web security and mobile responsiveness.
+Engage bridges traditional residential campus life and online learning ecosystems through **LTI 1.3**, **OAuth 2.0**, **OpenID Connect (OIDC)**, and **SAML 2.0** integration with Learning Management Systems and campus identity providers (**Open edX**, **Moodle**, and **Canvas**). Every LTI launch cryptographically binds to the user's LMS or SSO account, providing frictionless single sign-on while preserving top-level web security and mobile responsiveness.
 
 Engage is built as a single-institution, API-first architecture featuring a high-performance **React 19 + TypeScript + Tailwind CSS** single-page application served over an authenticated **Python 3.11 / Django 5.2 REST Framework** backend.
 
@@ -15,7 +15,7 @@ Engage adheres to strict architectural boundaries designed for institution-grade
 - **Single Institution per Installation**: Engage is not a multi-tenant SaaS. Each college or university hosts its own isolated instance and database, retaining total sovereignty over student records, FERPA directory compliance, and data residency.
 - **Unified Identity Lifecycle**: Standalone web logins authenticate directly against the institution's LMS or upstream identity provider via OAuth 2.0. When an instructor or student launches Engage from an LMS course over LTI 1.3, the platform binds the launch subject `(registration, sub)` to their authenticated account.
 - **Course-Aware Spaces & Residential Clubs**: Campus organizations can exist as independent student life clubs or bind dynamically to academic course contexts, cohorts, and learning spaces.
-- **Audited Membership & Capacity Locking**: Membership rosters maintain granular officer roles (`owner`, `officer`, `member`), approval workflows, and audit histories. Event capacity changes use strict pessimistic row locks (`SELECT FOR UPDATE`) inside atomic database transactions to eliminate race conditions and overbooking.
+- **Audited Membership & Capacity Locking**: Membership rosters maintain clear roles (`officer`, `member`), approval workflows, and append-only audit histories. Event capacity changes use strict pessimistic row locks (`SELECT FOR UPDATE`) inside atomic database transactions to eliminate race conditions and overbooking.
 - **Hardware-Free Attendance & Check-In**: Supports walk-in attendance, roster RSVPs, rotating event PINs with constant-time verification (`secrets.compare_digest`), rate-limited check-in attempts (10/min), and personalized iCalendar (`.ics`) subscription feeds.
 - **Top-Level Window Execution**: Engage deliberately executes in top-level browser tabs rather than embedded LMS iframes, safeguarding user sessions against modern browser third-party cookie restrictions (Chrome Privacy Sandbox, Apple Safari ITP, Firefox ETP).
 
@@ -247,6 +247,12 @@ All settings are driven via environment variables.
 | `ENGAGE_CACHE_URL` | String | `""` | Optional `redis://` or `rediss://` cache URL. When set, configures Django's `RedisCache` backend (takes precedence over `ENGAGE_CACHE_DIR`). |
 | `ENGAGE_CACHE_DIR` | Path | `""` | Optional directory path for Django's `FileBasedCache` (`MAX_ENTRIES=10000`). Must be an absolute path without `..` segments, not a symlink, owned by the running UID, and restricted to mode `0700` (no group/world permissions). When neither `ENGAGE_CACHE_URL` nor `ENGAGE_CACHE_DIR` is set and `DJANGO_DEBUG=0`, Engage defaults to `DatabaseCache` (`engage_cache`, created by `manage.py createcachetable`); under `DJANGO_DEBUG=1`, it uses `LocMemCache`. |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
+| `ENGAGE_SPA_DIR` | Path | `""` | Optional path to a pre-built SPA directory (`index.html` + `assets/`) used as a fallback when `frontend/dist` is absent (for example, `/app/spa` inside the Docker image). |
+| `ENGAGE_THEME_PRESET` | String | `neutral` | Optional UI theme preset override (`neutral`, `openedx`, `moodle`, `canvas`). Defaults to auto-detection from enabled connectors or `neutral`. |
+| `ENGAGE_BRAND_NAME` | String | `Engage` | Institution brand name displayed in the header, login page, and accessibility statement. |
+| `ENGAGE_BRAND_PRIMARY_COLOR` | Hex color | `""` | Optional `#RRGGBB` primary brand color override (checked for contrast at startup/resolve). |
+| `ENGAGE_BRAND_LOGO_URL` | URL/Path | `""` | Optional `https://` URL or `/static/...` path to an institution logo displayed in the header. |
+| `ENGAGE_LTI_VALIDATOR` | String | `pyjwt` | Inbound LTI 1.3 `id_token` validator mode: `pyjwt` (native PyJWT validator, default), `dual` (validates with PyJWT and shadow-logs any PyLTI1p3 discrepancies), or `pylti1p3` (legacy rollback). |
 
 ### Web Server & Concurrency
 
@@ -271,11 +277,11 @@ All settings are driven via environment variables.
 
 ### Authentication & Login Providers
 
-Login providers configured via the Django admin or initialization scripts read their client secrets dynamically from environment variables matching `LoginProvider.client_secret_env`. Open edX OAuth2 is the supported LMS login provider in v0.1.
+Login providers configured via Django admin, `engage_seed`, or the Moodle Connect wizard support **Open edX OAuth2**, **Moodle OAuth2**, **Canvas OAuth2**, generic **OIDC**, and **SAML 2.0** (`LoginProvider`). OAuth2/OIDC providers read their client secrets from environment variables matching `LoginProvider.client_secret_env` (or encrypted secrets persisted by the Moodle Connect wizard); SAML providers use certificate-based XML signature validation with no client secret.
 
 | Variable | Type | Description |
 |---|---|---|
-| `ENGAGE_OAUTH_OPENEDX_SECRET` | String | OAuth 2.0 client secret for Open edX LMS single sign-on. |
+| `ENGAGE_OAUTH_OPENEDX_SECRET` | String | Example env var referenced by `LoginProvider.client_secret_env` for Open edX OAuth2 sign-on (and analogous secrets for Moodle, Canvas, or OIDC). |
 
 ### Storage & Static Assets
 
@@ -314,7 +320,7 @@ Login providers configured via the Django admin or initialization scripts read t
 | `ENGAGE_THROTTLE_AUTH_CALLBACK` | String | `30/min` | Per-IP rate limit on `GET /auth/callback/<provider_id>/`. |
 | `ENGAGE_THROTTLE_SAML_ACS` | String | `30/min` | Per-IP rate limit on `POST /auth/saml/acs/<provider_id>/`. |
 | `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. |
-| `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`). |
+| `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`) and personal data exports (`GET /api/v1/me/export/`). |
 
 - **Audit log:** `engage.audit.AuditEvent` is append-only (updates are refused, admin is read-only) and records membership decisions/role changes, event status transitions, check-in PIN rotations (never the PIN itself), attendance void/restore/CSV export, LTI identity link/unlink, login provider/registration/connector admin changes, and Moodle platform connect pushes. Officers and staff can read an organization's scoped activity via `GET /api/v1/organizations/<id>/audit-events/`.
 - **Observability:** `RequestObservabilityMiddleware` binds a correlation `X-Request-ID` (accepting incoming `X-Request-ID` only when `ENGAGE_TRUST_PROXY=1`), echoes `X-Request-ID` on responses, scrubs bearer tokens, cookies, OAuth codes/tokens, SAML responses, secrets, and PINs from logs, and exposes `/metrics` with queue depth/oldest-age gauges, sync failure counts, login failure counters, and HTTP request latency histograms. Note that DB-backed metrics (`engage_queue_depth`, `engage_queue_oldest_age_seconds`, `engage_sync_failures_total`) are cluster-wide across Gunicorn workers, whereas `engage_login_failures_total` and `engage_http_request_duration_seconds` are per-worker in-process counters/histograms unless running `GUNICORN_WORKERS=1`.
@@ -383,7 +389,7 @@ To protect user experience and prevent silent authentication failure, Engage imp
 
 ## Course-aware layer (Open edX connector)
 
-The connector mirrors courses, enrolments and course groups (cohorts and teams) from an Open edX LMS. Engage uses that mirror for course spaces, course-scoped attendance, peer recommendations and LTI Deep Linking. Nothing is mirrored until an operator creates an enabled connector and tracks a course. The data handling is described in [`docs/privacy-course-data.md`](docs/privacy-course-data.md).
+The connector mirrors courses, enrolments and course groups (cohorts and teams) from an Open edX LMS. Engage uses that mirror for course spaces, course-scoped attendance, peer recommendations and LTI Deep Linking. Nothing is mirrored until an operator creates an enabled connector and tracks a course. The data handling is described in [`docs/privacy.md`](docs/privacy.md).
 
 ### What It Does
 
@@ -467,7 +473,7 @@ When an event is linked to an LTI context via Deep Linking (`accept_lineitem`) o
 
 ### LTI Advantage Dynamic Registration
 
-An LMS that supports LTI Advantage Dynamic Registration (Moodle 3.10+, Canvas, Brightspace) can register with Engage from one URL, with no hand-copied keys. Open edX does not support it, so it keeps the Tutor-provisioned registration.
+An LMS that supports LTI Advantage Dynamic Registration (Moodle 3.10+, Canvas, and Brightspace — Brightspace Dynamic Registration is untested) can register with Engage from one URL, with no hand-copied keys. Open edX does not support it, so it keeps the Tutor-provisioned registration.
 
 1. In Django admin, open **LTI › Registration invites › Add**, add an optional note and an optional login provider, and create the invite. The registration URL (`<ENGAGE_PUBLIC_BASE_URL>/lti/register/<token>/`) is shown once. Only a digest is stored, so a lost URL means a new invite. An invite works once and expires after 24 hours. **Registration URLs contain a live secret:** paste it straight into the LMS.
 2. Paste the URL into the LMS as the LTI Advantage tool URL (in Moodle: Site administration › Plugins › External tool › Manage tools). The LMS adds `openid_configuration` and, usually, `registration_token`; Engage reads the platform's configuration, posts its own registration, and shows "Registered — waiting for approval by Engage staff".
@@ -628,7 +634,7 @@ When running `engage-worker` (`engage_worker --loop` or `engage_sync --loop`), `
 
 ### Course Data Operations
 
-These steps set up one LMS connection and keep its sync worker running. The data handling is described in [`docs/privacy-course-data.md`](docs/privacy-course-data.md). Use `docker compose exec engage` in front of the commands on Docker Compose, as in the rest of this runbook.
+These steps set up one LMS connection and keep its sync worker running. The data handling is described in [`docs/privacy.md`](docs/privacy.md). Use `docker compose exec engage` in front of the commands on Docker Compose, as in the rest of this runbook.
 
 #### Connector Setup
 
@@ -698,7 +704,7 @@ Drop `--dry-run` to run either command.
 - It keeps the Engage account, its login link, registrations and attendance.
 - **It does not last.** If the person is still enrolled on the LMS, the next sync recreates the rows and restores the `REMOVED` memberships to active. Remove the enrolment or retire the LMS account before you run this command.
 
-External user rows cannot be deleted in the admin, so this command is the only path for them. No command deletes an Engage account. Django refuses to delete a user who has memberships, registrations or a login link, because those foreign keys are `PROTECT`.
+External user rows cannot be deleted in the admin, so `engage_forget_lms_user` is the path for erasing mirror rows. To erase an Engage user account, users can download their data (`GET /api/v1/me/export/`) and delete their account (`POST /api/v1/me/delete/`) under `/me/settings`, or staff can run `python service/manage.py engage_erase_user (--email <addr> | --user-id <uuid>) --yes` (or the "Erase selected users (anonymize)" action in Django admin). Erasure tombstones the `User` as `"Former member"`, removes auth links/sessions/tokens/outbound emails, unlinks `ExternalUser`, and keeps memberships, registrations, attendance, and audit entries intact for institutional history.
 
 #### Retention
 
@@ -807,7 +813,7 @@ If restoring onto a brand-new empty Postgres volume (before `engage-init` has cr
 
 #### Media & File Assets
 
-If using local file storage for uploaded club avatars or banners, back up the persistent media volume. If using S3 (`STATIC_STORAGE_BACKEND=s3`), configure AWS S3 versioning and cross-region replication for disaster resilience.
+Engage does not currently support user file uploads (such as uploaded club avatars or banners; planned for Phase C4). Organization images currently reference external URLs only, so no persistent media upload volume is required yet.
 
 ---
 

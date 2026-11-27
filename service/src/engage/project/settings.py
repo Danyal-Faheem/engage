@@ -417,6 +417,9 @@ SPECTACULAR_SETTINGS = {
 }
 
 LTI_FRAME_ANCESTORS = _env_list("LTI_FRAME_ANCESTORS", "")
+ENGAGE_LTI_VALIDATOR: str = _env("ENGAGE_LTI_VALIDATOR", "pyjwt").lower()
+if ENGAGE_LTI_VALIDATOR not in {"pyjwt", "dual", "pylti1p3"}:
+    raise ImproperlyConfigured("ENGAGE_LTI_VALIDATOR must be one of 'pyjwt', 'dual', or 'pylti1p3'")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 FORMS_URLFIELD_ASSUME_HTTPS = True

@@ -69,6 +69,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=True)
     share_course_signals = models.BooleanField(default=True)
     date_joined = models.DateTimeField(auto_now_add=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
 
     objects = UserManager()
 
@@ -77,4 +78,46 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self) -> str:
         """Return the user display name, email, or string primary key."""
+        if self.deleted_at is not None:
+            return "Former member"
         return self.display_name or self.email or str(self.pk)
+
+
+class ErasureRequest(models.Model):
+    """Audit and tracking record for personal data erasure / account tombstoning."""
+
+    class Status(models.TextChoices):
+        """Lifecycle state for a user erasure request."""
+
+        PENDING = "pending", "Pending"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="erasure_requests",
+    )
+    requested_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="erasure_requests_initiated",
+    )
+    reason = models.CharField(max_length=255, blank=True, default="")
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-requested_at", "id")
+
+    def __str__(self) -> str:
+        """Return a safe summary string without exposing user PII."""
+        return f"ErasureRequest {self.id} ({self.status})"

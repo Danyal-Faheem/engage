@@ -1,9 +1,16 @@
 """Django admin configuration for accounts app."""
 
-from django.contrib import admin
-from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
+from __future__ import annotations
 
-from .models import User
+from typing import Any, cast
+
+from django.contrib import admin, messages
+from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
+from django.db.models import QuerySet
+from django.http import HttpRequest
+
+from .models import ErasureRequest, User
+from .privacy import erase_user
 
 
 @admin.register(User)
@@ -11,8 +18,18 @@ class UserAdmin(DjangoUserAdmin):
     """Admin representation for custom User model."""
 
     ordering = ("email",)
-    list_display = ("email", "display_name", "is_staff", "is_active", "share_course_signals")
+    list_display = (
+        "email",
+        "display_name",
+        "is_staff",
+        "is_active",
+        "share_course_signals",
+        "deleted_at",
+    )
+    list_filter = ("is_staff", "is_active", "share_course_signals")
     search_fields = ("email", "display_name")
+    readonly_fields = ("date_joined", "deleted_at")
+    actions = ("erase_selected_users",)
     fieldsets = (
         (None, {"fields": ("email", "password")}),
         ("Profile", {"fields": ("display_name", "share_course_signals")}),
@@ -20,7 +37,7 @@ class UserAdmin(DjangoUserAdmin):
             "Permissions",
             {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},
         ),
-        ("Important dates", {"fields": ("last_login", "date_joined")}),
+        ("Important dates", {"fields": ("last_login", "date_joined", "deleted_at")}),
     )
     add_fieldsets = (
         (
@@ -31,3 +48,98 @@ class UserAdmin(DjangoUserAdmin):
             },
         ),
     )
+
+    def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Disallow raw user deletion so accounts are always tombstoned safely."""
+        return False
+
+    def get_actions(self, request: HttpRequest) -> dict[Any, Any]:
+        """Remove the built-in bulk delete action in favor of tombstone erasure."""
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions
+
+    @admin.action(description="Erase selected users (anonymize)", permissions=["change"])
+    def erase_selected_users(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
+        """Anonymize selected non-superuser accounts into tombstones."""
+        actor = cast(User, request.user)
+        erased_count = 0
+        skipped_self = 0
+        skipped_superuser = 0
+        skipped_erased = 0
+
+        for target in queryset.order_by("pk"):
+            if target.pk == actor.pk:
+                skipped_self += 1
+                continue
+            if target.is_superuser:
+                skipped_superuser += 1
+                continue
+            if target.deleted_at is not None:
+                skipped_erased += 1
+                continue
+            erase_user(target, requested_by=actor, reason="admin_action")
+            erased_count += 1
+
+        if erased_count:
+            self.message_user(
+                request,
+                f"Erased and anonymized {erased_count} user account(s).",
+                level=messages.SUCCESS,
+            )
+        if skipped_erased:
+            self.message_user(
+                request,
+                f"Skipped {skipped_erased} already-erased user account(s).",
+                level=messages.INFO,
+            )
+        if skipped_self:
+            self.message_user(
+                request,
+                "Skipped your own active admin account.",
+                level=messages.WARNING,
+            )
+        if skipped_superuser:
+            self.message_user(
+                request,
+                f"Skipped {skipped_superuser} superuser account(s).",
+                level=messages.WARNING,
+            )
+
+
+@admin.register(ErasureRequest)
+class ErasureRequestAdmin(admin.ModelAdmin):
+    """Read-only admin view for user erasure requests."""
+
+    list_display = (
+        "id",
+        "user",
+        "requested_by",
+        "status",
+        "reason",
+        "requested_at",
+        "completed_at",
+    )
+    list_filter = ("status",)
+    readonly_fields = (
+        "id",
+        "user",
+        "requested_by",
+        "reason",
+        "status",
+        "requested_at",
+        "completed_at",
+    )
+    ordering = ("-requested_at",)
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Prevent manual creation outside erasure services."""
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Keep erasure request records immutable in admin."""
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
+        """Keep erasure request records immutable in admin."""
+        return False

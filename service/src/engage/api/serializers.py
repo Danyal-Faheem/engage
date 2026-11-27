@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from rest_framework import serializers
@@ -22,6 +23,15 @@ class UserMeSerializer(serializers.ModelSerializer):
         model = User
         fields = ("id", "email", "display_name", "is_staff", "date_joined")
         read_only_fields = fields
+
+    def to_representation(self, instance: User) -> dict[str, Any]:
+        """Ensure erased tombstone accounts never leak email, staff status, or stale names."""
+        data: dict[str, Any] = super().to_representation(instance)
+        if getattr(instance, "deleted_at", None) is not None:
+            data["email"] = None
+            data["display_name"] = "Former member"
+            data["is_staff"] = False
+        return data
 
 
 class CourseSpaceLinkSerializer(serializers.ModelSerializer):
@@ -282,7 +292,7 @@ class PublicMemberSerializer(serializers.ModelSerializer):
     """Public roster serializer exposing only non-sensitive member fields."""
 
     user_id = serializers.UUIDField(source="user.id", read_only=True)
-    display_name = serializers.CharField(source="user.display_name", read_only=True)
+    display_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Membership
@@ -295,6 +305,12 @@ class PublicMemberSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = fields
+
+    def get_display_name(self, obj: Membership) -> str:
+        """Return display name or 'Former member' for erased accounts."""
+        if obj.user.deleted_at is not None:
+            return "Former member"
+        return obj.user.display_name
 
 
 EVENT_SUMMARY_FIELDS: tuple[str, ...] = (
@@ -644,12 +660,80 @@ class AuditEventSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
+    def _tombstoned_user_ids(self) -> set[str]:
+        """Return string UUIDs of tombstoned users referenced by serialized audit events."""
+        precomputed = self.context.get("tombstoned_user_ids")
+        if precomputed is not None:
+            return {str(uid) for uid in precomputed}
+        cached = getattr(self, "_cached_tombstoned_user_ids", None)
+        if cached is not None:
+            return cached
+        items = (
+            list(self.instance)
+            if isinstance(self.instance, list | tuple)
+            else ([self.instance] if self.instance is not None else [])
+        )
+        candidate_uuids: list[uuid.UUID] = []
+        for item in items:
+            if not isinstance(item, AuditEvent) or not isinstance(item.changes, dict):
+                continue
+            raw_uid = item.changes.get("user_id")
+            if raw_uid is None:
+                continue
+            try:
+                candidate_uuids.append(uuid.UUID(str(raw_uid)))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        if candidate_uuids:
+            resolved = {
+                str(pk)
+                for pk in User.objects.filter(
+                    pk__in=candidate_uuids, deleted_at__isnull=False
+                ).values_list("pk", flat=True)
+            }
+        else:
+            resolved = set()
+        self._cached_tombstoned_user_ids = resolved
+        return resolved
+
+    def to_representation(self, instance: AuditEvent) -> dict[str, Any]:
+        """Serialize the audit event while masking tombstoned user names inside ``changes``."""
+        data = dict(super().to_representation(instance))
+        raw_changes = data.get("changes")
+        if isinstance(raw_changes, dict) and "display_name" in raw_changes:
+            uid = raw_changes.get("user_id")
+            if uid is not None and str(uid) in self._tombstoned_user_ids():
+                masked_changes = dict(raw_changes)
+                masked_changes["display_name"] = "Former member"
+                data["changes"] = masked_changes
+        return data
+
     def get_actor_name(self, obj: AuditEvent) -> str:
         """Return display label for the actor without exposing email or hashes."""
         if obj.actor is not None:
+            if obj.actor.deleted_at is not None:
+                return "Former member"
             return obj.actor.display_name or "Member"
         if obj.actor_kind == AuditEvent.ActorKind.LMS_SYNC:
             return "LMS sync"
         if obj.actor_kind == AuditEvent.ActorKind.PLATFORM_PUSH:
             return "Platform connect"
         return "System"
+
+
+class UserAccountDeleteRequestSerializer(serializers.Serializer[dict[str, Any]]):
+    """Confirmation payload required for self-service account erasure."""
+
+    confirmation = serializers.CharField()
+
+    def validate_confirmation(self, value: str) -> str:
+        """Require exact confirmation string ``DELETE``."""
+        if value != "DELETE":
+            raise serializers.ValidationError("Type DELETE to confirm account deletion.")
+        return value
+
+
+class UserAccountDeleteResponseSerializer(serializers.Serializer[dict[str, Any]]):
+    """Response payload returned after self-service account erasure."""
+
+    status = serializers.CharField()

@@ -178,8 +178,8 @@ in the URL — without bearer tokens, without iframes, without email linking.
 | 2.7 | Tutor plugin integration (DOT OAuth app, Engage init, compose patches, render tests) | `2358e1b` |
 | 2.8 | PostgreSQL outer join locking fix & Stage 2 adversarial review remediation | `c089e41`, `383f91d` |
 
-**Out of scope:** frontend changes beyond what is needed to keep the build green (stage 3),
-deleting server-rendered pages (stage 4), Moodle/Canvas providers (R2).
+**Out of scope (at Stage 2):** frontend changes beyond what is needed to keep the build green (stage 3),
+deleting server-rendered pages (stage 4), Moodle/Canvas providers *(subsequently implemented in Stages 7 and 9)*.
 
 ### 2.1 Data model — new `engage.identity` app
 
@@ -655,10 +655,7 @@ place clubs and events into course content. Open edX (Tutor 22 / Verawood) is th
 platform. The connector interface and mirror models are LMS-neutral, so Moodle (stage 7)
 adds an adapter and no new core tables.
 
-**Out of scope:** Moodle and Canvas adapters (stage 7, later); NRPS/AGS (R3); grades,
-progress, completion or any learning data; writing anything back to the LMS (enrolments,
-cohorts, grades); course-discovery "programs" (see 6.7); recurring event series; messaging
-or notifications to whole course spaces (scope decision 12); Celery/Redis.
+**Out of scope (at Stage 6):** Moodle and Canvas adapters *(subsequently shipped in Stages 7 and 9)*; NRPS/AGS *(subsequently shipped in R3, with AGS limited to 0.0/1.0 attendance passback)*; full LMS course grades, progress, completion or any learning data; writing anything back to the LMS beyond AGS attendance scores (enrolments, cohorts); course-discovery "programs" (see 6.7); recurring event series; messaging or notifications to whole course spaces (scope decision 12); Celery/Redis.
 
 **Prerequisites and gates (all must hold before the first 6.x commit):**
 - Stage 2.8, 3.9 and 5.5 acceptance gates are closed (real `tutor dev` launch/login run,
@@ -1485,13 +1482,12 @@ is purged after retention.
   `ExternalUser`, its enrolments and group memberships, and removes sync memberships (for an LMS
   account retirement or erasure request).
 
-Full Engage account deletion is out of scope and stays a known gap.
+Full Engage account deletion was out of scope in Stage 6 *(subsequently implemented as self-service export/tombstone erasure and `engage_erase_user` in Phase B6)*.
 
 **Transparency:** `GET /api/v1/me/course-data/` returns the courses and groups Engage mirrors
 for the viewer, with the last sync time, and is shown in `/me` (6.13).
 
-**Privacy notes** (README "Course data" section, and `docs/privacy-course-data.md` if the README
-gets too long, written in this step). It covers:
+**Privacy notes** (README "Course data" section, and `docs/privacy.md`, renamed from `docs/privacy-course-data.md`). It covers:
 - what is copied and why, and which LMS APIs are called with a global-staff credential;
 - retention defaults and how to change them;
 - that recommendations show only bucketed counts at ≥ 3 peers, with the opt-out;
@@ -1774,10 +1770,10 @@ Bug status:
 
 Observations, not blocking and not fixed:
 - O1. The sync counters have no staff count, so "counters include staff >= 1" cannot be checked from them. Adding a `teaching_staff` count would make a live check possible.
-- O2. In dev, each RSVP notification fails with `ConnectionRefusedError` (`EMAIL_HOST` defaults to localhost:25, and the stack has no SMTP reachable). The full traceback is logged, and the log includes the recipient address (learner1's address). The RSVP still returns 200. This is an environment gap and a minor PII-in-logs point (6.12).
+- O2. In dev, each RSVP notification fails with `ConnectionRefusedError` (`EMAIL_HOST` defaults to localhost:25, and the stack has no SMTP reachable). The full traceback is logged, and the log includes the recipient address (learner1's address). The RSVP still returns 200. This is an environment gap and a minor PII-in-logs point (6.12). *(Note: subsequently addressed in Phase B3/B5 via the durable `OutboundEmail` outbox drained by `engage_worker` and `SensitiveDataFilter` log scrubbing.)*
 - O3. A bare Engage login with no LTI launch, opened at `/c/<ctx>/clubs/<space>`, shows "Club not found". The same URL works after a launch, which suggests the context grant is by design. I did not check the design doc.
 - O4. The roster shows Active (4) while 5 are enrolled. learner3, the officer, appears under Leadership and not in the roster list. This looks consistent.
-- O5. `Event` has no creator or host user field, and the only `created_by` in the events app is on `ContextEvent`, which is a discovery link. The DB therefore cannot say who authored an event, including officer-created ones. Authorship is not recorded.
+- O5. `Event` has no creator or host user field, and the only `created_by` in the events app is on `ContextEvent`, which is a discovery link. The DB therefore cannot say who authored an event, including officer-created ones. Authorship is not recorded. *(Historical Stage 6 note: `Event.creator` was subsequently added.)*
 
 Environment changes (no data deleted, no LMS reset):
 - `tutor config save` at 13:57 UTC. `tutor dev start -d engage engage-worker` recreated `tutor_dev-engage-1` and `tutor_dev-engage-worker-1` at about 13:58 UTC.

@@ -24,7 +24,9 @@ use core_privacy\local\metadata\collection;
  * The plugin stores no personal data itself: the connector account, role, web service token and
  * OAuth client rows belong to Moodle core and local_oauth2. It does enable an external system
  * (Engage) to read personal data from this site through web services, and that is declared here.
- * Erasure and export of data held by Engage are handled in Engage, not in Moodle.
+ * Self-service export and tombstone erasure of data held by Engage are handled in Engage under
+ * /me/settings (or via Engage's `engage_erase_user` and `engage_forget_lms_user` commands), not
+ * in Moodle.
  *
  * @package    local_engage
  * @copyright  2026 Engage contributors

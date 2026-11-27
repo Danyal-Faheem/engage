@@ -632,6 +632,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/me/delete/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Validate typed ``DELETE`` confirmation, tombstone the user, and log out. */
+    post: operations["me_delete_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/export/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Build, audit, and return the caller's personal data export as JSON. */
+    get: operations["me_export_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me/involvement/": {
     parameters: {
       query?: never;
@@ -1965,6 +1999,14 @@ export interface components {
      * @enum {string}
      */
     TypeEnum: "org" | "event";
+    /** @description Confirmation payload required for self-service account erasure. */
+    UserAccountDeleteRequest: {
+      confirmation: string;
+    };
+    /** @description Response payload returned after self-service account erasure. */
+    UserAccountDeleteResponse: {
+      status: string;
+    };
     /** @description One LTI launch context active in the current session. */
     UserContext: {
       /** Format: uuid */
@@ -2709,6 +2751,52 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["CourseDataCourse"][];
+        };
+      };
+    };
+  };
+  me_delete_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UserAccountDeleteRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["UserAccountDeleteRequest"];
+        "multipart/form-data": components["schemas"]["UserAccountDeleteRequest"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UserAccountDeleteResponse"];
+        };
+      };
+    };
+  };
+  me_export_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
         };
       };
     };

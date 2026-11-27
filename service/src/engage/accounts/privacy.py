@@ -1,0 +1,755 @@
+"""Personal data export and tombstone erasure services (GDPR / FERPA)."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any
+
+from django.contrib.sessions.models import Session
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from engage.accounts.models import ErasureRequest, User
+from engage.audit.models import AuditEvent
+from engage.audit.services import record
+from engage.connectors.models import (
+    CourseGroupMembership,
+    Enrollment,
+    ExternalUser,
+    Program,
+    SiteGroupMembership,
+)
+from engage.connectors.services import course_data_for
+from engage.events.models import (
+    Attendance,
+    CalendarFeedToken,
+    CheckInAttempt,
+    ContextEvent,
+    Event,
+    Registration,
+)
+from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
+from engage.lti.models import (
+    AgsScoreJob,
+    DeepLinkSession,
+    EventLineItem,
+    LaunchGrant,
+    LTIIdentity,
+    PendingLaunch,
+    RegistrationInvite,
+)
+from engage.notifications.models import OutboundEmail
+from engage.organizations.models import ContextOrganization, Membership, Organization
+
+logger = logging.getLogger(__name__)
+
+TOMBSTONE_DISPLAY_NAME = "Former member"
+
+# Explicit registry of every model relation targeting accounts.User.
+# A model-enumeration test verifies every concrete FK/M2M pointing to User is registered here.
+EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
+    ("accounts.User", "groups"): "profile_permissions_excluded_from_personal_export",
+    ("accounts.User", "user_permissions"): "profile_permissions_excluded_from_personal_export",
+    ("accounts.ErasureRequest", "user"): "erasure_requests",
+    ("accounts.ErasureRequest", "requested_by"): "acted_references.erasure_requests_initiated",
+    ("admin.LogEntry", "user"): "staff_admin_log_excluded_from_personal_export",
+    ("identity.ProviderAccount", "user"): "provider_accounts",
+    ("lti.RegistrationInvite", "created_by"): "acted_references.registration_invites_created",
+    ("lti.LTIIdentity", "user"): "lti_identities",
+    ("lti.LaunchGrant", "user"): "launch_grants",
+    ("lti.DeepLinkSession", "user"): "deep_link_sessions",
+    ("lti.EventLineItem", "created_by"): "acted_references.event_line_items_created",
+    ("lti.AgsScoreJob", "user"): "ags_score_jobs",
+    ("organizations.Organization", "created_by"): "acted_references.organizations_created",
+    ("organizations.Membership", "user"): "memberships",
+    ("organizations.Membership", "decision_by"): "acted_references.membership_decisions",
+    ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
+    ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
+    ("organizations.Membership", "restored_by"): "acted_references.membership_restorations",
+    (
+        "organizations.ContextOrganization",
+        "created_by",
+    ): "acted_references.context_organizations_created",
+    ("events.Event", "creator"): "acted_references.events_created",
+    ("events.Event", "cancelled_by"): "acted_references.events_cancelled",
+    ("events.Registration", "user"): "registrations",
+    ("events.Registration", "cancelled_by"): "acted_references.registrations_cancelled",
+    ("events.Attendance", "checked_in_by"): "acted_references.attendances_checked_in",
+    ("events.Attendance", "voided_by"): "acted_references.attendances_voided",
+    ("events.Attendance", "restored_by"): "acted_references.attendances_restored",
+    ("events.CheckInAttempt", "user"): "checkin_attempts",
+    ("events.ContextEvent", "created_by"): "acted_references.context_events_created",
+    ("events.CalendarFeedToken", "user"): "calendar_feed_tokens",
+    ("connectors.ExternalUser", "user"): "course_data.external_users",
+    ("connectors.Program", "created_by"): "acted_references.programs_created",
+    ("notifications.OutboundEmail", "user"): "outbound_emails",
+    ("audit.AuditEvent", "actor"): "audit_events",
+}
+
+ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
+    ("accounts.User", "groups"): "cleared",
+    ("accounts.User", "user_permissions"): "cleared",
+    ("accounts.ErasureRequest", "user"): "kept_tombstone_audit_trail",
+    ("accounts.ErasureRequest", "requested_by"): "kept_anonymized_actor",
+    ("admin.LogEntry", "user"): "kept_anonymized_staff_admin_log",
+    ("identity.ProviderAccount", "user"): "deleted",
+    ("lti.RegistrationInvite", "created_by"): "kept_anonymized_actor",
+    ("lti.LTIIdentity", "user"): "deleted",
+    ("lti.LaunchGrant", "user"): "deleted",
+    ("lti.DeepLinkSession", "user"): "deleted",
+    ("lti.EventLineItem", "created_by"): "kept_anonymized_actor",
+    ("lti.AgsScoreJob", "user"): "deleted",
+    ("organizations.Organization", "created_by"): "kept_anonymized_actor",
+    ("organizations.Membership", "user"): "kept_anonymized_tombstone",
+    ("organizations.Membership", "decision_by"): "kept_anonymized_actor",
+    ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
+    ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
+    ("organizations.Membership", "restored_by"): "kept_anonymized_actor",
+    ("organizations.ContextOrganization", "created_by"): "kept_anonymized_actor",
+    ("events.Event", "creator"): "kept_anonymized_actor",
+    ("events.Event", "cancelled_by"): "kept_anonymized_actor",
+    ("events.Registration", "user"): "kept_anonymized_tombstone",
+    ("events.Registration", "cancelled_by"): "kept_anonymized_actor",
+    ("events.Attendance", "checked_in_by"): "kept_anonymized_actor",
+    ("events.Attendance", "voided_by"): "kept_anonymized_actor",
+    ("events.Attendance", "restored_by"): "kept_anonymized_actor",
+    ("events.CheckInAttempt", "user"): "deleted",
+    ("events.ContextEvent", "created_by"): "kept_anonymized_actor",
+    ("events.CalendarFeedToken", "user"): "deleted",
+    ("connectors.ExternalUser", "user"): "unlinked_and_username_cleared",
+    ("connectors.Program", "created_by"): "kept_anonymized_actor",
+    ("notifications.OutboundEmail", "user"): "deleted",
+    ("audit.AuditEvent", "actor"): "kept_anonymized_actor",
+}
+
+
+def _iso(value: datetime | None) -> str | None:
+    """Serialize an optional datetime to ISO 8601 format."""
+    return value.isoformat() if value is not None else None
+
+
+def _pending_launch_filter(user: User) -> Q | None:
+    """Build a Q filter matching PendingLaunch rows linked to the user's LTI identities or email."""
+    identities = list(
+        LTIIdentity.objects.filter(user=user).values_list("registration_id", "subject")
+    )
+    query = Q()
+    has_clause = False
+    for reg_id, subject in identities:
+        query |= Q(registration_id=reg_id, subject=subject)
+        has_clause = True
+    if user.email:
+        query |= Q(email__iexact=user.email)
+        has_clause = True
+    return query if has_clause else None
+
+
+def _saml_attempt_filter(pending_ids: list[Any], email: str | None) -> Q | None:
+    """Build a Q filter matching SAMLAttempt rows linked via pending launch or resolved email."""
+    query = Q()
+    has_clause = False
+    if pending_ids:
+        query |= Q(pending_launch_id__in=pending_ids)
+        has_clause = True
+    if email:
+        query |= Q(resolved_profile_json__email__iexact=email)
+        has_clause = True
+    return query if has_clause else None
+
+
+def _delete_user_sessions(user_id: str) -> int:
+    """Delete any Django sessions authenticated as ``user_id``, ignoring corrupt payloads."""
+    deleted = 0
+    to_delete: list[str] = []
+    for session in Session.objects.all().iterator():
+        try:
+            decoded = session.get_decoded()
+        except Exception:
+            continue
+        if str(decoded.get("_auth_user_id", "")) == user_id:
+            to_delete.append(session.session_key)
+    if to_delete:
+        count, _ = Session.objects.filter(session_key__in=to_delete).delete()
+        deleted = int(count)
+    return deleted
+
+
+def export_user_data(user: User) -> dict[str, Any]:
+    """Assemble a JSON-serializable export of all personal data held for ``user``.
+
+    Secrets, password hashes, token hashes, session digests, and ``ip_hash`` values are
+    strictly excluded.
+
+    Args:
+        user: The Engage User requesting their data export.
+
+    Returns:
+        Dictionary ready for JSON serialization.
+    """
+    now = timezone.now()
+    is_deleted = user.deleted_at is not None
+
+    provider_accounts = [
+        {
+            "id": str(pa.id),
+            "provider_name": pa.provider.name,
+            "provider_kind": pa.provider.kind,
+            "external_subject": pa.external_user_id,
+            "username": pa.username,
+            "last_login_at": _iso(pa.last_login_at),
+            "created_at": _iso(pa.created_at),
+            "updated_at": _iso(pa.updated_at),
+        }
+        for pa in ProviderAccount.objects.filter(user=user)
+        .select_related("provider")
+        .order_by("created_at", "id")
+    ]
+
+    lti_identities = [
+        {
+            "id": str(identity.id),
+            "issuer": identity.registration.issuer,
+            "client_id": identity.registration.client_id,
+            "subject": identity.subject,
+            "created_at": _iso(identity.created_at),
+            "last_seen_at": _iso(identity.last_seen_at),
+        }
+        for identity in LTIIdentity.objects.filter(user=user)
+        .select_related("registration")
+        .order_by("created_at", "id")
+    ]
+
+    memberships = [
+        {
+            "id": str(m.id),
+            "organization_slug": m.organization.slug,
+            "organization_name": m.organization.name,
+            "organization_kind": m.organization.kind,
+            "role": m.role,
+            "state": m.state,
+            "origin": m.origin,
+            "officer_title": m.officer_title,
+            "decision_at": _iso(m.decision_at),
+            "removed_at": _iso(m.removed_at),
+            "role_changed_at": _iso(m.role_changed_at),
+            "restored_at": _iso(m.restored_at),
+            "created_at": _iso(m.created_at),
+            "updated_at": _iso(m.updated_at),
+        }
+        for m in Membership.objects.filter(user=user)
+        .select_related("organization")
+        .order_by("created_at", "id")
+    ]
+
+    registrations = [
+        {
+            "id": str(r.id),
+            "event_id": str(r.event_id),
+            "event_title": r.event.title,
+            "event_starts_at": _iso(r.event.starts_at),
+            "status": r.status,
+            "registered_at": _iso(r.registered_at),
+            "cancelled_at": _iso(r.cancelled_at),
+            "created_at": _iso(r.created_at),
+            "updated_at": _iso(r.updated_at),
+        }
+        for r in Registration.objects.filter(user=user)
+        .select_related("event")
+        .order_by("registered_at", "id")
+    ]
+
+    attendances = [
+        {
+            "id": str(att.id),
+            "event_id": str(att.registration.event_id),
+            "event_title": att.registration.event.title,
+            "method": "manager_override"
+            if att.checked_in_by_id and att.checked_in_by_id != user.pk
+            else "self_checkin",
+            "checked_in_at": _iso(att.checked_in_at),
+            "voided": att.is_voided,
+            "voided_at": _iso(att.voided_at),
+            "restored_at": _iso(att.restored_at),
+            "note": "",
+        }
+        for att in Attendance.objects.filter(registration__user=user)
+        .select_related("registration__event")
+        .order_by("checked_in_at", "id")
+    ]
+
+    outbound_emails = [
+        {
+            "id": str(mail.id),
+            "to": mail.to,
+            "subject": mail.subject,
+            "kind": mail.kind,
+            "status": mail.status,
+            "created_at": _iso(mail.created_at),
+            "sent_at": _iso(mail.sent_at),
+        }
+        for mail in OutboundEmail.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    ext_users = list(
+        ExternalUser.objects.filter(user=user)
+        .select_related("connector")
+        .order_by("connector__name", "id")
+    )
+    enrollments = [
+        {
+            "id": str(enr.id),
+            "course_id": str(enr.course_id),
+            "course_title": enr.course.title or enr.course.short_code,
+            "role": enr.role,
+            "is_active": enr.is_active,
+            "first_seen_at": _iso(enr.first_seen_at),
+            "last_seen_at": _iso(enr.last_seen_at),
+            "ended_at": _iso(enr.ended_at),
+        }
+        for enr in Enrollment.objects.filter(external_user__user=user)
+        .select_related("course")
+        .order_by("first_seen_at", "id")
+    ]
+    course_group_memberships = [
+        {
+            "id": str(cgm.id),
+            "course_id": str(cgm.group.course_id),
+            "group_kind": cgm.group.kind,
+            "group_name": cgm.group.name,
+        }
+        for cgm in CourseGroupMembership.objects.filter(enrollment__external_user__user=user)
+        .select_related("group")
+        .order_by("group__name", "id")
+    ]
+    site_group_memberships = [
+        {
+            "id": str(sgm.id),
+            "site_group_name": sgm.site_group.name,
+            "connector_name": sgm.site_group.connector.name,
+        }
+        for sgm in SiteGroupMembership.objects.filter(external_user__user=user)
+        .select_related("site_group", "site_group__connector")
+        .order_by("site_group__name", "id")
+    ]
+    course_data = {
+        "courses": [
+            {
+                "course_id": str(item["course_id"]),
+                "title": item["title"],
+                "role": item["role"],
+                "is_active": item["is_active"],
+                "synced_at": _iso(item["synced_at"]),
+                "groups": item["groups"],
+            }
+            for item in course_data_for(user)
+        ],
+        "external_users": [
+            {
+                "id": str(eu.id),
+                "connector_name": eu.connector.name,
+                "connector_kind": eu.connector.kind,
+                "external_user_id": eu.external_user_id,
+                "username": eu.username,
+                "last_seen_at": _iso(eu.last_seen_at),
+            }
+            for eu in ext_users
+        ],
+        "enrollments": enrollments,
+        "course_group_memberships": course_group_memberships,
+        "site_group_memberships": site_group_memberships,
+    }
+
+    calendar_feed_tokens = [
+        {
+            "id": str(tok.id),
+            "created_at": _iso(tok.created_at),
+            "revoked_at": _iso(tok.revoked_at),
+        }
+        for tok in CalendarFeedToken.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    launch_grants = [
+        {
+            "id": str(grant.id),
+            "registration_issuer": grant.registration.issuer,
+            "context_id": str(grant.context_id) if grant.context_id else None,
+            "recognized_roles": list(grant.recognized_roles),
+            "issued_at": _iso(grant.issued_at),
+            "expires_at": _iso(grant.expires_at),
+            "elevated_role_expires_at": _iso(grant.elevated_role_expires_at),
+            "revoked_at": _iso(grant.revoked_at),
+        }
+        for grant in LaunchGrant.objects.filter(user=user)
+        .select_related("registration")
+        .order_by("issued_at", "id")
+    ]
+
+    deep_link_sessions = [
+        {
+            "id": str(dl.id),
+            "registration_issuer": dl.registration.issuer,
+            "context_id": str(dl.context_id) if dl.context_id else None,
+            "accept_multiple": dl.accept_multiple,
+            "accept_lineitem": dl.accept_lineitem,
+            "framed": dl.framed,
+            "expires_at": _iso(dl.expires_at),
+            "consumed_at": _iso(dl.consumed_at),
+            "created_at": _iso(dl.created_at),
+        }
+        for dl in DeepLinkSession.objects.filter(user=user)
+        .select_related("registration")
+        .order_by("created_at", "id")
+    ]
+
+    ags_score_jobs = [
+        {
+            "id": str(job.id),
+            "line_item_id": str(job.line_item_id),
+            "target_state": job.target_state,
+            "status": job.status,
+            "event_timestamp": _iso(job.event_timestamp),
+            "created_at": _iso(job.created_at),
+        }
+        for job in AgsScoreJob.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    checkin_attempts = [
+        {
+            "id": str(attempt.id),
+            "event_id": str(attempt.event_id),
+            "failed_count": attempt.failed_count,
+            "window_start": _iso(attempt.window_start),
+        }
+        for attempt in CheckInAttempt.objects.filter(user=user).order_by("id")
+    ]
+
+    pending_filter = _pending_launch_filter(user)
+    if pending_filter is not None:
+        pending_launches_qs = PendingLaunch.objects.filter(pending_filter).select_related(
+            "registration"
+        )
+        pending_launches = [
+            {
+                "id": str(pl.id),
+                "registration_issuer": pl.registration.issuer,
+                "subject": pl.subject,
+                "message_type": pl.message_type,
+                "document_target": pl.document_target,
+                "expires_at": _iso(pl.expires_at),
+                "consumed_at": _iso(pl.consumed_at),
+                "created_at": _iso(pl.created_at),
+            }
+            for pl in pending_launches_qs.order_by("created_at", "id")
+        ]
+        oauth_attempts = [
+            {
+                "id": str(oa.id),
+                "provider_name": oa.provider.name,
+                "provider_kind": oa.provider.kind,
+                "next_path": oa.next_path,
+                "expires_at": _iso(oa.expires_at),
+                "consumed_at": _iso(oa.consumed_at),
+                "created_at": _iso(oa.created_at),
+            }
+            for oa in OAuthAttempt.objects.filter(pending_launch__in=pending_launches_qs)
+            .select_related("provider")
+            .order_by("created_at", "id")
+        ]
+        saml_attempts = [
+            {
+                "id": str(sa.id),
+                "provider_name": sa.provider.name,
+                "provider_kind": sa.provider.kind,
+                "next_path": sa.next_path,
+                "expires_at": _iso(sa.expires_at),
+                "consumed_at": _iso(sa.consumed_at),
+                "completed_at": _iso(sa.completed_at),
+                "created_at": _iso(sa.created_at),
+            }
+            for sa in SAMLAttempt.objects.filter(pending_launch__in=pending_launches_qs)
+            .select_related("provider")
+            .order_by("created_at", "id")
+        ]
+    else:
+        pending_launches = []
+        oauth_attempts = []
+        saml_attempts = []
+
+    audit_events = [
+        {
+            "id": str(ev.id),
+            "at": _iso(ev.at),
+            "action": ev.action,
+            "object_type": ev.object_type,
+            "object_id": ev.object_id,
+            "organization_id": str(ev.organization_id) if ev.organization_id else None,
+            "changes": ev.changes,
+            "request_id": ev.request_id,
+        }
+        for ev in AuditEvent.objects.filter(actor=user).order_by("at", "id")
+    ]
+
+    erasure_requests = [
+        {
+            "id": str(req.id),
+            "status": req.status,
+            "reason": req.reason,
+            "requested_at": _iso(req.requested_at),
+            "completed_at": _iso(req.completed_at),
+        }
+        for req in ErasureRequest.objects.filter(user=user).order_by("requested_at", "id")
+    ]
+
+    acted_references = {
+        "organizations_created": [
+            str(pk)
+            for pk in Organization.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "context_organizations_created": [
+            str(pk)
+            for pk in ContextOrganization.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "events_created": [
+            str(pk)
+            for pk in Event.objects.filter(creator=user).order_by("id").values_list("id", flat=True)
+        ],
+        "events_cancelled": [
+            str(pk)
+            for pk in Event.objects.filter(cancelled_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "registrations_cancelled": [
+            str(pk)
+            for pk in Registration.objects.filter(cancelled_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "attendances_checked_in": [
+            str(pk)
+            for pk in Attendance.objects.filter(checked_in_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "attendances_voided": [
+            str(pk)
+            for pk in Attendance.objects.filter(voided_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "attendances_restored": [
+            str(pk)
+            for pk in Attendance.objects.filter(restored_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "context_events_created": [
+            str(pk)
+            for pk in ContextEvent.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "membership_decisions": [
+            str(pk)
+            for pk in Membership.objects.filter(decision_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "membership_removals": [
+            str(pk)
+            for pk in Membership.objects.filter(removed_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "membership_role_changes": [
+            str(pk)
+            for pk in Membership.objects.filter(role_changed_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "membership_restorations": [
+            str(pk)
+            for pk in Membership.objects.filter(restored_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "programs_created": [
+            str(pk)
+            for pk in Program.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "registration_invites_created": [
+            str(pk)
+            for pk in RegistrationInvite.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "event_line_items_created": [
+            str(pk)
+            for pk in EventLineItem.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "erasure_requests_initiated": [
+            str(pk)
+            for pk in ErasureRequest.objects.filter(requested_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+    }
+
+    return {
+        "exported_at": now.isoformat(),
+        "profile": {
+            "id": str(user.id),
+            "email": None if is_deleted else user.email,
+            "display_name": TOMBSTONE_DISPLAY_NAME if is_deleted else user.display_name,
+            "date_joined": _iso(user.date_joined),
+            "deleted_at": _iso(user.deleted_at),
+            "share_course_signals": user.share_course_signals,
+            "is_active": user.is_active,
+            "is_staff": user.is_staff,
+        },
+        "provider_accounts": provider_accounts,
+        "lti_identities": lti_identities,
+        "memberships": memberships,
+        "registrations": registrations,
+        "attendances": attendances,
+        "outbound_emails": outbound_emails,
+        "course_data": course_data,
+        "calendar_feed_tokens": calendar_feed_tokens,
+        "launch_grants": launch_grants,
+        "deep_link_sessions": deep_link_sessions,
+        "ags_score_jobs": ags_score_jobs,
+        "checkin_attempts": checkin_attempts,
+        "pending_launches": pending_launches,
+        "oauth_attempts": oauth_attempts,
+        "saml_attempts": saml_attempts,
+        "audit_events": audit_events,
+        "erasure_requests": erasure_requests,
+        "acted_references": acted_references,
+    }
+
+
+def erase_user(
+    user: User,
+    *,
+    requested_by: User | None = None,
+    reason: str = "",
+) -> ErasureRequest:
+    """Anonymize a user into an inactive tombstone and remove linked auth/transient PII.
+
+    Memberships, registrations, attendance records, audit events, and authored organization/event
+    foreign keys are preserved for institutional integrity and resolve to ``"Former member"``.
+    External identities (``ProviderAccount``, ``LTIIdentity``) are deleted so any future SSO or
+    LTI login creates a fresh account instead of reviving the tombstone.
+
+    Args:
+        user: Target User instance to erase.
+        requested_by: Acting User initiating the erasure, or None for CLI.
+        reason: Short reason string stored on the ErasureRequest and AuditEvent.
+
+    Returns:
+        Completed ErasureRequest instance.
+    """
+    clean_reason = reason.strip()[:255]
+    with transaction.atomic():
+        locked = User.objects.select_for_update().get(pk=user.pk)
+        if locked.deleted_at is not None:
+            existing = (
+                ErasureRequest.objects.filter(
+                    user=locked,
+                    status=ErasureRequest.Status.COMPLETED,
+                )
+                .order_by("-completed_at", "-requested_at")
+                .first()
+            )
+            if existing is not None:
+                return existing
+            return ErasureRequest.objects.create(
+                user=locked,
+                requested_by=requested_by,
+                reason=clean_reason,
+                status=ErasureRequest.Status.COMPLETED,
+                completed_at=locked.deleted_at,
+            )
+
+        now = timezone.now()
+        original_email = locked.email
+        pending_filter = _pending_launch_filter(locked)
+        pending_ids: list[Any] = []
+        if pending_filter is not None:
+            pending_ids = list(
+                PendingLaunch.objects.filter(pending_filter).values_list("pk", flat=True)
+            )
+            if pending_ids:
+                OAuthAttempt.objects.filter(pending_launch_id__in=pending_ids).delete()
+
+        saml_filter = _saml_attempt_filter(pending_ids, original_email)
+        if saml_filter is not None:
+            SAMLAttempt.objects.filter(saml_filter).delete()
+        if pending_ids:
+            PendingLaunch.objects.filter(pk__in=pending_ids).delete()
+
+        target_user_id = str(locked.pk)
+        for ev in AuditEvent.objects.filter(changes__user_id=target_user_id):
+            if isinstance(ev.changes, dict) and "display_name" in ev.changes:
+                updated_changes = dict(ev.changes)
+                updated_changes["display_name"] = TOMBSTONE_DISPLAY_NAME
+                AuditEvent.objects.filter(pk=ev.pk).update(changes=updated_changes)
+
+        LaunchGrant.objects.filter(user=locked).delete()
+        DeepLinkSession.objects.filter(user=locked).delete()
+        AgsScoreJob.objects.filter(user=locked).delete()
+        LTIIdentity.objects.filter(user=locked).delete()
+        ProviderAccount.objects.filter(user=locked).delete()
+        CalendarFeedToken.objects.filter(user=locked).delete()
+        CheckInAttempt.objects.filter(user=locked).delete()
+        OutboundEmail.objects.filter(user=locked).delete()
+        ExternalUser.objects.filter(user=locked).update(user=None, username="")
+        locked.groups.clear()
+        locked.user_permissions.clear()
+
+        locked.email = None
+        locked.display_name = TOMBSTONE_DISPLAY_NAME
+        locked.is_active = False
+        locked.is_staff = False
+        locked.is_superuser = False
+        locked.share_course_signals = False
+        locked.last_login = None
+        locked.deleted_at = now
+        locked.set_unusable_password()
+        locked.save()
+
+        erasure_req = ErasureRequest.objects.create(
+            user=locked,
+            requested_by=requested_by,
+            reason=clean_reason,
+            status=ErasureRequest.Status.COMPLETED,
+            completed_at=now,
+        )
+        actor = (
+            locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
+        )
+        record(
+            "user.erased",
+            locked,
+            actor=actor,
+            changes={
+                "reason": clean_reason,
+                "tombstone": True,
+                "erasure_request_id": erasure_req.pk,
+            },
+        )
+
+    # Clear active sessions after releasing the User row lock (is_active=False already blocks auth).
+    _delete_user_sessions(str(user.pk))
+    user.refresh_from_db()
+    return erasure_req

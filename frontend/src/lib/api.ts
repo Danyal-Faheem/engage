@@ -27,6 +27,7 @@ import type {
   Recommendation,
   Registration,
   Theme,
+  UserAccountDeleteResponse,
   UserMe,
   UserPreferences,
 } from "../types";
@@ -304,6 +305,41 @@ export async function fetchEventCalendarIcs(
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const match = disposition.match(/filename="?([^";]+)"?/);
   return { blob, filename: match?.[1] ?? `event-${eventId}.ics` };
+}
+
+/**
+ * Downloads a JSON archive of all personal data held for the signed-in user.
+ *
+ * @returns The JSON blob and suggested filename.
+ * @throws ApiError when the request fails or is rate-limited.
+ */
+export async function fetchPersonalDataExport(): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch("/api/v1/me/export/", {
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    let detail: string | undefined;
+    try {
+      const payload = (await response.json()) as { detail?: unknown };
+      if (typeof payload.detail === "string") {
+        detail = payload.detail;
+      }
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new ApiError(
+      response.status,
+      undefined,
+      undefined,
+      response.status === 429
+        ? "You have requested exports too often. Wait a bit and try again."
+        : (detail ?? `Data export failed (HTTP ${response.status}). Try again.`),
+    );
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  return { blob, filename: match?.[1] ?? "engage-data-export.json" };
 }
 
 /**
@@ -612,6 +648,18 @@ export const api = {
       return request<UserPreferences>("/api/v1/me/preferences/", {
         method: "PATCH",
         body: JSON.stringify(data),
+      });
+    },
+  },
+
+  /**
+   * Self-service account deletion (tombstone erasure).
+   */
+  account: {
+    deleteAccount: async (confirmation: string): Promise<UserAccountDeleteResponse> => {
+      return request<UserAccountDeleteResponse>("/api/v1/me/delete/", {
+        method: "POST",
+        body: JSON.stringify({ confirmation }),
       });
     },
   },

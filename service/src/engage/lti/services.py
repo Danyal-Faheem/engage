@@ -188,6 +188,10 @@ class LTIValidationError(LTIError):
     """Raised when an incoming LTI message fails validation or claim checks."""
 
 
+class ReplayError(LTIValidationError):
+    """Raised when a single-use LTI login attempt or nonce is replayed."""
+
+
 class PublicUrlNotConfiguredError(LTIError):
     """Raised when ENGAGE_PUBLIC_BASE_URL cannot be used to build registration URLs."""
 
@@ -785,6 +789,7 @@ def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
             response = requests.Response()
             response.status_code = guarded.status_code
             response._content = guarded.body
+            response._content_consumed = True
             response.url = url
             response.encoding = "utf-8"
             return response
@@ -797,19 +802,10 @@ def _jwks_session(registration: LTIRegistration) -> Any:  # noqa: ANN401
     return BoundedRequestsSession()
 
 
-def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) -> dict[str, Any]:
-    """Delegate JWT signature and protocol verification to PyLTI1p3.
-
-    Args:
-        request: The incoming HTTP POST request.
-        registration: The active LTIRegistration.
-
-    Returns:
-        Dictionary of validated launch claims.
-
-    Raises:
-        LTIValidationError: If signature verification or claim extraction fails.
-    """
+def _validate_signed_launch_pylti1p3(
+    request: HttpRequest, registration: LTIRegistration
+) -> dict[str, Any]:
+    """Delegate JWT signature and protocol verification to PyLTI1p3."""
     try:
         from pylti1p3.contrib.django import DjangoMessageLaunch
 
@@ -836,6 +832,61 @@ def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) 
     if not isinstance(claims, dict):
         raise LTIValidationError
     return dict(claims)
+
+
+def validate_signed_launch(request: HttpRequest, registration: LTIRegistration) -> dict[str, Any]:
+    """Validate an inbound LTI launch according to ``settings.ENGAGE_LTI_VALIDATOR``.
+
+    Args:
+        request: The incoming HTTP POST request.
+        registration: The active LTIRegistration.
+
+    Returns:
+        Dictionary of validated launch claims.
+
+    Raises:
+        LTIValidationError: If signature verification or claim extraction fails.
+    """
+    from . import validator
+
+    mode = str(getattr(settings, "ENGAGE_LTI_VALIDATOR", "pyjwt") or "pyjwt").lower()
+    if mode == "pylti1p3":
+        return _validate_signed_launch_pylti1p3(request, registration)
+
+    if mode == "dual":
+        try:
+            claims = validator.validate_signed_launch(request, registration)
+        except LTIValidationError:
+            try:
+                _validate_signed_launch_pylti1p3(request, registration)
+            except Exception:
+                pass
+            else:
+                logger.warning(
+                    "Dual LTI validator discrepancy: pyjwt rejected launch for registration=%s "
+                    "while pylti1p3 accepted",
+                    registration.pk,
+                )
+            raise
+
+        try:
+            legacy_claims = _validate_signed_launch_pylti1p3(request, registration)
+        except Exception as exc:
+            logger.warning(
+                "Dual LTI validator discrepancy: pyjwt accepted launch for registration=%s "
+                "while pylti1p3 raised %s",
+                registration.pk,
+                type(exc).__name__,
+            )
+        else:
+            if legacy_claims.get("sub") != claims.get("sub"):
+                logger.warning(
+                    "Dual LTI validator discrepancy: subject mismatch for registration=%s",
+                    registration.pk,
+                )
+        return claims
+
+    return validator.validate_signed_launch(request, registration)
 
 
 def _required_string(claims: dict[str, Any], key: str, *, max_length: int = 2048) -> str:
@@ -1243,7 +1294,12 @@ def validate_launch_claims(
     *,
     now: datetime | None = None,
 ) -> ValidatedLaunch:
-    """Apply the Engage-specific checks PyLTI cannot know about.
+    """Apply Engage-specific claim validation and normalization after signature verification.
+
+    Enforces strict ``exp > now`` expiry (zero grace leeway, matching
+    ``engage.lti.validator.validate_signed_launch``), 60-second clock-skew leeway on ``iat`` and
+    ``nbf``, ``target_link_uri`` correlation against ``attempt.expected_target``, and ``roles``
+    list-of-strings shape.
 
     Args:
         claims: Raw verified JWT claims dictionary.

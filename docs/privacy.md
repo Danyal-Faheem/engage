@@ -1,13 +1,13 @@
-# Course Data and Privacy
+# Engage Privacy and Data Handling
 
-This document is for operators: the people who run an Engage installation connected to an LMS (Open edX, Moodle, Canvas, or LTI Advantage). It explains what the course connectors and LTI services copy from the LMS, how long the copies are kept, how they are deleted, what people can see, and what you have to decide. It describes what the code does. It is not legal advice, and Engage gives no legal advice.
+This document is for operators: the people who run an Engage installation connected to an LMS (Open edX, Moodle, Canvas, or LTI Advantage). It explains what Engage stores, what the course connectors and LTI services copy from the LMS, how long records are kept, how personal data export and account erasure work, what people can see, and what you have to decide. It describes what the code does. It is not legal advice, and Engage gives no legal advice.
 
 ## 1. Who this is for and what it is not
 
-- **For:** the operator of an Engage installation connected to an LMS, and anyone who answers for that installation's privacy.
+- **For:** the operator of an Engage installation, and anyone who answers for that installation's privacy.
 - **Not for:** learners and staff who use Engage. What they are told in the product is described in Section 7.
 - **Not legal advice.** Which laws apply to your institution, and what they require, is a decision for you and your legal advisers.
-- **Scope:** the course connector. Engage's own records, such as accounts, events, registrations and memberships, are outside this document, except where the connector creates or changes them.
+- **Scope:** Engage's personal data stores (`User`, `ProviderAccount`, `LTIIdentity`, `Membership`, `Registration`, `Attendance`, `CalendarFeedToken`, `OutboundEmail`, `AuditEvent`, `ErasureRequest`, LTI launches/grants/AGS jobs) and the LMS course connectors.
 
 ## 2. What is copied from the LMS, per user
 
@@ -124,6 +124,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | Finished background job (`Job`) | `succeeded` and `failed` rows deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Finished outbound email (`OutboundEmail`) | `sent` and `failed` rows (which hold recipient address, subject, and message body) deleted 30 days after `updated_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Audit log (`AuditEvent`) | Append-only action records (with keyed HMAC-SHA256 `ip_hash` instead of raw IP, and sensitive keys redacted in `changes`) deleted after `at`. | `ENGAGE_AUDIT_RETENTION_DAYS` (default `730`) |
+| Erasure request (`ErasureRequest`) | Audit/tracking rows recording user anonymization requests (`status`, `reason`, `requested_at`, `completed_at`). Kept with the tombstoned `User` (`PROTECT`). | None |
 | Deep Linking session | Deleted one day after it expires. | Fixed in code |
 | Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
 | Catalogue rows that were never tracked | No rule. | None |
@@ -173,14 +174,28 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 2. Run `engage_forget_lms_user <connector-id> <external-user-id> --dry-run`, then run it without the flag.
 3. Confirm after the next sync that the rows do not come back. If they do, the person is still enrolled on the LMS.
 
-### 6.5 What is not deleted
+### 6.5 Personal data export and Engage account erasure (tombstone)
 
-- **Engage accounts.** The code has no self-service deletion and no erasure command. The Django admin can try to delete a user, but `PROTECT` foreign keys stop it for any user with memberships (`Membership.user`), registrations (`Registration.user`), a login account (`ProviderAccount.user`), an LTI identity or a launch grant. An erasure request for an Engage account is therefore a manual data-model task. The implementation plan records this as a known gap, and the code matches it.
-- Events, registrations, attendance and space memberships. Archived spaces keep them.
-- **Audit events (`AuditEvent`)**: Append-only operational records retain `actor` (set to `NULL` if deleted), `actor_kind`, `action`, `object_type`, `object_id`, `organization`, `request_id`, sanitized `changes` (secrets/tokens/PINs redacted), and an HMAC-SHA256 `ip_hash` keyed with `DJANGO_SECRET_KEY` (never the raw client IP) until `ENGAGE_AUDIT_RETENTION_DAYS` (730 days) elapses and `engage_purge_expired` removes them. Officer API responses (`GET /api/v1/organizations/{id}/audit-events/`) omit `ip_hash` and user email addresses.
-- Database backups. Deleted rows stay in backups until those backups expire under your backup policy.
+Engage supports both self-service personal data export/deletion and operator erasure:
+
+- **Self-service export (`GET /api/v1/me/export/` and `/me/settings` → "Download my data"):** Returns a JSON archive of the caller's profile, `ProviderAccount` metadata (no secrets), `LTIIdentity` links, `Membership`s, `Registration`s, `Attendance` records, `OutboundEmail` metadata, mirrored `course_data` (`ExternalUser`, `Enrollment`, `CourseGroupMembership`, `SiteGroupMembership`), `CalendarFeedToken` metadata (never `token_hash`), `LaunchGrant` / `PendingLaunch` / `DeepLinkSession` / `OAuthAttempt` / `SAMLAttempt` / `AgsScoreJob` / `CheckInAttempt` metadata (never raw tokens or session keys), `AuditEvent`s where `actor` is the user (never `ip_hash`), `ErasureRequest`s, and authored object references. Rate-limited (`ENGAGE_THROTTLE_EXPORT`, `5/hour` by default) and audited (`user.exported`).
+- **Self-service account deletion (`POST /api/v1/me/delete/` and `/me/settings` → "Delete my account"):** Requires typed `"DELETE"` confirmation. Runs `erase_user(user)` atomically, logs out the caller, and redirects to `/login`.
+- **Operator CLI (`manage.py engage_erase_user`):** `python service/manage.py engage_erase_user (--email <addr> | --user-id <uuid>) [--reason <text>] --yes`
+- **Django Admin:** Staff can run the `"Erase selected users (anonymize)"` action on `UserAdmin` (self and superusers are skipped) and inspect `ErasureRequestAdmin` (read-only). Raw `User` deletion in Django admin is disabled.
+- **Tombstone behavior (`erase_user`):**
+  - Anonymizes `User` in place: `email=None`, `display_name="Former member"`, `is_active=False`, `is_staff=False`, `is_superuser=False`, `share_course_signals=False`, `deleted_at=<timestamp>`, unusable password, and cleared groups/permissions.
+  - Deletes `ProviderAccount`, `LTIIdentity`, `CalendarFeedToken`, `LaunchGrant`, `DeepLinkSession`, `AgsScoreJob`, `CheckInAttempt`, `OutboundEmail`, matched `PendingLaunch` / `OAuthAttempt` / `SAMLAttempt` rows, and active Django `Session`s. Because `ProviderAccount` and `LTIIdentity` are deleted, any future SSO or LTI login creates a brand-new `User` instead of reviving the tombstone.
+  - Unlinks `ExternalUser` (`user=None`, `username=""`).
+  - Preserves `Membership`, `Registration`, `Attendance`, `AuditEvent`, `Organization.created_by`, and `Event.creator` for institutional integrity; all API and CSV displays resolve tombstoned users to `"Former member"` with no email or LMS username.
+  - Records a completed `ErasureRequest` and an append-only `AuditEvent` (`user.erased`).
+
+### 6.6 What is retained after erasure
+
+- **Institutional history:** `Membership`, `Registration`, `Attendance`, and authored `Organization`/`Event` foreign keys remain linked to the anonymized `"Former member"` tombstone so club counts, attendance logs, and audit trails stay consistent.
+- **Audit events (`AuditEvent`)**: Append-only operational records retain `actor` (resolving to `"Former member"` for erased users, or `NULL` if deleted), `actor_kind`, `action`, `object_type`, `object_id`, `organization`, `request_id`, sanitized `changes` (secrets/tokens/PINs redacted), and an HMAC-SHA256 `ip_hash` keyed with `DJANGO_SECRET_KEY` (never the raw client IP) until `ENGAGE_AUDIT_RETENTION_DAYS` (730 days) elapses and `engage_purge_expired` removes them. Officer API responses (`GET /api/v1/organizations/{id}/audit-events/`) omit `ip_hash` and user email addresses.
+- Database backups. Deleted or anonymized rows stay in backups until those backups expire under your backup policy.
 - The connector row, until you delete it.
-- Logs. The HTTP client logs URLs without their query strings, so usernames sent as query parameters are not logged by it. The sync logs use job IDs and course keys.
+- Logs. The HTTP client logs URLs without their query strings, so usernames sent as query parameters are not logged by it. The sync logs use job IDs and course keys, and `SensitiveDataFilter` scrubs bearer tokens, cookies, secrets, and PINs.
 
 ## 7. Transparency to the user
 
