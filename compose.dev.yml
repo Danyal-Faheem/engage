@@ -20,3 +20,12 @@ services:
     volumes:
       - ./service:/app/service
       - ./frontend/dist:/app/frontend/dist
+
+  engage-worker:
+    environment:
+      DJANGO_DEBUG: "1"
+      ENGAGE_ALLOW_INSECURE_DEV: "1"
+      PYTHONPATH: /app/service/src
+      ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}
+    volumes:
+      - ./service:/app/service

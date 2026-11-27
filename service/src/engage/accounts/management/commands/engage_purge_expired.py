@@ -14,6 +14,7 @@ from django.utils import timezone
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
+from engage.jobs.models import Job
 from engage.lti.models import (
     AgsScoreJob,
     ConnectAssertion,
@@ -22,6 +23,7 @@ from engage.lti.models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
+from engage.notifications.models import OutboundEmail
 
 BATCH_SIZE: int = 500
 
@@ -102,6 +104,15 @@ class Command(BaseCommand):
             finished_at__isnull=False,
             finished_at__lte=retention_cutoff,
         )
+        job_qs = Job.objects.filter(
+            status__in=[Job.Status.SUCCEEDED, Job.Status.FAILED],
+            finished_at__isnull=False,
+            finished_at__lte=retention_cutoff,
+        )
+        outbound_email_qs = OutboundEmail.objects.filter(
+            status__in=[OutboundEmail.Status.SENT, OutboundEmail.Status.FAILED],
+            updated_at__lte=retention_cutoff,
+        )
         ext_user_delete_qs = ExternalUser.objects.filter(
             user__isnull=True,
             enrollments__isnull=True,
@@ -135,6 +146,8 @@ class Command(BaseCommand):
             ("ConnectAssertion", ConnectAssertion, connect_qs),
             ("SyncJob", SyncJob, sync_job_qs),
             ("AgsScoreJob", AgsScoreJob, ags_job_qs),
+            ("Job", Job, job_qs),
+            ("OutboundEmail", OutboundEmail, outbound_email_qs),
             ("Enrollment", Enrollment, enrollment_qs),
             ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Course", Course, course_qs),

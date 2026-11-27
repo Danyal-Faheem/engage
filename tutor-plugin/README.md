@@ -7,7 +7,7 @@
 ## Features
 
 - **Automated Service Management**: Runs Engage and its dedicated PostgreSQL database within the Tutor environment (`dev` and `local`).
-- **Course Sync Worker**: Runs `engage_sync --loop` as an `engage-worker` service in `dev` and `local`, processing the course sync jobs that Engage queues against Open edX.
+- **Background Worker**: Runs `engage_worker --loop` as an `engage-worker` service in `dev` and `local`, processing course sync jobs, LTI AGS score passbacks, durable background jobs, outbound emails, and periodic expired-row purging.
 - **Zero-Touch LTI 1.3 Auto-Configuration**: Automatically generates Open edX RSA 2048 keys, configures `Lti1p3Passport` in LMS, and registers Open edX as a trusted platform in Engage during platform initialization.
 - **Demo Course Import CLI**: Provides a single CLI command (`tutor engage import-demo-course`) to bundle, upload, and import an Engage showcase course directly into Open edX Studio and LMS.
 
@@ -77,13 +77,13 @@ During initialization tasks (`do init`), the plugin automatically:
 
 ## Course Sync Worker
 
-`tutor dev` and `tutor local` both run an `engage-worker` service. It executes `engage_sync --loop`, which polls for queued course sync jobs every `ENGAGE_WORKER_INTERVAL` seconds.
+`tutor dev` and `tutor local` both run an `engage-worker` service. It executes `engage_worker --loop`, which polls all queues every `ENGAGE_WORKER_INTERVAL` seconds and periodically runs `engage_purge_expired`.
 
 - **Startup order:** `do init` runs as a separate job that migrates the database, and Compose cannot wait for it. The worker starts after `engage-postgres` is healthy and restarts until `do init` has run. Restarts before that are expected.
 - **Dev override:** the dev `engage-worker` mirrors the dev `engage` service, with the source mounts, `DJANGO_DEBUG=1` and `PYTHONPATH=/app/service/src`, so it runs the checkout's code.
 - **Kubernetes is not supported.** The plugin adds no Kubernetes resources, so `tutor k8s` deploys neither Engage nor the worker. `tutor engage import-demo-course` also runs only with Docker Compose.
 
-To drain the queue once by hand, run `tutor local exec engage python service/manage.py engage_sync --once` (use `tutor dev exec` in dev).
+To drain all queues once by hand, run `tutor local exec engage python service/manage.py engage_worker --once` (use `tutor dev exec` in dev).
 
 ---
 
@@ -130,7 +130,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Image name for the Engage service. `tutor images build engage` tags the source build with it. |
 | `ENGAGE_POSTGRES_IMAGE` | `postgres:16.4-bookworm` | Docker image for Engage database. |
 | `ENGAGE_SOURCE_DIR` | empty | Path to an Engage checkout. Enables source mounts in `dev` and source builds with `tutor images build engage`. |
-| `ENGAGE_SYNC_ENABLED` | `true` | Renders the `engage-worker` service in `dev` and `local`. Set `false` for images that predate `engage_sync`. |
+| `ENGAGE_SYNC_ENABLED` | `true` | Renders the `engage-worker` service in `dev` and `local`. Set `false` for images that predate `engage_worker` / `engage_sync`. |
 | `ENGAGE_WORKER_INTERVAL` | `30` | Seconds between the worker's polls for queued sync jobs. |
 
 ---

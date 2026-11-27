@@ -582,17 +582,18 @@ def test_public_base_url_placeholder_is_a_development_default_only(
 
 
 def test_compose_passes_the_public_base_url_to_init_and_web() -> None:
-    """Compose sets ENGAGE_PUBLIC_BASE_URL on the init job and the web service.
+    """Compose sets ENGAGE_PUBLIC_BASE_URL on the init job, web service, and worker service.
 
     The init job runs engage_doctor, which fails when the URL is unset. The dev overlay supplies
-    a local default so `compose.dev.yml` still starts without the variable.
+    a local default so `compose.dev.yml` still starts without the variable across all three
+    Engage services (`engage-init`, `engage`, and `engage-worker`).
     """
     repo_root = Path(__file__).resolve().parents[2]
     compose = (repo_root / "compose.yml").read_text(encoding="utf-8")
     dev = (repo_root / "compose.dev.yml").read_text(encoding="utf-8")
-    assert compose.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}") == 2
+    assert compose.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}") == 3
     assert (
-        dev.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}") == 2
+        dev.count("ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-http://localhost:8000}") == 3
     )
 
 

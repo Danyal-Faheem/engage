@@ -111,6 +111,8 @@ INSTALLED_APPS = [
     "engage.organizations",
     "engage.events",
     "engage.connectors",
+    "engage.jobs",
+    "engage.notifications",
     "engage.api",
 ]
 

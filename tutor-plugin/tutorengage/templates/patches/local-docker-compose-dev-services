@@ -52,7 +52,8 @@ engage:
 engage-worker:
   image: {{ ENGAGE_DOCKER_IMAGE }}
   restart: unless-stopped
-  command: ["python", "service/manage.py", "engage_sync", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
+  stop_signal: SIGTERM
+  command: ["python", "service/manage.py", "engage_worker", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
   # Same worker healthcheck as the local layer: the image's :8000 probe never passes here.
   healthcheck:
     test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/engage-worker-heartbeat') < {{ ENGAGE_WORKER_INTERVAL|int + 2100 }} else 1)"]
@@ -69,6 +70,7 @@ engage-worker:
     PYTHONPATH: "/app/service/src"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+    ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}"
   depends_on:
     engage-postgres:
       condition: service_healthy

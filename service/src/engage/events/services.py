@@ -64,18 +64,27 @@ def _new_checkin_pin() -> str:
     return f"{secrets.randbelow(10**CHECKIN_PIN_LENGTH):0{CHECKIN_PIN_LENGTH}d}"
 
 
-def _notify_event(recipient: str | None, event: Event, message: str) -> None:
+def _notify_event(
+    recipient: str | None,
+    event: Event,
+    message: str,
+    *,
+    user: User | None = None,
+) -> None:
     """Queue an advisory email notification regarding an event status change.
 
     Args:
         recipient: Email address of the recipient, or None.
         event: Associated Event model instance.
         message: Status update message text.
+        user: Optional Engage user associated with the notification.
     """
     queue_email(
         recipient=recipient,
         subject=f"{event.title}: {message}",
         body=f"{event.title} ({event.starts_at.isoformat()}) — {message}.",
+        kind="event_update",
+        user=user,
     )
 
 
@@ -462,7 +471,12 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         registration.cancelled_by = actor
         registration.cancelled_at = now
         registration.save()
-        _notify_event(_registration_recipient(registration), event, "event cancelled")
+        _notify_event(
+            _registration_recipient(registration),
+            event,
+            "event cancelled",
+            user=registration.user,
+        )
 
 
 def _registration_recipient(registration: Registration) -> str | None:
@@ -520,7 +534,12 @@ def register_for_event(event: Event, user: User) -> Registration:
     registration.cancelled_at = None
     registration.registered_at = timezone.now()
     registration.save()
-    _notify_event(_registration_recipient(registration), locked_event, "registration confirmed")
+    _notify_event(
+        _registration_recipient(registration),
+        locked_event,
+        "registration confirmed",
+        user=registration.user,
+    )
     return registration
 
 
@@ -557,7 +576,12 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
     locked.cancelled_by = actor
     locked.cancelled_at = timezone.now()
     locked.save()
-    _notify_event(_registration_recipient(locked), event, "registration cancelled")
+    _notify_event(
+        _registration_recipient(locked),
+        event,
+        "registration cancelled",
+        user=locked.user,
+    )
     return locked
 
 

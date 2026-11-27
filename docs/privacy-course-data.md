@@ -121,6 +121,8 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | Archived course | Mirror row deleted 30 days after its last update, with its enrolments, groups and sync jobs. The course space and its events and attendance stay, archived. | Archiving: `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180), or 7 days missing from the LMS. Deletion: `ENGAGE_SYNC_RETENTION_DAYS`. |
 | Finished sync job | Deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Finished AGS score job (`AgsScoreJob`) | `succeeded`, `failed`, and `skipped` rows deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Finished background job (`Job`) | `succeeded` and `failed` rows deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Finished outbound email (`OutboundEmail`) | `sent` and `failed` rows (which hold recipient address, subject, and message body) deleted 30 days after `updated_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Deep Linking session | Deleted one day after it expires. | Fixed in code |
 | Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
 | Catalogue rows that were never tracked | No rule. | None |

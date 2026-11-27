@@ -561,6 +561,8 @@ def _notify_membership(membership: Membership, state: str) -> None:
         recipient=membership.user.email,
         subject=f"{membership.organization.name} membership update",
         body=f"Your membership in {membership.organization.name} is now {state}.",
+        kind="membership_update",
+        user=membership.user,
     )
 
 

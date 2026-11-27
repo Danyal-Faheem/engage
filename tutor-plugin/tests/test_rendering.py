@@ -288,8 +288,10 @@ def test_engage_image_is_not_buildable_without_source_dir(tutor_config):
     ("template", "service"),
     [
         (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.yml"), "engage-worker"),
         (("local", "docker-compose.jobs.yml"), "engage-job"),
         (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.yml"), "engage-worker"),
         (("dev", "docker-compose.jobs.yml"), "engage-job"),
     ],
 )
@@ -362,10 +364,11 @@ def test_engage_compose_patches_render_worker_service(tutor_config):
     worker = services["engage-worker"]
     assert worker["image"] == config["ENGAGE_DOCKER_IMAGE"]
     assert worker["restart"] == "unless-stopped"
+    assert worker["stop_signal"] == "SIGTERM"
     assert worker["command"] == [
         "python",
         "service/manage.py",
-        "engage_sync",
+        "engage_worker",
         "--loop",
         "--interval",
         "30",
@@ -444,6 +447,7 @@ def test_dev_worker_mirrors_dev_engage_with_source_mounts(tutor_config):
     # Compose merges the dev file over the local one, so the command must agree and the dev
     # scalars must be the ones that differ.
     assert dev_worker["command"] == local_worker["command"]
+    assert dev_worker["stop_signal"] == "SIGTERM"
     assert local_worker["environment"]["DJANGO_DEBUG"] == "0"
     assert dev_worker["environment"]["DJANGO_DEBUG"] == "1"
     assert dev_worker["environment"]["PYTHONPATH"] == "/app/service/src"

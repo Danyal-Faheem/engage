@@ -16,6 +16,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.generic import TemplateView
 
 from engage.branding import resolve_theme
+from engage.jobs.health import get_queue_health
 
 _HTML_TAG = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
 _DATA_THEME = re.compile(r"\sdata-theme=(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
@@ -70,14 +71,18 @@ home_view = SPAIndexView.as_view()
 
 
 def healthz(request: HttpRequest) -> JsonResponse:
-    """Return a health check status response.
+    """Return a health check status response, optionally including staff-only queue metrics.
 
     Args:
         request: The incoming HTTP request.
 
     Returns:
-        A JSON response confirming service health.
+        A JSON response confirming service health (and queue lag for staff on ``?detail=1``).
     """
+    if request.GET.get("detail") == "1":
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated and user.is_staff:
+            return JsonResponse({"status": "ok", "queues": get_queue_health()})
     return JsonResponse({"status": "ok"})
 
 

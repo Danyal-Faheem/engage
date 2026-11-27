@@ -135,19 +135,20 @@ docker compose build
 # 2. Run the idempotent database bootstrap job
 docker compose run --rm engage-init
 
-# 3. Launch the web service daemon
-docker compose up -d engage
+# 3. Launch the web service and background worker daemons
+docker compose up -d engage engage-worker
 
 # 4. Follow application logs
-docker compose logs -f engage
+docker compose logs -f engage engage-worker
 ```
 
 The `engage-init` task runs idempotently on every deployment:
 1. Executes `service/scripts/ensure_db_role.py` via `DATABASE_ADMIN_URL` to create the database and non-superuser role (`ENGAGE_DB_USER`) with least privilege.
 2. Applies pending schema migrations (`manage.py migrate --noinput`).
-3. Purges stale transient records (`manage.py engage_purge_expired`).
-4. Creates the LTI 1.3 tool signing key if none is active (`manage.py engage_rotate_tool_key --if-missing`). Without it, `/lti/jwks/` publishes no keys and Deep Linking cannot sign.
-5. Executes the diagnostic doctor (`manage.py engage_doctor`) to verify configuration integrity before traffic is admitted.
+3. Creates the database cache table (`manage.py createcachetable`).
+4. Purges stale transient records (`manage.py engage_purge_expired`).
+5. Creates the LTI 1.3 tool signing key if none is active (`manage.py engage_rotate_tool_key --if-missing`). Without it, `/lti/jwks/` publishes no keys and Deep Linking cannot sign.
+6. Executes the diagnostic doctor (`manage.py engage_doctor`) to verify configuration integrity before traffic is admitted.
 
 #### Network & Security Isolation
 
@@ -376,7 +377,7 @@ The connector mirrors courses, enrolments and course groups (cohorts and teams) 
 - **Connector:** one row per LMS, managed in the Django admin under Connectors. It holds the public and internal base URLs, the OAuth client ID, the *name* of the environment variable that holds the client secret, the login provider used to link accounts, an optional LTI registration, and the sync switches.
 - **Mirror models:** `Course`, `CourseGroup`, `ExternalUser`, `Enrollment`, `CourseGroupMembership` and `Program` (a staff-defined set of courses with its own space). Courses and external users cannot be added or deleted by hand in the admin.
 - **Sync jobs:** `SyncJob` is a database queue. A course has at most one queued job, and a course is never synced by two workers at once.
-- **Worker:** `engage_sync --loop` polls the queue. Tutor runs it as the `engage-worker` service in `tutor dev` and `tutor local`. Other installs must run it themselves (see [Course data operations](#course-data-operations)).
+- **Worker:** `engage_worker --loop` polls all durable queues (course sync jobs, LTI AGS score passbacks, background jobs, and outbound emails) in fair round-robin order and triggers `engage_purge_expired` hourly. Both Docker Compose (`compose.yml` / `compose.dev.yml`) and Tutor (`tutor dev` / `tutor local`) run it as the `engage-worker` service (`engage_sync --loop` remains supported as an alias). Standalone installs should run `engage_worker --loop` themselves (see [Course data operations](#course-data-operations)).
 - **Scheduled enqueue:** on each worker pass, a tracked course that has never synced, or whose last sync is older than the connector's `sync_interval` (6 hours by default), is queued. A course whose last job failed within that interval is skipped.
 - **Launch-time refresh:** an LTI launch of a course tracks it when the connector is attached to the launch's registration and `auto_track_launched_courses` is on. It queues a launch sync if the course has not synced in the last 15 minutes. The launch itself makes no LMS request. When a linked learner signs in, a launch sync is queued for their tracked courses that were last synced more than 5 minutes ago.
 
@@ -589,12 +590,13 @@ docker compose exec engage python service/manage.py engage_purge_expired --dry-r
 - `OIDCLoginAttempt`: Purged if expired or consumed > 1 hour ago.
 - `OAuthAttempt`: Purged if expired or consumed > 1 hour ago.
 - `CheckInAttempt`: Purged if the 24-hour rate-limiting window has passed or the associated event has ended.
+- `Job` & `OutboundEmail`: Terminal rows (`succeeded`/`failed` jobs after `finished_at`, `sent`/`failed` emails after `updated_at`) are purged after `ENGAGE_SYNC_RETENTION_DAYS` (30 days by default).
 
 All deletions execute in chunked batches (500 records per transaction) to prevent database deadlocks and maintain snappy query performance under load.
 
-#### Recommended Cron Configuration:
+#### Automatic & Cron Purge:
 
-Schedule the purge command as an hourly cron job on your host or container scheduler:
+When running `engage-worker` (`engage_worker --loop` or `engage_sync --loop`), `engage_purge_expired` runs automatically once every `--purge-interval` seconds (default `3600`, hourly; set `0` to disable). For standalone deployments without the worker loop, schedule the purge command as an hourly cron job:
 
 ```cron
 0 * * * * cd /opt/engage && docker compose exec -T engage python service/manage.py engage_purge_expired > /var/log/engage_purge.log 2>&1
@@ -616,14 +618,17 @@ These steps set up one LMS connection and keep its sync worker running. The data
 6. **Track courses.** Set *Tracked* on a course in the Course admin, which queues a manual sync. Alternatively, an LTI launch of the course tracks it when the connector has launch tracking on and an LTI registration.
 7. **Start the worker**, then run `python service/manage.py engage_doctor` with network checks. Each connector line should report a secret found, an upstream probe passed and a healthy queue.
 
-#### Running the Sync
+#### Running the Worker & Sync
 
 ```bash
-# Queue due courses, drain the queue, then exit
-python service/manage.py engage_sync --once
+# Enqueue due course syncs, drain Sync, AGS, Job, and Email queues once, then exit
+python service/manage.py engage_worker --once
 
-# Worker: poll the queue every 30 seconds (the default) until stopped
-python service/manage.py engage_sync --loop --interval 30
+# Unified worker: poll all queues every 30s and purge expired rows every 3600s
+python service/manage.py engage_worker --loop --interval 30 --purge-interval 3600
+
+# Legacy alias (supports --course, --discover, --allow-shrink, plus unified --once / --loop)
+python service/manage.py engage_sync --once
 
 # Sync one course now, in the foreground (exits non-zero on failure)
 python service/manage.py engage_sync --course <course-uuid>
@@ -635,13 +640,13 @@ python service/manage.py engage_sync --course <course-uuid> --allow-shrink
 python service/manage.py engage_sync --discover --connector <connector-uuid>
 ```
 
-- `--interval` is in seconds and applies only to `--loop`.
+- `--interval` (seconds) and `--purge-interval` (seconds, `0` disables) apply only to `--loop`.
 - `--allow-shrink` is read only with `--course`. `--once` and `--loop` never bypass the guard.
 - **Shrink guard:** a sync fails with `suspicious_shrink` when a course has at least 20 active enrolments and the new roster has fewer than half of them. Check the LMS first. A shrink failure is not retried. Re-run with `--course <uuid> --allow-shrink` only when the change is real.
 - **Empty-roster guard:** a sync fails with `suspicious_empty` when the roster response is empty while the course has active enrolments, or when a group that had members resolves to none. Check the LMS first. It is not retried either, and `--allow-shrink` bypasses it.
 - **Size cap:** a roster larger than `ENGAGE_SYNC_MAX_ENROLLMENTS` (50000 by default) fails with `too_large` and is not retried. Raising the cap is the only way to sync such a course.
 - **Other errors** are retried after a delay of 2 to the power of the attempt number, in minutes, capped at 360. The job fails after five attempts.
-- **Worker placement:** on Tutor, the worker is controlled by `ENGAGE_SYNC_ENABLED` (true by default) and `ENGAGE_WORKER_INTERVAL` (30 by default). This repository's Docker Compose files define no worker service, and the standalone path has none either. Run `engage_sync --loop` as a long-running process or container of your own.
+- **Worker placement:** Docker Compose (`compose.yml` / `compose.dev.yml`) runs `engage-worker` (`engage_worker --loop --interval ${ENGAGE_WORKER_INTERVAL:-30}`), and Tutor runs `engage-worker` controlled by `ENGAGE_SYNC_ENABLED` (true by default) and `ENGAGE_WORKER_INTERVAL` (30 by default). Standalone installs should run `engage_worker --loop` as a managed long-running process or container.
 
 #### Deleting Mirror Data
 
@@ -675,7 +680,7 @@ External user rows cannot be deleted in the admin, so this command is the only p
 
 #### Retention
 
-The connector rules run inside `engage_purge_expired`. The hourly cron entry in [Periodic Maintenance](#periodic-maintenance-engage_purge_expired) runs them, so no separate job is needed:
+The connector rules run inside `engage_purge_expired`, which `engage-worker` invokes automatically every hour (or via the cron entry in [Periodic Maintenance](#periodic-maintenance-engage_purge_expired) for standalone installs):
 
 ```cron
 0 * * * * cd /opt/engage && docker compose exec -T engage python service/manage.py engage_purge_expired > /var/log/engage_purge.log 2>&1

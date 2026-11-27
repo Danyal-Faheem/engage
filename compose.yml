@@ -92,5 +92,42 @@ services:
       start_period: 10s
       retries: 6
 
+  engage-worker:
+    image: ${ENGAGE_IMAGE:-engage:local}
+    build: *engage-build
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
+      DJANGO_DEBUG: "0"
+      ENGAGE_TRUST_PROXY: ${ENGAGE_TRUST_PROXY:-1}
+      ENGAGE_INSECURE_LOCAL: ${ENGAGE_INSECURE_LOCAL:-0}
+      ENGAGE_SECRETS_KEY: ${ENGAGE_SECRETS_KEY:-}
+      ENGAGE_CACHE_DIR: ${ENGAGE_CACHE_DIR:-}
+      ENGAGE_CACHE_URL: ${ENGAGE_CACHE_URL:-}
+      DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
+      APP_PUBLIC_HOSTS: ${APP_PUBLIC_HOSTS:-localhost,127.0.0.1}
+      ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
+      EMAIL_HOST: ${EMAIL_HOST:-localhost}
+      EMAIL_PORT: ${EMAIL_PORT:-25}
+      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-0}
+      EMAIL_USE_SSL: ${EMAIL_USE_SSL:-0}
+      DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-engage@localhost}
+      EMAIL_TIMEOUT: ${EMAIL_TIMEOUT:-5}
+      ENGAGE_WORKER_INTERVAL: ${ENGAGE_WORKER_INTERVAL:-30}
+    depends_on:
+      engage-init:
+        condition: service_completed_successfully
+    command: ["python", "service/manage.py", "engage_worker", "--loop", "--interval", "${ENGAGE_WORKER_INTERVAL:-30}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/engage-worker-heartbeat') < int(os.environ.get('ENGAGE_WORKER_INTERVAL', '30')) + 2100 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
 volumes:
   postgres-data:

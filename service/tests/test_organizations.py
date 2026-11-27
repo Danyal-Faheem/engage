@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from datetime import timedelta
 from functools import partial
 from typing import Any
@@ -14,6 +13,8 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX
+from engage.notifications.models import OutboundEmail
+from engage.notifications.services import process_next_outbound_email
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -92,28 +93,18 @@ def test_archived_organization_rejects_participation(organization, staff):
         request_membership(organization, user)
 
 
-class _InlineExecutor:
-    """Runs email deliveries synchronously so a test can assert on mail.outbox."""
-
-    def submit(self, fn: Callable[..., object], *args: object, **kwargs: object) -> None:
-        fn(*args, **kwargs)
-
-
-@pytest.fixture
-def inline_email(monkeypatch):
-    monkeypatch.setattr("engage.notifications._email_executor", _InlineExecutor())
-
-
 @pytest.mark.django_db
-def test_membership_request_emails_the_learner(
-    organization, django_capture_on_commit_callbacks, inline_email
-):
+def test_membership_request_emails_the_learner(organization):
     user = User.objects.create_user(email="learner@example.edu")
 
-    with django_capture_on_commit_callbacks(execute=True):
-        membership = request_membership(organization, user)
+    membership = request_membership(organization, user)
 
     assert membership.state == Membership.State.PENDING
+    assert mail.outbox == []
+
+    processed = process_next_outbound_email("test-worker")
+    assert processed is not None
+    assert processed.status == OutboundEmail.Status.SENT
     [message] = mail.outbox
     assert message.to == ["learner@example.edu"]
     assert message.subject == "Robotics Club membership update"
@@ -121,24 +112,26 @@ def test_membership_request_emails_the_learner(
 
 
 @pytest.mark.django_db
-def test_email_failure_does_not_rollback_membership(
-    organization, monkeypatch, django_capture_on_commit_callbacks, inline_email
-):
+def test_email_failure_does_not_rollback_membership(organization, monkeypatch):
     attempts: list[dict[str, object]] = []
 
     def fail(**kwargs: object) -> None:
         attempts.append(kwargs)
         raise OSError("SMTP unavailable")
 
-    monkeypatch.setattr("engage.notifications.get_connection", fail)
+    monkeypatch.setattr("engage.notifications.services.get_connection", fail)
     user = User.objects.create_user(email="learner@example.edu")
 
-    with django_capture_on_commit_callbacks(execute=True):
-        membership = request_membership(organization, user)
+    membership = request_membership(organization, user)
+    processed = process_next_outbound_email("test-worker")
 
     assert len(attempts) == 1
     assert mail.outbox == []
     assert Membership.objects.get(pk=membership.pk).state == Membership.State.PENDING
+    assert processed is not None
+    assert processed.status == OutboundEmail.Status.QUEUED
+    assert processed.attempts == 1
+    assert processed.last_error_code == "OSError"
 
 
 @pytest.mark.django_db
