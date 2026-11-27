@@ -7,6 +7,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from engage.connectors.models import (
@@ -16,6 +17,7 @@ from engage.connectors.models import (
     ExternalUser,
     SiteGroupMembership,
 )
+from engage.lti.models import AgsScoreJob
 from engage.organizations.models import Membership, Organization
 
 
@@ -98,14 +100,28 @@ class Command(BaseCommand):
                 organization__in=connector_spaces,
                 origin=Membership.Origin.SYNC,
             ).exclude(state=Membership.State.REMOVED)
+            ags_filter = Q(line_item__context__course__connector=connector) | Q(
+                line_item__event__organization__course__connector=connector
+            )
+            if connector.registration_id is not None:
+                ags_filter |= Q(
+                    line_item__context__deployment__registration_id=connector.registration_id
+                )
+            ags_job_ids = list(
+                AgsScoreJob.objects.filter(ags_filter, user=external_user.user)
+                .distinct()
+                .values_list("pk", flat=True)
+            )
         else:
             sync_memberships = Membership.objects.none()
+            ags_job_ids = []
 
         site_memberships = SiteGroupMembership.objects.filter(external_user=external_user)
         site_memberships_count = site_memberships.count()
         enrollments_count = enrollments.count()
         group_memberships_count = group_memberships.count()
         sync_memberships_count = sync_memberships.count()
+        ags_score_jobs_count = len(ags_job_ids)
 
         prefix = "[DRY-RUN] " if dry_run else ""
 
@@ -124,6 +140,7 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"{prefix}Sync memberships: {sync_memberships_count} would be removed."
             )
+            self.stdout.write(f"{prefix}AgsScoreJobs: {ags_score_jobs_count} would be deleted.")
             return
 
         with transaction.atomic():
@@ -135,6 +152,8 @@ class Command(BaseCommand):
                     removed_at=now,
                     updated_at=now,
                 )
+            if ags_score_jobs_count > 0:
+                AgsScoreJob.objects.filter(pk__in=ags_job_ids).delete()
             group_memberships.delete()
             site_memberships.delete()
             enrollments.delete()
@@ -146,5 +165,6 @@ class Command(BaseCommand):
             f"- {enrollments_count} enrollment(s) deleted.\n"
             f"- {group_memberships_count} course group membership(s) deleted.\n"
             f"- {site_memberships_count} site group membership(s) deleted.\n"
-            f"- {sync_memberships_count} sync membership(s) removed."
+            f"- {sync_memberships_count} sync membership(s) removed.\n"
+            f"- {ags_score_jobs_count} AGS score job(s) deleted."
         )

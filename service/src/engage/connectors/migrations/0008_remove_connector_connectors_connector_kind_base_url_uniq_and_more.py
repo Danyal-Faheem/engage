@@ -4,6 +4,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    # Reversing this migration is not lossless once any NRPS ExternalUser.external_user_id
+    # exceeds 255 characters or multiple NRPS connectors share a base_url.
     dependencies = [
         ("connectors", "0007_encrypted_client_secret"),
         ("identity", "0005_encrypted_client_secret"),

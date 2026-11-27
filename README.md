@@ -717,6 +717,7 @@ From version `0.1.0` onward, Engage enforces strict upgrade stability guarantees
   - **Minor releases (0.x.0)**: New features, schema migrations, and additive capabilities. No breaking schema changes.
 - **Non-Destructive Migrations**: All schema modifications are backwards-compatible and non-destructive. Installs do **not** require resetting data.
 - **Immutable Install Identifiers**: Core platform identifiers—including `ENGAGE_LTI_CLIENT_ID`, `ENGAGE_LTI_PASSPORT_ID`, and OAuth2 credentials—are frozen upon initial creation and preserved across upgrades.
+- **Session & CSRF Cookie Names**: Engage sets `SESSION_COOKIE_NAME = "engage_sessionid"` and `CSRF_COOKIE_NAME = "engage_csrftoken"` (instead of Django's default `sessionid` and `csrftoken`) so an LMS on a parent domain (such as Open edX Tutor) never collides with Engage cookies. Upgrading from an installation that previously used Django defaults invalidates active browser sessions once; users simply sign in again.
 - **Post-Upgrade Verification**: Every upgrade procedure should conclude with running `python service/manage.py engage_doctor --strict`.
 
 #### Standard Upgrade Procedure (Docker Compose)

@@ -444,13 +444,61 @@ def test_built_spa_from_env_is_used_for_templates_and_static(tmp_path: Path) -> 
     spa_dir.mkdir()
     (spa_dir / "index.html").write_text("<!doctype html>", encoding="utf-8")
 
-    result = _run_with_settings(_SPA_SETTINGS_PROBE, {"ENGAGE_SPA_DIR": str(spa_dir)})
+    repo_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    probe = f"""
+import json, pathlib
+orig_is_file = pathlib.Path.is_file
+def patched_is_file(self):
+    if self == pathlib.Path({str(repo_dist / "index.html")!r}):
+        return False
+    return orig_is_file(self)
+pathlib.Path.is_file = patched_is_file
+import engage.project.settings as s
+print(json.dumps({{
+    "templates": [str(p) for p in s.TEMPLATES[0]["DIRS"]],
+    "static": [str(p) for p in s.STATICFILES_DIRS],
+    "package_templates": str(s.PACKAGE_DIR / "templates"),
+}}))
+"""
+    result = _run_with_settings(probe, {"ENGAGE_SPA_DIR": str(spa_dir)})
 
     assert result.returncode == 0, result.stderr
     found = json.loads(result.stdout)
-    assert str(spa_dir) in found["static"]
+    assert found["static"] == [str(spa_dir)]
     templates = found["templates"]
     assert templates.index(str(spa_dir)) < templates.index(found["package_templates"])
+
+
+def test_spa_staticfiles_dirs_keeps_only_highest_precedence_directory(tmp_path: Path) -> None:
+    """Only one built SPA directory enters STATICFILES_DIRS to avoid duplicate collectstatic."""
+    second_dir = tmp_path / "second_spa"
+    second_dir.mkdir()
+    (second_dir / "index.html").write_text("<!doctype html>", encoding="utf-8")
+
+    repo_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    probe = f"""
+import json, pathlib
+orig_is_file = pathlib.Path.is_file
+forced_present = {{
+    pathlib.Path({str(repo_dist / "index.html")!r}),
+    pathlib.Path({str(second_dir / "index.html")!r}),
+}}
+def patched_is_file(self):
+    if self in forced_present:
+        return True
+    return orig_is_file(self)
+pathlib.Path.is_file = patched_is_file
+import engage.project.settings as s
+print(json.dumps({{
+    "static": [str(p) for p in s.STATICFILES_DIRS],
+    "templates": [str(p) for p in s.TEMPLATES[0]["DIRS"]],
+}}))
+"""
+    result = _run_with_settings(probe, {"ENGAGE_SPA_DIR": str(second_dir)})
+    assert result.returncode == 0, result.stderr
+    found = json.loads(result.stdout)
+    assert found["static"] == [str(repo_dist)]
+    assert str(second_dir) not in found["templates"]
 
 
 @pytest.mark.django_db

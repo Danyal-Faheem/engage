@@ -1,21 +1,28 @@
 """Unit tests for identity services and Open edX OAuth2 adapter."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs
 
 import jwt
 import pytest
-from authlib.integrations.requests_client import OAuth2Session
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db.models import QuerySet
 
 from engage.events.models import Attendance, Event, Registration
+from engage.http_guard import GuardedResponse, GuardError
 from engage.identity.adapters import get_adapter
 from engage.identity.adapters.base import Profile
-from engage.identity.adapters.openedx import OpenEdxOAuthAdapter, OpenEdxOAuthError
+from engage.identity.adapters.openedx import (
+    MAX_BODY_BYTES,
+    OpenEdxOAuthAdapter,
+    OpenEdxOAuthError,
+    _http,
+)
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import (
     IdentityConflictError,
@@ -595,15 +602,6 @@ def test_openedx_adapter_exchange_with_verified_jwt(
     private_key, jwk = _generate_rsa_key_pair()
     jwks_data = {"keys": [jwk]}
 
-    # Mock JWKS endpoint
-    def mock_get(url: str, **kwargs: object) -> MagicMock:
-        if "jwks.json" in url:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = jwks_data
-            return mock_resp
-        raise ValueError(f"Unexpected GET {url}")
-
     # Generate test JWT
     now = datetime.now(tz=UTC)
     claims = {
@@ -625,59 +623,71 @@ def test_openedx_adapter_exchange_with_verified_jwt(
         headers={"kid": "test-key-id-1"},
     )
 
-    adapter = OpenEdxOAuthAdapter(login_provider)
+    calls: list[tuple[str, str, dict[str, Any]]] = []
 
-    with (
-        patch("requests.get", side_effect=mock_get) as mock_http_get,
-        patch.object(
-            OAuth2Session,
-            "fetch_token",
-            return_value={"access_token": encoded_jwt, "token_type": "JWT"},
-        ) as mock_fetch,
-    ):
+    def mock_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        calls.append((method, url, kwargs))
+        if "jwks.json" in url:
+            return GuardedResponse(200, json.dumps(jwks_data).encode(), {})
+        if url.endswith("/oauth2/access_token"):
+            return GuardedResponse(
+                200,
+                json.dumps({"access_token": encoded_jwt, "token_type": "JWT"}).encode(),
+                {},
+            )
+        raise ValueError(f"Unexpected {method} {url}")
+
+    adapter = OpenEdxOAuthAdapter(login_provider)
+    assert adapter._use_guard is True
+
+    with patch("engage.identity.adapters.openedx.guarded_request", side_effect=mock_guarded):
         profile = adapter.exchange(
             code="test_code",
             code_verifier="test_verifier",
             redirect_uri="https://engage.example.edu/auth/callback/",
         )
 
-    assert mock_fetch.call_args.kwargs["token_type"] == "jwt"
-    assert mock_fetch.call_args.kwargs["asymmetric_jwt"] == "true"
+    token_call = next(c for c in calls if c[1].endswith("/oauth2/access_token"))
+    form = parse_qs(token_call[2]["body"].decode())
+    assert form["token_type"] == ["jwt"]
+    assert form["asymmetric_jwt"] == ["true"]
+    assert all(call[2]["max_bytes"] == MAX_BODY_BYTES for call in calls)
     # Verified locally, so the User API is never called.
-    assert not any("/api/user/v1/" in call.args[0] for call in mock_http_get.call_args_list)
+    assert not any("/api/user/v1/" in call[1] for call in calls)
     assert profile.external_user_id == "12345"
     assert profile.username == "janedoe"
     assert profile.email == "jane@example.edu"
     assert profile.name == "Jane Doe"
 
 
-def _user_api_mock_get(me_username: str, account: dict[str, object]) -> object:
-    """Build a requests.get stand-in: JWKS 404, /me returns only username, accounts the account.
+def _user_api_guarded(
+    me_username: str,
+    account: dict[str, object],
+    *,
+    access_token: str = "token_xyz",
+    token_type: str = "Bearer",
+    calls: list[tuple[str, str, dict[str, Any]]] | None = None,
+) -> Any:
+    """Build a guarded_request stand-in: JWKS 404, token endpoint, /me, and /accounts."""
 
-    Args:
-        me_username: Username returned by GET /api/user/v1/me.
-        account: JSON body returned by GET /api/user/v1/accounts/{username}.
-
-    Returns:
-        Callable suitable for patching requests.get.
-    """
-
-    def mock_get(url: str, **kwargs: object) -> MagicMock:
-        mock_resp = MagicMock()
+    def mock_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        if calls is not None:
+            calls.append((method, url, kwargs))
         if "jwks.json" in url:
-            mock_resp.status_code = 404
-            return mock_resp
+            return GuardedResponse(404, b"", {})
+        if url.endswith("/oauth2/access_token"):
+            return GuardedResponse(
+                200,
+                json.dumps({"access_token": access_token, "token_type": token_type}).encode(),
+                {},
+            )
         if url.endswith("/api/user/v1/me"):
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {"username": me_username}
-            return mock_resp
+            return GuardedResponse(200, json.dumps({"username": me_username}).encode(), {})
         if "/api/user/v1/accounts/" in url:
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = account
-            return mock_resp
-        raise ValueError(f"Unexpected GET {url}")
+            return GuardedResponse(200, json.dumps(account).encode(), {})
+        raise ValueError(f"Unexpected {method} {url}")
 
-    return mock_get
+    return mock_guarded
 
 
 @pytest.mark.django_db
@@ -697,18 +707,12 @@ def test_openedx_adapter_exchange_fallback_to_user_api(
         "email": "api@example.edu",
         "name": "API User",
     }
-    mock_get = _user_api_mock_get("api_user", account)
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    mock_guarded = _user_api_guarded("api_user", account, token_type=token_type, calls=calls)
 
     adapter = OpenEdxOAuthAdapter(login_provider)
 
-    with (
-        patch("requests.get", side_effect=mock_get) as mock_http_get,
-        patch.object(
-            OAuth2Session,
-            "fetch_token",
-            return_value={"access_token": "token_xyz", "token_type": token_type},
-        ),
-    ):
+    with patch("engage.identity.adapters.openedx.guarded_request", side_effect=mock_guarded):
         profile = adapter.exchange(
             code="test_code",
             code_verifier="test_verifier",
@@ -720,14 +724,15 @@ def test_openedx_adapter_exchange_fallback_to_user_api(
     assert profile.email == "api@example.edu"
     assert profile.name == "API User"
     # Without a published JWKS the token is not asymmetric, so the request must not ask for it.
-    assert "asymmetric_jwt" not in mock_http_get.call_args_list[0].kwargs
-    user_api_calls = [c for c in mock_http_get.call_args_list if "/api/user/v1/" in c.args[0]]
-    assert [c.args[0] for c in user_api_calls] == [
+    token_call = next(c for c in calls if c[1].endswith("/oauth2/access_token"))
+    assert b"asymmetric_jwt" not in token_call[2]["body"]
+    user_api_calls = [c for c in calls if "/api/user/v1/" in c[1]]
+    assert [c[1] for c in user_api_calls] == [
         "https://lms.example.edu/api/user/v1/me",
         "https://lms.example.edu/api/user/v1/accounts/api_user",
     ]
     for call in user_api_calls:
-        assert call.kwargs["headers"] == {"Authorization": f"{scheme} token_xyz"}
+        assert call[2]["headers"] == {"Authorization": f"{scheme} token_xyz"}
 
 
 @pytest.mark.django_db
@@ -737,16 +742,11 @@ def test_openedx_adapter_fallback_rejects_account_for_other_user(
     """Verify an accounts response naming a different user than /me is rejected."""
     cache.clear()
     monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
-    mock_get = _user_api_mock_get("learner", {"id": 9999, "username": "someone_else"})
+    mock_guarded = _user_api_guarded("learner", {"id": 9999, "username": "someone_else"})
 
     adapter = OpenEdxOAuthAdapter(login_provider)
     with (
-        patch("requests.get", side_effect=mock_get),
-        patch.object(
-            OAuth2Session,
-            "fetch_token",
-            return_value={"access_token": "token_xyz", "token_type": "Bearer"},
-        ),
+        patch("engage.identity.adapters.openedx.guarded_request", side_effect=mock_guarded),
         pytest.raises(OpenEdxOAuthError, match="different username than /me"),
     ):
         adapter.exchange(
@@ -762,7 +762,10 @@ def test_openedx_adapter_exchange_failure_raises_error(login_provider: LoginProv
     adapter = OpenEdxOAuthAdapter(login_provider)
     with (
         patch.object(OpenEdxOAuthAdapter, "_get_jwks", return_value=None),
-        patch.object(OAuth2Session, "fetch_token", side_effect=Exception("Connection refused")),
+        patch(
+            "engage.identity.adapters.openedx.guarded_request",
+            side_effect=GuardError("connection_failed"),
+        ),
         pytest.raises(OpenEdxOAuthError, match="Failed to exchange authorization code"),
     ):
         adapter.exchange(
@@ -845,16 +848,6 @@ def test_openedx_adapter_expired_jwt_rejected(
     jwks_data = {"keys": [jwk]}
 
     account = {"id": 555, "username": "expired_jwt_fallback"}
-    user_api_get = _user_api_mock_get("expired_jwt_fallback", account)
-
-    def mock_get(url: str, **kwargs: object) -> MagicMock:
-        if "jwks.json" in url:
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = jwks_data
-            return mock_resp
-        return user_api_get(url, **kwargs)
-
     now = datetime.now(tz=UTC)
     claims = {
         "iss": "https://lms.example.edu/oauth2",
@@ -866,16 +859,20 @@ def test_openedx_adapter_expired_jwt_rejected(
     expired_jwt = jwt.encode(
         claims, private_key, algorithm="RS512", headers={"kid": "test-key-id-1"}
     )
+    user_api_guarded = _user_api_guarded(
+        "expired_jwt_fallback",
+        account,
+        access_token=expired_jwt,
+        token_type="Bearer",
+    )
+
+    def mock_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        if "jwks.json" in url:
+            return GuardedResponse(200, json.dumps(jwks_data).encode(), {})
+        return user_api_guarded(method, url, **kwargs)
 
     adapter = OpenEdxOAuthAdapter(login_provider)
-    with (
-        patch("requests.get", side_effect=mock_get),
-        patch.object(
-            OAuth2Session,
-            "fetch_token",
-            return_value={"access_token": expired_jwt, "token_type": "Bearer"},
-        ),
-    ):
+    with patch("engage.identity.adapters.openedx.guarded_request", side_effect=mock_guarded):
         profile = adapter.exchange(
             code="test_code",
             code_verifier="test_verifier",
@@ -894,15 +891,13 @@ def test_openedx_adapter_jwks_negative_caching(
     cache.clear()
     call_count = 0
 
-    def mock_get(url: str, **kwargs: object) -> MagicMock:
+    def mock_guarded(method: str, url: str, **kwargs: Any) -> GuardedResponse:
         nonlocal call_count
         call_count += 1
-        mock_resp = MagicMock()
-        mock_resp.status_code = 404
-        return mock_resp
+        return GuardedResponse(404, b"", {})
 
     adapter = OpenEdxOAuthAdapter(login_provider)
-    with patch("requests.get", side_effect=mock_get):
+    with patch("engage.identity.adapters.openedx.guarded_request", side_effect=mock_guarded):
         res1 = adapter._get_jwks()
         res2 = adapter._get_jwks()
 
@@ -910,6 +905,75 @@ def test_openedx_adapter_jwks_negative_caching(
     assert res2 is None
     # Network hit only once due to 60-second negative caching
     assert call_count == 1
+
+
+@pytest.mark.django_db
+def test_openedx_adapter_refuses_ssrf_redirects_and_oversized_responses(
+    settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Public Open edX refuses private IPs; internal_base_url enforces redirect/size bounds."""
+    monkeypatch.setenv("TEST_SECRET_KEY_ENV", "dummy-secret")
+    settings.DEBUG = False
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False
+
+    private_provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Private Open edX",
+        base_url="https://10.0.0.5",
+        client_id="cid",
+        client_secret_env="TEST_SECRET_KEY_ENV",
+    )
+    private_adapter = OpenEdxOAuthAdapter(private_provider)
+    assert private_adapter._use_guard is True
+    with patch("engage.http_guard._connection_pool") as mock_pool:
+        with pytest.raises(OpenEdxOAuthError, match="host_refused"):
+            private_adapter.exchange("code", "verifier", "https://engage.example.edu/cb/")
+        assert mock_pool.call_count == 0
+
+    internal_provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Tutor Open edX",
+        base_url="https://lms.example.edu",
+        internal_base_url="http://lms:8000",
+        client_id="cid",
+        client_secret_env="TEST_SECRET_KEY_ENV",
+    )
+    internal_adapter = OpenEdxOAuthAdapter(internal_provider)
+    assert internal_adapter._use_guard is False
+
+    redirect_resp = MagicMock()
+    redirect_resp.__enter__.return_value = redirect_resp
+    redirect_resp.__exit__.return_value = False
+    redirect_resp.status_code = 302
+    redirect_resp.headers = {}
+
+    with (
+        patch("engage.identity.adapters.openedx.guarded_request") as mock_guard,
+        patch(
+            "engage.identity.adapters.openedx.requests.Session.request",
+            return_value=redirect_resp,
+        ) as mock_req,
+        pytest.raises(OpenEdxOAuthError, match="redirected unexpectedly"),
+    ):
+        _http("GET", internal_adapter.user_api_endpoint, guarded=internal_adapter._use_guard)
+    assert mock_guard.call_count == 0
+    assert mock_req.call_args.kwargs["allow_redirects"] is False
+
+    oversized_resp = MagicMock()
+    oversized_resp.__enter__.return_value = oversized_resp
+    oversized_resp.__exit__.return_value = False
+    oversized_resp.status_code = 200
+    oversized_resp.headers = {}
+    oversized_resp.iter_content.return_value = [b"x" * (MAX_BODY_BYTES + 1)]
+
+    with (
+        patch(
+            "engage.identity.adapters.openedx.requests.Session.request",
+            return_value=oversized_resp,
+        ),
+        pytest.raises(OpenEdxOAuthError, match="too large"),
+    ):
+        _http("GET", internal_adapter.user_api_endpoint, guarded=internal_adapter._use_guard)
 
 
 @pytest.mark.django_db

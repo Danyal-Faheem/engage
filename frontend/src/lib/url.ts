@@ -19,3 +19,21 @@ export function safeHttpUrl(rawUrl: string | null | undefined): string | null {
     return null;
   }
 }
+
+/**
+ * Returns a safe image or media URL for rendering in `src` attributes: accepts normalized
+ * `http:` / `https:` URLs as well as relative `/api/` or `/media/` paths served by Engage, and
+ * rejects unsafe schemes such as `javascript:` or `data:`.
+ *
+ * @param rawUrl - Candidate asset URL string, or `null`/`undefined`.
+ * @returns Normalized URL or relative `/api/`/`/media/` path, or `null` when rejected.
+ */
+export function safeAssetUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/api/") || trimmed.startsWith("/media/")) {
+    return trimmed;
+  }
+  return safeHttpUrl(trimmed);
+}

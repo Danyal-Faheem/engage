@@ -437,7 +437,9 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(dialog).toHaveCount(0);
   });
 
-  test("Flow 21: Add to calendar link serves valid ICS from the backend", async ({ page }) => {
+  test("Flow 21: Add to calendar button downloads valid ICS and surfaces errors", async ({
+    page,
+  }) => {
     await signInAsLearner(page, "/events");
 
     await page.getByText("Autonomous Rover Showcase", { exact: true }).click();
@@ -445,16 +447,38 @@ test.describe("Engage E2E Automation Suite", () => {
       page.getByRole("heading", { level: 1, name: "Autonomous Rover Showcase" }),
     ).toBeVisible();
 
-    const calLink = page.getByRole("link", { name: "Add to calendar" });
-    await expect(calLink).toBeVisible();
-    const href = await calLink.getAttribute("href");
-    expect(href).toMatch(/^\/api\/v1\/events\/[0-9a-f-]+\/calendar\.ics$/);
+    const calButton = page.getByRole("button", { name: "Add to calendar" });
+    await expect(calButton).toBeVisible();
 
-    const response = await page.request.get(href as string);
-    expect(response.status()).toBe(200);
-    expect(response.headers()["content-type"]).toContain("text/calendar");
-    const body = await response.text();
-    expect(body).toContain("Autonomous Rover Showcase");
+    const downloadPromise = page.waitForEvent("download");
+    await calButton.click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^event-[0-9a-f-]+\.ics$/);
+
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const body = Buffer.concat(chunks).toString("utf-8");
+    expect(body).toContain("BEGIN:VCALENDAR");
+    expect(body).toContain("BEGIN:VEVENT");
+    expect(body).toContain("UID:");
+    expect(body).toContain("DTSTART");
+    expect(body).toContain("SUMMARY:Autonomous Rover Showcase");
+    expect(body).toContain("END:VCALENDAR");
+
+    await page.route("**/api/v1/events/*/calendar.ics", (route) =>
+      route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Not found" }),
+      }),
+    );
+    await calButton.click();
+    await expect(page.getByRole("alert")).toContainText(
+      "This calendar file is not available right now.",
+    );
   });
 
   test("Flow 22: Clipboard failure shows an alert on Copy link", async ({ page }) => {

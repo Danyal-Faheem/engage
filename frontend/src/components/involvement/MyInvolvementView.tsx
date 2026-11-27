@@ -1,13 +1,13 @@
 import { Calendar, Check, Copy, ExternalLink, RotateCw } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
-import { copyToClipboard } from "../../lib/clipboard";
 import { pickNextUp } from "../../lib/eventList";
 import { pluralize } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
@@ -55,26 +55,8 @@ export const MyInvolvementView: React.FC = () => {
   const nextUp = pickNextUp(upcoming.data?.pages.flatMap((page) => page.results) ?? [], now);
 
   const [calendarToken, setCalendarToken] = useState<string | null>(null);
-  const [copiedCalendar, setCopiedCalendar] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
-  const isMountedRef = useRef(true);
-  const copyTimerRef = useRef<number | null>(null);
+  const { copied: copiedCalendar, copyFailed, copy } = useCopyFeedback();
   const rotateCalendarTokenMutation = useRotateCalendarToken();
-
-  const clearCopyTimer = useCallback(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      clearCopyTimer();
-    };
-  }, [clearCopyTimer]);
 
   const handleGetCalendarToken = () => {
     rotateCalendarTokenMutation.mutate(undefined, {
@@ -85,25 +67,7 @@ export const MyInvolvementView: React.FC = () => {
   };
 
   const handleCopyCalendarUrl = async (url: string) => {
-    clearCopyTimer();
-    setCopyFailed(false);
-    const ok = await copyToClipboard(url);
-    if (!isMountedRef.current) return;
-    clearCopyTimer();
-    if (ok) {
-      setCopiedCalendar(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedCalendar(false);
-      }, 2000);
-    } else {
-      setCopiedCalendar(false);
-      setCopyFailed(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopyFailed(false);
-      }, 4000);
-    }
+    await copy(url);
   };
 
   const heading = (

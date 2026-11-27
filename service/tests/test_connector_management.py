@@ -21,7 +21,15 @@ from engage.connectors.models import (
     Program,
     SyncJob,
 )
+from engage.events.models import Event
 from engage.identity.models import LoginProvider
+from engage.lti.models import (
+    AgsScoreJob,
+    EventLineItem,
+    LTIContext,
+    LTIDeployment,
+    LTIRegistration,
+)
 from engage.organizations.models import Membership, Organization
 
 
@@ -522,3 +530,113 @@ def test_course_data_endpoint_shows_own_mirror_data_without_lms_identifiers(
     assert ext_user.external_user_id not in raw
     assert ext_user.username not in raw
     assert connector_hierarchy["course"].external_id not in raw
+
+
+@pytest.mark.django_db
+def test_forget_purges_connector_ags_jobs_and_preserves_unrelated_registrations(
+    connector: Connector, connector_hierarchy: dict[str, Any], test_user: User
+) -> None:
+    """engage_forget_lms_user counts AGS jobs in dry-run and deletes only this connector's."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    reg = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="lti-client-a",
+        auth_login_url="https://lms.example.edu/auth",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    connector.registration = reg
+    connector.save(update_fields=["registration"])
+
+    dep = LTIDeployment.objects.create(registration=reg, deployment_id="dep-a")
+    ctx = LTIContext.objects.create(deployment=dep, context_id="ctx-a", title="Course A")
+    course = connector_hierarchy["course"]
+    course.lti_context = ctx
+    course.save(update_fields=["lti_context"])
+
+    now = timezone.now()
+    event = Event.objects.create(
+        organization=connector_hierarchy["course_space"],
+        creator=test_user,
+        title="Lab 1",
+        starts_at=now + timedelta(days=1),
+        ends_at=now + timedelta(days=1, hours=1),
+        status=Event.Status.PUBLISHED,
+    )
+    item = EventLineItem.objects.create(
+        event=event,
+        context=ctx,
+        resource_link_id="rl-a",
+        lineitem_url="https://lms.example.edu/lineitems/1",
+    )
+    job = AgsScoreJob.objects.create(
+        line_item=item,
+        user=test_user,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now,
+    )
+
+    other_reg = LTIRegistration.objects.create(
+        issuer="https://other.example.edu",
+        client_id="lti-client-b",
+        auth_login_url="https://other.example.edu/auth",
+        auth_token_url="https://other.example.edu/token",
+        platform_jwks_url="https://other.example.edu/jwks",
+    )
+    other_dep = LTIDeployment.objects.create(registration=other_reg, deployment_id="dep-b")
+    other_ctx = LTIContext.objects.create(
+        deployment=other_dep, context_id="ctx-b", title="Course B"
+    )
+    other_org = Organization.objects.create(
+        name="Other Course",
+        slug="other-course",
+        created_by=test_user,
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    other_event = Event.objects.create(
+        organization=other_org,
+        creator=test_user,
+        title="Other Event",
+        starts_at=now + timedelta(days=2),
+        ends_at=now + timedelta(days=2, hours=1),
+        status=Event.Status.PUBLISHED,
+    )
+    other_item = EventLineItem.objects.create(
+        event=other_event,
+        context=other_ctx,
+        resource_link_id="rl-b",
+        lineitem_url="https://other.example.edu/lineitems/2",
+    )
+    other_job = AgsScoreJob.objects.create(
+        line_item=other_item,
+        user=test_user,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now,
+    )
+
+    ext_user = connector_hierarchy["external_user"]
+    dry_out = io.StringIO()
+    call_command(
+        "engage_forget_lms_user",
+        str(connector.id),
+        ext_user.external_user_id,
+        dry_run=True,
+        stdout=dry_out,
+    )
+    assert "[DRY-RUN] AgsScoreJobs: 1 would be deleted." in dry_out.getvalue()
+    assert AgsScoreJob.objects.filter(pk=job.pk).exists()
+    assert AgsScoreJob.objects.filter(pk=other_job.pk).exists()
+
+    exec_out = io.StringIO()
+    call_command(
+        "engage_forget_lms_user",
+        str(connector.id),
+        ext_user.external_user_id,
+        stdout=exec_out,
+    )
+    assert "- 1 AGS score job(s) deleted." in exec_out.getvalue()
+    assert not AgsScoreJob.objects.filter(pk=job.pk).exists()
+    assert AgsScoreJob.objects.filter(pk=other_job.pk).exists()

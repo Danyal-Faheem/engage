@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import logging
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import jwt
 import requests
 from authlib.integrations.requests_client import OAuth2Session
+from django.conf import settings
 from django.core.cache import cache
 
+from engage.http_guard import (
+    STREAM_CHUNK_SIZE,
+    GuardError,
+    ResponseTooLarge,
+    check_declared_length,
+    guarded_request,
+    read_capped_body,
+)
 from engage.identity.models import LoginProvider
 
 from .base import LaunchSubjectCheck, OAuthExchangeError, Profile
@@ -21,9 +32,116 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+CONNECT_TIMEOUT = 3.0
+READ_TIMEOUT = 10.0
+MAX_BODY_BYTES = 256 * 1024
+
 
 class OpenEdxOAuthError(OAuthExchangeError):
     """Exception raised when Open edX OAuth2 exchange or verification fails."""
+
+
+def _http(
+    method: str,
+    url: str,
+    *,
+    data: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    guarded: bool = False,
+) -> tuple[int, bytes]:
+    """Send one HTTP request with timeouts, no redirects, and a response size cap.
+
+    Args:
+        method: HTTP method.
+        url: Absolute Open edX URL.
+        data: Optional form fields for a POST body.
+        headers: Optional request headers.
+        guarded: When True, route the request through ``engage.http_guard.guarded_request``.
+
+    Returns:
+        HTTP status code and bounded response body bytes.
+
+    Raises:
+        OpenEdxOAuthError: If URL validation, redirect refusal, transport, or size checks fail.
+    """
+    if guarded:
+        req_headers = dict(headers or {})
+        body_bytes = urlencode(data).encode("utf-8") if data is not None else None
+        if body_bytes is not None:
+            req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        allow_private = bool(settings.DEBUG) and bool(
+            getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
+        )
+        try:
+            guarded_resp = guarded_request(
+                method,
+                url,
+                max_bytes=MAX_BODY_BYTES,
+                headers=req_headers,
+                body=body_bytes,
+                allow_http=bool(settings.DEBUG),
+                allow_private=allow_private,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            )
+        except (GuardError, ResponseTooLarge) as exc:
+            detail = exc.reason if isinstance(exc, GuardError) else "response_too_large"
+            raise OpenEdxOAuthError(f"Open edX request failed ({detail}).") from exc
+        return guarded_resp.status_code, guarded_resp.body
+
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.request(
+                method,
+                url,
+                data=data,
+                headers=headers,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+                allow_redirects=False,
+                stream=True,
+            )
+            try:
+                if 300 <= response.status_code < 400:
+                    raise OpenEdxOAuthError("Open edX request redirected unexpectedly.")
+                check_declared_length(response.headers.get("Content-Length"), MAX_BODY_BYTES)
+                raw_content = getattr(response, "_content", None)
+                if response.raw is None and isinstance(raw_content, bytes):
+                    if len(raw_content) > MAX_BODY_BYTES:
+                        raise ResponseTooLarge(MAX_BODY_BYTES)
+                    body = raw_content
+                else:
+                    body = read_capped_body(
+                        response.iter_content(STREAM_CHUNK_SIZE), MAX_BODY_BYTES
+                    )
+                return response.status_code, body
+            finally:
+                if response.raw is not None:
+                    response.close()
+    except ResponseTooLarge as exc:
+        raise OpenEdxOAuthError("Open edX response was too large.") from exc
+    except requests.RequestException as exc:
+        raise OpenEdxOAuthError(f"Open edX request failed: {type(exc).__name__}") from exc
+
+
+def _json_object(body: bytes) -> dict[str, Any]:
+    """Decode a JSON object response body.
+
+    Args:
+        body: Raw response bytes.
+
+    Returns:
+        Decoded JSON dictionary.
+
+    Raises:
+        OpenEdxOAuthError: If the body is not valid UTF-8 JSON or not a JSON object.
+    """
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise OpenEdxOAuthError("Open edX returned an invalid JSON response.") from exc
+    if not isinstance(data, dict):
+        raise OpenEdxOAuthError("Open edX returned an unexpected response.")
+    return data
 
 
 class OpenEdxOAuthAdapter:
@@ -67,6 +185,7 @@ class OpenEdxOAuthAdapter:
         """
         self.provider = provider
         self.base_url = provider.base_url.rstrip("/")
+        self._use_guard = not bool(provider.internal_base_url)
 
     @property
     def backend_base_url(self) -> str:
@@ -149,30 +268,39 @@ class OpenEdxOAuthAdapter:
         Raises:
             OpenEdxOAuthError: If token request or profile extraction fails.
         """
-        session = OAuth2Session(
-            client_id=self.provider.client_id,
-            client_secret=self.provider.client_secret,
-        )
         # Without asymmetric_jwt (and unless the client is restricted) the LMS signs the JWT with an
         # HMAC secret that is not in the JWKS. Request RS512 only when a JWKS exists to verify it.
-        asymmetric = {"asymmetric_jwt": "true"} if self._get_jwks() else {}
+        form: dict[str, str] = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+            "token_type": "jwt",
+        }
+        if self._get_jwks():
+            form["asymmetric_jwt"] = "true"
+        basic_raw = f"{self.provider.client_id}:{self.provider.client_secret}".encode()
+        basic_token = base64.b64encode(basic_raw).decode("ascii")
         try:
-            token_data = session.fetch_token(
+            status, body = _http(
+                "POST",
                 self.token_endpoint,
-                grant_type="authorization_code",
-                code=code,
-                redirect_uri=redirect_uri,
-                code_verifier=code_verifier,
-                token_type="jwt",
-                timeout=10,
-                **asymmetric,
+                data=form,
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": f"Basic {basic_token}",
+                },
+                guarded=self._use_guard,
             )
-        except Exception as exc:
+            if status != 200:
+                raise OpenEdxOAuthError(f"Token endpoint returned status {status}.")
+            token_data = _json_object(body)
+        except OpenEdxOAuthError as exc:
             logger.warning("Open edX token exchange failed: %s", exc)
             raise OpenEdxOAuthError(f"Failed to exchange authorization code: {exc}") from exc
 
         access_token = token_data.get("access_token")
-        if not access_token:
+        if not isinstance(access_token, str) or not access_token:
             raise OpenEdxOAuthError("Token response did not contain an access_token.")
 
         # Attempt 1: Decode JWT access token via JWKS
@@ -182,7 +310,10 @@ class OpenEdxOAuthAdapter:
 
         # Attempt 2: Fall back to Open edX User API endpoints
         logger.info("Falling back to Open edX User API profile retrieval")
-        return self._fetch_user_api_profile(access_token, token_data.get("token_type", ""))
+        token_type = token_data.get("token_type", "")
+        return self._fetch_user_api_profile(
+            access_token, token_type if isinstance(token_type, str) else ""
+        )
 
     def _cache_key(self) -> str:
         """Compute safe cache key for this provider's JWKS."""
@@ -197,15 +328,18 @@ class OpenEdxOAuthAdapter:
         """
         cache_key = self._cache_key()
         try:
-            resp = requests.get(self.jwks_endpoint, timeout=5)
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, dict) and "keys" in data:
+            status, body = _http(
+                "GET",
+                self.jwks_endpoint,
+                headers={"Accept": "application/json"},
+                guarded=self._use_guard,
+            )
+            if status == 200:
+                data = _json_object(body)
+                if "keys" in data:
                     cache.set(cache_key, data, timeout=self.JWKS_CACHE_TIMEOUT)
                     return data
-            logger.info(
-                "JWKS endpoint returned status %s; negative caching for 60s", resp.status_code
-            )
+            logger.info("JWKS endpoint returned status %s; negative caching for 60s", status)
             cache.set(cache_key, {"keys": []}, timeout=self.JWKS_NEGATIVE_CACHE_TIMEOUT)
         except Exception as exc:
             logger.warning(
@@ -310,12 +444,11 @@ class OpenEdxOAuthAdapter:
         Raises:
             OpenEdxOAuthError: If the response status is not 200.
         """
-        resp = requests.get(url, headers=headers, timeout=10)
-        if resp.status_code != 200:
-            detail = resp.text[:200].strip() if resp.text else "No response body"
-            raise OpenEdxOAuthError(f"User API returned status {resp.status_code}: {detail}")
-        data: dict[str, Any] = resp.json()
-        return data
+        status, body = _http("GET", url, headers=headers, guarded=self._use_guard)
+        if status != 200:
+            detail = body[:200].decode("utf-8", "replace").strip() if body else "No response body"
+            raise OpenEdxOAuthError(f"User API returned status {status}: {detail}")
+        return _json_object(body)
 
     def _fetch_user_api_profile(self, access_token: str, token_type: str) -> Profile:
         """Fetch profile from Open edX REST User API.

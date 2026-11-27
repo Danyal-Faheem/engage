@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import requests
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import redirect
 from django.urls import reverse
@@ -170,6 +171,7 @@ def launch_view(request: HttpRequest) -> HttpResponse:
         accept_multiple=request.GET.get("accept_multiple") == "1",
         engage_target=request.GET.get("engage_target", ""),
         course_key=course_key,
+        return_url=request.GET.get("return_url", "") if settings.DEBUG else "",
     )
     params = {
         "iss": issuer,

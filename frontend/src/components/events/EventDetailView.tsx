@@ -8,18 +8,21 @@
 
 import { Calendar, CalendarClock, Link2, MapPin, Users } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCancelRsvpEvent, useEvent, useRsvpEvent } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
-import { copyToClipboard } from "../../lib/clipboard";
+import { fetchEventCalendarIcs } from "../../lib/api";
+import { saveBlob } from "../../lib/download";
 import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
 import type { CampusEvent } from "../../types";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { OrganizationLogo } from "../common/OrganizationLogo";
@@ -132,26 +135,10 @@ export const EventDetailView: React.FC = () => {
   const { user } = useAuth();
   const now = useNow();
 
-  const [copiedShare, setCopiedShare] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const { copied: copiedShare, copyFailed, copy } = useCopyFeedback();
+  const [isDownloadingCalendar, setIsDownloadingCalendar] = useState(false);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
-  const isMountedRef = useRef(true);
-  const copyTimerRef = useRef<number | null>(null);
-
-  const clearCopyTimer = useCallback(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      clearCopyTimer();
-    };
-  }, [clearCopyTimer]);
 
   const { data: event, isLoading, isError } = useEvent(id, contextId);
   const { data: involvement } = useInvolvement();
@@ -162,24 +149,22 @@ export const EventDetailView: React.FC = () => {
   const backPath = contextId ? `/c/${contextId}/events` : "/events";
 
   const handleCopyShare = async () => {
-    clearCopyTimer();
-    setCopyFailed(false);
-    const ok = await copyToClipboard(window.location.href);
-    if (!isMountedRef.current) return;
-    clearCopyTimer();
-    if (ok) {
-      setCopiedShare(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedShare(false);
-      }, 2000);
-    } else {
-      setCopiedShare(false);
-      setCopyFailed(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopyFailed(false);
-      }, 4000);
+    await copy(window.location.href);
+  };
+
+  const handleDownloadCalendar = async () => {
+    if (!event) return;
+    setIsDownloadingCalendar(true);
+    setCalendarError(null);
+    try {
+      const { blob, filename } = await fetchEventCalendarIcs(event.id);
+      saveBlob(blob, filename);
+    } catch (error) {
+      setCalendarError(
+        error instanceof Error ? error.message : "Could not download the calendar file. Try again.",
+      );
+    } finally {
+      setIsDownloadingCalendar(false);
     }
   };
 
@@ -297,19 +282,36 @@ export const EventDetailView: React.FC = () => {
               <Link2 className="size-4" aria-hidden="true" />
               <span>{copiedShare ? "Link copied" : "Copy link"}</span>
             </Button>
-            <a
-              href={`/api/v1/events/${event.id}/calendar.ics`}
-              download={`event-${event.id}.ics`}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-control px-3 text-small font-semibold text-link hover:bg-surface-subtle hover:underline"
+            <Button
+              variant="tertiary"
+              isLoading={isDownloadingCalendar}
+              onClick={() => void handleDownloadCalendar()}
             >
               <Calendar className="size-4" aria-hidden="true" />
               <span>Add to calendar</span>
-            </a>
+            </Button>
           </div>
           {copyFailed && (
             <p role="alert" className="text-small text-danger-text">
               Could not copy to clipboard.
             </p>
+          )}
+          {calendarError && (
+            <Alert
+              variant="danger"
+              action={
+                <Button
+                  variant="tertiary"
+                  size="sm"
+                  onClick={() => setCalendarError(null)}
+                  aria-label="Dismiss calendar error"
+                >
+                  Dismiss
+                </Button>
+              }
+            >
+              {calendarError}
+            </Alert>
           )}
         </section>
 

@@ -10,12 +10,14 @@ const VIEWPORTS = [
 const SCHEMES = ["light", "dark"] as const;
 
 /**
- * Waits for network idle, web fonts, and CSS/motion animations before running an axe audit.
+ * Waits for DOM load, pending aria-busy indicators, web fonts, and CSS/motion animations before
+ * running an axe audit.
  *
  * @param page - Playwright page to settle.
  */
 async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("domcontentloaded");
+  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() =>
     Promise.all(document.getAnimations().map((anim) => anim.finished.catch(() => undefined))),

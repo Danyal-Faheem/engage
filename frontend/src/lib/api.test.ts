@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getCsrfToken } from "./api";
+import { ApiError, fetchEventCalendarIcs, getCsrfToken } from "./api";
 
 describe("getCsrfToken", () => {
   afterEach(() => {
@@ -46,5 +46,68 @@ describe("getCsrfToken", () => {
     });
 
     expect(getCsrfToken()).toBeNull();
+  });
+});
+
+describe("fetchEventCalendarIcs", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("downloads blob and filename for valid text/calendar responses", async () => {
+    const icsBlob = new Blob(["BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"], {
+      type: "text/calendar",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(icsBlob, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="event-abc.ics"',
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchEventCalendarIcs("abc");
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/events/abc/calendar.ics", {
+      credentials: "same-origin",
+    });
+    expect(result.filename).toBe("event-abc.ics");
+    await expect(result.blob.text()).resolves.toContain("BEGIN:VCALENDAR");
+  });
+
+  it("throws ApiError on 403/404 without downloading a JSON error as .ics", async () => {
+    for (const status of [403, 404]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ detail: "Not found" }), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          }),
+        ),
+      );
+
+      await expect(fetchEventCalendarIcs("missing")).rejects.toMatchObject({
+        name: "ApiError",
+        status,
+        message: "This calendar file is not available right now.",
+      });
+    }
+  });
+
+  it("throws ApiError when a 200 response is not text/calendar", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("<html>login</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      ),
+    );
+
+    await expect(fetchEventCalendarIcs("abc")).rejects.toBeInstanceOf(ApiError);
   });
 });

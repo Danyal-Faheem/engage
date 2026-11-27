@@ -5,6 +5,7 @@
 
 import { ExternalLink, Globe, Mail } from "lucide-react";
 import type React from "react";
+import { safeHttpUrl } from "../../lib/url";
 import type { Organization, PublicMember } from "../../types";
 import { EmptyState } from "../common/EmptyState";
 import { Skeleton } from "../common/Skeleton";
@@ -31,6 +32,7 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
   isLoadingOfficers,
 }) => {
   const isCourseSpace = organization.kind === "course_space";
+  const safeWebsiteUrl = safeHttpUrl(organization.website_url);
   return (
     <div className="space-y-8">
       {isCourseSpace && <CourseSpaceMembership organization={organization} />}
@@ -46,7 +48,7 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
         ) : (
           <p className="mt-2 text-body text-muted">This club has not added a description yet.</p>
         )}
-        {(organization.contact_email || organization.website_url) && (
+        {(organization.contact_email || safeWebsiteUrl) && (
           <ul className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-body">
             {organization.contact_email && (
               <li>
@@ -59,10 +61,10 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
                 </a>
               </li>
             )}
-            {organization.website_url && (
+            {safeWebsiteUrl && (
               <li>
                 <a
-                  href={organization.website_url}
+                  href={safeWebsiteUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex min-h-11 items-center gap-1.5 text-link hover:underline"

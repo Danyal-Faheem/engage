@@ -1,10 +1,10 @@
 import { Check, Copy, Users } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useId } from "react";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
-import { copyToClipboard } from "../../lib/clipboard";
 import { deriveEventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventTimeRange } from "../../lib/eventTime";
 import type { CampusEvent } from "../../types";
@@ -45,28 +45,10 @@ export const EventCard: React.FC<EventCardProps> = ({
 }) => {
   const { user } = useAuth();
   const contextId = useCourseContext() ?? undefined;
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
-  const isMountedRef = useRef(true);
-  const copyTimerRef = useRef<number | null>(null);
+  const { copied, copyFailed, copy } = useCopyFeedback();
   const rsvpMutation = useRsvpMutation();
   const cancelRsvpMutation = useCancelRsvpMutation();
   const reasonId = useId();
-
-  const clearCopyTimer = useCallback(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      clearCopyTimer();
-    };
-  }, [clearCopyTimer]);
 
   const state = deriveEventRowState(event, checkedIn, now ?? new Date());
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
@@ -74,25 +56,7 @@ export const EventCard: React.FC<EventCardProps> = ({
 
   const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
-    clearCopyTimer();
-    setCopyFailed(false);
-    const ok = await copyToClipboard(event.checkin_pin);
-    if (!isMountedRef.current) return;
-    clearCopyTimer();
-    if (ok) {
-      setCopied(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 2000);
-    } else {
-      setCopied(false);
-      setCopyFailed(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopyFailed(false);
-      }, 4000);
-    }
+    await copy(event.checkin_pin);
   };
 
   const checkInButton = (variant: "primary" | "outline", disabled = false) => (

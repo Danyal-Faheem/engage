@@ -24,6 +24,11 @@ from .models import (
 class SAMLProviderConfigForm(forms.ModelForm):
     """Admin form for SAMLProviderConfig supporting write-only encrypted SP private key input."""
 
+    idp_sso_url = forms.URLField(
+        label="IdP SSO URL",
+        max_length=500,
+        assume_scheme="https",
+    )
     sp_private_key = forms.CharField(
         required=False,
         label="SP signing private key (PEM, stored encrypted)",

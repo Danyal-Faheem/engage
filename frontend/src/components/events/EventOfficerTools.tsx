@@ -5,9 +5,9 @@
 
 import { Ban, Check, ChevronDown, Copy, Radio, RotateCw, Users } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCancelEvent, usePublishEvent, useRotatePin } from "../../hooks/useEvents";
-import { copyToClipboard } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
 import type { CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
@@ -30,27 +30,9 @@ export interface EventOfficerToolsProps {
 export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) => {
   const panelId = useId();
   const [isOpen, setIsOpen] = useState(event.status === "draft");
-  const [copiedPin, setCopiedPin] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
-  const isMountedRef = useRef(true);
-  const copyTimerRef = useRef<number | null>(null);
-
-  const clearCopyTimer = useCallback(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      clearCopyTimer();
-    };
-  }, [clearCopyTimer]);
 
   const rotatePinMutation = useRotatePin();
   const publishMutation = usePublishEvent();
@@ -58,25 +40,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
 
   const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
-    clearCopyTimer();
-    setCopyFailed(false);
-    const ok = await copyToClipboard(event.checkin_pin);
-    if (!isMountedRef.current) return;
-    clearCopyTimer();
-    if (ok) {
-      setCopiedPin(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedPin(false);
-      }, 2000);
-    } else {
-      setCopiedPin(false);
-      setCopyFailed(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopyFailed(false);
-      }, 4000);
-    }
+    await copy(event.checkin_pin);
   };
 
   const closeCancel = () => {

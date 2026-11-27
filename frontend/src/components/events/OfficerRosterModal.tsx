@@ -1,6 +1,7 @@
 import { Ban, Check, CheckCircle2, Copy, Download, RotateCcw } from "lucide-react";
 import type React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   useEventAttendances,
   useEventRegistrations,
@@ -9,7 +10,6 @@ import {
 } from "../../hooks/useEvents";
 import { fetchAttendanceCsv } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
-import { copyToClipboard } from "../../lib/clipboard";
 import { saveBlob } from "../../lib/download";
 import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Alert } from "../common/Alert";
@@ -45,39 +45,19 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   isOpen,
   onClose,
 }) => {
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const { copied, copyFailed, copy, reset: resetCopyFeedback } = useCopyFeedback();
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
   const [isDownloadingCsv, setIsDownloadingCsv] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const isMountedRef = useRef(true);
-  const copyTimerRef = useRef<number | null>(null);
   const eventId = event?.id ?? null;
   const prevEventIdRef = useRef<string | null>(eventId);
-
-  const clearCopyTimer = useCallback(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      clearCopyTimer();
-    };
-  }, [clearCopyTimer]);
 
   useEffect(() => {
     if (!isOpen || prevEventIdRef.current !== eventId) {
       prevEventIdRef.current = eventId;
-      clearCopyTimer();
-      setCopied(false);
-      setCopyFailed(false);
+      resetCopyFeedback();
     }
-  }, [isOpen, eventId, clearCopyTimer]);
+  }, [isOpen, eventId, resetCopyFeedback]);
 
   const { data: attendees, isLoading: isLoadingAttendees } = useEventRegistrations(
     event?.id ?? null,
@@ -93,25 +73,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
 
   const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
-    clearCopyTimer();
-    setCopyFailed(false);
-    const ok = await copyToClipboard(event.checkin_pin);
-    if (!isMountedRef.current) return;
-    clearCopyTimer();
-    if (ok) {
-      setCopied(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 2000);
-    } else {
-      setCopied(false);
-      setCopyFailed(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopyFailed(false);
-      }, 4000);
-    }
+    await copy(event.checkin_pin);
   };
 
   // Downloads only after the file is fetched, so a refused or failed request keeps the dialog open

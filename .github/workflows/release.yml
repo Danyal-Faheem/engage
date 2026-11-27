@@ -13,8 +13,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
         with:
           version: "0.12.3"
           enable-cache: true
@@ -46,13 +46,13 @@ jobs:
       DJANGO_SECRET_KEY: ci-only-secret-key
       ENGAGE_ALLOW_INSECURE_DEV: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
         with:
           version: "0.12.3"
           enable-cache: true
@@ -68,6 +68,8 @@ jobs:
       - run: make typecheck
       - run: make test-postgres
       - run: make frontend-api-check
+        env:
+          DATABASE_URL: ""
       - run: make frontend-qa
       - name: Tutor plugin tests
         run: >-
@@ -75,17 +77,75 @@ jobs:
           uv run --locked --package tutor-contrib-engage --with pytest
           python -m pytest tutor-plugin/tests
 
+  upgrade:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upgrade
+          POSTGRES_PASSWORD: ci-only-postgres-password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upgrade"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:ci-only-postgres-password@localhost:5432/upgrade
+    steps:
+      # The script extracts the pinned baseline commit with git archive, so it needs full history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          version: "0.12.3"
+          enable-cache: true
+      - name: Upgrade from the pre-Stage 6 baseline keeps seeded data
+        run: uv run python service/scripts/verify_upgrade.py
+
+  e2e:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          version: "0.12.3"
+          enable-cache: true
+      - run: npm ci
+        working-directory: frontend
+      - run: uv sync --locked --all-packages --group dev
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: make frontend-e2e E2E_ARGS="--project=chromium"
+
+  moodle-plugin:
+    uses: ./.github/workflows/moodle-plugin.yml
+    permissions:
+      contents: read
+
   docker-release:
-    needs: [validate-tag, verify]
+    needs: [validate-tag, verify, e2e, upgrade, moodle-plugin]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -96,7 +156,7 @@ jobs:
         run: echo "IMAGE_REPOSITORY=ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER_AND_NAME" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE_REPOSITORY }}
           tags: |
@@ -105,7 +165,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       - name: Build and push multi-arch Docker image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: service/Dockerfile
@@ -115,18 +175,18 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
   packages-release:
-    needs: [validate-tag, verify]
+    needs: [validate-tag, verify, e2e, upgrade, moodle-plugin]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
         with:
           version: "0.12.3"
           enable-cache: true
@@ -148,7 +208,7 @@ jobs:
           (cd stage && zip -r -X "../dist/moodle-plugin/local_engage-${version}.zip" engage)
           unzip -l "dist/moodle-plugin/local_engage-${version}.zip" | grep -q ' engage/version.php'
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@40c2ca6ddd77ba2a30bbea8f67409c0f76868d67 # v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           generate_release_notes: true

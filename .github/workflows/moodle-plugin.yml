@@ -3,6 +3,7 @@ name: Moodle plugin
 # Checks the GPL-licensed local_engage companion plugin with moodle-plugin-ci. The plugin is
 # independent of the Engage service (Moodle 5.3 needs PostgreSQL 17), so this only runs when the plugin or this workflow changes.
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     paths:
@@ -51,12 +52,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: plugin
 
       - name: Set up PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@d52fc211a0436f8839a587b3b5b8efddab4744ea # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: ctype, curl, dom, gd, iconv, intl, json, mbstring, openssl, pgsql, pdo_pgsql, simplexml, soap, spl, tokenizer, xml, xmlreader, xmlwriter, zip, sodium

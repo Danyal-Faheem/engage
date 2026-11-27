@@ -325,6 +325,39 @@ def test_launch_can_target_the_unmirrored_course(client: Client) -> None:
     assert spec.course_key == UNMIRRORED_COURSE_KEY
 
 
+@override_settings(ROOT_URLCONF=__name__, DEBUG=True)
+def test_launch_carries_optional_return_url_in_debug_id_token(client: Client) -> None:
+    """Optional return_url on /fake_lms/launch/ sets launch_presentation.return_url under DEBUG."""
+    response = client.get(
+        "/fake_lms/launch/",
+        {
+            "persona": "learner",
+            "kind": "resource",
+            "return_url": "http://localhost:5173/fake_lms/",
+        },
+    )
+    query = parse_qs(urlsplit(response["Location"]).query)
+    spec = LaunchSpec.from_hint(query["lti_message_hint"][0])
+    assert spec.return_url == "http://localhost:5173/fake_lms/"
+    claims = _launch_claims(spec)
+    assert claims["https://purl.imsglobal.org/spec/lti/claim/launch_presentation"] == {
+        "document_target": "window",
+        "return_url": "http://localhost:5173/fake_lms/",
+    }
+
+    with override_settings(DEBUG=False):
+        prod_resp = client.get(
+            "/fake_lms/launch/",
+            {
+                "persona": "learner",
+                "kind": "resource",
+                "return_url": "http://localhost:5173/fake_lms/",
+            },
+        )
+    prod_query = parse_qs(urlsplit(prod_resp["Location"]).query)
+    assert LaunchSpec.from_hint(prod_query["lti_message_hint"][0]).return_url == ""
+
+
 @override_settings(ROOT_URLCONF=__name__)
 def test_authorize_posts_a_signed_id_token_to_the_launch_url(client: Client) -> None:
     """The authorization response posts a signed id_token with the nonce and state echoed."""

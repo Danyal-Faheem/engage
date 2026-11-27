@@ -3,6 +3,7 @@
  */
 
 import type React from "react";
+import { safeAssetUrl } from "../../lib/url";
 import { cn } from "../../lib/utils";
 
 export interface OrganizationLogoProps {
@@ -47,10 +48,11 @@ export const OrganizationLogo: React.FC<OrganizationLogoProps> = ({
   textClassName = "text-sm",
   decorative = false,
 }) => {
-  if (logoUrl) {
+  const safeLogoUrl = safeAssetUrl(logoUrl);
+  if (safeLogoUrl) {
     return (
       <img
-        src={logoUrl}
+        src={safeLogoUrl}
         alt={decorative ? "" : name}
         className={cn("object-cover", className)}
         loading="lazy"

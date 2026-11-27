@@ -20,6 +20,8 @@ mkdir -p "$ARTIFACTS"
 umask 077
 
 if [ -z "${ENGAGE_BIND:-}" ]; then
+  # On Linux Docker, engage-bridge reaches the host via host.docker.internal (bridge gateway, not
+  # 127.0.0.1), so Engage must bind 0.0.0.0 there for the sidecar container to connect.
   if [ "$(uname -s)" = "Darwin" ]; then ENGAGE_BIND="127.0.0.1"; else ENGAGE_BIND="0.0.0.0"; fi
 fi
 ENGAGE_URL="${ENGAGE_URL:-http://localhost:${ENGAGE_PORT}}"
@@ -38,7 +40,20 @@ $ENGAGE_RUN migrate --noinput
 $ENGAGE_RUN engage_rotate_tool_key --if-missing
 $ENGAGE_RUN runserver "${ENGAGE_BIND}:${ENGAGE_PORT}" --noreload > "$ARTIFACTS/engage.log" 2>&1 &
 ENGAGE_PID=$!
-trap 'kill "$ENGAGE_PID" 2>/dev/null || true' EXIT
+cleanup() {
+  kill "$ENGAGE_PID" 2>/dev/null || true
+  wait "$ENGAGE_PID" 2>/dev/null || true
+  if [ -f "$ARTIFACTS/engage.log" ]; then
+    local tmp_log=""
+    if tmp_log="$(mktemp "${ARTIFACTS}/engage.log.XXXXXX")" \
+      && sed -E 's#/lti/register/[^/[:space:]?]+/#/lti/register/[REDACTED]/#g' "$ARTIFACTS/engage.log" > "$tmp_log"; then
+      mv "$tmp_log" "$ARTIFACTS/engage.log"
+    else
+      rm -f "${tmp_log:-}"
+    fi
+  fi
+}
+trap cleanup EXIT
 for _ in $(seq 1 60); do
   curl -fsS "http://127.0.0.1:${ENGAGE_PORT}/healthz" > /dev/null 2>&1 && break
   sleep 1

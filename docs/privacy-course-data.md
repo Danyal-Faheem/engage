@@ -1,10 +1,10 @@
 # Course Data and Privacy
 
-This document is for operators: the people who run an Engage installation connected to an Open edX LMS. It explains what the course connector copies from the LMS, how long the copies are kept, how they are deleted, what people can see, and what you have to decide. It describes what the code does. It is not legal advice, and Engage gives no legal advice.
+This document is for operators: the people who run an Engage installation connected to an LMS (Open edX, Moodle, Canvas, or LTI Advantage). It explains what the course connectors and LTI services copy from the LMS, how long the copies are kept, how they are deleted, what people can see, and what you have to decide. It describes what the code does. It is not legal advice, and Engage gives no legal advice.
 
 ## 1. Who this is for and what it is not
 
-- **For:** the operator of an Engage installation that has a connector to an Open edX LMS, and anyone who answers for that installation's privacy.
+- **For:** the operator of an Engage installation connected to an LMS, and anyone who answers for that installation's privacy.
 - **Not for:** learners and staff who use Engage. What they are told in the product is described in Section 7.
 - **Not legal advice.** Which laws apply to your institution, and what they require, is a decision for you and your legal advisers.
 - **Scope:** the course connector. Engage's own records, such as accounts, events, registrations and memberships, are outside this document, except where the connector creates or changes them.
@@ -39,7 +39,29 @@ Not stored, per LMS user:
 | Cohort assignment type | Not read. Cohort objects are read for `id` and `name` only. |
 | Team descriptions | Not read. Team objects are read for `id` and `name` only. |
 
-Where this happens: `service/src/engage/connectors/adapters/openedx.py`. The adapter reads only the fields above, and the records it hands to the sync service (`RemoteMember`, `RemoteEnrollment`, `RemoteGroup` and `RemoteCourse` in `adapters/base.py`) hold only those fields. Response bodies are held in memory while they are parsed. They are not written to the database or to logs. LMS access tokens are not stored in the database either. They are kept in Django's cache, and because the project sets no `CACHES` value, that is Django's default in-process cache.
+Where this happens: `service/src/engage/connectors/adapters/openedx.py`, `moodle.py`, `canvas.py`, and `lti_nrps.py`. Each adapter reads only the fields it needs, and the records it hands to the sync service (`RemoteMember`, `RemoteEnrollment`, `RemoteGroup` and `RemoteCourse` in `adapters/base.py`) hold only those fields. Response bodies are held in memory while they are parsed. They are not written to the database or to logs. Runtime LMS access tokens (Open edX client-credentials tokens and LTI Advantage access tokens) are not stored in persistent connector or model tables or written to logs; instead, they reside transiently until TTL expiry in Django's configured cache, which defaults in production (`DJANGO_DEBUG=0`) to `DatabaseCache` (`engage_cache` table), or uses Redis when `ENGAGE_CACHE_URL` (`redis://` / `rediss://`) is set, or an owner-only (`0700`) file cache directory when `ENGAGE_CACHE_DIR` is set (`LocMemCache` is used only when `DJANGO_DEBUG=1` without `ENGAGE_CACHE_URL`/`ENGAGE_CACHE_DIR`). Moodle connect-wizard credentials are stored encrypted in the database using `ENGAGE_SECRETS_KEY`.
+
+### 2.1 LTI Advantage NRPS 2.0
+
+For launched courses where no native connector applies, Engage can automatically create and sync a course space using LTI Advantage Names and Role Provisioning Services (NRPS 2.0, `Connector.Kind.LTI_NRPS` in `service/src/engage/connectors/adapters/lti_nrps.py`).
+
+- **Opt-in control:** controlled per registration by `LTIRegistration.nrps_auto_mirror` (defaults to `True`; configurable when approving a Dynamic Registration and in the Django admin).
+- **Minimal roster fields stored:** only `user_id` (stored in `ExternalUser.external_user_id` up to 512 characters, linked via `LTIIdentity` rather than a `LoginProvider`), context membership `roles` mapped to `learner` or `teaching_staff` (non-membership, `Observer`, and `Mentor` roles are ignored), and `status` (`Active` vs `Inactive`/`Deleted`). `ExternalUser.username` is left blank (`""`); email addresses, names, grades, and progress are not stored.
+- **Retention and deletion:** follows the same `ENGAGE_SYNC_RETENTION_DAYS` (30-day) / `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180-day) rules under `engage_purge_expired`, and `engage_connector_purge` / `engage_forget_lms_user`.
+
+### 2.2 Canvas
+
+The Canvas connector (`service/src/engage/connectors/adapters/canvas.py`) reads courses, enrolments, and sections using an account-wide staff API access token (`Connector` with `kind="canvas"`, optionally scoped to `external_account_id` or the root account).
+
+- **Identifiers:** `ExternalUser.external_user_id` stores the immutable Canvas `user_id`; `ExternalUser.username` stores the user's `login_id` (matching the Canvas login adapter in `identity/adapters/canvas.py`).
+- **Observer exclusion:** `ObserverEnrollment` rows are explicitly skipped during sync so observers do not receive course enrolments or course-space memberships.
+
+### 2.3 LTI Advantage AGS 2.0
+
+When an event is linked to an LTI context via Deep Linking (`accept_lineitem`) or a coupled launch (`ags_lineitem_url`), Engage queues attendance passback jobs (`AgsScoreJob`) to deliver scores to the platform's Assignment and Grade Services (AGS 2.0) line item (`1.0` for a checked-in attendee, `0.0` when voided), keyed by the user's LTI `sub` (`LTIIdentity.subject`).
+
+- **Retention:** finished `AgsScoreJob` rows (`succeeded`, `failed`, `skipped`) are deleted by `engage_purge_expired` `ENGAGE_SYNC_RETENTION_DAYS` (30 days) after `finished_at`.
+- **Erasure:** `engage_forget_lms_user` also deletes `AgsScoreJob` rows belonging to the forgotten user's linked Engage account on line items tied to that connector or its paired LTI registration.
 
 ## 3. What is copied per course and per group
 
@@ -98,6 +120,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | External user with no enrolment and a linked Engage account | `username` is cleared 30 days after `last_seen_at`. The row keeps its numeric ID and its link. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Archived course | Mirror row deleted 30 days after its last update, with its enrolments, groups and sync jobs. The course space and its events and attendance stay, archived. | Archiving: `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180), or 7 days missing from the LMS. Deletion: `ENGAGE_SYNC_RETENTION_DAYS`. |
 | Finished sync job | Deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Finished AGS score job (`AgsScoreJob`) | `succeeded`, `failed`, and `skipped` rows deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Deep Linking session | Deleted one day after it expires. | Fixed in code |
 | Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
 | Catalogue rows that were never tracked | No rule. | None |
@@ -128,6 +151,7 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 
 - `<external-user-id>` is the numeric LMS account ID, which the External users admin shows as "External user id". The username does not work.
 - Deletes that external user row, its enrolments and its group memberships.
+- When the external user has a linked Engage account, deletes `AgsScoreJob` rows for that user on line items tied to the connector (via its courses or paired LTI registration).
 - Sets sync-created memberships in the connector's spaces to `REMOVED`. Manual memberships are not touched.
 - Keeps the Engage account, its login link, its registrations and its attendance.
 - **This is not durable.** If the person is still enrolled on the LMS, the next sync recreates the rows and moves the `REMOVED` memberships back to active. Remove the enrolment, or retire the LMS account, before you run this command.

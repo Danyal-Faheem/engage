@@ -366,8 +366,6 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if calendar_changed and requested_status != Event.Status.CANCELLED:
         locked.calendar_sequence += 1
     locked.save()
-    if requested_status == Event.Status.PUBLISHED and old_status != Event.Status.PUBLISHED:
-        _notify_event(None, locked, "published")
     return locked
 
 

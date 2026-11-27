@@ -94,6 +94,7 @@ class LaunchSpec:
         accept_multiple: Whether the Deep Linking picker may select several items.
         engage_target: Optional custom ``engage_target`` for a resource launch.
         course_key: Course the launch belongs to, a key of COURSES.
+        return_url: Optional ``launch_presentation.return_url`` override for resource launches.
     """
 
     issuer: str
@@ -103,6 +104,7 @@ class LaunchSpec:
     accept_multiple: bool = False
     engage_target: str = ""
     course_key: str = COURSE_KEY
+    return_url: str = ""
 
     def to_hint(self) -> str:
         """Encode the spec as an unpadded base64url JSON string.
@@ -206,6 +208,8 @@ def build_id_token(spec: LaunchSpec, *, nonce: str, return_url: str, data: str) 
         claims[RESOURCE_LINK_CLAIM] = {"id": "robo101-robotics-lab-1", "title": "Robotics Lab 1"}
         if spec.engage_target:
             claims[CUSTOM_CLAIM] = {"engage_target": spec.engage_target}
+        if spec.return_url:
+            claims[LAUNCH_PRESENTATION_CLAIM]["return_url"] = spec.return_url
     else:
         claims[MESSAGE_TYPE_CLAIM] = "LtiDeepLinkingRequest"
         claims[DEEP_LINKING_SETTINGS_CLAIM] = {

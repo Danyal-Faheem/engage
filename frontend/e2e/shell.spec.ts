@@ -103,36 +103,46 @@ test.describe("course context bar", () => {
   test("renders Back to course with a 44px tap target at 375px and rejects unsafe schemes", async ({
     browser,
   }) => {
-    // fake_lms does not include launch_presentation.return_url on resource launches, so enrich the
-    // live /api/v1/auth/me/ payload with a course return_url after the real LTI launch.
     const context = await browser.newContext({ viewport: PHONE });
-    let injectedUrl = "http://localhost:5173/fake_lms/";
-    await context.route("**/api/v1/auth/me/", async (route) => {
-      const response = await route.fetch();
-      const data = (await response.json()) as {
-        contexts?: Array<{ return_url?: string | null }>;
-      };
-      if (Array.isArray(data.contexts) && data.contexts[0]) {
-        data.contexts[0].return_url = injectedUrl;
-      }
-      await route.fulfill({ response, body: JSON.stringify(data) });
-    });
 
-    const tab = await launchCourseAsLearner(context);
-    const bar = tab.getByTestId("course-bar");
+    // 1. Valid same-origin launch_presentation.return_url renders Back to course with a 44px target.
+    const validTab = await context.newPage();
+    const validQuery = new URLSearchParams({
+      persona: "learner",
+      kind: "resource",
+      return_url: "http://localhost:5173/fake_lms/",
+    });
+    await validTab.goto(`/fake_lms/launch/?${validQuery.toString()}`);
+    await validTab.getByRole("button", { name: "Sign In as Learner" }).click();
+    await validTab.waitForURL(/\/c\/[0-9a-f-]{36}\/$/);
+    await expect(validTab.getByTestId("user-menu")).toBeVisible();
+
+    const bar = validTab.getByTestId("course-bar");
     const backLink = bar.getByRole("link", { name: "Back to course" });
     await expect(backLink).toBeVisible();
     await expect(backLink).toHaveAttribute("href", "http://localhost:5173/fake_lms/");
     const box = await backLink.boundingBox();
     expect(box?.width ?? 0, "mobile back link tap target width").toBeGreaterThanOrEqual(44);
     expect(box?.height ?? 0, "mobile back link tap target height").toBeGreaterThanOrEqual(44);
+    await validTab.close();
 
-    // Non-HTTP(S) schemes like javascript: must not render a link, while keeping the course name.
-    injectedUrl = "javascript:alert(1)";
-    await tab.reload();
-    await expect(bar).toBeVisible();
-    await expect(bar).toContainText(COURSE_SPACE_NAME);
-    await expect(bar.getByRole("link", { name: "Back to course" })).toHaveCount(0);
+    // 2. Unsafe schemes and off-origin return_urls are rejected by the backend on real LTI launches.
+    for (const unsafeUrl of ["javascript:alert(1)", "https://evil.example.com/course"]) {
+      const unsafeTab = await context.newPage();
+      const unsafeQuery = new URLSearchParams({
+        persona: "learner",
+        kind: "resource",
+        return_url: unsafeUrl,
+      });
+      await unsafeTab.goto(`/fake_lms/launch/?${unsafeQuery.toString()}`);
+      await unsafeTab.waitForURL(/\/c\/[0-9a-f-]{36}\/$/);
+
+      const unsafeBar = unsafeTab.getByTestId("course-bar");
+      await expect(unsafeBar).toBeVisible();
+      await expect(unsafeBar).toContainText(COURSE_SPACE_NAME);
+      await expect(unsafeBar.getByRole("link", { name: "Back to course" })).toHaveCount(0);
+      await unsafeTab.close();
+    }
     await context.close();
   });
 });

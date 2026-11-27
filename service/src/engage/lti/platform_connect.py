@@ -57,6 +57,7 @@ RATE_LIMIT_WINDOW_SECONDS = 60
 JWKS_MAX_BYTES = 256 * 1024
 JWKS_TIMEOUT = (3.0, 5.0)
 JWKS_CACHE_TIMEOUT = 300
+JWKS_NEGATIVE_CACHE_TIMEOUT = 60
 MIN_JTI_LENGTH = 16
 MAX_SECRET_LENGTH = 512
 
@@ -306,11 +307,27 @@ def _platform_key(registration: LTIRegistration, kid: str | None) -> Any:  # noq
         key = _matching_rsa_key(cached_keys, kid)
         if key is not None:
             return key
-    keys = _fetch_jwks(registration)
+    miss_key = (
+        f"lti-connect-jwks:miss:{_digest(registration.jwks_url.lower())}:{_digest(kid or '')}"
+    )
+    cached_miss = cache.get(miss_key)
+    if cached_miss:
+        code = (
+            cached_miss
+            if isinstance(cached_miss, str) and cached_miss in _ERRORS
+            else "bad_signature"
+        )
+        raise ConnectError(code)
+    try:
+        keys = _fetch_jwks(registration)
+    except ConnectError as exc:
+        cache.set(miss_key, exc.code, JWKS_NEGATIVE_CACHE_TIMEOUT)
+        raise
     if keys:
         cache.set(cache_key, keys, JWKS_CACHE_TIMEOUT)
     key = _matching_rsa_key(keys, kid)
     if key is None:
+        cache.set(miss_key, "bad_signature", JWKS_NEGATIVE_CACHE_TIMEOUT)
         raise ConnectError("bad_signature")
     return key
 

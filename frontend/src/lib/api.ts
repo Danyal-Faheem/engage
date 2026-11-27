@@ -268,6 +268,44 @@ export async function fetchAttendanceCsv(
 }
 
 /**
+ * Downloads a single event as an iCalendar (.ics) file.
+ *
+ * @param eventId - Campus event UUID.
+ * @returns The `.ics` blob and suggested filename.
+ * @throws ApiError when the backend returns a non-OK status or non-calendar content type.
+ */
+export async function fetchEventCalendarIcs(
+  eventId: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(`/api/v1/events/${eventId}/calendar.ics`, {
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      undefined,
+      undefined,
+      response.status === 403 || response.status === 404
+        ? "This calendar file is not available right now."
+        : `Calendar download failed (HTTP ${response.status}). Try again.`,
+    );
+  }
+  const contentType = response.headers.get("Content-Type") ?? "";
+  if (!contentType.toLowerCase().includes("text/calendar")) {
+    throw new ApiError(
+      response.status,
+      undefined,
+      undefined,
+      "Calendar download returned an unexpected file format. Try again.",
+    );
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  return { blob, filename: match?.[1] ?? `event-${eventId}.ics` };
+}
+
+/**
  * Engage REST API client operations.
  */
 export const api = {

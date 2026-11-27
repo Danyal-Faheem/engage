@@ -771,6 +771,68 @@ def test_jwks_cache_hits_and_refetches_once_on_rotated_kid(
     assert fetch_count == 3
 
 
+def test_jwks_negative_caches_unknown_kid_to_prevent_refetch_amplification(
+    registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated assertions with the same missing kid only fetch JWKS once within TTL."""
+    from django.core.cache import cache
+
+    cache.clear()
+    fetch_count = 0
+
+    def counting_guard(*args: Any, **kwargs: Any) -> GuardedResponse:
+        nonlocal fetch_count
+        fetch_count += 1
+        return GuardedResponse(status_code=200, body=_jwks(_PRIVATE, kid="k1"), headers={})
+
+    monkeypatch.setattr(platform_connect, "guarded_request", counting_guard)
+
+    now = int(time.time())
+    for _ in range(3):
+        body = _body()
+        bogus_tok = jwt.encode(
+            {
+                "iss": ISSUER,
+                "aud": CLIENT_ID,
+                "iat": now,
+                "exp": now + 120,
+                "jti": uuid.uuid4().hex,
+                "bsh": hashlib.sha256(body).hexdigest(),
+            },
+            _OTHER,
+            algorithm="RS256",
+            headers={"kid": "bogus-kid"},
+        )
+        resp = _post(body, bogus_tok)
+        assert (resp.status_code, _error(resp)) == (401, "bad_signature")
+
+    assert fetch_count == 1
+
+
+def test_jwks_negative_cache_preserves_jwks_unavailable_status(
+    registration: LTIRegistration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Transient JWKS fetch failures keep returning 502 jwks_unavailable within TTL."""
+    from django.core.cache import cache
+
+    cache.clear()
+    fetch_count = 0
+
+    def failing_guard(*args: Any, **kwargs: Any) -> GuardedResponse:
+        nonlocal fetch_count
+        fetch_count += 1
+        raise GuardError("connection_failed")
+
+    monkeypatch.setattr(platform_connect, "guarded_request", failing_guard)
+
+    for _ in range(2):
+        body = _body()
+        resp = _post(body, _token(body))
+        assert (resp.status_code, _error(resp)) == (502, "jwks_unavailable")
+
+    assert fetch_count == 1
+
+
 def test_sensitive_variables_decorators_present(registration: LTIRegistration) -> None:
     """Secret-bearing connect functions carry Django @sensitive_variables metadata."""
     body = _body()
