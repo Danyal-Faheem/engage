@@ -9,6 +9,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.audit.services import record
 from engage.connectors.services import link_external_users_for, link_lti_external_users_for
 from engage.events.models import Registration
 from engage.identity.adapters.base import Profile
@@ -239,10 +240,11 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             .first()
         )
 
+        created_identity: LTIIdentity | None = None
         if not existing_identity:
             try:
                 with transaction.atomic():
-                    LTIIdentity.objects.create(
+                    created_identity = LTIIdentity.objects.create(
                         registration=pending.registration,
                         subject=pending.subject,
                         user=oauth_user,
@@ -254,6 +256,18 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
                     .select_related("user")
                     .get(registration=pending.registration, subject=pending.subject)
                 )
+
+        if created_identity is not None:
+            record(
+                "identity.linked",
+                created_identity,
+                actor=oauth_user,
+                changes={
+                    "registration_id": pending.registration_id,
+                    "user_id": oauth_user.pk,
+                    "adopted_from_user_id": None,
+                },
+            )
 
         if existing_identity is not None and existing_identity.user_id != oauth_user.pk:
             # Acquire locks in sorted primary key order to prevent deadlocks (ACT-10)
@@ -324,6 +338,16 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             old_user.is_active = False
             old_user.save(update_fields=["is_active"])
             adopted_from_user_id = old_user.pk
+            record(
+                "identity.linked",
+                existing_identity,
+                actor=locked_oauth_user,
+                changes={
+                    "registration_id": pending.registration_id,
+                    "user_id": locked_oauth_user.pk,
+                    "adopted_from_user_id": adopted_from_user_id,
+                },
+            )
 
     # Run after the adoption transaction commits so Membership <-> ExternalUser locks never invert.
     link_lti_external_users_for(

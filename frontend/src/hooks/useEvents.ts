@@ -126,6 +126,7 @@ export function useRsvpEvent() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -145,6 +146,7 @@ export function useCancelRsvpEvent() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -165,6 +167,7 @@ export function useCheckInEvent() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -199,6 +202,7 @@ export function useManagerCheckIn() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -212,6 +216,7 @@ export function useRotatePin() {
     mutationFn: (eventId: string) => api.events.rotatePin(eventId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -239,6 +244,7 @@ export function usePublishEvent() {
     mutationFn: (eventId: string) => api.events.publish(eventId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -253,6 +259,7 @@ export function useCancelEvent() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }
@@ -290,6 +297,7 @@ export function useUpdateAttendance() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
   });
 }

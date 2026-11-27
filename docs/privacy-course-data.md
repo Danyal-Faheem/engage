@@ -123,6 +123,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | Finished AGS score job (`AgsScoreJob`) | `succeeded`, `failed`, and `skipped` rows deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Finished background job (`Job`) | `succeeded` and `failed` rows deleted 30 days after `finished_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Finished outbound email (`OutboundEmail`) | `sent` and `failed` rows (which hold recipient address, subject, and message body) deleted 30 days after `updated_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Audit log (`AuditEvent`) | Append-only action records (with keyed HMAC-SHA256 `ip_hash` instead of raw IP, and sensitive keys redacted in `changes`) deleted after `at`. | `ENGAGE_AUDIT_RETENTION_DAYS` (default `730`) |
 | Deep Linking session | Deleted one day after it expires. | Fixed in code |
 | Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
 | Catalogue rows that were never tracked | No rule. | None |
@@ -176,6 +177,7 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 
 - **Engage accounts.** The code has no self-service deletion and no erasure command. The Django admin can try to delete a user, but `PROTECT` foreign keys stop it for any user with memberships (`Membership.user`), registrations (`Registration.user`), a login account (`ProviderAccount.user`), an LTI identity or a launch grant. An erasure request for an Engage account is therefore a manual data-model task. The implementation plan records this as a known gap, and the code matches it.
 - Events, registrations, attendance and space memberships. Archived spaces keep them.
+- **Audit events (`AuditEvent`)**: Append-only operational records retain `actor` (set to `NULL` if deleted), `actor_kind`, `action`, `object_type`, `object_id`, `organization`, `request_id`, sanitized `changes` (secrets/tokens/PINs redacted), and an HMAC-SHA256 `ip_hash` keyed with `DJANGO_SECRET_KEY` (never the raw client IP) until `ENGAGE_AUDIT_RETENTION_DAYS` (730 days) elapses and `engage_purge_expired` removes them. Officer API responses (`GET /api/v1/organizations/{id}/audit-events/`) omit `ip_hash` and user email addresses.
 - Database backups. Deleted rows stay in backups until those backups expire under your backup policy.
 - The connector row, until you delete it.
 - Logs. The HTTP client logs URLs without their query strings, so usernames sent as query parameters are not logged by it. The sync logs use job IDs and course keys.

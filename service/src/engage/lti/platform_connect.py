@@ -29,6 +29,8 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
+from engage.audit.models import AuditEvent
+from engage.audit.services import record
 from engage.connectors.models import Connector
 from engage.connectors.services import request_sync, save_connector
 from engage.http_guard import (
@@ -701,6 +703,18 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
             )
         except SecretStoreError as err:
             raise ConnectError(err.code if err.code in _ERRORS else "secrets_key_invalid") from None
+        record(
+            "platform_connect.applied",
+            connector,
+            actor_kind=AuditEvent.ActorKind.PLATFORM_PUSH,
+            ip_address=client_address or None,
+            changes={
+                "registration_id": locked.pk,
+                "connector_id": connector.pk,
+                "login_provider_id": provider.pk if provider is not None else None,
+                "created": created,
+            },
+        )
         transaction.on_commit(lambda: _queue_sync(connector))
     logger.info("Accepted a connect push for registration %s", registration.pk)
     return ConnectResult(

@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from engage.audit.models import AuditEvent
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt
 from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
@@ -59,6 +60,8 @@ class Command(BaseCommand):
         consumed_cutoff = now - timedelta(hours=1)
         retention_days: int = int(getattr(settings, "ENGAGE_SYNC_RETENTION_DAYS", 30))
         retention_cutoff = now - timedelta(days=retention_days)
+        audit_retention_days: int = int(getattr(settings, "ENGAGE_AUDIT_RETENTION_DAYS", 730))
+        audit_cutoff = now - timedelta(days=audit_retention_days)
         deeplink_cutoff = now - timedelta(days=1)
 
         pending_qs = (
@@ -133,6 +136,7 @@ class Command(BaseCommand):
             status=Course.Status.ARCHIVED,
             updated_at__lte=retention_cutoff,
         )
+        audit_qs = AuditEvent.objects.filter(at__lte=audit_cutoff)
 
         models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
             ("PendingLaunch", PendingLaunch, pending_qs),
@@ -151,6 +155,7 @@ class Command(BaseCommand):
             ("Enrollment", Enrollment, enrollment_qs),
             ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Course", Course, course_qs),
+            ("AuditEvent", AuditEvent, audit_qs),
         ]
 
         total_count = 0

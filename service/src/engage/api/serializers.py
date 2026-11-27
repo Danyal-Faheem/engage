@@ -7,6 +7,7 @@ from typing import Any
 from rest_framework import serializers
 
 from engage.accounts.models import User
+from engage.audit.models import AuditEvent
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
@@ -621,3 +622,34 @@ class ThemeSerializer(serializers.Serializer[dict[str, object]]):
     primary = serializers.CharField(read_only=True, allow_null=True)
     logoUrl = serializers.CharField(read_only=True, allow_null=True)  # noqa: N815
     name = serializers.CharField(read_only=True)
+
+
+class AuditEventSerializer(serializers.ModelSerializer):
+    """Read-only serializer for organization audit log entries (omits ip_hash and emails)."""
+
+    actor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AuditEvent
+        fields = (
+            "id",
+            "at",
+            "actor_name",
+            "actor_kind",
+            "action",
+            "object_type",
+            "object_id",
+            "changes",
+            "request_id",
+        )
+        read_only_fields = fields
+
+    def get_actor_name(self, obj: AuditEvent) -> str:
+        """Return display label for the actor without exposing email or hashes."""
+        if obj.actor is not None:
+            return obj.actor.display_name or "Member"
+        if obj.actor_kind == AuditEvent.ActorKind.LMS_SYNC:
+            return "LMS sync"
+        if obj.actor_kind == AuditEvent.ActorKind.PLATFORM_PUSH:
+            return "Platform connect"
+        return "System"

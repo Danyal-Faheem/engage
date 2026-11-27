@@ -29,6 +29,7 @@ import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
 import { type TabItem, Tabs, tabPanelProps } from "../common/Tabs";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
+import { ClubActivityPanel } from "./ClubActivityPanel";
 import { ClubArchiveModal } from "./ClubArchiveModal";
 import { ClubEditModal } from "./ClubEditModal";
 import { ClubManageMenu } from "./ClubManageMenu";
@@ -261,13 +262,16 @@ export const ClubProfileView: React.FC = () => {
           </div>
         )}
         {activeTab === "members" && (
-          <ClubMembersPanel
-            active={regularMembers}
-            removed={removedMembers}
-            isLoadingRemoved={isLoadingRemoved}
-            updatingId={updateMemberStatusMutation.isPending ? updatingMemberId : null}
-            onUpdate={handleUpdateMember}
-          />
+          <div className="space-y-8">
+            <ClubMembersPanel
+              active={regularMembers}
+              removed={removedMembers}
+              isLoadingRemoved={isLoadingRemoved}
+              updatingId={updateMemberStatusMutation.isPending ? updatingMemberId : null}
+              onUpdate={handleUpdateMember}
+            />
+            {canManage && <ClubActivityPanel key={organization.id} orgId={organization.id} />}
+          </div>
         )}
         {activeTab === "requests" && (
           <ClubRequestsPanel

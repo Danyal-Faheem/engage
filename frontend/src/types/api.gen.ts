@@ -997,6 +997,35 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/organizations/{id}/audit-events/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List recent audit events for this organization (officers and campus staff).
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Paginated list of audit log entries for the organization.
+     *
+     *     Raises:
+     *         PermissionDenied: If caller is neither an active officer nor campus staff.
+     */
+    get: operations["organizations_audit_events_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/organizations/{id}/decline-membership/": {
     parameters: {
       query?: never;
@@ -1223,6 +1252,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /**
+     * @description * `user` - User
+     *     * `system` - System
+     *     * `lms_sync` - LMS Sync
+     *     * `platform_push` - Platform Push
+     * @enum {string}
+     */
+    ActorKindEnum: "user" | "system" | "lms_sync" | "platform_push";
     /** @description Serializer for event check-in and attendance records. */
     Attendance: {
       /** Format: uuid */
@@ -1241,6 +1278,21 @@ export interface components {
      * @enum {string}
      */
     AudienceEnum: "campus" | "member";
+    /** @description Read-only serializer for organization audit log entries (omits ip_hash and emails). */
+    AuditEvent: {
+      /** Format: uuid */
+      readonly id: string;
+      /** Format: date-time */
+      readonly at: string;
+      /** @description Return display label for the actor without exposing email or hashes. */
+      readonly actor_name: string;
+      readonly actor_kind: components["schemas"]["ActorKindEnum"];
+      readonly action: string;
+      readonly object_type: string;
+      readonly object_id: string;
+      readonly changes: unknown;
+      readonly request_id: string;
+    };
     /** @description Current user with the session's LTI launch contexts (GET /api/v1/auth/me/). */
     AuthMe: {
       /** Format: uuid */
@@ -1735,6 +1787,21 @@ export interface components {
       website_url?: string;
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
+    };
+    PaginatedAuditEventList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["AuditEvent"][];
     };
     PaginatedDeepLinkCandidateList: {
       /** @example 123 */
@@ -3132,6 +3199,31 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+    };
+  };
+  organizations_audit_events_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedAuditEventList"];
         };
       };
     };

@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import type {
+  AuditEvent,
   Organization,
   OrganizationCategory,
   OrganizationWrite,
@@ -96,6 +97,24 @@ export function useOrganizationMembers(slugOrId?: string | null, status?: string
     queryFn: () =>
       slugOrId ? api.organizations.getMembers(slugOrId, status) : Promise.resolve([]),
     enabled: Boolean(slugOrId),
+  });
+}
+
+/**
+ * Hook for retrieving paginated organization audit log entries (officers and staff only).
+ *
+ * @param slugOrId - Organization slug or UUID.
+ * @param page - 1-based page number.
+ */
+export function useOrganizationAuditEvents(slugOrId?: string | null, page = 1) {
+  return useQuery<PaginatedResponse<AuditEvent>>({
+    queryKey: ["organizations", "audit-events", slugOrId, { page }],
+    queryFn: ({ signal }) =>
+      slugOrId
+        ? api.organizations.getAuditEvents(slugOrId, { page, signal })
+        : Promise.resolve({ count: 0, results: [] }),
+    enabled: Boolean(slugOrId),
+    placeholderData: keepPreviousData,
   });
 }
 

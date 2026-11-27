@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from django.core.exceptions import ImproperlyConfigured
 
 from engage.branding import DEFAULT_NAME, load_brand_settings
+from engage.project.ratelimit import parse_rate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
@@ -113,6 +114,7 @@ INSTALLED_APPS = [
     "engage.connectors",
     "engage.jobs",
     "engage.notifications",
+    "engage.audit",
     "engage.api",
 ]
 
@@ -145,6 +147,7 @@ if ENABLE_FAKE_SSO:
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "engage.project.middleware.RequestObservabilityMiddleware",
     "engage.project.middleware.ContentSecurityPolicyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -348,6 +351,30 @@ STORAGES = {
     "staticfiles": {"BACKEND": staticfiles_backend},
 }
 
+# Only trust X-Forwarded-Proto when a proxy we run sets it; otherwise clients can spoof it.
+SECURE_PROXY_SSL_HEADER = (
+    ("HTTP_X_FORWARDED_PROTO", "https") if _env_bool("ENGAGE_TRUST_PROXY") else None
+)
+
+
+def _validated_rate(name: str, default: str) -> str:
+    """Read and validate a rate-limit setting string using ``parse_rate``."""
+    value = _env(name, default)
+    try:
+        parse_rate(value)
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"Invalid rate format for {name}={value!r}: {exc}") from exc
+    return value
+
+
+ENGAGE_THROTTLE_USER: str = _validated_rate("ENGAGE_THROTTLE_USER", "300/min")
+ENGAGE_THROTTLE_ANON: str = _validated_rate("ENGAGE_THROTTLE_ANON", "60/min")
+ENGAGE_THROTTLE_AUTH_LOGIN: str = _validated_rate("ENGAGE_THROTTLE_AUTH_LOGIN", "30/min")
+ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLBACK", "30/min")
+ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "30/min")
+ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
+ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework.authentication.SessionAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
@@ -360,11 +387,18 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "engage.api.exceptions.custom_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 25,
+    "NUM_PROXIES": 1 if SECURE_PROXY_SSL_HEADER is not None else 0,
     "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.UserRateThrottle",
+        "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.ScopedRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
+        "user": ENGAGE_THROTTLE_USER,
+        "anon": ENGAGE_THROTTLE_ANON,
         "checkin": "10/minute",
+        "calendar_feed": ENGAGE_THROTTLE_CALENDAR_FEED,
+        "export": ENGAGE_THROTTLE_EXPORT,
     },
 }
 
@@ -400,10 +434,6 @@ SESSION_COOKIE_AGE = 8 * 60 * 60
 CSRF_COOKIE_NAME = "engage_csrftoken"
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = not (DEBUG or ENGAGE_INSECURE_LOCAL)
-# Only trust X-Forwarded-Proto when a proxy we run sets it; otherwise clients can spoof it.
-SECURE_PROXY_SSL_HEADER = (
-    ("HTTP_X_FORWARDED_PROTO", "https") if _env_bool("ENGAGE_TRUST_PROXY") else None
-)
 
 EMAIL_BACKEND = _env(
     "ENGAGE_EMAIL_BACKEND",
@@ -426,6 +456,7 @@ ENGAGE_BRAND_LOGO_URL: str = _BRAND["logo_url"]
 ENGAGE_BRAND_NAME: str = _BRAND["name"] or DEFAULT_NAME
 ENGAGE_SPACE_ARCHIVE_AFTER_DAYS = int(_env("ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", "180"))
 ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS", "30"))
+ENGAGE_AUDIT_RETENTION_DAYS: int = int(_env("ENGAGE_AUDIT_RETENTION_DAYS", "730"))
 ENGAGE_SYNC_MAX_ENROLLMENTS: int = int(_env("ENGAGE_SYNC_MAX_ENROLLMENTS", "50000"))
 # Moodle role shortnames that map to course staff and learners (comma separated).
 ENGAGE_MOODLE_STAFF_ROLES: tuple[str, ...] = tuple(
@@ -542,3 +573,59 @@ ENGAGE_SECRETS_KEYS: tuple[str, ...] = tuple(
 )
 
 X_FRAME_OPTIONS = "DENY"
+
+ENGAGE_LOG_FORMAT: str = _env("ENGAGE_LOG_FORMAT", "text").lower()
+if ENGAGE_LOG_FORMAT not in {"text", "json"}:
+    raise ImproperlyConfigured("ENGAGE_LOG_FORMAT must be 'text' or 'json'")
+
+ENGAGE_LOG_LEVEL: str = _env("ENGAGE_LOG_LEVEL", "INFO").upper()
+if ENGAGE_LOG_LEVEL not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+    raise ImproperlyConfigured(
+        "ENGAGE_LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL"
+    )
+
+ENGAGE_METRICS_TOKEN: str = _env("ENGAGE_METRICS_TOKEN")
+ENGAGE_SENTRY_DSN: str = _env("ENGAGE_SENTRY_DSN")
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {
+        "scrub_sensitive": {
+            "()": "engage.project.observability.SensitiveDataFilter",
+        },
+    },
+    "formatters": {
+        "text": {
+            "()": "engage.project.observability.TextLogFormatter",
+            "format": "%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s",
+        },
+        "json": {
+            "()": "engage.project.observability.JsonLogFormatter",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "filters": ["scrub_sensitive"],
+            "formatter": ENGAGE_LOG_FORMAT,
+        },
+    },
+    "root": {
+        "handlers": ["console"],
+        "level": ENGAGE_LOG_LEVEL,
+    },
+    "loggers": {
+        "engage": {
+            "propagate": True,
+        },
+        "django": {
+            "propagate": True,
+        },
+    },
+}
+
+if ENGAGE_SENTRY_DSN:
+    from engage.project.observability import init_sentry as _init_sentry
+
+    _init_sentry(ENGAGE_SENTRY_DSN)

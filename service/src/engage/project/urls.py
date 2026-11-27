@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+import secrets
 from typing import Any, cast
 
 from django.conf import settings
 from django.contrib import admin
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.template.response import TemplateResponse
 from django.urls import include, path, re_path
 from django.utils.decorators import method_decorator
@@ -17,6 +18,7 @@ from django.views.generic import TemplateView
 
 from engage.branding import resolve_theme
 from engage.jobs.health import get_queue_health
+from engage.project.observability import render_metrics_text
 
 _HTML_TAG = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
 _DATA_THEME = re.compile(r"\sdata-theme=(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
@@ -86,6 +88,44 @@ def healthz(request: HttpRequest) -> JsonResponse:
     return JsonResponse({"status": "ok"})
 
 
+def metrics_view(request: HttpRequest) -> HttpResponse:
+    """Expose Prometheus text metrics behind a static bearer token.
+
+    DB-backed metrics (queue depths/ages and sync failure totals) reflect cluster-wide state
+    across Gunicorn workers, while login failure counters and HTTP request duration histograms
+    are per-worker in-process metrics unless running ``GUNICORN_WORKERS=1``.
+
+    Args:
+        request: The incoming HTTP request.
+
+    Returns:
+        Prometheus 0.0.4 metrics payload, 404 when disabled, or 401 when unauthorized.
+    """
+    expected_token = str(getattr(settings, "ENGAGE_METRICS_TOKEN", "") or "").strip()
+    if not expected_token:
+        return HttpResponse("Not found", status=404, content_type="text/plain; charset=utf-8")
+
+    auth_header = str(request.META.get("HTTP_AUTHORIZATION", "") or "")
+    scheme, _, supplied = auth_header.partition(" ")
+    if (
+        scheme.lower() != "bearer"
+        or not supplied.strip()
+        or not secrets.compare_digest(supplied.strip(), expected_token)
+    ):
+        response = HttpResponse(
+            "Unauthorized",
+            status=401,
+            content_type="text/plain; charset=utf-8",
+        )
+        response["WWW-Authenticate"] = "Bearer"
+        return response
+
+    return HttpResponse(
+        render_metrics_text(),
+        content_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
 urlpatterns = [
     path("", home_view, name="home"),
     path("admin/", admin.site.urls),
@@ -93,6 +133,7 @@ urlpatterns = [
     path("api/v1/", include("engage.api.urls")),
     path("lti/", include("engage.lti.urls")),
     re_path(r"^healthz/?$", healthz, name="healthz"),
+    re_path(r"^metrics/?$", metrics_view, name="metrics"),
 ]
 
 if getattr(settings, "ENABLE_FAKE_OAUTH", False):
@@ -121,7 +162,7 @@ if getattr(settings, "ENABLE_FAKE_SSO", False):
 
 urlpatterns.append(
     re_path(
-        r"^(?!(api|admin|lti|auth|fake_oauth|fake_lms|fake_canvas|fake_sso|static|healthz)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|fake_oauth|fake_lms|fake_canvas|fake_sso|static|healthz|metrics)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
         home_view,
         name="spa-catchall",
     )

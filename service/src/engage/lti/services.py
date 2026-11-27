@@ -1818,6 +1818,7 @@ def approve_registration(
     if not approved_by.is_staff:
         raise PermissionDenied("Only staff can approve a registration.")
 
+    from engage.audit.services import record
     from engage.connectors.models import Connector
 
     superseded_count = 0
@@ -1899,14 +1900,25 @@ def approve_registration(
                 update_fields.append("nrps_auto_mirror")
             locked.save(update_fields=update_fields)
 
+        from .ags import backfill_ags_scores_for_registration
+
+        backfill_ags_scores_for_registration(locked)
+
+        record(
+            "registration.approved",
+            locked,
+            actor=approved_by,
+            changes={
+                "supersede_same_issuer": supersede_same_issuer,
+                "superseded_count": superseded_count,
+                "nrps_auto_mirror": locked.nrps_auto_mirror,
+            },
+        )
+
     registration.enabled = True
     registration.login_provider_id = locked.login_provider_id
     registration.login_provider = locked.login_provider
     registration.nrps_auto_mirror = locked.nrps_auto_mirror
-
-    from .ags import backfill_ags_scores_for_registration
-
-    backfill_ags_scores_for_registration(locked)
 
     if superseded_count:
         logger.info(

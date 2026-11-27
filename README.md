@@ -299,6 +299,27 @@ Login providers configured via the Django admin or initialization scripts read t
 | `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses and every URL sent during Dynamic Registration. Set it to the public HTTPS address of Engage. It must be an origin: no path, query, fragment or credentials, or the process refuses to start. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking and a `not_configured` error for registration, and `engage_doctor` fails. |
 | `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
 
+### Audit, Observability & Rate Limiting
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `ENGAGE_AUDIT_RETENTION_DAYS` | Integer | `730` | Days to keep append-only `AuditEvent` records before `engage_purge_expired` purges them. |
+| `ENGAGE_LOG_FORMAT` | String | `text` | Console log format: `text` or `json` (structured single-line JSON with `request_id` and sensitive-data scrubbing). |
+| `ENGAGE_LOG_LEVEL` | String | `INFO` | Root and application log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
+| `ENGAGE_SENTRY_DSN` | String | `""` | Optional Sentry DSN. Initializes Sentry with `send_default_pii=False` and `before_send` scrubbing of cookies, `Authorization`, `X-CSRFToken`, tokens, and PINs when `sentry-sdk` is installed. |
+| `ENGAGE_METRICS_TOKEN` | String | `""` | Static bearer token protecting `GET /metrics` (Prometheus `text/plain; version=0.0.4`). Empty disables `/metrics` (`404`). |
+| `ENGAGE_THROTTLE_USER` | String | `300/min` | Default DRF rate limit for authenticated API users (`UserRateThrottle`). |
+| `ENGAGE_THROTTLE_ANON` | String | `60/min` | Default DRF rate limit for anonymous API callers (`AnonRateThrottle`). |
+| `ENGAGE_THROTTLE_AUTH_LOGIN` | String | `30/min` | Per-IP rate limit on `GET /auth/login/<provider_id>/`. |
+| `ENGAGE_THROTTLE_AUTH_CALLBACK` | String | `30/min` | Per-IP rate limit on `GET /auth/callback/<provider_id>/`. |
+| `ENGAGE_THROTTLE_SAML_ACS` | String | `30/min` | Per-IP rate limit on `POST /auth/saml/acs/<provider_id>/`. |
+| `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. |
+| `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`). |
+
+- **Audit log:** `engage.audit.AuditEvent` is append-only (updates are refused, admin is read-only) and records membership decisions/role changes, event status transitions, check-in PIN rotations (never the PIN itself), attendance void/restore/CSV export, LTI identity link/unlink, login provider/registration/connector admin changes, and Moodle platform connect pushes. Officers and staff can read an organization's scoped activity via `GET /api/v1/organizations/<id>/audit-events/`.
+- **Observability:** `RequestObservabilityMiddleware` binds a correlation `X-Request-ID` (accepting incoming `X-Request-ID` only when `ENGAGE_TRUST_PROXY=1`), echoes `X-Request-ID` on responses, scrubs bearer tokens, cookies, OAuth codes/tokens, SAML responses, secrets, and PINs from logs, and exposes `/metrics` with queue depth/oldest-age gauges, sync failure counts, login failure counters, and HTTP request latency histograms. Note that DB-backed metrics (`engage_queue_depth`, `engage_queue_oldest_age_seconds`, `engage_sync_failures_total`) are cluster-wide across Gunicorn workers, whereas `engage_login_failures_total` and `engage_http_request_duration_seconds` are per-worker in-process counters/histograms unless running `GUNICORN_WORKERS=1`.
+- **Rate limiting:** Backed by Django's configured `CACHES` (`DatabaseCache` or Redis in production) and returns HTTP `429` with `Retry-After` when exceeded.
+
 ---
 
 ## LMS Placement & Security Architecture
@@ -591,6 +612,7 @@ docker compose exec engage python service/manage.py engage_purge_expired --dry-r
 - `OAuthAttempt`: Purged if expired or consumed > 1 hour ago.
 - `CheckInAttempt`: Purged if the 24-hour rate-limiting window has passed or the associated event has ended.
 - `Job` & `OutboundEmail`: Terminal rows (`succeeded`/`failed` jobs after `finished_at`, `sent`/`failed` emails after `updated_at`) are purged after `ENGAGE_SYNC_RETENTION_DAYS` (30 days by default).
+- `AuditEvent`: Append-only audit log rows are purged `ENGAGE_AUDIT_RETENTION_DAYS` (730 days by default) after `at`.
 
 All deletions execute in chunked batches (500 records per transaction) to prevent database deadlocks and maintain snappy query performance under load.
 

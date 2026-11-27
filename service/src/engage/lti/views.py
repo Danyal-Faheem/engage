@@ -821,12 +821,9 @@ def _client_address(request: HttpRequest) -> str:
     Returns:
         Client IP address string, or empty string if unavailable.
     """
-    if getattr(settings, "SECURE_PROXY_SSL_HEADER", None) is not None:
-        forwarded = str(request.META.get("HTTP_X_FORWARDED_FOR", ""))
-        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if parts:
-            return parts[-1]
-    return str(request.META.get("REMOTE_ADDR", ""))
+    from engage.project.ratelimit import resolve_client_ip
+
+    return resolve_client_ip(request)
 
 
 @csrf_exempt

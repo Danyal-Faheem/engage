@@ -382,7 +382,7 @@ def test_constant_query_count_roster_scaling(
         users.append(u)
 
     # Measure queries with 2 attendees
-    with django_assert_num_queries(3):
+    with django_assert_num_queries(4):
         resp = api_client.get(url)
         assert resp.status_code == status.HTTP_200_OK
         # Consume streaming content
@@ -402,8 +402,8 @@ def test_constant_query_count_roster_scaling(
         if i % 2 == 0:
             check_in_registration(officer_user, r)
 
-    # Measure queries with 20 attendees - must still be exactly 3 queries!
-    with django_assert_num_queries(3):
+    # Measure queries with 20 attendees - must still be exactly 4 queries!
+    with django_assert_num_queries(4):
         resp = api_client.get(url)
         assert resp.status_code == status.HTTP_200_OK
         _ = b"".join(resp.streaming_content)

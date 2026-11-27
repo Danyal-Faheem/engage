@@ -39,6 +39,7 @@ from engage.lti.services import (
     issue_launch_grant,
     resolve_post_launch_destination,
 )
+from engage.project.observability import record_login_failure
 
 logger = logging.getLogger(__name__)
 
@@ -395,6 +396,8 @@ def complete_lti_session_login(
             pending_launch.save(update_fields=["consumed_at"])
         issue_launch_grant(request, pending_launch, user)
     except IdentityConflictError as exc:
+        login_provider = getattr(pending_launch.registration, "login_provider", None)
+        record_login_failure(login_provider.kind if login_provider else "unknown")
         return render_identity_error(
             request,
             code="identity_conflict",
@@ -441,6 +444,7 @@ def complete_provider_login(
     """
     sanitized_profile = _sanitize_profile(profile)
     if sanitized_profile is None:
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="provider_error",
@@ -451,6 +455,7 @@ def complete_provider_login(
     subject_check = "verified"
     if pending_launch is not None:
         if pending_launch.registration.login_provider_id != provider.pk:
+            record_login_failure(provider.kind)
             return render_identity_error(
                 request,
                 code="state_invalid",
@@ -458,6 +463,7 @@ def complete_provider_login(
                 status_code=400,
             )
         if pending_launch.expires_at <= timezone.now():
+            record_login_failure(provider.kind)
             return render_identity_error(
                 request,
                 code="state_invalid",
@@ -470,6 +476,7 @@ def complete_provider_login(
                 "External provider subject differs from LTI launch user for provider=%s",
                 provider.id,
             )
+            record_login_failure(provider.kind)
             return render_identity_error(
                 request,
                 code="identity_conflict",
@@ -481,6 +488,7 @@ def complete_provider_login(
     try:
         user = resolve_provider_user(provider, sanitized_profile)
     except InactiveUserError:
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="user_inactive",

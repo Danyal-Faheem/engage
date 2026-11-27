@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import transaction
+from django.db.models import QuerySet
 from django.http import HttpRequest
 
+from engage.accounts.models import User
+from engage.audit.services import record
 from engage.identity.saml import build_sp_urls
 from engage.lti.services import PublicUrlNotConfiguredError
 from engage.secret_store import SecretStoreError, encrypt, key_problem
@@ -256,8 +260,59 @@ class LoginProviderAdmin(admin.ModelAdmin):
             return ()
         return (SAMLProviderConfigInline,)
 
+    def save_model(self, request: HttpRequest, obj: LoginProvider, form: Any, change: bool) -> None:
+        """Save the login provider and record an audit event.
+
+        Args:
+            request: The current admin request.
+            obj: The LoginProvider being saved.
+            form: The admin model form.
+            change: True when editing an existing login provider.
+        """
+        super().save_model(request, obj, form, change)
+        changed_fields = [
+            str(field)
+            for field in getattr(form, "changed_data", ())
+            if "secret" not in str(field).lower()
+        ]
+        record(
+            "provider.changed",
+            obj,
+            actor=cast(User, request.user),
+            changes={
+                "created": not change,
+                "kind": obj.kind,
+                "enabled": obj.enabled,
+                "changed_fields": changed_fields,
+            },
+        )
+
+    def delete_model(self, request: HttpRequest, obj: LoginProvider) -> None:
+        """Record an audit event and delete the login provider."""
+        with transaction.atomic():
+            record(
+                "provider.deleted",
+                obj,
+                actor=cast(User, request.user),
+                changes={"kind": obj.kind, "enabled": obj.enabled, "name": obj.name},
+            )
+            super().delete_model(request, obj)
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[LoginProvider]) -> None:
+        """Record audit events for bulk-deleted login providers."""
+        actor = cast(User, request.user)
+        with transaction.atomic():
+            for obj in queryset:
+                record(
+                    "provider.deleted",
+                    obj,
+                    actor=actor,
+                    changes={"kind": obj.kind, "enabled": obj.enabled, "name": obj.name},
+                )
+            super().delete_queryset(request, queryset)
+
     def save_formset(self, request: HttpRequest, form: Any, formset: Any, change: bool) -> None:
-        """Warn staff when saving a SAML config with emailAddress NameID and no subject_attribute.
+        """Warn staff on emailAddress NameID and audit inline SAML configuration changes.
 
         Args:
             request: The current admin request.
@@ -266,10 +321,35 @@ class LoginProviderAdmin(admin.ModelAdmin):
             change: Whether the parent LoginProvider is being updated.
         """
         super().save_formset(request, form, formset, change)
-        saved_instances = [
-            *getattr(formset, "new_objects", ()),
-            *(obj for obj, _ in getattr(formset, "changed_objects", ())),
-        ]
+        new_objects = list(getattr(formset, "new_objects", ()))
+        changed_objects = list(getattr(formset, "changed_objects", ()))
+        deleted_objects = list(getattr(formset, "deleted_objects", ()))
+        saved_instances = [*new_objects, *(obj for obj, _ in changed_objects)]
+        saml_touched = any(
+            isinstance(obj, SAMLProviderConfig) for obj in [*saved_instances, *deleted_objects]
+        )
+        if saml_touched and isinstance(form.instance, LoginProvider):
+            changed_saml_fields = sorted(
+                {
+                    str(field)
+                    for _obj, fields in changed_objects
+                    for field in fields
+                    if "secret" not in str(field).lower() and "key" not in str(field).lower()
+                }
+            )
+            record(
+                "provider.changed",
+                form.instance,
+                actor=cast(User, request.user),
+                changes={
+                    "kind": form.instance.kind,
+                    "enabled": form.instance.enabled,
+                    "saml_config_changed": True,
+                    "saml_created": len(new_objects),
+                    "saml_deleted": len(deleted_objects),
+                    "changed_fields": changed_saml_fields,
+                },
+            )
         for instance in saved_instances:
             if (
                 isinstance(instance, SAMLProviderConfig)

@@ -4,6 +4,7 @@
 
 import type {
   Attendance,
+  AuditEvent,
   CalendarTokenResponse,
   CampusEvent,
   CourseAttendanceSummary,
@@ -374,6 +375,19 @@ export const api = {
       if (status) query.set("status", status);
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<PublicMember[]>(`/api/v1/organizations/${idOrSlug}/members/${qs}`);
+    },
+
+    getAuditEvents: async (
+      idOrSlug: string,
+      params?: { page?: number; signal?: AbortSignal },
+    ): Promise<PaginatedResponse<AuditEvent>> => {
+      const query = new URLSearchParams();
+      if (params?.page) query.set("page", String(params.page));
+      const qs = query.toString() ? `?${query.toString()}` : "";
+      return request<PaginatedResponse<AuditEvent>>(
+        `/api/v1/organizations/${idOrSlug}/audit-events/${qs}`,
+        { signal: params?.signal },
+      );
     },
 
     join: async (idOrSlug: string): Promise<Membership> => {

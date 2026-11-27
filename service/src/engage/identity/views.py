@@ -51,10 +51,32 @@ from engage.lti.services import (
     matching_correlation_value,
     remove_correlation_binding,
 )
+from engage.project.observability import record_login_failure
+from engage.project.ratelimit import check_rate_limit, resolve_client_ip
 
 logger = logging.getLogger(__name__)
 
 SAML_COMPLETION_TTL = timedelta(seconds=60)
+
+
+def _enforce_auth_rate_limit(
+    request: HttpRequest, *, scope: str, setting_name: str, default_rate: str
+) -> HttpResponse | None:
+    """Apply cache-backed rate limiting to an authentication endpoint."""
+    rate = str(getattr(settings, setting_name, default_rate) or default_rate)
+    client_ip = resolve_client_ip(request) or "unknown"
+    allowed, retry_after = check_rate_limit(scope, client_ip, rate)
+    if allowed:
+        return None
+    response = render_identity_error(
+        request,
+        code="rate_limited",
+        detail="Too many authentication requests. Please try again shortly.",
+        status_code=429,
+        title="Too Many Requests",
+    )
+    response["Retry-After"] = str(retry_after)
+    return response
 
 
 @require_GET
@@ -92,6 +114,15 @@ def login_initiate_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpRes
     Returns:
         HTTP 302 redirect to the external provider authorization endpoint.
     """
+    limited = _enforce_auth_rate_limit(
+        request,
+        scope="auth_login",
+        setting_name="ENGAGE_THROTTLE_AUTH_LOGIN",
+        default_rate="30/min",
+    )
+    if limited is not None:
+        return limited
+
     provider = LoginProvider.objects.filter(id=provider_id, enabled=True).first()
     if not provider:
         return render_identity_error(
@@ -122,8 +153,18 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     Returns:
         HTTP redirect to next_path on success, or rendered error response.
     """
+    limited = _enforce_auth_rate_limit(
+        request,
+        scope="auth_callback",
+        setting_name="ENGAGE_THROTTLE_AUTH_CALLBACK",
+        default_rate="30/min",
+    )
+    if limited is not None:
+        return limited
+
     provider = LoginProvider.objects.filter(id=provider_id, enabled=True).first()
     if not provider:
+        record_login_failure("unknown")
         return render_identity_error(
             request,
             code="provider_disabled",
@@ -133,6 +174,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
         )
 
     if provider.kind == "saml":
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="invalid_callback",
@@ -145,6 +187,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
         error_type = request.GET.get("error", "unknown")
         error_msg = request.GET.get("error_description") or error_type
         logger.warning("Provider returned authorization error (%s): %s", error_type, error_msg)
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="provider_error",
@@ -156,6 +199,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     state = request.GET.get("state", "").strip()
     code = request.GET.get("code", "").strip()
     if not state or not code:
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="state_invalid",
@@ -166,6 +210,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     state_hash = hashlib.sha256(state.encode()).hexdigest()
     current_session_key = request.session.session_key
     if not current_session_key:
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="state_invalid",
@@ -190,6 +235,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             logger.warning(
                 "Rejected invalid or expired OAuth attempt: state_hash=%s", state_hash[:16]
             )
+            record_login_failure(provider.kind)
             return render_identity_error(
                 request,
                 code="state_invalid",
@@ -199,6 +245,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
 
         if not constant_time_compare(attempt.session_binding, current_binding):
             logger.warning("OAuth attempt session binding mismatch for provider=%s", provider.id)
+            record_login_failure(provider.kind)
             return render_identity_error(
                 request,
                 code="state_invalid",
@@ -212,6 +259,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                     "OAuth attempt pending launch provider mismatch: %s",
                     attempt.pending_launch_id,
                 )
+                record_login_failure(provider.kind)
                 return render_identity_error(
                     request,
                     code="state_invalid",
@@ -223,6 +271,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                     "OAuth attempt linked to expired PendingLaunch: %s",
                     attempt.pending_launch_id,
                 )
+                record_login_failure(provider.kind)
                 return render_identity_error(
                     request,
                     code="state_invalid",
@@ -251,6 +300,7 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             profile = adapter.exchange(code, attempt.code_verifier, redirect_uri)
     except OAuthExchangeError as exc:
         logger.warning("OAuth exchange error for provider=%s: %s", provider.id, exc)
+        record_login_failure(provider.kind)
         return render_identity_error(
             request,
             code="provider_error",
@@ -538,8 +588,18 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     Returns:
         303 See Other redirect to ``saml_complete_view``, or error response.
     """
+    limited = _enforce_auth_rate_limit(
+        request,
+        scope="saml_acs",
+        setting_name="ENGAGE_THROTTLE_SAML_ACS",
+        default_rate="30/min",
+    )
+    if limited is not None:
+        return limited
+
     provider = LoginProvider.objects.filter(id=provider_id, enabled=True, kind="saml").first()
     if not provider:
+        record_login_failure("saml")
         return render_identity_error(
             request,
             code="provider_disabled",
@@ -550,6 +610,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     try:
         config = provider.saml_config
     except ObjectDoesNotExist:
+        record_login_failure("saml")
         return render_identity_error(
             request,
             code="provider_not_configured",
@@ -561,6 +622,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     saml_response = request.POST.get("SAMLResponse", "")
     relay_state = request.POST.get("RelayState", "").strip()
     if len(saml_response.encode("utf-8")) > MAX_SAML_RESPONSE_BYTES:
+        record_login_failure("saml")
         return render_identity_error(
             request,
             code="saml_invalid",
@@ -568,6 +630,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             status_code=400,
         )
     if not saml_response.strip() or not relay_state:
+        record_login_failure("saml")
         return render_identity_error(
             request,
             code="state_invalid",
@@ -594,6 +657,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                 "Rejected invalid or expired SAML attempt: relay_hash=%s",
                 relay_state_hash[:16],
             )
+            record_login_failure("saml")
             return render_identity_error(
                 request,
                 code="state_invalid",
@@ -603,6 +667,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
 
         if not correlation_matches(flow_cookie, attempt.browser_binding_hash):
             logger.warning("SAML attempt flow cookie mismatch for provider=%s", provider.id)
+            record_login_failure("saml")
             return render_identity_error(
                 request,
                 code="state_invalid",
@@ -612,6 +677,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
 
         if attempt.pending_launch:
             if attempt.pending_launch.registration.login_provider_id != provider.pk:
+                record_login_failure("saml")
                 return render_identity_error(
                     request,
                     code="state_invalid",
@@ -619,6 +685,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                     status_code=400,
                 )
             if attempt.pending_launch.expires_at <= timezone.now():
+                record_login_failure("saml")
                 return render_identity_error(
                     request,
                     code="state_invalid",
@@ -636,6 +703,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             )
         except PublicUrlNotConfiguredError as exc:
             logger.warning("SAML ACS public URL error for provider=%s: %s", provider.id, exc)
+            record_login_failure("saml")
             return render_identity_error(
                 request,
                 code="public_url_not_configured",
@@ -644,6 +712,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             )
         except SAMLConfigurationError as exc:
             logger.warning("SAML ACS configuration error for provider=%s: %s", provider.id, exc)
+            record_login_failure("saml")
             return render_identity_error(
                 request,
                 code="provider_error",
@@ -652,6 +721,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
             )
         except SAMLVerificationError as exc:
             logger.warning("SAML ACS verification failed for provider=%s: %s", provider.id, exc)
+            record_login_failure("saml")
             return render_identity_error(
                 request,
                 code="saml_invalid",
@@ -678,6 +748,7 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
                 )
         except IntegrityError:
             logger.warning("Rejected replayed SAML assertion/response for provider=%s", provider.id)
+            record_login_failure("saml")
             return render_identity_error(
                 request,
                 code="saml_replay",
@@ -737,6 +808,7 @@ def saml_complete_view(request: HttpRequest, token: str) -> HttpResponse:
         status_code: int = 400,
         title: str = "Sign-In Could Not Complete",
     ) -> HttpResponse:
+        record_login_failure("saml")
         err_resp = render_identity_error(
             request,
             code=code,

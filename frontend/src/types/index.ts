@@ -377,3 +377,8 @@ export type CourseDataGroup = components["schemas"]["CourseDataGroup"];
 
 /** Institution theme from `GET /api/v1/theme/` (preset, primary colour, logo URL, brand name). */
 export type Theme = components["schemas"]["Theme"];
+
+/**
+ * Organization audit log entry returned by `GET /api/v1/organizations/{id}/audit-events/`.
+ */
+export type AuditEvent = components["schemas"]["AuditEvent"];

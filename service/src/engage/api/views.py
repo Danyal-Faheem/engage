@@ -33,9 +33,12 @@ from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
+from engage.audit.models import AuditEvent
+from engage.audit.services import record
 from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
 from engage.connectors.services import course_data_for
@@ -89,6 +92,7 @@ from engage.organizations.services import (
 from .authentication import DeepLinkTokenAuthentication
 from .serializers import (
     AttendanceSerializer,
+    AuditEventSerializer,
     AuthMeSerializer,
     CalendarTokenResponseSerializer,
     CourseAttendanceSummarySerializer,
@@ -361,12 +365,38 @@ class CalendarTokenView(APIView):
         )
 
 
+_STARTUP_CALENDAR_FEED_RATE = str(getattr(settings, "ENGAGE_THROTTLE_CALENDAR_FEED", "60/min"))
+
+
+class CalendarFeedTokenThrottle(SimpleRateThrottle):
+    """Throttle external calendar feed requests per token hash (or IP when token is absent)."""
+
+    scope = "calendar_feed"
+
+    def get_rate(self) -> str | None:
+        """Read runtime ``ENGAGE_THROTTLE_CALENDAR_FEED`` overrides or DRF throttle rates."""
+        configured = str(getattr(settings, "ENGAGE_THROTTLE_CALENDAR_FEED", "") or "")
+        if configured and configured != _STARTUP_CALENDAR_FEED_RATE:
+            return configured
+        return super().get_rate()
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        """Build a stable cache key from the SHA-256 of ``?token=`` or the client IP."""
+        raw_token = request.query_params.get("token", "").strip()
+        if raw_token:
+            ident = f"token:{hashlib.sha256(raw_token.encode('utf-8')).hexdigest()}"
+        else:
+            ident = f"ip:{self.get_ident(request)}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
 class UserCalendarFeedView(APIView):
     """Serve external iCalendar (.ics) feed for a user's registered events."""
 
     # Calendar clients send no session; the per-user feed token is the only credential.
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [CalendarFeedTokenThrottle]
     renderer_classes = [CalendarRenderer, JSONRenderer]
 
     @extend_schema(
@@ -480,6 +510,7 @@ class EventAttendanceCsvView(APIView):
     """Streaming CSV export of event attendance records."""
 
     permission_classes = [IsAuthenticated]
+    throttle_scope = "export"
 
     @extend_schema(
         responses={(200, "text/csv"): bytes},
@@ -519,6 +550,16 @@ class EventAttendanceCsvView(APIView):
             )
 
         is_course_space = event.organization.kind == Organization.Kind.COURSE_SPACE
+        record(
+            "attendance.exported",
+            event,
+            actor=user,
+            organization=event.organization,
+            changes={
+                "event_title": event.title,
+                "is_course_space": is_course_space,
+            },
+        )
         registrations: QuerySet[Any]
 
         if is_course_space:
@@ -1228,6 +1269,38 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         restored = restore_membership(user, self._target_membership(request, org))
         return Response(MembershipSerializer(restored, context={"request": request}).data)
 
+    @extend_schema(responses=AuditEventSerializer(many=True))
+    @action(detail=True, methods=["get"], url_path="audit-events", filter_backends=[])
+    def audit_events(self, request: Request, pk: str | None = None) -> Response:
+        """List recent audit events for this organization (officers and campus staff).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Paginated list of audit log entries for the organization.
+
+        Raises:
+            PermissionDenied: If caller is neither an active officer nor campus staff.
+        """
+        user = cast(User, request.user)
+        org = get_object_or_404(self.get_queryset(), self._lookup_filter(pk))
+        self.check_object_permissions(request, org)
+        if not can_manage_organization(user, org):
+            raise PermissionDenied("Only officers and campus staff can view club activity.")
+        events = (
+            AuditEvent.objects.filter(organization=org)
+            .select_related("actor")
+            .order_by("-at", "-id")
+        )
+        page = self.paginate_queryset(events)
+        if page is not None:
+            serializer = AuditEventSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = AuditEventSerializer(events, many=True)
+        return Response(serializer.data)
+
     def _target_membership(self, request: Request, org: Organization) -> Membership:
         """Resolve the membership named by `membership_id` or `user_id` in the request body.
 
@@ -1663,8 +1736,11 @@ class EventViewSet(viewsets.ModelViewSet):
         pin = request.data.get("pin")
         if pin is not None:
             # Only PIN guesses are rate limited; officer overrides below must not be throttled.
+            # Run ScopedRateThrottle directly so UserRateThrottle is not deducted a second time.
             self.throttle_scope = "checkin"
-            self.check_throttles(request)
+            checkin_throttle = ScopedRateThrottle()
+            if not checkin_throttle.allow_request(request, self):
+                self.throttled(request, checkin_throttle.wait() or 0.0)
             attendance = self_check_in(user, self.get_object(), pin)
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 

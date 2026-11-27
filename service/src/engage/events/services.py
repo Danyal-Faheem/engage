@@ -14,6 +14,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.audit.services import record
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
@@ -375,6 +376,17 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if calendar_changed and requested_status != Event.Status.CANCELLED:
         locked.calendar_sequence += 1
     locked.save()
+    if locked.status != old_status:
+        record(
+            "event.status_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={
+                "title": locked.title,
+                "status": [old_status, locked.status],
+            },
+        )
     return locked
 
 
@@ -450,6 +462,13 @@ def rotate_checkin_pin(actor: User, event: Event) -> Event:
         raise ValidationError("Cancelled events are immutable.")
     locked.checkin_pin = _new_checkin_pin()
     locked.save(update_fields=["checkin_pin", "updated_at"])
+    record(
+        "event.pin_rotated",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={"title": locked.title, "rotated": True},
+    )
     return locked
 
 
@@ -794,7 +813,7 @@ def void_attendance(actor: User, attendance: Attendance) -> Attendance:
     Registration.objects.select_for_update(of=("self",)).get(pk=registration_id)
     locked = (
         Attendance.objects.select_for_update(of=("self",))
-        .select_related("registration__event__organization")
+        .select_related("registration__event__organization", "registration__user")
         .get(pk=attendance.pk)
     )
     _require_event_manager(actor, locked.registration.event)
@@ -809,6 +828,18 @@ def void_attendance(actor: User, attendance: Attendance) -> Attendance:
         locked.registration.user_id,
         target_state=AgsScoreJob.TargetState.VOIDED,
         now=now,
+    )
+    record(
+        "attendance.voided",
+        locked,
+        actor=actor,
+        organization=locked.registration.event.organization,
+        changes={
+            "event_id": locked_event.pk,
+            "event_title": locked_event.title,
+            "user_id": locked.registration.user_id,
+            "display_name": locked.registration.user.display_name,
+        },
     )
     return locked
 
@@ -831,7 +862,7 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
     Registration.objects.select_for_update(of=("self",)).get(pk=registration_id)
     locked = (
         Attendance.objects.select_for_update(of=("self",))
-        .select_related("registration__event__organization")
+        .select_related("registration__event__organization", "registration__user")
         .get(pk=attendance.pk)
     )
     _require_event_manager(actor, locked.registration.event)
@@ -847,6 +878,18 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
         locked.registration.user_id,
         target_state=AgsScoreJob.TargetState.PRESENT,
         now=now,
+    )
+    record(
+        "attendance.restored",
+        locked,
+        actor=actor,
+        organization=locked.registration.event.organization,
+        changes={
+            "event_id": locked_event.pk,
+            "event_title": locked_event.title,
+            "user_id": locked.registration.user_id,
+            "display_name": locked.registration.user.display_name,
+        },
     )
     return locked
 

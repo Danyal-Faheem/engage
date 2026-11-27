@@ -15,6 +15,7 @@ from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.audit.services import record
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
@@ -674,6 +675,17 @@ def approve_membership(actor: User, membership: Membership) -> Membership:
     locked.decision_by = actor
     locked.decision_at = timezone.now()
     locked.save()
+    record(
+        "membership.approved",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "state": [Membership.State.PENDING, Membership.State.ACTIVE],
+        },
+    )
     _notify_membership(locked, locked.State.ACTIVE)
     return locked
 
@@ -701,6 +713,17 @@ def decline_membership(actor: User, membership: Membership) -> Membership:
     locked.decision_by = actor
     locked.decision_at = timezone.now()
     locked.save()
+    record(
+        "membership.declined",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "state": [Membership.State.PENDING, Membership.State.DECLINED],
+        },
+    )
     _notify_membership(locked, locked.State.DECLINED)
     return locked
 
@@ -733,12 +756,26 @@ def leave_membership(user: User, membership: Membership) -> Membership:
         ).count()
         if active_officers <= 1 and not _is_staff(user):
             raise ValidationError("Cannot leave as the last active officer.")
+    old_state = locked.state
+    old_role = locked.role
     locked.state = Membership.State.LEFT
     locked.role = Membership.Role.MEMBER
     locked.officer_title = ""
     locked.role_changed_by = user
     locked.role_changed_at = timezone.now()
     locked.save()
+    record(
+        "membership.left",
+        locked,
+        actor=user,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "state": [old_state, Membership.State.LEFT],
+            "role": [old_role, Membership.Role.MEMBER],
+        },
+    )
     _notify_membership(locked, locked.State.LEFT)
     return locked
 
@@ -774,6 +811,18 @@ def remove_member(actor: User, membership: Membership) -> Membership:
         locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
     locked.save()
+    record(
+        "membership.removed",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "state": [Membership.State.ACTIVE, Membership.State.REMOVED],
+            "role": [old_role, locked.role],
+        },
+    )
     _notify_membership(locked, locked.State.REMOVED)
     return locked
 
@@ -805,6 +854,17 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
     locked.restored_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
     locked.save()
+    record(
+        "membership.restored",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "state": [Membership.State.REMOVED, Membership.State.ACTIVE],
+        },
+    )
     _notify_membership(locked, locked.State.ACTIVE)
     return locked
 
@@ -832,12 +892,26 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
         raise ValidationError("Only active members can become officers.")
     if locked.organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations cannot appoint officers.")
+    old_role = locked.role
+    old_title = locked.officer_title
     locked.role = Membership.Role.OFFICER
     locked.officer_title = title
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
     locked.save()
+    record(
+        "membership.role_changed",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "role": [old_role, locked.role],
+            "officer_title": [old_title, locked.officer_title],
+        },
+    )
     return locked
 
 
@@ -860,12 +934,25 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
         raise PermissionDenied("Only campus staff can change officer roles.")
     if locked.role != Membership.Role.OFFICER:
         return locked
+    old_title = locked.officer_title
     locked.role = Membership.Role.MEMBER
     locked.officer_title = ""
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
     locked.save()
+    record(
+        "membership.role_changed",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "user_id": locked.user_id,
+            "display_name": locked.user.display_name,
+            "role": [Membership.Role.OFFICER, Membership.Role.MEMBER],
+            "officer_title": [old_title, ""],
+        },
+    )
     return locked
 
 
@@ -918,6 +1005,19 @@ def create_membership_for_staff(
     )
     membership.full_clean()
     membership.save()
+    record(
+        "membership.created",
+        membership,
+        actor=actor,
+        organization=organization,
+        changes={
+            "user_id": user.pk,
+            "display_name": user.display_name,
+            "role": membership.role,
+            "state": membership.state,
+            "officer_title": membership.officer_title,
+        },
+    )
     return membership
 
 
@@ -957,9 +1057,22 @@ def admin_update_membership(
     if state == locked.state and role == locked.role:
         title = officer_title if role == Membership.Role.OFFICER else ""
         if title != locked.officer_title:
+            old_title = locked.officer_title
             locked.officer_title = title
             locked.full_clean()
             locked.save(update_fields=("officer_title", "updated_at"))
+            record(
+                "membership.role_changed",
+                locked,
+                actor=actor,
+                organization=locked.organization,
+                changes={
+                    "user_id": locked.user_id,
+                    "display_name": locked.user.display_name,
+                    "role": [locked.role, locked.role],
+                    "officer_title": [old_title, title],
+                },
+            )
         return locked
 
     if locked.state == Membership.State.PENDING:

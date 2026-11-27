@@ -18,6 +18,7 @@ from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
+from engage.audit.services import record
 from engage.connectors.models import Connector
 from engage.http_guard import origin_of
 from engage.identity.models import LoginProvider
@@ -373,6 +374,42 @@ class LTIRegistrationAdmin(admin.ModelAdmin):
             from .ags import backfill_ags_scores_for_registration
 
             backfill_ags_scores_for_registration(obj)
+        changed_fields = [str(field) for field in getattr(form, "changed_data", ())]
+        record(
+            "registration.changed",
+            obj,
+            actor=cast(User, request.user),
+            changes={
+                "created": not change,
+                "enabled": obj.enabled,
+                "nrps_auto_mirror": obj.nrps_auto_mirror,
+                "changed_fields": changed_fields,
+            },
+        )
+
+    def delete_model(self, request: HttpRequest, obj: LTIRegistration) -> None:
+        """Record an audit event and delete the LTI registration."""
+        with transaction.atomic():
+            record(
+                "registration.deleted",
+                obj,
+                actor=cast(User, request.user),
+                changes={"issuer": obj.issuer, "enabled": obj.enabled},
+            )
+            super().delete_model(request, obj)
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[LTIRegistration]) -> None:
+        """Record audit events for bulk-deleted LTI registrations."""
+        actor = cast(User, request.user)
+        with transaction.atomic():
+            for obj in queryset:
+                record(
+                    "registration.deleted",
+                    obj,
+                    actor=actor,
+                    changes={"issuer": obj.issuer, "enabled": obj.enabled},
+                )
+            super().delete_queryset(request, queryset)
 
     def has_add_invite_permission(self, request: HttpRequest) -> bool:
         """Check that the user may mint registration invites.
@@ -523,18 +560,26 @@ class LTIIdentityAdmin(admin.ModelAdmin):
             queryset: Selected ``LTIIdentity`` rows to unlink.
         """
         with transaction.atomic():
-            identities = list(
-                queryset.select_for_update(of=("self",)).values_list(
-                    "id", "user_id", "registration_id"
-                )
-            )
-            if not identities:
+            identity_rows = list(queryset.select_for_update(of=("self",)))
+            if not identity_rows:
                 return
+            identities = [(row.id, row.user_id, row.registration_id) for row in identity_rows]
             now = timezone.now()
             grant_filter = Q()
             for user_id, reg_id in {(uid, rid) for _, uid, rid in identities}:
                 grant_filter |= Q(user_id=user_id, registration_id=reg_id)
             LaunchGrant.objects.filter(grant_filter, revoked_at__isnull=True).update(revoked_at=now)
+            actor = cast(User, request.user)
+            for identity in identity_rows:
+                record(
+                    "identity.unlinked",
+                    identity,
+                    actor=actor,
+                    changes={
+                        "user_id": identity.user_id,
+                        "registration_id": identity.registration_id,
+                    },
+                )
             identity_ids = [identity_id for identity_id, _, _ in identities]
             unlinked_count, _ = LTIIdentity.objects.filter(pk__in=identity_ids).delete()
 

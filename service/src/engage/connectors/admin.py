@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any, cast
 
 from django.contrib import admin
+from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest
 
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
+from engage.audit.services import record
 
 from .models import (
     Connector,
@@ -116,7 +118,7 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
         return obj.secret_source
 
     def save_model(self, request: HttpRequest, obj: Connector, form: Any, change: bool) -> None:
-        """Save the connector through the service layer.
+        """Save the connector through the service layer and record an audit event.
 
         Args:
             request: The incoming HTTP request.
@@ -125,6 +127,46 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
             change: True when editing an existing connector.
         """
         save_connector(obj)
+        changed_fields = [
+            str(field)
+            for field in getattr(form, "changed_data", ())
+            if "secret" not in str(field).lower()
+        ]
+        record(
+            "connector.changed",
+            obj,
+            actor=cast(User, request.user),
+            changes={
+                "created": not change,
+                "kind": obj.kind,
+                "enabled": obj.enabled,
+                "changed_fields": changed_fields,
+            },
+        )
+
+    def delete_model(self, request: HttpRequest, obj: Connector) -> None:
+        """Record an audit event and delete the connector."""
+        with transaction.atomic():
+            record(
+                "connector.deleted",
+                obj,
+                actor=cast(User, request.user),
+                changes={"kind": obj.kind, "enabled": obj.enabled, "name": obj.name},
+            )
+            super().delete_model(request, obj)
+
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[Connector]) -> None:
+        """Record audit events for bulk-deleted connectors."""
+        actor = cast(User, request.user)
+        with transaction.atomic():
+            for obj in queryset:
+                record(
+                    "connector.deleted",
+                    obj,
+                    actor=actor,
+                    changes={"kind": obj.kind, "enabled": obj.enabled, "name": obj.name},
+                )
+            super().delete_queryset(request, queryset)
 
     @admin.action(description="Sync now: queue a manual sync for each tracked course")
     def sync_now(self, request: HttpRequest, queryset: Any) -> None:
