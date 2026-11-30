@@ -5,8 +5,13 @@ engage-postgres:
     POSTGRES_DB: "{{ ENGAGE_DB_NAME }}"
     POSTGRES_USER: "{{ ENGAGE_DB_ADMIN_USER }}"
     POSTGRES_PASSWORD: "{{ ENGAGE_DB_ADMIN_PASSWORD }}"
+  # Known issue: on a fresh install, Docker Desktop can give this bind-mounted directory the wrong
+  # owner, and Postgres then skips creating the `engage` database. If `tutor local launch` fails or
+  # engage_doctor reports a missing database, run `tutor local launch` again (the init task creates it).
   volumes:
     - ../../data/engage-postgres:/var/lib/postgresql/data
+  # The healthcheck only confirms that Postgres accepts connections, so it does not catch the
+  # missing-database case above.
   healthcheck:
     test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
     interval: 5s

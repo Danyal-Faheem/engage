@@ -69,6 +69,19 @@ During initialization, Tutor automatically:
 3. Provisions an OAuth2 Application in the Open edX LMS for silent user single sign-on.
 4. Generates an LTI 1.3 Tool Registration and Deployment (`deployment_id = "1"`) linking Open edX with Engage.
 
+#### Pre-release Install Notes
+
+- **Build from source until the release image exists.** Until a release image is published to ghcr.io for your version, `tutor local launch` will not build Engage. Set `ENGAGE_SOURCE_DIR` to a checkout, run `tutor images build engage`, then `tutor local launch`:
+
+  ```bash
+  tutor config save --set ENGAGE_SOURCE_DIR=/path/to/engage/checkout
+  tutor images build engage
+  tutor local launch
+  ```
+
+- **Missing `engage` database on Docker Desktop.** On a fresh install the `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
+- **LTI passport JWKS warning.** Open edX's LTI passport JWKS endpoint returns HTTP 500 until an LTI block using the passport has been rendered once, so `engage_doctor` may warn about it on a new install. View the demo course unit once to clear it. The init task does not fail on this warning.
+
 #### Importing the Showcase Demo Course
 
 Engage includes an automated demo course (`course-v1:Engage+ENG101+Demo`) demonstrating courseware LTI integration, club widgets, and event discovery.

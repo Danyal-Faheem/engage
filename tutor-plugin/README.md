@@ -51,6 +51,7 @@ tutor images build engage
 
 `tutor images build engage` builds `service/Dockerfile` with the checkout as the build context and tags the result as `ENGAGE_DOCKER_IMAGE`. Add `--no-registry-cache` when the registry cache cannot be reached.
 
+- Pre-release: until a release image is published to ghcr.io for your plugin version (`ENGAGE_DOCKER_IMAGE`), `tutor local launch` will not build Engage. Set `ENGAGE_SOURCE_DIR` to a checkout, run `tutor images build engage`, then `tutor local launch`.
 - Launch does not build Engage. Run `tutor images build engage` before `tutor dev launch` or `tutor local launch`, and again after changing Python dependencies.
 - Without `ENGAGE_SOURCE_DIR`, Engage cannot be built. Use `tutor images pull engage` to fetch the published image.
 - With `ENGAGE_SOURCE_DIR` set, `tutor dev` also mounts the checkout's `service/` and `frontend/` into the `engage` container. To serve frontend changes, run `make frontend-build` in the checkout; the container then serves `frontend/dist` instead of the SPA baked into the image. Restart the `engage` service if the page does not pick up the new build.
@@ -72,6 +73,10 @@ During initialization tasks (`do init`), the plugin automatically:
 2. Creates an `Lti1p3Passport` in Open edX with an RSA 2048 keypair.
 3. Registers the Open edX platform and default deployment in Engage's database with container-internal network fallback (`http://lms:8000/...`).
 4. Sets the passport's tool keyset URL to `http://engage:8000/lti/jwks/`, the internal service address, and resets it on every init.
+
+Known issues on a first install:
+- **Missing `engage` database on Docker Desktop.** The `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `tutor local launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
+- **LTI passport JWKS warning.** Open edX's LTI passport JWKS endpoint returns HTTP 500 until an LTI block using the passport has been rendered once, so `engage_doctor` may warn about it. View the demo course unit once to clear it. The init task does not fail on this warning.
 
 ---
 
