@@ -907,6 +907,36 @@ def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
         assert env_vars["ENGAGE_CACHE_URL"] == "${ENGAGE_CACHE_URL:-}"
 
 
+_COMPOSE_PROXY_AND_THROTTLE_VARS = (
+    "ENGAGE_TRUSTED_PROXY_COUNT",
+    "ENGAGE_THROTTLE_USER",
+    "ENGAGE_THROTTLE_ANON",
+    "ENGAGE_THROTTLE_AUTH_LOGIN",
+    "ENGAGE_THROTTLE_AUTH_CALLBACK",
+    "ENGAGE_THROTTLE_SAML_ACS",
+    "ENGAGE_THROTTLE_CALENDAR_FEED",
+    "ENGAGE_THROTTLE_EXPORT",
+)
+
+
+def test_compose_passes_proxy_and_throttle_variables_with_settings_defaults() -> None:
+    """Compose init and web services pass proxy and throttle variables, defaulting to settings.
+
+    Each default is read from ``settings.py``, so compose cannot drift from the application.
+    """
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "compose.yml").read_text("utf-8"))
+    settings_source = (repo_root / "service/src/engage/project/settings.py").read_text("utf-8")
+
+    for service_name in ("engage-init", "engage"):
+        env_vars = compose["services"][service_name]["environment"]
+        for name in _COMPOSE_PROXY_AND_THROTTLE_VARS:
+            match = re.search(rf'_validated_\w+\("{name}",\s*"?([^")]+)"?\)', settings_source)
+            assert match is not None, name
+            assert env_vars[name] == f"${{{name}:-{match.group(1)}}}", f"{service_name}: {name}"
+
+
 @pytest.mark.django_db
 def test_insecure_local_sets_non_secure_session_and_csrf_cookies(
     client, monkeypatch: pytest.MonkeyPatch
