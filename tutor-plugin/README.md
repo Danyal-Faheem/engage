@@ -158,7 +158,7 @@ Once imported, learners can access the Engage community immediately:
 In `local`, Engage reads each client's address from `X-Forwarded-For`, counting `ENGAGE_TRUSTED_PROXY_COUNT` entries from the right. Each hop that adds an entry counts once, and Tutor's Caddy is one of them. The right value depends on `ENABLE_WEB_PROXY`:
 
 - **Default (`ENABLE_WEB_PROXY=true`, Caddy faces the clients):** Caddy replaces any `X-Forwarded-For` the client sends with the client's own address, so there is one entry. Keep `1`.
-- **`ENABLE_WEB_PROXY=false` (Tutor's Caddy sits behind your own TLS proxy or load balancer):** Caddy trusts the chain that proxy sends and adds its own entry. Set `1` plus the number of such proxies: `2` for one load balancer.
+- **`ENABLE_WEB_PROXY=false` (Tutor's Caddy sits behind your own TLS proxy or load balancer):** Caddy trusts the chain that proxy sends and adds its own entry. Set `1` plus the number of such proxies: `2` for one load balancer. Keep Caddy reachable only through that proxy. Caddy trusts every peer in this mode, so a client that reaches it directly can add entries that the count reads as its own address.
 - **Do not raise the count while `ENABLE_WEB_PROXY=true` with a proxy in front.** Caddy then replaces the chain with the proxy's address, so no count can recover the client. Every client behind that proxy shares one rate-limit bucket.
 
 `dev` publishes Engage's server directly, so the setting has no effect there.
