@@ -568,7 +568,7 @@ def test_trusted_proxy_count_defaults_to_one_for_tutors_caddy_hop(tutor_config, 
 
 @pytest.mark.parametrize("service", ["engage", "engage-worker"])
 def test_trusted_proxy_count_follows_the_setting(tutor_config, service):
-    """An operator with a load balancer in front of Caddy sets the count, and it reaches both."""
+    """An operator who sets the count gets it on both the web and the worker service."""
     _, env, config = tutor_config
     config = {**config, "ENGAGE_TRUSTED_PROXY_COUNT": 2}
     document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))

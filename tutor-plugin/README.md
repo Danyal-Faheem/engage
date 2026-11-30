@@ -136,7 +136,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_BRAND_PRIMARY_COLOR` | `""` | Institution colour as `#RRGGBB`; empty keeps the preset colour. Tip: Open edX operators can set this to their `INDIGO_PRIMARY_COLOR`. It is not defaulted to it, because Indigo may not be installed. Invalid values are ignored by the service with a logged warning. |
 | `ENGAGE_BRAND_LOGO_URL` | `""` | Header logo: an `https://` URL or a same-origin path. Empty shows `ENGAGE_BRAND_NAME` as text. The service sends no `img-src` policy, so any https host works. |
 | `ENGAGE_BRAND_NAME` | `Engage` | Header text and the logo's alt text. |
-| `ENGAGE_TRUSTED_PROXY_COUNT` | `1` | Reverse proxies that append to `X-Forwarded-For` between clients and Engage. Rendered on `engage` and `engage-worker` in `local`, where Engage trusts the proxy. See [Reverse proxies](#reverse-proxies-and-engage_trusted_proxy_count). |
+| `ENGAGE_TRUSTED_PROXY_COUNT` | `1` | `X-Forwarded-For` entries between clients and Engage, Tutor's Caddy included. Rendered on `engage` and `engage-worker` in `local`. `1` is right for the default Caddy edge; with `ENABLE_WEB_PROXY=false`, add one per proxy in front of Caddy. See [Reverse proxies](#reverse-proxies-and-engage_trusted_proxy_count). |
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |
 | `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | LTI 1.3 deployment ID. Fixed: Open edX sends `1` for passport-based tools. |
@@ -155,11 +155,13 @@ Once imported, learners can access the Engage community immediately:
 
 ### Reverse proxies and `ENGAGE_TRUSTED_PROXY_COUNT`
 
-In `local`, Engage reads each client's address from `X-Forwarded-For`, counting `ENGAGE_TRUSTED_PROXY_COUNT` entries from the right. Tutor's Caddy appends each client's address as it proxies the request, so a stock install has one proxy in front of Engage and the default `1` is correct. `dev` publishes Engage's server directly, so the setting has no effect there.
+In `local`, Engage reads each client's address from `X-Forwarded-For`, counting `ENGAGE_TRUSTED_PROXY_COUNT` entries from the right. Each hop that adds an entry counts once, and Tutor's Caddy is one of them. The right value depends on `ENABLE_WEB_PROXY`:
 
-- **Stock Tutor (Caddy only):** keep `1`.
-- **Another proxy or load balancer in front of Tutor's Caddy** that appends to `X-Forwarded-For`: set `2`, for example `tutor config save --set ENGAGE_TRUSTED_PROXY_COUNT=2`. Add one for each such proxy.
-- **A wrong value groups clients into shared rate-limit buckets.** A value that is too low takes a proxy's address as the client, so everyone behind that proxy shares one bucket. A value that is too high makes requests with fewer entries fall back to the connection address, which is Caddy's, so the same thing happens.
+- **Default (`ENABLE_WEB_PROXY=true`, Caddy faces the clients):** Caddy replaces any `X-Forwarded-For` the client sends with the client's own address, so there is one entry. Keep `1`.
+- **`ENABLE_WEB_PROXY=false` (Tutor's Caddy sits behind your own TLS proxy or load balancer):** Caddy trusts the chain that proxy sends and adds its own entry. Set `1` plus the number of such proxies: `2` for one load balancer.
+- **Do not raise the count while `ENABLE_WEB_PROXY=true` with a proxy in front.** Caddy then replaces the chain with the proxy's address, so no count can recover the client. Every client behind that proxy shares one rate-limit bucket.
+
+`dev` publishes Engage's server directly, so the setting has no effect there.
 
 ---
 
