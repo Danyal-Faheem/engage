@@ -9,6 +9,7 @@ from io import StringIO
 import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db.models.signals import post_save
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -117,12 +118,28 @@ def test_erasure_ends_memberships_demotes_officer_and_frees_future_seats() -> No
 
     with pytest.raises(ValidationError, match="full"):
         register_for_event(seat_event, other)
+    viewer = Client()
+    viewer.force_login(other)
+    seat_url = f"/api/v1/events/{seat_event.pk}/"
+    assert viewer.get(seat_url).json()["spots_left"] == 0
 
-    emails_before = OutboundEmail.objects.count()
-    erase_user(erased, requested_by=staff, reason="gdpr_request")
+    queued: list[OutboundEmail] = []
 
-    assert OutboundEmail.objects.count() == emails_before
-    assert not OutboundEmail.objects.filter(to="leaver-erase@example.edu").exists()
+    def capture(
+        sender: type[OutboundEmail], instance: OutboundEmail, created: bool, **kwargs: object
+    ) -> None:
+        if created:
+            queued.append(instance)
+
+    # Every email path creates an OutboundEmail row, so a row created during erasure is an email,
+    # whichever module queued it. Erasure deletes the erased user's rows after the fact, so counting
+    # rows afterwards would prove nothing.
+    post_save.connect(capture, sender=OutboundEmail, weak=False)
+    try:
+        erase_user(erased, requested_by=staff, reason="gdpr_request")
+    finally:
+        post_save.disconnect(capture, sender=OutboundEmail)
+    assert queued == []
 
     officer.refresh_from_db()
     assert officer.state == Membership.State.LEFT
@@ -156,6 +173,7 @@ def test_erasure_ends_memberships_demotes_officer_and_frees_future_seats() -> No
     prior_cancel.refresh_from_db()
     assert prior_cancel.cancelled_by_id == staff.pk
 
+    assert viewer.get(seat_url).json()["spots_left"] == 1
     assert register_for_event(seat_event, other).status == Registration.Status.REGISTERED
 
     for membership in (officer, pending, member):
