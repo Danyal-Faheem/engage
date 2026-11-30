@@ -29,6 +29,7 @@ from engage.identity.saml import build_sp_urls
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
 from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
+from engage.project.cache_health import database_cache_status
 from engage.secret_store import CODE_KEY_MISSING, SecretStoreError, decrypt, key_problem
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
@@ -748,6 +749,23 @@ class Command(BaseCommand):
             f"{REPEATED_FAILURE_ATTEMPTS}+ attempts): " + "; ".join(described) + suffix + "."
         )
 
+    def check_cache_table(self) -> None:
+        """Verify the DatabaseCache table exists when DatabaseCache is the default cache.
+
+        Until the table exists, every cache read and write raises. Rate limits and API throttles
+        fail open, but other cache users do not, so a missing table is a failure.
+        """
+        status = database_cache_status()
+        if status is None:
+            return
+        if status["present"]:
+            self._ok(f"DatabaseCache table '{status['table']}' exists.")
+            return
+        self._fail(
+            f"DatabaseCache table '{status['table']}' is missing; cache reads and writes fail "
+            "until it exists. Run: manage.py createcachetable"
+        )
+
     def check_public_base_url(self) -> None:
         """Verify ENGAGE_PUBLIC_BASE_URL is the public address, not unset or the placeholder.
 
@@ -862,6 +880,7 @@ class Command(BaseCommand):
         self.check_secrets_key()
         self.check_database()
         self.check_migrations()
+        self.check_cache_table()
         self.check_staticfiles()
         self.check_login_providers_and_lti(skip_network=skip_network)
         self.check_public_base_url()

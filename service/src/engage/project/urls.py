@@ -18,6 +18,7 @@ from django.views.generic import TemplateView
 
 from engage.branding import resolve_theme
 from engage.jobs.health import get_queue_health
+from engage.project.cache_health import database_cache_status
 from engage.project.observability import render_metrics_text
 
 _HTML_TAG = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
@@ -73,18 +74,32 @@ home_view = SPAIndexView.as_view()
 
 
 def healthz(request: HttpRequest) -> JsonResponse:
-    """Return a health check status response, optionally including staff-only queue metrics.
+    """Return a health check status response, optionally including staff-only diagnostics.
+
+    Plain requests always get ``{"status": "ok"}``. Staff requests with ``?detail=1`` also get queue
+    lag and, when DatabaseCache is the default cache, whether its table exists. A missing table
+    sets the detail ``status`` to ``"degraded"``; the HTTP status stays 200.
 
     Args:
         request: The incoming HTTP request.
 
     Returns:
-        A JSON response confirming service health (and queue lag for staff on ``?detail=1``).
+        A JSON response confirming service health, with staff-only diagnostics on ``?detail=1``.
     """
     if request.GET.get("detail") == "1":
         user = getattr(request, "user", None)
         if user is not None and user.is_authenticated and user.is_staff:
-            return JsonResponse({"status": "ok", "queues": get_queue_health()})
+            payload: dict[str, object] = {"status": "ok", "queues": get_queue_health()}
+            cache = database_cache_status()
+            if cache is not None:
+                payload["cache"] = {
+                    "backend": "database",
+                    "table": cache["table"],
+                    "present": cache["present"],
+                }
+                if not cache["present"]:
+                    payload["status"] = "degraded"
+            return JsonResponse(payload)
     return JsonResponse({"status": "ok"})
 
 

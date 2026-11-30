@@ -597,6 +597,7 @@ python service/manage.py engage_doctor
 - **Identity Provider Secrets**: Iterates over all enabled `LoginProvider` instances and validates that their corresponding client secret environment variables are non-empty.
 - **LMS Endpoint Reachability**: Probes upstream LMS OpenID Connect JWKS endpoints and OAuth2 token endpoints with a 3-second network timeout.
 - **Reverse Proxy SSL Headers**: Checks whether `SECURE_PROXY_SSL_HEADER` is configured when `ENGAGE_TRUST_PROXY=1`; warns when unset, except under `DJANGO_DEBUG=1` with a plain `http://` `ENGAGE_PUBLIC_BASE_URL` where no TLS proxy sits in front of `runserver`.
+- **Database cache table**: When `CACHES` is `DatabaseCache`, checks that the cache table exists and fails with a `manage.py createcachetable` hint when it does not. The same check runs in `GET /healthz?detail=1` for staff, which reports `"status": "degraded"` with HTTP 200 and a `cache` block when the table is missing. Plain `GET /healthz` is unchanged.
 
 #### Command Options:
 - `--strict`: Exits with return code 1 if any warning is encountered (ideal for CI/CD gates and deployment pipelines).

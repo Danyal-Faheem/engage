@@ -17,6 +17,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
+from django.test import Client, override_settings
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -1569,3 +1570,61 @@ def test_doctor_strict_fails_on_insecure_local_alone(
     assert output.count("[WARN]") == 1
     assert "[WARN] ENGAGE_INSECURE_LOCAL is on:" in output
     assert "1 warnings, 0 failures." in output
+
+
+# --- DatabaseCache table check: engage_doctor and /healthz?detail=1 ---
+
+DATABASE_CACHE_BACKEND = "django.core.cache.backends.db.DatabaseCache"
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_reports_missing_database_cache_table() -> None:
+    """A DatabaseCache whose table is missing fails the doctor until createcachetable runs."""
+    table = "engage_doctor_missing_cache"
+    with override_settings(
+        CACHES={"default": {"BACKEND": DATABASE_CACHE_BACKEND, "LOCATION": table}}
+    ):
+        out = io.StringIO()
+        with pytest.raises(CommandError):
+            call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+        assert f"DatabaseCache table '{table}' is missing" in out.getvalue()
+        assert "manage.py createcachetable" in out.getvalue()
+
+        call_command("createcachetable", table, verbosity=0)
+        try:
+            out_ok = io.StringIO()
+            call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_ok)
+            assert f"[OK]   DatabaseCache table '{table}' exists." in out_ok.getvalue()
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.django_db
+def test_healthz_detail_reports_database_cache_table_state(client: Client) -> None:
+    """Staff detail marks a missing DatabaseCache table as degraded; plain healthz is unchanged."""
+    table = "engage_healthz_missing_cache"
+    learner = User.objects.create_user(email="learner-cache@example.edu", is_staff=False)
+    staff = User.objects.create_user(email="ops-cache@example.edu", is_staff=True)
+    with override_settings(
+        CACHES={"default": {"BACKEND": DATABASE_CACHE_BACKEND, "LOCATION": table}}
+    ):
+        client.force_login(learner)
+        assert client.get("/healthz?detail=1").json() == {"status": "ok"}
+
+        client.force_login(staff)
+        detail = client.get("/healthz?detail=1").json()
+        assert detail["status"] == "degraded"
+        assert detail["cache"] == {"backend": "database", "table": table, "present": False}
+        assert "queues" in detail
+        assert client.get("/healthz").json() == {"status": "ok"}
+
+        call_command("createcachetable", table, verbosity=0)
+        try:
+            detail_ok = client.get("/healthz?detail=1").json()
+            assert detail_ok["status"] == "ok"
+            assert detail_ok["cache"]["present"] is True
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute(f"DROP TABLE IF EXISTS {table}")
