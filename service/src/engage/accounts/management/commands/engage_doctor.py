@@ -756,7 +756,11 @@ class Command(BaseCommand):
         Until the table exists, every cache read and write raises. Rate limits and API throttles
         fail open, but other cache users do not, so a missing table is a failure.
         """
-        status = database_cache_status()
+        try:
+            status = database_cache_status()
+        except Exception as exc:
+            self._fail(f"DatabaseCache table check failed: {exc}")
+            return
         if status is None:
             return
         if status["present"]:

@@ -17,7 +17,7 @@ import pytest
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connection
+from django.db import OperationalError, connection
 from django.test import Client, override_settings
 from django.utils import timezone
 
@@ -1682,3 +1682,26 @@ def test_doctor_warns_when_production_rate_limits_use_a_non_atomic_cache(
         assert "Rate limits are approximate" not in output
     else:
         assert f"[WARN] {expected}" in output
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_reports_a_failed_cache_table_check_instead_of_crashing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database that cannot list its tables gives a FAIL line; the doctor still finishes."""
+    unreachable = "server closed the connection unexpectedly"
+
+    def _table_names() -> list[str]:
+        raise OperationalError(unreachable)
+
+    monkeypatch.setattr(connection.introspection, "table_names", _table_names)
+    out = io.StringIO()
+    with override_settings(
+        CACHES={"default": {"BACKEND": DATABASE_CACHE_BACKEND, "LOCATION": "engage_cache"}}
+    ):
+        with pytest.raises(CommandError, match="failure"):
+            call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    output = out.getvalue()
+    assert f"[FAIL] DatabaseCache table check failed: {unreachable}" in output
+    assert "Doctor diagnostics complete:" in output
