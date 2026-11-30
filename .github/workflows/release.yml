@@ -212,6 +212,9 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           generate_release_notes: true
+          # A hyphen marks a pre-release tag such as v0.1.0-rc.1. It must not become "Latest".
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
           files: |
             dist/service/*
             dist/tutor-plugin/*

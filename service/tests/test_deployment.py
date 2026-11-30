@@ -849,6 +849,24 @@ def test_release_workflow_uses_least_privilege_permissions_and_gates_on_verify()
     assert jobs["packages-release"]["permissions"] == {"contents": "write"}
 
 
+def test_release_candidates_are_prereleases_and_never_latest() -> None:
+    """A hyphenated tag such as v0.1.0-rc.1 is a pre-release and must not become "Latest"."""
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((repo_root / ".github/workflows/release.yml").read_text("utf-8"))
+
+    release_steps = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("softprops/action-gh-release@")
+    ]
+    assert len(release_steps) == 1
+    release_inputs = release_steps[0]["with"]
+    assert release_inputs["prerelease"] == "${{ contains(github.ref_name, '-') }}"
+    assert release_inputs["make_latest"] == "${{ !contains(github.ref_name, '-') }}"
+
+
 def test_gunicorn_access_log_format_omits_query_strings_and_referers() -> None:
     """Calendar-feed and OAuth URLs carry tokens in the query string, so the access log omits it.
 
