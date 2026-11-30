@@ -560,8 +560,10 @@ def _lock_membership(membership: Membership) -> Membership:
         Locked Membership with its organization and user loaded.
     """
     Organization.objects.select_for_update().get(pk=membership.organization_id)
+    # of=("self",): the joined rows are only read, and a plain lock would also take the User row
+    # FOR UPDATE after the club, which inverts the User-first order erasure uses.
     return (
-        Membership.objects.select_for_update()
+        Membership.objects.select_for_update(of=("self",))
         .select_related("organization", "user")
         .get(pk=membership.pk)
     )
@@ -748,9 +750,11 @@ def decline_membership(actor: User, membership: Membership) -> Membership:
 def ensure_can_erase_account(user: User) -> None:
     """Refuse self-service erasure while the user is the only live officer of an active club.
 
-    The user row is locked first, then every club where the user holds an open membership, in pk
-    order. That is the same set and order erase_user locks, so the two cannot deadlock. A concurrent
-    leave by another officer waits for this check, so it cannot pass the same officer count.
+    The user row is locked without key, then every club where the user holds an open membership,
+    in pk order. The caller must already hold the Event locks of
+    ``accounts.privacy._lock_erasure_scope``, because Events always come before clubs. The club
+    locks here are then re-taken as no-ops by the erasure. A concurrent leave by another officer
+    waits for this check, so it cannot pass the same officer count.
 
     Args:
         user: The signed-in User erasing their own account.
@@ -758,7 +762,7 @@ def ensure_can_erase_account(user: User) -> None:
     Raises:
         ValidationError: If the user is the only live active officer of any active organization.
     """
-    User.objects.select_for_update().get(pk=user.pk)
+    User.objects.select_for_update(no_key=True).get(pk=user.pk)
     open_org_ids = list(
         Membership.objects.filter(
             user=user,

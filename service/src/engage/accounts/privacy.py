@@ -621,11 +621,51 @@ def export_user_data(user: User) -> dict[str, Any]:
     }
 
 
+def _lock_erasure_scope(user: User, *, now: datetime) -> None:
+    """Lock the Event and Organization rows that an erasure of ``user`` changes.
+
+    The caller holds the User row and must take this before any Membership or Registration row.
+    Event rows come first, then Organization rows, each set in primary-key order. Event services
+    lock an event together with its organization, so an erasure that locked a club before the
+    events could wait on a registration that holds the event while that registration waits on the
+    club. The sets are read before they are locked, so rows created after the read are not covered.
+
+    Args:
+        user: The locked User being erased.
+        now: Erasure timestamp; events starting after it are treated as future. Pass a value no
+            later than the one the erasure itself uses, so the lock set covers its scan.
+    """
+    event_ids = list(
+        Registration.objects.filter(
+            user=user,
+            status=Registration.Status.REGISTERED,
+            event__starts_at__gt=now,
+        )
+        .order_by()
+        .values_list("event_id", flat=True)
+        .distinct()
+    )
+    if event_ids:
+        list(Event.objects.select_for_update().filter(pk__in=event_ids).order_by("pk"))
+    org_ids = list(
+        Membership.objects.filter(
+            user=user,
+            state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
+        )
+        .order_by()
+        .values_list("organization_id", flat=True)
+        .distinct()
+    )
+    if org_ids:
+        list(Organization.objects.select_for_update().filter(pk__in=org_ids).order_by("pk"))
+
+
 def _end_memberships_for_erasure(user: User, *, actor: User | None, now: datetime) -> int:
     """Set the user's active and pending memberships to LEFT and demote any officer role.
 
-    Organizations are locked before their memberships, the order every membership writer uses,
-    so a concurrent leave or officer change cannot interleave. No email is queued.
+    The caller already holds the Organization rows from ``_lock_erasure_scope``, so the membership
+    rows are locked after them, the order every membership writer uses. A concurrent leave or
+    officer change cannot interleave. No email is queued.
 
     Args:
         user: The locked User being erased.
@@ -636,14 +676,6 @@ def _end_memberships_for_erasure(user: User, *, actor: User | None, now: datetim
         Number of memberships changed.
     """
     open_states = [Membership.State.ACTIVE, Membership.State.PENDING]
-    open_org_ids = list(
-        Membership.objects.filter(user=user, state__in=open_states)
-        .order_by()
-        .values_list("organization_id", flat=True)
-    )
-    if not open_org_ids:
-        return 0
-    list(Organization.objects.select_for_update().filter(pk__in=open_org_ids).order_by("pk"))
     memberships = (
         Membership.objects.select_for_update(of=("self",))
         .select_related("organization")
@@ -682,10 +714,11 @@ def _cancel_future_registrations_for_erasure(
 ) -> int:
     """Cancel the user's registered seats for events that have not started yet.
 
-    Events are locked before their registrations. A registration that already has live
-    (checked in and not voided) attendance is kept, because check-in opens before the start time
-    and cancelling it would orphan the attendance. Past registrations and every attendance row are
-    left unchanged. No email is queued; this does not call ``cancel_registration``, which emails.
+    The caller holds the Event rows from ``_lock_erasure_scope``, so the registrations are locked
+    after them. A registration that already has live (checked in and not voided) attendance is
+    kept, because check-in opens before the start time and cancelling it would orphan the
+    attendance. Past registrations and every attendance row are left unchanged. No email is queued;
+    this does not call ``cancel_registration``, which emails.
 
     Args:
         user: The locked User being erased.
@@ -695,15 +728,6 @@ def _cancel_future_registrations_for_erasure(
     Returns:
         Number of registrations cancelled.
     """
-    future_registered = Registration.objects.filter(
-        user=user,
-        status=Registration.Status.REGISTERED,
-        event__starts_at__gt=now,
-    ).order_by()
-    event_ids = list(future_registered.values_list("event_id", flat=True).distinct())
-    if not event_ids:
-        return 0
-    list(Event.objects.select_for_update().filter(pk__in=event_ids).order_by("pk"))
     live_attendance = Attendance.objects.filter(
         registration=OuterRef("pk"),
         checked_in_at__isnull=False,
@@ -749,6 +773,10 @@ def erase_user(
 ) -> ErasureRequest:
     """Anonymize a user into an inactive tombstone and remove linked auth/transient PII.
 
+    Locks are taken in one order: the User row (without key, so foreign-key checks from event
+    writers do not wait on it), then the Events of future registrations, then the clubs of open
+    memberships, then the membership and registration rows.
+
     Active and pending memberships become ``LEFT`` and any officer role is demoted, so the
     account no longer counts toward an organization's officer quorum. Registrations for events
     that have not started are cancelled, except where the registration already has live
@@ -768,7 +796,7 @@ def erase_user(
     """
     clean_reason = reason.strip()[:255]
     with transaction.atomic():
-        locked = User.objects.select_for_update().get(pk=user.pk)
+        locked = User.objects.select_for_update(no_key=True).get(pk=user.pk)
         if locked.deleted_at is not None:
             existing = (
                 ErasureRequest.objects.filter(
@@ -792,6 +820,7 @@ def erase_user(
         actor = (
             locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
         )
+        _lock_erasure_scope(locked, now=now)
         _end_memberships_for_erasure(locked, actor=actor, now=now)
         _cancel_future_registrations_for_erasure(locked, actor=actor, now=now)
         original_email = locked.email
@@ -868,8 +897,9 @@ def erase_user(
 def erase_own_account(user: User) -> ErasureRequest:
     """Erase the signed-in user's own account, unless they are a club's only officer.
 
-    The officer check and the erasure share one transaction, so the officer locks taken by the
-    check are held until the erasure commits.
+    The Event locks come before the officer check, which takes the clubs, so the order matches
+    erase_user. The officer check and the erasure share one transaction, so the locks taken here
+    are held until the erasure commits.
 
     Args:
         user: The signed-in User erasing their own account.
@@ -881,5 +911,7 @@ def erase_own_account(user: User) -> ErasureRequest:
         ValidationError: If the user is the only live active officer of an active organization.
     """
     with transaction.atomic():
-        ensure_can_erase_account(user)
+        locked = User.objects.select_for_update(no_key=True).get(pk=user.pk)
+        _lock_erasure_scope(locked, now=timezone.now())
+        ensure_can_erase_account(locked)
         return erase_user(user, requested_by=user, reason="self_service")
