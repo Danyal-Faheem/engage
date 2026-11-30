@@ -862,10 +862,11 @@ def test_auth_views_rate_limiting_returns_429_with_retry_after(client: Client) -
         client_secret_env="TEST_TH_SECRET",
         enabled=True,
     )
+    # Disabled, so the ACS answers 404 (counted) instead of 503 (not counted).
     saml_provider = LoginProvider.objects.create(
         kind="saml",
         name="Throttle SAML",
-        enabled=True,
+        enabled=False,
     )
     with override_settings(
         ENGAGE_THROTTLE_AUTH_LOGIN="1/min",
@@ -885,7 +886,7 @@ def test_auth_views_rate_limiting_returns_429_with_retry_after(client: Client) -
         assert int(cb_429["Retry-After"]) >= 1
 
         acs_url = reverse("identity:saml_acs", kwargs={"provider_id": saml_provider.id})
-        assert client.post(acs_url).status_code == 503
+        assert client.post(acs_url).status_code == 404
         acs_429 = client.post(acs_url)
         assert acs_429.status_code == 429
         assert int(acs_429["Retry-After"]) >= 1

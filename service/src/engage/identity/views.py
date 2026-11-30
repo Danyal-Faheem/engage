@@ -6,6 +6,7 @@ import hashlib
 import logging
 import secrets
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -52,21 +53,28 @@ from engage.lti.services import (
     remove_correlation_binding,
 )
 from engage.project.observability import record_login_failure
-from engage.project.ratelimit import check_rate_limit, rate_limit_client_key
+from engage.project.ratelimit import (
+    check_rate_limit,
+    rate_limit_client_key,
+    rate_limit_exhausted,
+    record_rate_limit_hit,
+)
 
 logger = logging.getLogger(__name__)
 
 SAML_COMPLETION_TTL = timedelta(seconds=60)
 
 
-def _enforce_auth_rate_limit(
-    request: HttpRequest, *, scope: str, setting_name: str, default_rate: str
-) -> HttpResponse | None:
-    """Apply cache-backed rate limiting to an authentication endpoint."""
-    rate = str(getattr(settings, setting_name, default_rate) or default_rate)
-    allowed, retry_after = check_rate_limit(scope, rate_limit_client_key(request), rate)
-    if allowed:
-        return None
+def _rate_limited_response(request: HttpRequest, retry_after: int) -> HttpResponse:
+    """Render the 429 response returned when an authentication rate limit is exhausted.
+
+    Args:
+        request: Incoming HTTP request.
+        retry_after: Seconds until the limit window resets.
+
+    Returns:
+        Identity error response with status 429 and a ``Retry-After`` header.
+    """
     response = render_identity_error(
         request,
         code="rate_limited",
@@ -75,6 +83,67 @@ def _enforce_auth_rate_limit(
         title="Too Many Requests",
     )
     response["Retry-After"] = str(retry_after)
+    return response
+
+
+def _enforce_auth_rate_limit(
+    request: HttpRequest, *, scope: str, setting_name: str, default_rate: str
+) -> HttpResponse | None:
+    """Consume one unit per request on an authentication endpoint (every request counts).
+
+    Args:
+        request: Incoming HTTP request.
+        scope: Rate limit scope name.
+        setting_name: Django setting holding the rate string.
+        default_rate: Rate used when the setting is absent.
+
+    Returns:
+        ``None`` when the request may proceed, or a 429 response when the limit is exhausted.
+    """
+    rate = str(getattr(settings, setting_name, default_rate) or default_rate)
+    allowed, retry_after = check_rate_limit(scope, rate_limit_client_key(request), rate)
+    if allowed:
+        return None
+    return _rate_limited_response(request, retry_after)
+
+
+def _with_failure_budget(
+    request: HttpRequest,
+    *,
+    scope: str,
+    setting_name: str,
+    default_rate: str,
+    handler: Callable[[], HttpResponse],
+) -> HttpResponse:
+    """Run an SSO completion handler under a budget that counts only failed attempts.
+
+    The budget is checked before the handler runs, and the request is refused once it is spent.
+    After the handler runs, a 4xx response or an unhandled exception counts as one failure. A 5xx
+    response does not count, because it reflects a server-side fault rather than the client's
+    attempt. Redirects (a completed sign-in) never count.
+
+    Args:
+        request: Incoming HTTP request.
+        scope: Rate limit scope name.
+        setting_name: Django setting holding the failure budget rate string.
+        default_rate: Failure budget used when the setting is absent.
+        handler: Zero-argument callable that processes the request and returns its response.
+
+    Returns:
+        The handler's response, or a 429 response when the failure budget is already spent.
+    """
+    rate = str(getattr(settings, setting_name, default_rate) or default_rate)
+    key = rate_limit_client_key(request)
+    exhausted, retry_after = rate_limit_exhausted(scope, key, rate)
+    if exhausted:
+        return _rate_limited_response(request, retry_after)
+    try:
+        response = handler()
+    except Exception:
+        record_rate_limit_hit(scope, key, rate)
+        raise
+    if 400 <= response.status_code < 500:
+        record_rate_limit_hit(scope, key, rate)
     return response
 
 
@@ -117,7 +186,7 @@ def login_initiate_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpRes
         request,
         scope="auth_login",
         setting_name="ENGAGE_THROTTLE_AUTH_LOGIN",
-        default_rate="30/min",
+        default_rate="300/min",
     )
     if limited is not None:
         return limited
@@ -145,6 +214,9 @@ def login_initiate_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpRes
 def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     """Handle OAuth2/OIDC authorization code callback, verify state, and establish session.
 
+    Only failed callbacks count toward ``ENGAGE_THROTTLE_AUTH_CALLBACK``; a sign-in that completes
+    does not. See ``_with_failure_budget`` for what counts as a failure.
+
     Args:
         request: Incoming HTTP GET callback with code and state parameters.
         provider_id: UUID primary key of the LoginProvider.
@@ -152,15 +224,25 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     Returns:
         HTTP redirect to next_path on success, or rendered error response.
     """
-    limited = _enforce_auth_rate_limit(
+    return _with_failure_budget(
         request,
         scope="auth_callback",
         setting_name="ENGAGE_THROTTLE_AUTH_CALLBACK",
-        default_rate="30/min",
+        default_rate="60/min",
+        handler=lambda: _handle_callback(request, provider_id),
     )
-    if limited is not None:
-        return limited
 
+
+def _handle_callback(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
+    """Verify the OAuth2/OIDC callback and establish the session. Called by ``callback_view``.
+
+    Args:
+        request: Incoming HTTP GET callback with code and state parameters.
+        provider_id: UUID primary key of the LoginProvider.
+
+    Returns:
+        HTTP redirect to next_path on success, or rendered error response.
+    """
     provider = LoginProvider.objects.filter(id=provider_id, enabled=True).first()
     if not provider:
         record_login_failure("unknown")
@@ -576,9 +658,11 @@ def saml_metadata_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResp
 @xframe_options_deny
 @never_cache
 @sensitive_post_parameters("SAMLResponse", "RelayState")
-@sensitive_variables("saml_response", "relay_state", "completion_token", "completion_token_hash")
 def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     """Handle cross-site SAML 2.0 HTTP-POST ACS assertions and issue a same-site 303 hop.
+
+    Only failed assertions count toward ``ENGAGE_THROTTLE_SAML_ACS``; a successful assertion does
+    not. See ``_with_failure_budget`` for what counts as a failure.
 
     Args:
         request: Incoming HTTP POST from the user's browser via the IdP.
@@ -587,15 +671,26 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     Returns:
         303 See Other redirect to ``saml_complete_view``, or error response.
     """
-    limited = _enforce_auth_rate_limit(
+    return _with_failure_budget(
         request,
         scope="saml_acs",
         setting_name="ENGAGE_THROTTLE_SAML_ACS",
-        default_rate="30/min",
+        default_rate="60/min",
+        handler=lambda: _handle_saml_acs(request, provider_id),
     )
-    if limited is not None:
-        return limited
 
+
+@sensitive_variables("saml_response", "relay_state", "completion_token", "completion_token_hash")
+def _handle_saml_acs(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
+    """Verify a SAML assertion and issue the 303 hop. Called by ``saml_acs_view``.
+
+    Args:
+        request: Incoming HTTP POST from the user's browser via the IdP.
+        provider_id: UUID primary key of the SAML LoginProvider.
+
+    Returns:
+        303 See Other redirect to ``saml_complete_view``, or error response.
+    """
     provider = LoginProvider.objects.filter(id=provider_id, enabled=True, kind="saml").first()
     if not provider:
         record_login_failure("saml")

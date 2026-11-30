@@ -396,9 +396,10 @@ def _validated_rate(name: str, default: str) -> str:
 
 ENGAGE_THROTTLE_USER: str = _validated_rate("ENGAGE_THROTTLE_USER", "300/min")
 ENGAGE_THROTTLE_ANON: str = _validated_rate("ENGAGE_THROTTLE_ANON", "60/min")
-ENGAGE_THROTTLE_AUTH_LOGIN: str = _validated_rate("ENGAGE_THROTTLE_AUTH_LOGIN", "30/min")
-ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLBACK", "30/min")
-ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "30/min")
+# Login initiate counts every request. Callback and SAML ACS count only failed attempts.
+ENGAGE_THROTTLE_AUTH_LOGIN: str = _validated_rate("ENGAGE_THROTTLE_AUTH_LOGIN", "300/min")
+ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLBACK", "60/min")
+ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "60/min")
 ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
 ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
 

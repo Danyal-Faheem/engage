@@ -317,9 +317,9 @@ Login providers configured via Django admin, `engage_seed`, or the Moodle Connec
 | `ENGAGE_METRICS_TOKEN` | String | `""` | Static bearer token protecting `GET /metrics` (Prometheus `text/plain; version=0.0.4`). Empty disables `/metrics` (`404`). |
 | `ENGAGE_THROTTLE_USER` | String | `300/min` | Default DRF rate limit for authenticated API users (`UserRateThrottle`). |
 | `ENGAGE_THROTTLE_ANON` | String | `60/min` | Default DRF rate limit for anonymous API callers (`AnonRateThrottle`). |
-| `ENGAGE_THROTTLE_AUTH_LOGIN` | String | `30/min` | Per-IP rate limit on `GET /auth/login/<provider_id>/`. |
-| `ENGAGE_THROTTLE_AUTH_CALLBACK` | String | `30/min` | Per-IP rate limit on `GET /auth/callback/<provider_id>/`. |
-| `ENGAGE_THROTTLE_SAML_ACS` | String | `30/min` | Per-IP rate limit on `POST /auth/saml/acs/<provider_id>/`. |
+| `ENGAGE_THROTTLE_AUTH_LOGIN` | String | `300/min` | Per-client limit on every `GET /auth/login/<provider_id>/` request. The client is the IPv4 address or the IPv6 /64 prefix (see `ENGAGE_TRUSTED_PROXY_COUNT`). |
+| `ENGAGE_THROTTLE_AUTH_CALLBACK` | String | `60/min` | Per-client budget of **failed** `GET /auth/callback/<provider_id>/` attempts. A sign-in that completes does not count. A 4xx response or an unhandled exception counts; a 5xx does not. Once the budget is spent, callbacks from that client get `429` with `Retry-After` until the window resets. |
+| `ENGAGE_THROTTLE_SAML_ACS` | String | `60/min` | Per-client budget of **failed** `POST /auth/saml/acs/<provider_id>/` attempts, counted the same way as `ENGAGE_THROTTLE_AUTH_CALLBACK`. |
 | `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. |
 | `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`) and personal data exports (`GET /api/v1/me/export/`). |
 
