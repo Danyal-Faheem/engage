@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 from django.conf import settings
 from django.test import override_settings
+from gunicorn import glogging as gunicorn_glogging
+from gunicorn.util import load_class
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "scripts")
 if _SCRIPTS_DIR not in sys.path:
@@ -890,6 +892,12 @@ def test_gunicorn_access_log_format_omits_query_strings_and_referers() -> None:
     assert "U" in atoms, "the path atom is the only one that excludes the query string"
     assert not {"r", "q", "f"} & set(atoms), "raw request, query and referer atoms leak tokens"
     assert not any(atom.startswith("{") for atom in atoms), "request-header atoms are excluded"
+
+    # Route tokens sit in URL paths, so the logger class must redact them. gunicorn resolves the
+    # dotted path the same way, so this check fails if the class moves or stops subclassing Logger.
+    logger_class = tokens[tokens.index("--logger-class") + 1]
+    assert logger_class == "engage.project.gunicorn_logging.RedactingGunicornLogger"
+    assert issubclass(load_class(logger_class), gunicorn_glogging.Logger)
 
 
 def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:

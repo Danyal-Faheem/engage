@@ -13,6 +13,7 @@ from django.conf import settings
 from django.db.models import Count
 
 from engage.audit.context import get_audit_context
+from engage.project.request_redaction import redact_secret_paths
 
 _SENSITIVE_KEY_PART = (
     r"[A-Za-z0-9_]*(?:token|secret|password|pin|assertion|signature|"
@@ -63,13 +64,17 @@ _http_durations: dict[tuple[str, str], dict[str, Any]] = {}
 def scrub_sensitive_text(text: str) -> str:
     """Redact bearer tokens, secrets, PINs, SAML payloads, and session cookies from text.
 
+    Token path segments of the invite, SAML hand-off, LTI continue, and deep-link picker routes
+    are redacted too. Django logs ``request.path`` on 4xx and 5xx responses, and Sentry records the
+    request URL, so both need the same redaction as the gunicorn access log.
+
     Args:
         text: Raw log or exception message text.
 
     Returns:
         Scrubbed string safe to emit to logs or error telemetry.
     """
-    result = text
+    result = redact_secret_paths(text)
     for pattern, replacement in _SCRUB_PATTERNS:
         result = pattern.sub(replacement, result)
     return result

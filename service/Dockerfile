@@ -68,4 +68,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD pytho
 
 STOPSIGNAL SIGQUIT
 
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:8000 --worker-tmp-dir /dev/shm --workers \"${GUNICORN_WORKERS:-3}\" --timeout \"${GUNICORN_TIMEOUT:-30}\" --graceful-timeout 30 --access-logfile - --access-logformat '%(h)s %(l)s %(u)s %(t)s \"%(m)s %(U)s %(H)s\" %(s)s %(b)s \"%(a)s\" %(L)s' --error-logfile - engage.project.wsgi:application"]
+# RedactingGunicornLogger removes bearer tokens that the invite, SAML, LTI and picker routes carry in
+# their paths, from both the access and the error log.
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:8000 --worker-tmp-dir /dev/shm --workers \"${GUNICORN_WORKERS:-3}\" --timeout \"${GUNICORN_TIMEOUT:-30}\" --graceful-timeout 30 --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger --access-logfile - --access-logformat '%(h)s %(l)s %(u)s %(t)s \"%(m)s %(U)s %(H)s\" %(s)s %(b)s \"%(a)s\" %(L)s' --error-logfile - engage.project.wsgi:application"]
