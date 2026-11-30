@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+import threading
+from datetime import datetime, timedelta
 from functools import partial
 from io import StringIO
 from typing import Any
 
 import pytest
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.db import connection
 from django.db.models.query import QuerySet
@@ -18,14 +19,15 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from engage.accounts import privacy
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_own_account, erase_user
 from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, Registration
-from engage.events.services import register_for_event, update_event
+from engage.events.services import register_for_event, self_check_in, update_event
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import Membership, Organization
-from engage.organizations.services import leave_membership
+from engage.organizations.services import leave_membership, request_membership
 
 
 @pytest.mark.django_db
@@ -524,3 +526,164 @@ def test_concurrent_erasure_and_club_writes_do_not_deadlock(race: Any) -> None:
             assert Registration.objects.get(event=event, user=learner).status == (
                 Registration.Status.REGISTERED
             )
+
+
+@pytest.mark.django_db
+def test_stale_copy_of_an_erased_user_cannot_register_join_or_check_in() -> None:
+    """Writes refuse the account from the locked row, not from a copy loaded before erasure.
+
+    The copy still reads as active, so only the row locked inside each write shows the erasure.
+    """
+    staff = User.objects.create_user(email="stale-staff@example.edu", is_staff=True)
+    club = Organization.objects.create(
+        slug="stale-club",
+        name="Stale Club",
+        created_by=staff,
+        membership_policy=Organization.MembershipPolicy.OPEN,
+    )
+    now = timezone.now()
+    event = Event.objects.create(
+        organization=club,
+        title="Stale event",
+        status=Event.Status.PUBLISHED,
+        starts_at=now + timedelta(days=1),
+        ends_at=now + timedelta(days=1, hours=2),
+        creator=staff,
+    )
+    learner = User.objects.create_user(email="stale-learner@example.edu")
+    stale = User.objects.get(pk=learner.pk)
+    erase_user(User.objects.get(pk=learner.pk), reason="gdpr_request")
+    assert stale.is_active is True
+
+    with pytest.raises(PermissionDenied):
+        register_for_event(event, stale)
+    with pytest.raises(PermissionDenied):
+        request_membership(club, stale)
+    with pytest.raises(PermissionDenied):
+        self_check_in(stale, event, "0000")
+
+    assert not Registration.objects.filter(user=learner).exists()
+    assert not Membership.objects.filter(user=learner).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_erasure_and_a_seat_or_join_elsewhere_leave_nothing_open(race: Any) -> None:
+    """An erased user who registers or joins another club at once keeps no seat or membership.
+
+    Erasure and the write both take the user row first. The write either commits before erasure
+    reads its scope, so erasure cancels the seat or ends the membership, or it waits and is refused
+    with PermissionDenied. Even rounds register for an event, and odd rounds request membership.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    staff = User.objects.create_user(email="cross-race-staff@example.edu", is_staff=True)
+    for index in range(6):
+        now = timezone.now()
+        home = Organization.objects.create(
+            slug=f"cross-home-{index}", name=f"Cross home {index}", created_by=staff
+        )
+        other = Organization.objects.create(
+            slug=f"cross-other-{index}",
+            name=f"Cross other {index}",
+            created_by=staff,
+            membership_policy=Organization.MembershipPolicy.OPEN,
+        )
+        erased = User.objects.create_user(email=f"cross-erased-{index}@example.edu")
+        Membership.objects.create(
+            organization=home,
+            user=erased,
+            role=Membership.Role.MEMBER,
+            state=Membership.State.ACTIVE,
+        )
+        event = Event.objects.create(
+            organization=other,
+            title="Cross event",
+            status=Event.Status.PUBLISHED,
+            starts_at=now + timedelta(days=2),
+            ends_at=now + timedelta(days=2, hours=2),
+            creator=staff,
+        )
+        if index % 2 == 0:
+            write = partial(register_for_event, event, erased)
+        else:
+            write = partial(request_membership, other, erased)
+
+        outcomes = race(partial(erase_own_account, erased), write)
+
+        assert outcomes[0] is None, outcomes
+        assert outcomes[1] is None or isinstance(outcomes[1], PermissionDenied), outcomes
+        erased.refresh_from_db()
+        assert erased.deleted_at is not None
+        assert not Registration.objects.filter(
+            user=erased, status=Registration.Status.REGISTERED
+        ).exists()
+        assert not Membership.objects.filter(
+            user=erased, state__in=[Membership.State.ACTIVE, Membership.State.PENDING]
+        ).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("write", ["register", "join"])
+def test_write_started_during_erasure_waits_and_is_refused(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """A seat or membership that starts while erasure holds the user row waits, then is refused.
+
+    The writer starts from inside erasure, after the cancel scan and before the commit, so the
+    timing is fixed and the race does not depend on scheduling. Without the user row lock the
+    writer would commit unseen by erasure, and its seat or membership would survive.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    staff = User.objects.create_user(email=f"mid-staff-{write}@example.edu", is_staff=True)
+    club = Organization.objects.create(
+        slug=f"mid-club-{write}",
+        name=f"Mid club {write}",
+        created_by=staff,
+        membership_policy=Organization.MembershipPolicy.OPEN,
+    )
+    now = timezone.now()
+    event = Event.objects.create(
+        organization=club,
+        title="Mid event",
+        status=Event.Status.PUBLISHED,
+        starts_at=now + timedelta(days=2),
+        ends_at=now + timedelta(days=2, hours=2),
+        creator=staff,
+    )
+    learner = User.objects.create_user(email=f"mid-learner-{write}@example.edu")
+    outcomes: list[BaseException | None] = []
+
+    def attempt() -> None:
+        try:
+            if write == "register":
+                register_for_event(event, User.objects.get(pk=learner.pk))
+            else:
+                request_membership(club, User.objects.get(pk=learner.pk))
+            outcomes.append(None)
+        except Exception as exc:
+            outcomes.append(exc)
+        finally:
+            connection.close()
+
+    writer = threading.Thread(target=attempt)
+    original_cancel = privacy._cancel_future_registrations_for_erasure
+
+    def cancel_then_write(user: User, *, actor: User | None, now: datetime) -> int:
+        changed = original_cancel(user, actor=actor, now=now)
+        writer.start()
+        writer.join(timeout=2)
+        return changed
+
+    monkeypatch.setattr(privacy, "_cancel_future_registrations_for_erasure", cancel_then_write)
+    erase_user(learner, reason="gdpr_request")
+    writer.join()
+
+    assert len(outcomes) == 1
+    assert isinstance(outcomes[0], PermissionDenied), outcomes
+    assert not Registration.objects.filter(
+        user=learner, status=Registration.Status.REGISTERED
+    ).exists()
+    assert not Membership.objects.filter(
+        user=learner, state__in=[Membership.State.ACTIVE, Membership.State.PENDING]
+    ).exists()

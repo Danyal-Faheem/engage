@@ -14,6 +14,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
@@ -524,11 +525,14 @@ def register_for_event(event: Event, user: User) -> Registration:
         Active Registration model instance.
 
     Raises:
-        PermissionDenied: If user is inactive or cannot view the event.
+        PermissionDenied: If user is inactive or erased, or cannot view the event.
         ValidationError: If the event is not published or its capacity is exhausted.
     """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot register for events.")
+    # The user row comes before the event row. An erasure of this user cannot commit between the
+    # check and the seat, and a registration that waits behind it is refused.
+    lock_user_for_write(user, "Inactive users cannot register for events.")
     locked_event = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_view_event(user, locked_event):
         raise PermissionDenied("You cannot register for this event.")
@@ -785,12 +789,15 @@ def self_check_in(user: User, event: Event, pin: object) -> Attendance:
         Attendance record with check-in timestamp.
 
     Raises:
-        PermissionDenied: If user is unauthenticated or inactive.
+        PermissionDenied: If user is unauthenticated, inactive, or erased.
         ValidationError: If the check-in is refused or the window is closed.
     """
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         raise PermissionDenied("Authentication required to check in.")
     with transaction.atomic():
+        # Self check-in can create a seat through register_for_event, and it locks the event
+        # before that call. Taking the user row first keeps the User, Event order for it too.
+        lock_user_for_write(user, "Authentication required to check in.")
         attendance = _attempt_self_check_in(user, event, pin)
     if attendance is None:
         raise ValidationError(CHECKIN_REFUSED)

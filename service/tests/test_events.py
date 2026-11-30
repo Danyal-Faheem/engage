@@ -542,7 +542,9 @@ def test_self_check_in_and_check_in_lock_the_event_before_registrations(
 
     monkeypatch.setattr(QuerySet, "select_for_update", record)
     self_check_in(learner, event, event.checkin_pin)
-    assert locked[:2] == ["Event", "Registration"]
+    # The user row is locked first, so a self check-in that may create a seat follows the
+    # User, Event, Registration order that erasure uses.
+    assert locked[:3] == ["User", "Event", "Registration"]
 
     locked.clear()
     check_in_registration(staff, registration)

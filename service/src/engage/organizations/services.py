@@ -15,6 +15,7 @@ from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.lti.models import LaunchGrant, LTIContext
@@ -597,11 +598,14 @@ def request_membership(organization: Organization, user: User) -> Membership:
         Active or pending Membership instance.
 
     Raises:
-        PermissionDenied: If user is inactive, removed, or organization is closed.
+        PermissionDenied: If user is inactive or erased, removed, or organization is closed.
         ValidationError: If organization is archived.
     """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot join organizations.")
+    # The user row comes before the organization row, the documented order. An erasure of this
+    # user cannot commit between the check and the membership write.
+    lock_user_for_write(user, "Inactive users cannot join organizations.")
     locked_org = Organization.objects.select_for_update().get(pk=organization.pk)
     if locked_org.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations do not accept membership requests.")
