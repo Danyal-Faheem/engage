@@ -18,6 +18,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import OperationalError, connection
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.test import Client, override_settings
 from django.utils import timezone
 
@@ -1690,6 +1691,39 @@ def test_doctor_notes_production_rate_limits_on_a_non_atomic_cache(
     else:
         assert f"[INFO] {expected}" in output
         assert f"[WARN] {expected}" not in output
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_reports_a_database_outage_instead_of_crashing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the database down, the doctor reports one failure and skips the checks that need it.
+
+    Every query and cursor goes through BaseDatabaseWrapper.ensure_connection, so a check that
+    still ran would raise OperationalError, not the CommandError the doctor exits with.
+    """
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setattr(
+        settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
+    )
+    monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
+
+    def database_down(self: BaseDatabaseWrapper) -> None:
+        raise OperationalError("connection to server failed: connection refused")
+
+    out = io.StringIO()
+    with monkeypatch.context() as patched:
+        patched.setattr(BaseDatabaseWrapper, "ensure_connection", database_down)
+        with pytest.raises(CommandError) as exc_info:
+            call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+
+    assert "Doctor diagnostics found 1 failure(s)." in str(exc_info.value)
+    output = out.getvalue()
+    assert "[FAIL] Database connectivity failed: connection to server failed" in output
+    assert "[INFO] Skipped the checks that read the database" in output
+    assert "[OK]   SECRET_KEY is configured securely." in output
+    assert "Migration check failed" not in output
 
 
 @pytest.mark.django_db

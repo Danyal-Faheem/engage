@@ -194,13 +194,17 @@ class Command(BaseCommand):
             row = cursor.fetchone()
             return bool(row and row[0])
 
-    def check_database(self) -> None:
-        """Validate database connectivity and role privileges."""
+    def check_database(self) -> bool:
+        """Validate database connectivity and role privileges.
+
+        Returns:
+            True when the database accepts connections, so the checks that read it can run.
+        """
         try:
             connection.ensure_connection()
         except Exception as exc:
             self._fail(f"Database connectivity failed: {exc}")
-            return
+            return False
 
         if connection.vendor == "postgresql":
             try:
@@ -215,6 +219,7 @@ class Command(BaseCommand):
                 self._warn(f"Could not verify PostgreSQL superuser status: {exc}")
         else:
             self._ok(f"Database connected ({connection.vendor}).")
+        return True
 
     def check_migrations(self) -> None:
         """Verify that all database migrations are applied."""
@@ -912,18 +917,26 @@ class Command(BaseCommand):
         skip_network: bool = bool(options.get("skip_network", False))
 
         self.stdout.write("Running Engage operational doctor diagnostics...")
+        # The database check runs first. When it fails, the checks that read the database are
+        # skipped, so an outage is one reported failure and not a traceback from the first query.
+        database_up = self.check_database()
         self.check_secret_key()
-        self.check_secrets_key()
-        self.check_database()
-        self.check_migrations()
-        self.check_cache_table()
+        if database_up:
+            self.check_secrets_key()
+            self.check_migrations()
+            self.check_cache_table()
+            self.check_login_providers_and_lti(skip_network=skip_network)
+            self.check_tool_key()
+        else:
+            self._info(
+                "Skipped the checks that read the database (ENGAGE_SECRETS_KEY, migrations, "
+                "cache table, login providers and LTI, LTI tool key) because it is unavailable."
+            )
         self.check_rate_limit_cache()
         self.check_staticfiles()
-        self.check_login_providers_and_lti(skip_network=skip_network)
         self.check_public_base_url()
         self.check_insecure_local()
         self.check_dynamic_registration()
-        self.check_tool_key()
         self.check_proxy_ssl()
 
         self.stdout.write(
