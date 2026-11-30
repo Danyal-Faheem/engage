@@ -36,14 +36,17 @@ from engage.fake_lms.signing import (
     DATA_CLAIM,
     DEPLOYMENT_CLAIM,
     DEPLOYMENT_ID,
+    EXT_CLAIM,
     KEY_ID,
     MESSAGE_TYPE_CLAIM,
+    PERSONAS,
     UNMIRRORED_COURSE_KEY,
     LaunchSpec,
     build_id_token,
     platform_jwks,
     verify_deep_link_response,
 )
+from engage.fake_oauth.views import USER_PROFILES
 from engage.lti.models import LTIIdentity, LTIRegistration, OIDCLoginAttempt
 
 urlpatterns = [
@@ -159,6 +162,16 @@ def test_id_token_for_a_resource_launch_carries_the_lti_claims() -> None:
     assert claims["https://purl.imsglobal.org/spec/lti/claim/custom"] == {
         "engage_target": "org:1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
     }
+
+
+@pytest.mark.parametrize("persona", ["learner", "instructor"])
+def test_each_persona_sends_the_username_of_its_fake_oauth_account(persona: str) -> None:
+    """Engage binds launches on the ext username, so it must name the account the persona uses."""
+    spec = LaunchSpec(issuer=ISSUER, target=TARGET, persona=persona, kind="resource")
+    claims = _launch_claims(spec)
+    username = claims[EXT_CLAIM]["user_username"]
+    assert username == PERSONAS[persona].username
+    assert USER_PROFILES[username]["id"] == int(claims["sub"])
 
 
 def test_id_token_for_a_deep_linking_request_asks_for_the_picker_options() -> None:

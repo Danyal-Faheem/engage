@@ -48,6 +48,7 @@ ROLES_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/roles"
 CONTEXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/context"
 RESOURCE_LINK_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/resource_link"
 CUSTOM_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/custom"
+EXT_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/ext"
 LAUNCH_PRESENTATION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/launch_presentation"
 DEEP_LINKING_SETTINGS_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/deep_linking_settings"
 CONTENT_ITEMS_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/content_items"
@@ -64,18 +65,23 @@ class Persona:
 
     Attributes:
         lms_user_id: Platform user id sent as the id_token subject.
+        username: Open edX username sent in the ext claim, as a PII-enabled Open edX does. It
+            names the fake OAuth account the persona signs in as.
         name: Display name sent in the id_token.
         role: LTI membership role URI.
     """
 
     lms_user_id: str
+    username: str
     name: str
     role: str
 
 
 PERSONAS: dict[str, Persona] = {
-    "learner": Persona(lms_user_id="1", name="Jane Student", role=ROLE_LEARNER),
-    "instructor": Persona(lms_user_id="4", name="Riley Instructor", role=ROLE_INSTRUCTOR),
+    "learner": Persona(lms_user_id="1", username="learner", name="Jane Student", role=ROLE_LEARNER),
+    "instructor": Persona(
+        lms_user_id="4", username="instructor", name="Riley Instructor", role=ROLE_INSTRUCTOR
+    ),
 }
 
 
@@ -202,6 +208,9 @@ def build_id_token(spec: LaunchSpec, *, nonce: str, return_url: str, data: str) 
             "type": [COURSE_TYPE],
         },
         LAUNCH_PRESENTATION_CLAIM: {"document_target": "window"},
+        # Open edX sends the username here only when PII sharing is enabled. Engage binds the
+        # launch on this claim, so the fake platform sends it to keep e2e on the verified path.
+        EXT_CLAIM: {"user_username": persona.username},
     }
     if spec.kind == RESOURCE_KIND:
         claims[MESSAGE_TYPE_CLAIM] = "LtiResourceLinkRequest"
