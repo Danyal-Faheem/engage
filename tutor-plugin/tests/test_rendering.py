@@ -585,6 +585,32 @@ def test_brand_settings_reach_the_web_service_environment(tutor_config, template
     assert env_vars["ENGAGE_BRAND_NAME"] == 'Uni "Life" & Co'
 
 
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.yml"), "engage"),
+    ],
+)
+@pytest.mark.parametrize(
+    "key",
+    [
+        "ENGAGE_THEME_PRESET",
+        "ENGAGE_BRAND_PRIMARY_COLOR",
+        "ENGAGE_BRAND_LOGO_URL",
+        "ENGAGE_BRAND_NAME",
+    ],
+)
+def test_brand_values_dollar_signs_are_escaped_for_compose(tutor_config, template, service, key):
+    """Compose interpolates `$` in every value, so brand settings get the same escape as EMAIL_*."""
+    _, env, config = tutor_config
+    config = {**config, key: "a$b"}
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars[key] == "a$$b"
+
+
 def test_brand_env_is_empty_by_default_and_not_derived_from_indigo(tutor_config):
     _, env, config = tutor_config
 
