@@ -1669,9 +1669,15 @@ def test_doctor_notes_production_rate_limits_on_a_non_atomic_cache(
     The note is informational, so --strict still exits 0 on an otherwise clean install. The
     default Compose and Tutor installs run DatabaseCache, and every one of them would fail
     --strict if the note counted as a warning. The LTI registration keeps the no-providers
-    warning from firing, so the install is clean apart from the cache backend.
+    warning from firing, so the install is clean apart from the cache backend. The role check
+    is pinned to least-privilege, because a superuser role warns on PostgreSQL, and CI runs the
+    suite as the postgres superuser.
     """
     monkeypatch.setattr(settings, "DEBUG", debug)
+    monkeypatch.setattr(
+        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
+        lambda self: False,
+    )
     monkeypatch.setattr(
         settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
     )
