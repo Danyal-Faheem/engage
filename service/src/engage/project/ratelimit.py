@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import time
 
 from django.conf import settings
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
 from django.http import HttpRequest
+
+_IPV6_64_NETWORK_MASK = ((1 << 128) - 1) ^ ((1 << 64) - 1)
 
 _PERIOD_SECONDS: dict[str, int] = {
     "s": 1,
@@ -94,7 +97,12 @@ def check_rate_limit(scope: str, key: str, rate: str) -> tuple[bool, int]:
 
 
 def resolve_client_ip(request: HttpRequest) -> str:
-    """Resolve the caller IP, trusting the rightmost ``X-Forwarded-For`` entry behind a proxy.
+    """Resolve the caller IP from ``X-Forwarded-For`` behind trusted proxies.
+
+    When proxies are trusted (``SECURE_PROXY_SSL_HEADER`` is set), the address is the Nth entry
+    counted from the right, where N is ``ENGAGE_TRUSTED_PROXY_COUNT``. N equals the number of
+    proxies that append to the header. If the header has fewer than N entries, it cannot identify
+    the client, so the connection's ``REMOTE_ADDR`` is used.
 
     Args:
         request: Incoming Django HTTP request.
@@ -105,6 +113,36 @@ def resolve_client_ip(request: HttpRequest) -> str:
     if getattr(settings, "SECURE_PROXY_SSL_HEADER", None) is not None:
         forwarded = str(request.META.get("HTTP_X_FORWARDED_FOR", ""))
         parts = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if parts:
-            return parts[-1]
+        hops = int(getattr(settings, "ENGAGE_TRUSTED_PROXY_COUNT", 1))
+        if len(parts) >= hops:
+            return parts[-hops]
     return str(request.META.get("REMOTE_ADDR", "") or "").strip()
+
+
+def rate_limit_client_key(request: HttpRequest) -> str:
+    """Return the rate-limit bucket identity for the request's client.
+
+    IPv6 clients are grouped by their /64 prefix, because one subscriber usually controls a whole
+    /64. IPv4 addresses are used unchanged. IPv4-mapped IPv6 addresses (``::ffff:a.b.c.d``) are
+    treated as IPv4; grouping them by /64 would put every IPv4 client into one bucket.
+
+    Args:
+        request: Incoming Django HTTP request.
+
+    Returns:
+        The IPv4 address, the IPv6 /64 network in CIDR form, the raw value when it is not an IP
+        address, or ``"unknown"`` when no address is available.
+    """
+    address = resolve_client_ip(request)
+    if not address:
+        return "unknown"
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        prefix = int(ip) & _IPV6_64_NETWORK_MASK
+        return str(ipaddress.IPv6Network((prefix, 64)))
+    return address

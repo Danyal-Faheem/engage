@@ -52,7 +52,7 @@ from engage.lti.services import (
     remove_correlation_binding,
 )
 from engage.project.observability import record_login_failure
-from engage.project.ratelimit import check_rate_limit, resolve_client_ip
+from engage.project.ratelimit import check_rate_limit, rate_limit_client_key
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +64,7 @@ def _enforce_auth_rate_limit(
 ) -> HttpResponse | None:
     """Apply cache-backed rate limiting to an authentication endpoint."""
     rate = str(getattr(settings, setting_name, default_rate) or default_rate)
-    client_ip = resolve_client_ip(request) or "unknown"
-    allowed, retry_after = check_rate_limit(scope, client_ip, rate)
+    allowed, retry_after = check_rate_limit(scope, rate_limit_client_key(request), rate)
     if allowed:
         return None
     response = render_identity_error(

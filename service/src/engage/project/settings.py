@@ -357,6 +357,33 @@ SECURE_PROXY_SSL_HEADER = (
 )
 
 
+def _validated_positive_int(name: str, default: int) -> int:
+    """Read an integer setting and require it to be at least 1.
+
+    Args:
+        name: Environment variable name.
+        default: Value used when the variable is unset or empty.
+
+    Returns:
+        The parsed integer.
+
+    Raises:
+        ImproperlyConfigured: If the value is not an integer or is below 1.
+    """
+    raw = _env(name) or str(default)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ImproperlyConfigured(f"{name} must be an integer >= 1, got {raw!r}") from None
+    if value < 1:
+        raise ImproperlyConfigured(f"{name} must be an integer >= 1, got {raw!r}")
+    return value
+
+
+# Number of reverse proxies that append to X-Forwarded-For; only used when ENGAGE_TRUST_PROXY=1.
+ENGAGE_TRUSTED_PROXY_COUNT: int = _validated_positive_int("ENGAGE_TRUSTED_PROXY_COUNT", 1)
+
+
 def _validated_rate(name: str, default: str) -> str:
     """Read and validate a rate-limit setting string using ``parse_rate``."""
     value = _env(name, default)
@@ -387,7 +414,8 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "engage.api.exceptions.custom_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 25,
-    "NUM_PROXIES": 1 if SECURE_PROXY_SSL_HEADER is not None else 0,
+    # Same client identity as the auth rate limiter (engage.project.ratelimit.resolve_client_ip).
+    "NUM_PROXIES": ENGAGE_TRUSTED_PROXY_COUNT if SECURE_PROXY_SSL_HEADER is not None else 0,
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.UserRateThrottle",
         "rest_framework.throttling.AnonRateThrottle",

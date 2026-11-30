@@ -20,6 +20,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.db import connection
 from django.test import Client, RequestFactory, override_settings
@@ -81,7 +82,8 @@ from engage.project.observability import (
     reset_metrics,
     scrub_sensitive_text,
 )
-from engage.project.ratelimit import check_rate_limit, resolve_client_ip
+from engage.project.ratelimit import check_rate_limit, rate_limit_client_key, resolve_client_ip
+from engage.project.settings import _validated_positive_int
 
 User = get_user_model()
 
@@ -1036,6 +1038,67 @@ def test_organization_audit_events_ignores_org_filter_params() -> None:
     )
     assert res.status_code == 200
     assert res.json()["count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("hops", "expected"),
+    [(1, "3.3.3.3"), (2, "2.2.2.2"), (3, "1.1.1.1"), (4, "10.0.0.1")],
+)
+def test_resolve_client_ip_selects_nth_entry_from_right(hops: int, expected: str) -> None:
+    """Trusted hop N selects the Nth X-Forwarded-For entry; a shorter chain uses REMOTE_ADDR."""
+    request = RequestFactory().get(
+        "/", REMOTE_ADDR="10.0.0.1", HTTP_X_FORWARDED_FOR="1.1.1.1, 2.2.2.2, 3.3.3.3"
+    )
+    with override_settings(
+        SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"),
+        ENGAGE_TRUSTED_PROXY_COUNT=hops,
+    ):
+        assert resolve_client_ip(request) == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "-2", "abc", "1.5"])
+def test_trusted_proxy_count_rejects_invalid_values(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """ENGAGE_TRUSTED_PROXY_COUNT must be an integer of at least 1."""
+    monkeypatch.setenv("ENGAGE_TRUSTED_PROXY_COUNT", raw)
+    with pytest.raises(ImproperlyConfigured, match="ENGAGE_TRUSTED_PROXY_COUNT"):
+        _validated_positive_int("ENGAGE_TRUSTED_PROXY_COUNT", 1)
+
+
+def test_trusted_proxy_count_defaults_when_unset_or_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unset or blank count falls back to the default of 1; surrounding spaces are ignored."""
+    monkeypatch.delenv("ENGAGE_TRUSTED_PROXY_COUNT", raising=False)
+    assert _validated_positive_int("ENGAGE_TRUSTED_PROXY_COUNT", 1) == 1
+    monkeypatch.setenv("ENGAGE_TRUSTED_PROXY_COUNT", "")
+    assert _validated_positive_int("ENGAGE_TRUSTED_PROXY_COUNT", 1) == 1
+    monkeypatch.setenv("ENGAGE_TRUSTED_PROXY_COUNT", " 2 ")
+    assert _validated_positive_int("ENGAGE_TRUSTED_PROXY_COUNT", 1) == 2
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"),
+        ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+        ("203.0.113.7", "203.0.113.7"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("unknown-host", "unknown-host"),
+        ("", "unknown"),
+    ],
+)
+def test_rate_limit_client_key_groups_ipv6_by_slash_64(address: str, expected: str) -> None:
+    """IPv6 clients share a bucket per /64; IPv4 and IPv4-mapped addresses keep their own key."""
+    request = RequestFactory().get("/", REMOTE_ADDR=address)
+    assert rate_limit_client_key(request) == expected
+
+
+def test_same_slash_64_shares_one_auth_bucket() -> None:
+    """Two IPv6 addresses in one /64 consume the same rate limit bucket."""
+    first = RequestFactory().get("/", REMOTE_ADDR="2001:db8:7:7::1")
+    second = RequestFactory().get("/", REMOTE_ADDR="2001:db8:7:7:ffff::2")
+    assert check_rate_limit("grouping_test", rate_limit_client_key(first), "1/min")[0] is True
+    assert check_rate_limit("grouping_test", rate_limit_client_key(second), "1/min")[0] is False
 
 
 @pytest.mark.django_db
