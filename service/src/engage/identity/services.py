@@ -270,9 +270,10 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
             )
 
         if existing_identity is not None and existing_identity.user_id != oauth_user.pk:
-            # Acquire locks in sorted primary key order to prevent deadlocks (ACT-10)
+            # Acquire locks in sorted primary key order to prevent deadlocks (ACT-10). No key
+            # lock: foreign-key checks from event writers on these rows must not wait on this.
             users_by_id = {
-                uid: User.objects.select_for_update().get(pk=uid)
+                uid: User.objects.select_for_update(no_key=True).get(pk=uid)
                 for uid in sorted([existing_identity.user_id, oauth_user.pk])
             }
             old_user = users_by_id[existing_identity.user_id]
@@ -371,8 +372,10 @@ def resolve_lti_only_user(pending: PendingLaunch) -> User:
         InactiveUserError: If the resolved user account is deactivated.
     """
     with transaction.atomic():
+        # of=("self",): a plain lock would also take the User row FOR UPDATE after the identity,
+        # which inverts the User-first order that erasure uses when it deletes this identity.
         existing_identity = (
-            LTIIdentity.objects.select_for_update()
+            LTIIdentity.objects.select_for_update(of=("self",))
             .select_related("user")
             .filter(registration=pending.registration, subject=pending.subject)
             .first()

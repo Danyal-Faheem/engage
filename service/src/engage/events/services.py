@@ -480,8 +480,10 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         event: Locked Event being cancelled.
     """
     now = event.cancelled_at or timezone.now()
+    # of=("self",): the joined User row is only read for the recipient address. A plain lock would
+    # take it FOR UPDATE after the event, which inverts the User-first order erasure uses.
     registrations = (
-        Registration.objects.select_for_update()
+        Registration.objects.select_for_update(of=("self",))
         .select_related("user")
         .filter(event=event, status=Registration.Status.REGISTERED)
     )
@@ -531,7 +533,7 @@ def register_for_event(event: Event, user: User) -> Registration:
     if not can_view_event(user, locked_event):
         raise PermissionDenied("You cannot register for this event.")
     registration = (
-        Registration.objects.select_for_update()
+        Registration.objects.select_for_update(of=("self",))
         .select_related("user", "event")
         .filter(event=locked_event, user=user)
         .first()
@@ -579,7 +581,7 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
     """
     event = Event.objects.select_for_update().get(pk=registration.event_id)
     locked = (
-        Registration.objects.select_for_update()
+        Registration.objects.select_for_update(of=("self",))
         .select_related("event", "user")
         .get(pk=registration.pk)
     )
