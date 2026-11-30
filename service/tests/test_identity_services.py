@@ -592,6 +592,27 @@ def test_openedx_adapter_authorize_url(login_provider: LoginProvider) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("lms_user_id", "expected"),
+    [
+        ("", "confirm_required"),
+        ("Alice_EdX", "verified"),
+        ("bob", "mismatch"),
+    ],
+)
+def test_openedx_launch_subject_requires_confirmation_without_username(
+    login_provider: LoginProvider, lms_user_id: str, expected: str
+) -> None:
+    """A launch without the LTI username claim cannot prove the learner, so it needs confirming."""
+    adapter = OpenEdxOAuthAdapter(login_provider)
+    profile = Profile(
+        external_user_id="42", username="alice_edx", email="alice@example.edu", name="Alice"
+    )
+    pending = PendingLaunch(lms_user_id=lms_user_id)
+    assert adapter.verify_launch_subject(profile, pending) == expected
+
+
+@pytest.mark.django_db
 def test_openedx_adapter_exchange_with_verified_jwt(
     login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:

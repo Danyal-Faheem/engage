@@ -1064,6 +1064,7 @@ def test_e2e_plain_http_launch_to_oauth_callback_under_insecure_local(
     from engage.identity.adapters.base import Profile
     from engage.identity.models import LoginProvider
     from engage.lti.models import LTIContext
+    from engage.lti.services import LTI_EXT_CLAIM
 
     settings.DEBUG = False
     settings.ENGAGE_INSECURE_LOCAL = True
@@ -1109,6 +1110,8 @@ def test_e2e_plain_http_launch_to_oauth_callback_under_insecure_local(
     attempt = OIDCLoginAttempt.objects.get(state_hash=_digest(oidc_state))
     claims = _claims(attempt=attempt, deployment=dep, subject="e2e-subject-1")
     claims["nonce"] = oidc_nonce
+    # Open edX sends the username only with PII sharing on; it lets the binding verify.
+    claims[LTI_EXT_CLAIM] = {"user_username": "e2e_learner"}
     monkeypatch.setattr(
         "engage.lti.views.validate_signed_launch",
         lambda request, configured: claims,

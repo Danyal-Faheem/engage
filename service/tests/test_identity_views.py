@@ -12,6 +12,7 @@ from django.urls import reverse
 
 from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter, OpenEdxOAuthError
+from engage.identity.flows import PENDING_LTI_LINK_SESSION_KEY
 from engage.identity.models import LoginProvider, OAuthAttempt
 from engage.lti.models import (
     LaunchGrant,
@@ -277,6 +278,9 @@ def test_callback_view_with_pending_launch_attaches_identity(
     client: Client, login_provider: LoginProvider, pending_launch: PendingLaunch
 ) -> None:
     """Verify completing OAuth callback with a linked pending launch attaches LTI identity."""
+    # The launch carried the username, so the binding is verified rather than confirmed.
+    pending_launch.lms_user_id = "learner99"
+    pending_launch.save(update_fields=["lms_user_id"])
     client.get(reverse("identity:login", kwargs={"provider_id": login_provider.id}))
     session_key = client.session.session_key
     assert session_key is not None
@@ -471,7 +475,7 @@ def test_openedx_launch_subject_verification_match_mismatch_and_absent(
     login_provider: LoginProvider,
     lti_registration: LTIRegistration,
 ) -> None:
-    """Open edX verifies lms_user_id case-insensitively against username and skips when absent."""
+    """Open edX verifies lms_user_id case-insensitively and asks for confirmation when absent."""
     deployment = LTIDeployment.objects.create(
         registration=lti_registration, deployment_id="dep-edx"
     )
@@ -523,7 +527,94 @@ def test_openedx_launch_subject_verification_match_mismatch_and_absent(
 
     absent = run_callback("s-absent", "", "edx-sub-3", profile)
     assert absent.status_code == 302
-    assert LTIIdentity.objects.filter(registration=lti_registration, subject="edx-sub-3").exists()
+    assert absent["Location"] == reverse("identity:confirm_link")
+    assert not LTIIdentity.objects.filter(
+        registration=lti_registration, subject="edx-sub-3"
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_openedx_first_binding_without_username_confirms_then_repeat_is_silent(
+    login_provider: LoginProvider,
+    lti_registration: LTIRegistration,
+) -> None:
+    """Open edX launches without a username need one confirmation, then bind and skip it."""
+    import re
+
+    deployment = LTIDeployment.objects.create(
+        registration=lti_registration, deployment_id="dep-edx-confirm"
+    )
+    profile = Profile(
+        external_user_id="77",
+        username="carol_edx",
+        email="carol@example.edu",
+        name="Carol",
+    )
+
+    def launch(test_client: Client, state: str) -> Any:
+        pending = PendingLaunch.objects.create(
+            token_hash=hashlib.sha256(f"tok-{state}".encode()).hexdigest(),
+            correlation_hash=hashlib.sha256(f"corr-{state}".encode()).hexdigest(),
+            registration=lti_registration,
+            deployment=deployment,
+            subject="edx-sub-confirm",
+            lms_user_id="",
+            resource_link_id="rl-confirm",
+            expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+        )
+        test_client.get(reverse("identity:login", kwargs={"provider_id": login_provider.id}))
+        session_key = test_client.session.session_key or ""
+        OAuthAttempt.objects.create(
+            provider=login_provider,
+            state_hash=hashlib.sha256(state.encode()).hexdigest(),
+            code_verifier="verifier",
+            session_binding=hashlib.sha256(session_key.encode()).hexdigest(),
+            pending_launch=pending,
+            next_path="/",
+            expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+        )
+        with patch.object(OpenEdxOAuthAdapter, "exchange", return_value=profile):
+            return test_client.get(
+                reverse("identity:callback", kwargs={"provider_id": login_provider.id}),
+                {"code": "c", "state": state},
+            )
+
+    first_client = Client()
+    prompt_redirect = launch(first_client, "s-confirm-first")
+    assert prompt_redirect.status_code == 302
+    assert prompt_redirect["Location"] == reverse("identity:confirm_link")
+    assert "_auth_user_id" not in first_client.session
+    assert not LTIIdentity.objects.filter(
+        registration=lti_registration, subject="edx-sub-confirm"
+    ).exists()
+
+    prompt = first_client.get(reverse("identity:confirm_link"))
+    assert prompt.status_code == 200
+    assert b"Continue and link account" in prompt.content
+    token = re.search(rb'name="token"\s+value="([^"]+)"', prompt.content)
+    assert token is not None
+
+    confirmed = first_client.post(
+        reverse("identity:confirm_link"),
+        {"token": token.group(1).decode("ascii"), "decision": "confirm"},
+    )
+    assert confirmed.status_code == 302
+    assert "_auth_user_id" in first_client.session
+    assert LTIIdentity.objects.filter(
+        registration=lti_registration, subject="edx-sub-confirm"
+    ).exists()
+
+    # A repeat launch for the bound identity goes straight through in a fresh browser.
+    repeat_client = Client()
+    repeat = launch(repeat_client, "s-confirm-repeat")
+    assert repeat.status_code == 302
+    assert repeat["Location"] != reverse("identity:confirm_link")
+    assert PENDING_LTI_LINK_SESSION_KEY not in repeat_client.session
+    assert "_auth_user_id" in repeat_client.session
+    assert (
+        LTIIdentity.objects.filter(registration=lti_registration, subject="edx-sub-confirm").count()
+        == 1
+    )
 
 
 @pytest.mark.django_db

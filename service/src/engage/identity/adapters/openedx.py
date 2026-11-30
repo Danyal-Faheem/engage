@@ -159,15 +159,19 @@ class OpenEdxOAuthAdapter:
     uses_pkce = True
 
     def verify_launch_subject(self, profile: Profile, pending: PendingLaunch) -> LaunchSubjectCheck:
-        """Verify Open edX OAuth identity against ``pending.lms_user_id`` when available.
+        """Verify Open edX OAuth identity against ``pending.lms_user_id``.
+
+        Open edX sends the username in the LTI launch only when PII sharing is enabled, which is
+        not the default. Without it nothing ties the launching learner to the signed-in account,
+        so the caller must confirm the binding.
 
         Args:
             profile: Sanitized user profile returned by Open edX OAuth2.
             pending: Pending LTI launch awaiting binding.
 
         Returns:
-            ``"verified"`` when matched or when no Open edX username claim was sent;
-            ``"mismatch"`` when ``pending.lms_user_id`` disagrees.
+            ``"verified"`` when the username matches, ``"mismatch"`` when it disagrees, or
+            ``"confirm_required"`` when the launch carried no username.
         """
         if pending.lms_user_id:
             if profile.external_user_id == pending.lms_user_id or (
@@ -175,7 +179,7 @@ class OpenEdxOAuthAdapter:
             ):
                 return "verified"
             return "mismatch"
-        return "verified"
+        return "confirm_required"
 
     def __init__(self, provider: LoginProvider) -> None:
         """Initialize the adapter with a LoginProvider instance.
