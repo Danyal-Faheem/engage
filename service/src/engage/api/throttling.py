@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.core.exceptions import ImproperlyConfigured
 from rest_framework.request import Request
 from rest_framework.throttling import (
     AnonRateThrottle,
@@ -22,6 +23,10 @@ from rest_framework.throttling import (
 from engage.project.ratelimit import rate_limit_client_key
 
 logger = logging.getLogger(__name__)
+
+# Configuration and programming errors propagate. Any other exception is treated as a cache or
+# database outage and fails open, so an unlisted backend error cannot turn into a 500 on the API.
+_PROPAGATED_ERRORS: tuple[type[Exception], ...] = (ImproperlyConfigured, TypeError, NameError)
 
 
 class FailOpenThrottleMixin(BaseThrottle):
@@ -56,9 +61,16 @@ class FailOpenThrottleMixin(BaseThrottle):
         Returns:
             The throttle decision, or ``True`` when the cache raised. Only the exception class is
             logged, because its message may contain backend details.
+
+        Raises:
+            ImproperlyConfigured: When the view names a scope with no rate, or a setting is invalid.
+            TypeError: For a programming error in the throttle or its cache calls.
+            NameError: For a programming error in the throttle or its cache calls.
         """
         try:
             return super().allow_request(request, view)
+        except _PROPAGATED_ERRORS:
+            raise
         except Exception as exc:
             logger.warning(
                 "API throttle cache error for %s; failing open (%s)",

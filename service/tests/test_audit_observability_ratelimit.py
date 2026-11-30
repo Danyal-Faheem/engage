@@ -22,7 +22,7 @@ from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
-from django.db import connection
+from django.db import OperationalError, connection
 from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -1241,6 +1241,56 @@ def test_api_request_survives_broken_throttle_cache(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(FailOpenAnonRateThrottle, "cache", _BrokenRateCache())
     monkeypatch.setattr(FailOpenUserRateThrottle, "cache", _BrokenRateCache())
     assert APIClient().get("/api/v1/theme/").status_code == 200
+
+
+class _RaisingRateCache:
+    """Cache stand-in whose lookup raises the given exception."""
+
+    def __init__(self, error: Exception) -> None:
+        """Remember the exception to raise on every lookup.
+
+        Args:
+            error: Exception raised by ``get``.
+        """
+        self._error = error
+
+    def get(self, *args: object, **kwargs: object) -> None:
+        """Raise the configured exception.
+
+        Raises:
+            Exception: Always, the configured exception.
+        """
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    ("error", "fails_open"),
+    [
+        (OperationalError("database is gone"), True),
+        (RuntimeError("unclassified backend failure"), True),
+        (TypeError("programming error in a throttle"), False),
+    ],
+)
+def test_throttle_fails_open_on_outages_and_propagates_programming_errors(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, fails_open: bool
+) -> None:
+    """Cache and database outages allow the request; a TypeError in a throttle propagates."""
+    monkeypatch.setattr(FailOpenAnonRateThrottle, "cache", _RaisingRateCache(error))
+    request = Request(RequestFactory().get("/api/v1/theme/"))
+    view = types.SimpleNamespace(throttle_scope="export")
+    if fails_open:
+        assert FailOpenAnonRateThrottle().allow_request(request, view) is True
+    else:
+        with pytest.raises(TypeError):
+            FailOpenAnonRateThrottle().allow_request(request, view)
+
+
+def test_unknown_throttle_scope_raises_improperly_configured() -> None:
+    """A view naming a scope with no configured rate is a configuration error, not an outage."""
+    request = Request(RequestFactory().get("/api/v1/theme/"))
+    view = types.SimpleNamespace(throttle_scope="no-such-scope")
+    with pytest.raises(ImproperlyConfigured, match="no-such-scope"):
+        FailOpenScopedRateThrottle().allow_request(request, view)
 
 
 @pytest.mark.parametrize(
