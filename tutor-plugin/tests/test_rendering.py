@@ -553,6 +553,30 @@ def test_engage_init_task_renders_connector_and_key_rotation(tutor_config):
     ast.parse(engage_python_match.group(1))
 
 
+@pytest.mark.parametrize("service", ["engage", "engage-worker"])
+def test_trusted_proxy_count_defaults_to_one_for_tutors_caddy_hop(tutor_config, service):
+    """Tutor's Caddy is the one proxy in front of Engage in a stock install, so the count is 1."""
+    _, env, config = tutor_config
+
+    assert config["ENGAGE_TRUSTED_PROXY_COUNT"] == 1
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["ENGAGE_TRUST_PROXY"] == "1"
+    assert env_vars["ENGAGE_TRUSTED_PROXY_COUNT"] == "1"
+
+
+@pytest.mark.parametrize("service", ["engage", "engage-worker"])
+def test_trusted_proxy_count_follows_the_setting(tutor_config, service):
+    """An operator with a load balancer in front of Caddy sets the count, and it reaches both."""
+    _, env, config = tutor_config
+    config = {**config, "ENGAGE_TRUSTED_PROXY_COUNT": 2}
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["ENGAGE_TRUSTED_PROXY_COUNT"] == "2"
+
+
 def test_brand_settings_default_to_no_override(tutor_config):
     _, _, config = tutor_config
 

@@ -42,6 +42,10 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_BRAND_LOGO_URL", ""),
         ("ENGAGE_BRAND_NAME", "Engage"),
         ("ENGAGE_INSECURE_LOCAL", False),
+        # Reverse proxies that append to X-Forwarded-For between the client and Engage. Tutor's
+        # own Caddy is one, so 1 is right for a stock install. Add one for each proxy in front of
+        # Caddy. Rendered only where ENGAGE_TRUST_PROXY is set, the `local` services.
+        ("ENGAGE_TRUSTED_PROXY_COUNT", 1),
         # Outbound mail for the outbox worker. Defaults follow Tutor's SMTP settings, so the
         # Tutor smtp service works out of the box. Rendered as EMAIL_* on the engage services.
         ("ENGAGE_EMAIL_HOST", "{{ SMTP_HOST }}"),
