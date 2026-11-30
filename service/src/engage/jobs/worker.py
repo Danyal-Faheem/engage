@@ -397,8 +397,8 @@ def run_worker_loop(
                     should_stop=lambda: not running,
                     on_item=beat,
                 )
-            except Exception:
-                logger.exception("Error in worker loop iteration")
+            except Exception as exc:
+                _log_unexpected("loop iteration", exc)
                 _close_unusable_connections()
 
             if running and purge_interval > 0:
@@ -408,8 +408,8 @@ def run_worker_loop(
                     try:
                         _close_unusable_connections()
                         call_command("engage_purge_expired")
-                    except Exception:
-                        logger.exception("Error running periodic engage_purge_expired")
+                    except Exception as exc:
+                        _log_unexpected("engage_purge_expired", exc)
                         _close_unusable_connections()
 
             for _ in range(interval):

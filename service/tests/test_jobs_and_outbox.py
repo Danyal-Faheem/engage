@@ -1087,6 +1087,57 @@ def test_worker_loop_handles_sigquit_and_recovers_db_without_false_heartbeat(
 
 
 @pytest.mark.django_db
+def test_worker_loop_failures_log_the_class_at_error_and_the_traceback_at_debug(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Outer-loop failures match queue failures: class name at ERROR, traceback only at DEBUG.
+
+    Both the loop iteration and the periodic purge fail in one iteration. Their messages carry
+    URLs with tokens, which must not reach an ERROR line.
+    """
+    if not hasattr(signal, "SIGQUIT"):
+        pytest.skip("SIGQUIT unavailable on this platform")
+
+    def broken_recover() -> list[SyncJob]:
+        raise OSError("database dropped https://lms.example.test/?token=secret-iteration")
+
+    def broken_purge(*_args: object) -> None:
+        raise RuntimeError("purge failed for https://lms.example.test/?token=secret-purge")
+
+    def fake_sleep(_seconds: float) -> None:
+        os.kill(os.getpid(), signal.SIGQUIT)
+
+    # The first reading starts the purge clock at zero, and every later reading is ten seconds on,
+    # so the purge runs in the first iteration.
+    clock = iter(range(0, 1000, 10))
+    monkeypatch.setattr(worker_module, "recover_and_enqueue", broken_recover)
+    monkeypatch.setattr(
+        worker_module, "drain_all_queues", lambda *_a, **_k: worker_module.DrainCounts()
+    )
+    monkeypatch.setattr(worker_module, "_close_unusable_connections", lambda: None)
+    monkeypatch.setattr(worker_module, "call_command", broken_purge)
+    monkeypatch.setattr(worker_module.time, "monotonic", lambda: float(next(clock)))
+    monkeypatch.setattr(worker_module.time, "sleep", fake_sleep)
+
+    caplog.set_level(logging.DEBUG, logger=worker_module.logger.name)
+    worker_module.run_worker_loop("w-outer", interval=1, purge_interval=1)
+
+    error_records = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    messages = [record.getMessage() for record in error_records]
+    assert messages == [
+        "Worker loop iteration failed (OSError)",
+        "Worker engage_purge_expired failed (RuntimeError)",
+    ]
+    assert all(record.exc_info is None for record in error_records)
+    assert "secret-" not in "\n".join(messages)
+    # The traceback is still written, at DEBUG, for the people who need it.
+    debug_tracebacks = [
+        record for record in caplog.records if record.levelno == logging.DEBUG and record.exc_info
+    ]
+    assert len(debug_tracebacks) == 2
+
+
+@pytest.mark.django_db
 def test_healthz_excludes_future_not_before_and_disabled_connector_from_lag(client: Any) -> None:
     staff = User.objects.create_user(email="lag-staff@example.edu", is_staff=True)
     client.force_login(staff)
