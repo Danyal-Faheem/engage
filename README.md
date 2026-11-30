@@ -212,14 +212,17 @@ python service/manage.py collectstatic --noinput
 python service/manage.py engage_rotate_tool_key --if-missing
 python service/manage.py engage_doctor
 
-# 8. Launch Gunicorn WSGI server
+# 8. Launch Gunicorn WSGI server. The logger class redacts token paths from the access and error
+#    logs, and the access format leaves out query strings. Keep both, as service/Dockerfile does.
 gunicorn \
   --bind 0.0.0.0:8000 \
   --workers 3 \
   --timeout 30 \
   --graceful-timeout 30 \
   --worker-tmp-dir /dev/shm \
+  --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger \
   --access-logfile - \
+  --access-logformat '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(a)s" %(L)s' \
   --error-logfile - \
   engage.project.wsgi:application
 ```
@@ -497,7 +500,7 @@ Engage only talks to the platform's `openid_configuration` and registration endp
 
 A failed attempt, including a platform outage or a refusal, does not use up the invite, so you can retry. Failures show a stable code: `invite_invalid`, `config_unreachable`, `config_invalid`, `issuer_mismatch`, `registration_rejected`, `duplicate_registration`, `not_configured` (no usable `ENGAGE_PUBLIC_BASE_URL`), `method_not_allowed` or `internal_error`. Pages and logs never include upstream response text.
 
-The registration URL and its `registration_token` travel in the request line, so a reverse proxy or gunicorn access log records them. Exclude `/lti/register/` from access logs, or redact its path and query, and keep access logs private.
+The registration URL and its `registration_token` travel in the request line. Engage's gunicorn logger already redacts the `/lti/register/` token from its own access and error logs, and the access format drops query strings. A reverse proxy in front of Engage still logs the full request URL unless you configure it, so have it redact or skip `/lti/register/` (path and query) and keep access logs private. Tutor's Caddy proxy snippet keeps the request `uri` field unchanged, so a Tutor install records the full URL until that log is filtered.
 
 For a local moodle-docker stack on the same machine, set `DJANGO_DEBUG=1` and `ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1`. Together they allow `http://` and loopback or private addresses for Dynamic Registration only. The override is refused at startup without `DJANGO_DEBUG=1`, and `engage_doctor` warns whenever it is on.
 
@@ -526,7 +529,7 @@ The same page offers **Rotate credentials** (a new token and OAuth secret, pushe
 
 **Privacy.** The connector exports Moodle user ids, full names, role shortnames, group names and, for tracked cohorts, cohort membership to Engage. Moodle always returns the full name with enrolled users. Retention and erasure follow the course data operations below and cover cohort memberships. The plugin stores no personal data itself and declares the external transfer in its Moodle privacy provider.
 
-**Local and private-network notes.** moodle-docker serves `http://localhost:<port>`, and Moodle redirects any other host name, so browse and configure `localhost`, not `127.0.0.1`. Moodle blocks requests to private hosts by default (`curlsecurityblockedhosts`, `curlsecurityallowedport`); relax them on a development site only if Moodle must reach a host-side Engage. Moodle 5.1+ serves from `public/`, and a source checkout of 5.x needs `composer install`. Exclude `/lti/register/` from reverse-proxy access logs, because the invite and registration token are in the URL. The nightly `.github/workflows/moodle-e2e.yml` shows a working end-to-end setup (`.github/moodle-e2e/`).
+**Local and private-network notes.** moodle-docker serves `http://localhost:<port>`, and Moodle redirects any other host name, so browse and configure `localhost`, not `127.0.0.1`. Moodle blocks requests to private hosts by default (`curlsecurityblockedhosts`, `curlsecurityallowedport`); relax them on a development site only if Moodle must reach a host-side Engage. Moodle 5.1+ serves from `public/`, and a source checkout of 5.x needs `composer install`. Redact or skip `/lti/register/` in reverse-proxy access logs, because the invite and registration token are in the URL. The nightly `.github/workflows/moodle-e2e.yml` shows a working end-to-end setup (`.github/moodle-e2e/`).
 
 ### Local Moodle for development
 
