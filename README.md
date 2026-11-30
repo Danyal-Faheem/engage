@@ -40,7 +40,7 @@ The `tutor-contrib-engage` plugin seamlessly deploys Engage alongside Open edX (
 Install the plugin into the Python environment where Tutor is installed:
 
 ```bash
-# Pre-release (0.1.0): not yet published on PyPI.
+# Pre-release (0.1.0-rc.2): not yet published on PyPI.
 # Install from a local repository checkout (or from the GitHub Release wheel once v0.1.0 is published):
 pip install -e ./tutor-plugin
 
@@ -184,7 +184,7 @@ python3.11 -m venv /opt/engage/.venv
 source /opt/engage/.venv/bin/activate
 
 # 2. Install the Engage service package from the local repository
-#    (pre-release 0.1.0; not yet published on PyPI — use a GitHub Release wheel once v0.1.0 is published)
+#    (pre-release 0.1.0-rc.2; not yet published on PyPI — use a GitHub Release wheel once v0.1.0-rc.2 or v0.1.0 is published)
 pip install --upgrade pip setuptools wheel
 pip install ./service
 

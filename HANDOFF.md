@@ -1,6 +1,6 @@
 # Engage handoff
 
-Last updated: 2026-11-24. Read `IMPLEMENTATION_PLAN.md` for decisions, the step-by-step plan
+Last updated: 2026-12-01. Read `IMPLEMENTATION_PLAN.md` for decisions, the step-by-step plan
 and per-stage open items; this file records where work currently stands and how to pick it up.
 
 ## Where things are
@@ -11,7 +11,7 @@ and per-stage open items; this file records where work currently stands and how 
   verified on `main`.
 - **Stages 0, 1, 2, 4, 6, 8, 9, and 10 are DONE. Stages 3, 5, and 7 remain PARTIAL** until
   live external staging tests, HTTPS remote install, and `v0.1.0` final release gates close.
-- **Preparing pre-release `v0.1.0-rc.1` (version bumped from `0.1.0` to `0.1.0-rc.1`):**
+- **Preparing pre-release `v0.1.0-rc.2` (version bumped from `0.1.0-rc.1` to `0.1.0-rc.2`):**
   live `tutor local` Open edX production-mode drill passed (`a667641`); remote HTTPS Open edX, real
   Canvas, institutional SAML/OIDC IdP, and Moodle HTTPS Deep Linking staging checks remain open.
 - Product direction (settled): open-source, self-hosted, one institution per install;

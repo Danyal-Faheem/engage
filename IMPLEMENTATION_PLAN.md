@@ -18,7 +18,7 @@ Acceptance criteria are never edited to match results; open items stay open unti
 | 2 | Identity, login and launch (backend) | DONE (2026-11-24) — 2.8 live `tutor dev` + `tutor local` Open edX drill & Stage 2.8 multi-context E2E verified; cookie isolation fix `a667641` |
 | 3 | Frontend rebuild | PARTIAL — 3.9 Chromium & WebKit Playwright suites pass locally (Firefox sandbox-blocked locally; runs in CI) |
 | 4 | Remove server-rendered product UI | DONE (code); Playwright/CI evidence below |
-| 5 | Installable v0.1 | PARTIAL — `tutor local` Open edX drill passed (`a667641`); `0.1.0-rc.1` pre-release & clean remote VM gate next |
+| 5 | Installable v0.1 | PARTIAL — `tutor local` Open edX drill passed (`a667641`); `0.1.0-rc.2` pre-release & clean remote VM gate next |
 | 6 | Course-aware layer (Open edX connector) | DONE (2026-11-03) — exceptions in the stage status; LTI `"Back to course"` added 2026-11-22 |
 | 7 | Moodle (Dynamic Registration, companion plugin, connector) | PARTIAL (updated 2026-11-22) |
 | 8 | Portable LTI Advantage (NRPS 2.0, AGS 2.0) | DONE (2026-11-22) |
@@ -621,11 +621,11 @@ Gate: stage 3 parity checklist complete.
 
 Original gates (restored; these must pass before tagging):
 - Clean VM: `pip install tutor-contrib-engage && tutor plugins enable engage && tutor local launch && tutor engage import-demo-course --env local`
-  → new-tab launch and silent LMS login work, no manual steps. **Preparing `v0.1.0-rc.1` pre-release tag** (local `tutor local` Open edX drill passed on `a667641`; clean HTTPS remote VM install pending published `v0.1.0-rc.1` / `v0.1.0` artifacts).
+  → new-tab launch and silent LMS login work, no manual steps. **Preparing `v0.1.0-rc.2` pre-release tag** (local `tutor local` Open edX drill passed on `a667641`; clean HTTPS remote VM install pending published `v0.1.0-rc.2` / `v0.1.0` artifacts).
 - Clean Compose install from `.env.example` (`docker compose build`, `engage-init`, `/healthz` healthy, non-root `uid=999`, `engage_app` non-superuser, `engage_doctor --skip-network` clean apart from no providers configured): **Verified locally (2026-11-20); clean remote VM still unverified.**
 - Backup/restore drill (`pg_dump` / `pg_restore` + `engage-init`) on the Compose install: **Verified locally (2026-11-20); fixed `README.md` `pg_restore` invocation (omitting spurious `-`).**
 - Freeze identifiers and schema; tag `v0.1.0`; decide on making the repo and package public.
-  **In progress:** workspace packages and `local_engage` bumped to `0.1.0-rc.1` (`v0.1.0-rc.1` pre-release ahead of final `v0.1.0`).
+  **In progress:** workspace packages and `local_engage` bumped to `0.1.0-rc.2` (`v0.1.0-rc.2` pre-release ahead of final `v0.1.0`).
 
 Evidence (2026-11-24): GitHub Actions green on `b6dc039` (`CI` `45282979895` `12/12`, `Moodle plugin` `45282979935` `6/6`, `Moodle e2e` `45282981913` `2/2`); `make qa` green on `a667641`; live `tutor local` Open edX production-mode drill passed; version sync bumped to `0.1.0-rc.1`.
 
