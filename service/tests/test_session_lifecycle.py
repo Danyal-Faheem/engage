@@ -100,3 +100,31 @@ def test_purge_expired_deletes_sessions_in_batches(monkeypatch: pytest.MonkeyPat
 
     assert "Session: 3 row(s) purged." in out.getvalue()
     assert not Session.objects.filter(session_key__startswith="batch-session").exists()
+
+
+@pytest.mark.django_db
+def test_session_stops_authenticating_when_only_the_password_hash_changes() -> None:
+    """A session is refused by its auth hash alone, while the account stays active.
+
+    The erasure test above changes is_active and the password together, so it cannot show which
+    change refused the session. Here is_active stays True, so only the session auth hash check can
+    reject it. A fresh login for the same active account still succeeds, which shows the account
+    itself is still valid.
+    """
+    user = User.objects.create_user(
+        email="hash-only@example.edu", display_name="Hash only", password="test-password-123"
+    )
+    existing = Client()
+    existing.force_login(user)
+    assert existing.get("/api/v1/auth/me/").status_code == 200
+
+    user.set_unusable_password()
+    user.save(update_fields=["password"])
+    user.refresh_from_db()
+    assert user.is_active is True
+
+    assert existing.get("/api/v1/auth/me/").status_code == 403
+
+    fresh = Client()
+    fresh.force_login(user)
+    assert fresh.get("/api/v1/auth/me/").status_code == 200
