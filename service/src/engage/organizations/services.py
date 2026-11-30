@@ -748,9 +748,9 @@ def decline_membership(actor: User, membership: Membership) -> Membership:
 def ensure_can_erase_account(user: User) -> None:
     """Refuse self-service erasure while the user is the only live officer of an active club.
 
-    The user row is locked first, then each active club the user leads, in the order the erasure
-    and the membership writers use. A concurrent leave by another officer waits for this check,
-    so it cannot pass the same officer count.
+    The user row is locked first, then every club where the user holds an open membership, in pk
+    order. That is the same set and order erase_user locks, so the two cannot deadlock. A concurrent
+    leave by another officer waits for this check, so it cannot pass the same officer count.
 
     Args:
         user: The signed-in User erasing their own account.
@@ -759,27 +759,33 @@ def ensure_can_erase_account(user: User) -> None:
         ValidationError: If the user is the only live active officer of any active organization.
     """
     User.objects.select_for_update().get(pk=user.pk)
-    led_org_ids = list(
+    open_org_ids = list(
         Membership.objects.filter(
             user=user,
-            role=Membership.Role.OFFICER,
-            state=Membership.State.ACTIVE,
-            organization__status=Organization.Status.ACTIVE,
+            state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
         )
         .order_by()
         .values_list("organization_id", flat=True)
     )
-    if not led_org_ids:
+    if not open_org_ids:
         return
     locked_orgs = list(
-        Organization.objects.select_for_update().filter(pk__in=led_org_ids).order_by("pk")
+        Organization.objects.select_for_update().filter(pk__in=open_org_ids).order_by("pk")
     )
-    sole_clubs = sorted(
-        organization.name
-        for organization in locked_orgs
-        if not _live_active_officers(organization).exclude(user=user).exists()
-    )
+    sole_clubs: list[str] = []
+    for organization in locked_orgs:
+        if organization.status != Organization.Status.ACTIVE:
+            continue
+        leads = Membership.objects.filter(
+            organization=organization,
+            user=user,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+        ).exists()
+        if leads and not _live_active_officers(organization).exclude(user=user).exists():
+            sole_clubs.append(organization.name)
     if sole_clubs:
+        sole_clubs.sort()
         names = ", ".join(sole_clubs)
         raise ValidationError(
             f"You are the only officer of {names}. Appoint another officer or ask campus staff "
