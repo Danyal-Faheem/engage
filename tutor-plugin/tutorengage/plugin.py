@@ -42,6 +42,15 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_BRAND_LOGO_URL", ""),
         ("ENGAGE_BRAND_NAME", "Engage"),
         ("ENGAGE_INSECURE_LOCAL", False),
+        # Outbound mail for the outbox worker. Defaults follow Tutor's SMTP settings, so the
+        # Tutor smtp service works out of the box. Rendered as EMAIL_* on the engage services.
+        ("ENGAGE_EMAIL_HOST", "{{ SMTP_HOST }}"),
+        ("ENGAGE_EMAIL_PORT", "{{ SMTP_PORT }}"),
+        ("ENGAGE_EMAIL_HOST_USER", "{{ SMTP_USERNAME }}"),
+        ("ENGAGE_EMAIL_HOST_PASSWORD", "{{ SMTP_PASSWORD }}"),
+        ("ENGAGE_EMAIL_USE_TLS", "{{ SMTP_USE_TLS }}"),
+        ("ENGAGE_EMAIL_USE_SSL", "{{ SMTP_USE_SSL }}"),
+        ("ENGAGE_DEFAULT_FROM_EMAIL", "{{ CONTACT_EMAIL }}"),
     ]
 )
 

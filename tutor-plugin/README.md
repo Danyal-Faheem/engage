@@ -87,6 +87,18 @@ To drain all queues once by hand, run `tutor local exec engage python service/ma
 
 ---
 
+## Outbound Email
+
+The outbox worker sends email over SMTP. In `dev` and `local`, the `engage` and `engage-worker` services get `EMAIL_*` and `DEFAULT_FROM_EMAIL` from the `ENGAGE_EMAIL_*` settings. Those default to Tutor's own mail settings: `SMTP_HOST` (`smtp`, the Exim relay that Tutor's local stack runs when `RUN_SMTP` is true), `SMTP_PORT` (`8025`), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_USE_SSL` and `CONTACT_EMAIL`. To change mail for the whole Tutor install, set the `SMTP_*` values. To change it for Engage only, set `ENGAGE_EMAIL_*`.
+
+- A real mail server needs its host, port and credentials. For example: `tutor config save --set SMTP_HOST=smtp.example.edu --set SMTP_PORT=587 --set SMTP_USE_TLS=true`. Set `SMTP_PASSWORD` the same way if the server needs login.
+- Set at most one of TLS (STARTTLS, port 587) or SSL (implicit TLS, port 465). Django rejects both at once.
+- Boolean values follow Tutor: `true`, `yes`, `on` or `1` turn a flag on, and anything else turns it off.
+- `SMTP_PASSWORD` is a secret. Like the other Engage secrets, it is written into the rendered compose files.
+- A failed send is retried with backoff, up to five attempts. After that the email is marked `FAILED` in the outbox.
+
+---
+
 ## Showcase Demo Course
 
 The plugin includes a ready-to-run demo course (`course-v1:Engage+ENG101+Demo`) pre-configured with:
@@ -132,6 +144,13 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_SOURCE_DIR` | empty | Path to an Engage checkout. Enables source mounts in `dev` and source builds with `tutor images build engage`. |
 | `ENGAGE_SYNC_ENABLED` | `true` | Renders the `engage-worker` service in `dev` and `local`. Set `false` for images that predate `engage_worker` / `engage_sync`. |
 | `ENGAGE_WORKER_INTERVAL` | `30` | Seconds between the worker's polls for queued sync jobs. |
+| `ENGAGE_EMAIL_HOST` | `{{ SMTP_HOST }}` | SMTP host for outbound email, rendered as `EMAIL_HOST` on `engage` and `engage-worker`. |
+| `ENGAGE_EMAIL_PORT` | `{{ SMTP_PORT }}` | SMTP port, rendered as `EMAIL_PORT`. |
+| `ENGAGE_EMAIL_HOST_USER` | `{{ SMTP_USERNAME }}` | SMTP login name, rendered as `EMAIL_HOST_USER`. Empty for no login. |
+| `ENGAGE_EMAIL_HOST_PASSWORD` | `{{ SMTP_PASSWORD }}` | SMTP password, rendered as `EMAIL_HOST_PASSWORD`. Secret. |
+| `ENGAGE_EMAIL_USE_TLS` | `{{ SMTP_USE_TLS }}` | STARTTLS, rendered as `EMAIL_USE_TLS`. Do not enable together with `ENGAGE_EMAIL_USE_SSL`. |
+| `ENGAGE_EMAIL_USE_SSL` | `{{ SMTP_USE_SSL }}` | Implicit TLS (SMTPS), rendered as `EMAIL_USE_SSL`. |
+| `ENGAGE_DEFAULT_FROM_EMAIL` | `{{ CONTACT_EMAIL }}` | Sender address for outbound email, rendered as `DEFAULT_FROM_EMAIL`. |
 
 ---
 

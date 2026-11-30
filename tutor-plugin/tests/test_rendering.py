@@ -693,3 +693,86 @@ def test_enable_https_string_values_render_consistent_scheme_across_all_template
         f"{config['ENGAGE_OAUTH_PROVIDER_ID']}/"
     )
     assert expected_callback in lms_rendered
+
+
+def test_email_defaults_follow_tutor_smtp_and_contact_settings(tutor_config):
+    """Engage's mail settings default to Tutor's SMTP and contact values, so the stack delivers."""
+    _, _, config = tutor_config
+
+    assert config["ENGAGE_EMAIL_HOST"] == config["SMTP_HOST"]
+    assert str(config["ENGAGE_EMAIL_PORT"]) == str(config["SMTP_PORT"])
+    assert config["ENGAGE_EMAIL_HOST_USER"] == config["SMTP_USERNAME"]
+    assert config["ENGAGE_EMAIL_HOST_PASSWORD"] == config["SMTP_PASSWORD"]
+    assert str(config["ENGAGE_EMAIL_USE_TLS"]) == str(config["SMTP_USE_TLS"])
+    assert str(config["ENGAGE_EMAIL_USE_SSL"]) == str(config["SMTP_USE_SSL"])
+    assert config["ENGAGE_DEFAULT_FROM_EMAIL"] == config["CONTACT_EMAIL"]
+
+
+_EMAIL_SERVICES = [
+    (("local", "docker-compose.yml"), "engage"),
+    (("local", "docker-compose.yml"), "engage-worker"),
+    (("dev", "docker-compose.yml"), "engage"),
+    (("dev", "docker-compose.yml"), "engage-worker"),
+]
+
+
+@pytest.mark.parametrize(("template", "service"), _EMAIL_SERVICES)
+def test_web_and_worker_receive_email_settings(tutor_config, template, service):
+    """Outbox emails are sent by the worker, so both services need the SMTP settings."""
+    _, env, config = tutor_config
+    config = {
+        **config,
+        "ENGAGE_EMAIL_HOST": "smtp.example.edu",
+        "ENGAGE_EMAIL_PORT": 587,
+        "ENGAGE_EMAIL_HOST_USER": "mailer@example.edu",
+        "ENGAGE_EMAIL_HOST_PASSWORD": "not-a-real-password",
+        "ENGAGE_EMAIL_USE_TLS": True,
+        "ENGAGE_EMAIL_USE_SSL": False,
+        "ENGAGE_DEFAULT_FROM_EMAIL": "noreply@example.edu",
+    }
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["EMAIL_HOST"] == "smtp.example.edu"
+    assert env_vars["EMAIL_PORT"] == "587"
+    assert env_vars["EMAIL_HOST_USER"] == "mailer@example.edu"
+    assert env_vars["EMAIL_HOST_PASSWORD"] == "not-a-real-password"
+    assert env_vars["EMAIL_USE_TLS"] == "1"
+    assert env_vars["EMAIL_USE_SSL"] == "0"
+    assert env_vars["DEFAULT_FROM_EMAIL"] == "noreply@example.edu"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, "1"),
+        ("True", "1"),
+        ("yes", "1"),
+        ("on", "1"),
+        (False, "0"),
+        ("False", "0"),
+        ("false", "0"),
+        ("0", "0"),
+    ],
+)
+def test_email_tls_flags_render_as_one_or_zero(tutor_config, value, expected):
+    """Settings read these with _env_bool (1/true/yes/on); 1 and 0 are unambiguous."""
+    _, env, config = tutor_config
+    config = {**config, "ENGAGE_EMAIL_USE_TLS": value, "ENGAGE_EMAIL_USE_SSL": value}
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    env_vars = document["services"]["engage"]["environment"]
+
+    assert env_vars["EMAIL_USE_TLS"] == expected
+    assert env_vars["EMAIL_USE_SSL"] == expected
+
+
+@pytest.mark.parametrize("service", ["engage", "engage-worker"])
+def test_email_password_dollar_signs_are_escaped_for_compose(tutor_config, service):
+    """Compose interpolates `$`, so a literal `$` in the SMTP password must be written as `$$`."""
+    _, env, config = tutor_config
+    password = 'pa$s"w\\rd'
+    config = {**config, "ENGAGE_EMAIL_HOST_PASSWORD": password}
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["EMAIL_HOST_PASSWORD"] == 'pa$$s"w\\rd'
