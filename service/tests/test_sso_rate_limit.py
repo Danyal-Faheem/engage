@@ -12,7 +12,7 @@ from django.http import HttpResponse, HttpResponseRedirect
 from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 
-from engage.identity.adapters.base import Profile
+from engage.identity.adapters.base import OAuthExchangeError, Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider, OAuthAttempt
 from engage.identity.views import _with_failure_budget
@@ -207,3 +207,94 @@ def test_sso_throttle_defaults() -> None:
     assert settings.ENGAGE_THROTTLE_AUTH_LOGIN == "300/min"
     assert settings.ENGAGE_THROTTLE_AUTH_CALLBACK == "60/min"
     assert settings.ENGAGE_THROTTLE_SAML_ACS == "60/min"
+
+
+_LEARNER_PROFILE = Profile(
+    external_user_id="edx-nat-learner",
+    username="nat-learner",
+    email="nat-learner@example.edu",
+    name="NAT Learner",
+)
+
+
+@pytest.mark.django_db
+def test_live_bound_callback_completes_after_a_flood_spends_the_shared_budget(
+    login_provider: LoginProvider,
+) -> None:
+    """Garbage callbacks from one NAT cannot block a learner whose own sign-in is live."""
+    learner, attacker = Client(), Client()
+    with override_settings(ENGAGE_THROTTLE_AUTH_CALLBACK="2/min"):
+        learner_url = _start_attempt(learner, login_provider, "state-nat-learner")
+        for _ in range(2):
+            assert _failed_callback(attacker, login_provider).status_code == 400
+        assert _failed_callback(attacker, login_provider).status_code == 429
+
+        with patch.object(OpenEdxOAuthAdapter, "exchange", return_value=_LEARNER_PROFILE):
+            completed = learner.get(learner_url)
+
+    assert completed.status_code == 302
+
+
+@pytest.mark.django_db
+def test_unmatched_callbacks_are_refused_once_the_budget_is_spent(
+    login_provider: LoginProvider,
+) -> None:
+    """A spent budget refuses unknown states and a live state presented by another browser."""
+    learner, stranger = Client(), Client()
+    with override_settings(ENGAGE_THROTTLE_AUTH_CALLBACK="1/min"):
+        learner_url = _start_attempt(learner, login_provider, "state-bound-to-learner")
+        assert _failed_callback(stranger, login_provider).status_code == 400
+        assert _failed_callback(stranger, login_provider).status_code == 429
+
+        # The stranger now has a session of its own, so the learner's state is bound to another
+        # browser and must not match.
+        stranger.get(reverse("identity:login", kwargs={"provider_id": login_provider.id}))
+        assert stranger.get(learner_url).status_code == 429
+        # A browser with no session at all is also unmatched.
+        assert Client().get(learner_url).status_code == 429
+
+
+@pytest.mark.django_db
+def test_failure_on_a_matched_attempt_still_counts(login_provider: LoginProvider) -> None:
+    """A live, bound callback that then fails spends the budget like any other failure."""
+    learner = Client()
+    with override_settings(ENGAGE_THROTTLE_AUTH_CALLBACK="2/min"):
+        learner_url = _start_attempt(learner, login_provider, "state-matched-failure")
+        with patch.object(
+            OpenEdxOAuthAdapter, "exchange", side_effect=OAuthExchangeError("upstream rejected")
+        ):
+            assert learner.get(learner_url).status_code == 400
+
+        assert _failed_callback(Client(), login_provider).status_code == 400
+        assert _failed_callback(Client(), login_provider).status_code == 429
+
+
+@pytest.mark.django_db
+def test_idp_cancellation_on_a_live_attempt_is_not_counted_and_cannot_be_replayed(
+    login_provider: LoginProvider,
+) -> None:
+    """A cancelled live sign-in does not spend the budget, and its state stops matching after."""
+    learner = Client()
+    cancel_url = f"{_callback_url(login_provider)}?error=access_denied&state=state-cancelled"
+    with override_settings(ENGAGE_THROTTLE_AUTH_CALLBACK="2/min"):
+        _start_attempt(learner, login_provider, "state-cancelled")
+        assert learner.get(cancel_url).status_code == 400
+
+        # Two garbage callbacks are still allowed, because the cancellation spent nothing.
+        assert _failed_callback(Client(), login_provider).status_code == 400
+        assert _failed_callback(Client(), login_provider).status_code == 400
+        assert _failed_callback(Client(), login_provider).status_code == 429
+
+        # The cancelled attempt was consumed, so replaying its state is an unmatched request.
+        assert learner.get(cancel_url).status_code == 429
+
+
+@pytest.mark.django_db
+def test_idp_cancellation_with_an_unknown_state_still_counts(
+    login_provider: LoginProvider,
+) -> None:
+    """An IdP error for a state no live attempt holds is an ordinary failure."""
+    cancel_url = f"{_callback_url(login_provider)}?error=access_denied&state=never-issued"
+    with override_settings(ENGAGE_THROTTLE_AUTH_CALLBACK="1/min"):
+        assert Client().get(cancel_url).status_code == 400
+        assert Client().get(cancel_url).status_code == 429

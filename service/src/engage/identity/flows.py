@@ -6,6 +6,7 @@ import base64
 import hashlib
 import logging
 import secrets
+import uuid
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -17,6 +18,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from engage.accounts.models import User
@@ -36,6 +38,7 @@ from engage.lti.models import LTIIdentity, PendingLaunch
 from engage.lti.services import (
     PublicUrlNotConfiguredError,
     append_correlation_binding,
+    correlation_matches,
     issue_launch_grant,
     resolve_post_launch_destination,
 )
@@ -98,6 +101,65 @@ def set_saml_flow_cookie(
         samesite="None" if secure else "Lax",
         path="/",
     )
+
+
+def find_live_oauth_attempt(
+    request: HttpRequest, provider_id: uuid.UUID, state: str
+) -> OAuthAttempt | None:
+    """Return the live OAuth attempt that this browser started for ``state``, without consuming it.
+
+    The checks mirror ``_handle_callback``: the state hash and provider must match, the attempt
+    must be unconsumed and unexpired, and its session binding must equal the caller's session.
+    Nothing is locked or written. The callback handler still validates the attempt under its lock.
+
+    Args:
+        request: Incoming callback request carrying the browser's session cookie.
+        provider_id: UUID of the provider named in the callback URL.
+        state: Stripped ``state`` query parameter.
+
+    Returns:
+        The matching attempt, or ``None`` when the state is empty, the browser has no session, or
+        no live attempt matches.
+    """
+    session_key = request.session.session_key
+    if not state or not session_key:
+        return None
+    state_hash = hashlib.sha256(state.encode()).hexdigest()
+    attempt = OAuthAttempt.objects.filter(state_hash=state_hash, provider_id=provider_id).first()
+    if attempt is None or not attempt.is_valid:
+        return None
+    binding = hashlib.sha256(session_key.encode()).hexdigest()
+    if not constant_time_compare(attempt.session_binding, binding):
+        return None
+    return attempt
+
+
+def find_live_saml_attempt(
+    request: HttpRequest, provider_id: uuid.UUID, relay_state: str
+) -> SAMLAttempt | None:
+    """Return the live SAML attempt for ``relay_state`` that this browser's flow cookie binds.
+
+    Mirrors the RelayState and cookie checks in ``_handle_saml_acs`` without locking or writing.
+
+    Args:
+        request: Incoming ACS request carrying the browser's SAML flow cookie.
+        provider_id: UUID of the provider named in the ACS URL.
+        relay_state: Stripped ``RelayState`` form field.
+
+    Returns:
+        The matching attempt, or ``None`` when the RelayState is empty or no live attempt matches.
+    """
+    if not relay_state:
+        return None
+    relay_state_hash = hashlib.sha256(relay_state.encode("utf-8")).hexdigest()
+    attempt = SAMLAttempt.objects.filter(
+        relay_state_hash=relay_state_hash, provider_id=provider_id
+    ).first()
+    if attempt is None or not attempt.is_valid:
+        return None
+    if not correlation_matches(get_saml_flow_cookie(request), attempt.browser_binding_hash):
+        return None
+    return attempt
 
 
 def is_safe_same_origin_path(path: str) -> bool:

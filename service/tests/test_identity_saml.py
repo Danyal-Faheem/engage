@@ -51,6 +51,7 @@ from engage.identity.saml import (
     build_sp_urls,
     verify_saml_response,
 )
+from engage.identity.views import MATCHED_ATTEMPT_RATE
 from engage.lti.models import (
     LaunchGrant,
     LTIContext,
@@ -60,6 +61,7 @@ from engage.lti.models import (
     PendingLaunch,
 )
 from engage.lti.services import CORRELATION_COOKIE, _digest, issue_launch_grant
+from engage.project.ratelimit import parse_rate
 
 User = get_user_model()
 
@@ -1873,3 +1875,82 @@ def test_saml_nameid_format_enforced_unless_subject_attribute_configured() -> No
         now=now,
     )
     assert attr_res.profile.external_user_id == "stable-uid-123"
+
+
+# -----------------------------------------------------------------------------
+# SSO failure budget: live attempts bound to the browser pass a spent budget
+# -----------------------------------------------------------------------------
+
+
+def _start_saml_flow(learner: Client, provider: LoginProvider) -> str:
+    """Start a SAML login in ``learner`` and return the RelayState it was issued.
+
+    Args:
+        learner: Test client that holds the flow cookie set by the login redirect.
+        provider: The enabled SAML provider.
+
+    Returns:
+        The RelayState value of the live SAMLAttempt.
+    """
+    init = learner.get(reverse("identity:login", kwargs={"provider_id": provider.id}), secure=True)
+    _doc, relay_state, _ = _extract_authn_request_from_location(init["Location"])
+    return relay_state
+
+
+@pytest.mark.django_db
+def test_saml_budget_admits_only_the_relay_state_bound_to_this_browser(client: Client) -> None:
+    """A spent ACS budget refuses strangers but admits the RelayState bound to the learner."""
+    _, _, idp_cert_pem = _generate_rsa_cert("idp.example.edu")
+    provider, _config = _create_saml_provider(idp_cert_pem=idp_cert_pem)
+    acs = reverse("identity:saml_acs", kwargs={"provider_id": provider.id})
+    learner = Client()
+    relay_state = _start_saml_flow(learner, provider)
+    json_accept = {"HTTP_ACCEPT": "application/json"}
+
+    with override_settings(ENGAGE_THROTTLE_SAML_ACS="1/min"):
+        unknown = Client().post(
+            acs, {"SAMLResponse": "not-a-response", "RelayState": "unknown"}, secure=True
+        )
+        assert unknown.status_code == 400
+        # A stranger holding the same RelayState has no flow cookie, so the ACS is refused.
+        stranger = Client().post(
+            acs, {"SAMLResponse": "not-a-response", "RelayState": relay_state}, secure=True
+        )
+        assert stranger.status_code == 429
+        # The learner's own browser is admitted past the spent budget. The garbage assertion then
+        # fails verification, and that failure is counted.
+        admitted = learner.post(
+            acs,
+            {"SAMLResponse": "not-a-response", "RelayState": relay_state},
+            secure=True,
+            **json_accept,
+        )
+
+    assert admitted.status_code == 400
+    assert admitted.json()["error"] == "saml_invalid"
+
+
+@pytest.mark.django_db
+def test_saml_matched_attempt_is_capped_while_the_budget_is_spent(client: Client) -> None:
+    """A live RelayState admitted past a spent budget gets MATCHED_ATTEMPT_RATE tries, then 429."""
+    _, _, idp_cert_pem = _generate_rsa_cert("idp.example.edu")
+    provider, _config = _create_saml_provider(idp_cert_pem=idp_cert_pem)
+    acs = reverse("identity:saml_acs", kwargs={"provider_id": provider.id})
+    learner = Client()
+    relay_state = _start_saml_flow(learner, provider)
+    payload = {"SAMLResponse": "not-a-response", "RelayState": relay_state}
+    allowance, _period = parse_rate(MATCHED_ATTEMPT_RATE)
+
+    with override_settings(ENGAGE_THROTTLE_SAML_ACS="1/min"):
+        assert (
+            Client()
+            .post(acs, {"SAMLResponse": "x", "RelayState": "unknown"}, secure=True)
+            .status_code
+            == 400
+        )
+        for _ in range(allowance):
+            assert learner.post(acs, payload, secure=True).status_code == 400
+        capped = learner.post(acs, payload, secure=True)
+
+    assert capped.status_code == 429
+    assert int(capped["Retry-After"]) >= 1

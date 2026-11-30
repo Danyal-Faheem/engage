@@ -13,6 +13,7 @@ from django.conf import settings
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
+from django.db.models import Model
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -31,6 +32,8 @@ from engage.identity.flows import (
     PENDING_LTI_LINK_SESSION_KEY,
     complete_lti_session_login,
     complete_provider_login,
+    find_live_oauth_attempt,
+    find_live_saml_attempt,
     get_saml_flow_cookie,
     initiate_provider_login,
     render_identity_error,
@@ -63,6 +66,11 @@ from engage.project.ratelimit import (
 logger = logging.getLogger(__name__)
 
 SAML_COMPLETION_TTL = timedelta(seconds=60)
+
+# Requests each live sign-in attempt may make past an exhausted failure budget. A legitimate
+# sign-in needs one, and the second allows a retry. Attempts are issued at the login rate, so
+# this also bounds the bypass volume a single client can generate.
+MATCHED_ATTEMPT_RATE = "2/hour"
 
 
 def _rate_limited_response(request: HttpRequest, retry_after: int) -> HttpResponse:
@@ -114,13 +122,19 @@ def _with_failure_budget(
     setting_name: str,
     default_rate: str,
     handler: Callable[[], HttpResponse],
+    find_live_attempt: Callable[[], Model | None] | None = None,
+    idp_cancelled: bool = False,
 ) -> HttpResponse:
     """Run an SSO completion handler under a budget that counts only failed attempts.
 
-    The budget is checked before the handler runs, and the request is refused once it is spent.
-    After the handler runs, a 4xx response or an unhandled exception counts as one failure. A 5xx
-    response does not count, because it reflects a server-side fault rather than the client's
-    attempt. Redirects (a completed sign-in) never count.
+    The budget is checked before the handler runs. Once it is spent, a request is refused unless it
+    belongs to a live sign-in attempt bound to this browser (``find_live_attempt``). Such a request
+    is admitted up to ``MATCHED_ATTEMPT_RATE`` per attempt, so one shared NAT cannot block a learner
+    whose own sign-in is in progress. After the handler runs, a 4xx response or an unhandled
+    exception counts as one failure, including a failure on a matched attempt. A 5xx response does
+    not count, because it reflects a server-side fault rather than the client's attempt. Redirects
+    (a completed sign-in) never count. An IdP cancellation (``idp_cancelled``) on a matched attempt
+    does not count either.
 
     Args:
         request: Incoming HTTP request.
@@ -128,21 +142,36 @@ def _with_failure_budget(
         setting_name: Django setting holding the failure budget rate string.
         default_rate: Failure budget used when the setting is absent.
         handler: Zero-argument callable that processes the request and returns its response.
+        find_live_attempt: Optional read-only lookup returning the live attempt this request
+            belongs to, or ``None``. It runs only when the budget is spent or the request is an
+            IdP cancellation, and before the handler, which may consume the attempt.
+        idp_cancelled: Whether the request reports that the identity provider cancelled sign-in.
 
     Returns:
-        The handler's response, or a 429 response when the failure budget is already spent.
+        The handler's response, or a 429 response when the failure budget is spent and the request
+        does not belong to a live attempt with allowance left.
     """
     rate = str(getattr(settings, setting_name, default_rate) or default_rate)
     key = rate_limit_client_key(request)
     exhausted, retry_after = rate_limit_exhausted(scope, key, rate)
+    live_attempt: Model | None = None
+    if find_live_attempt is not None and (exhausted or idp_cancelled):
+        live_attempt = find_live_attempt()
     if exhausted:
-        return _rate_limited_response(request, retry_after)
+        if live_attempt is None:
+            return _rate_limited_response(request, retry_after)
+        admitted, attempt_retry_after = check_rate_limit(
+            f"{scope}_attempt", str(live_attempt.pk), MATCHED_ATTEMPT_RATE
+        )
+        if not admitted:
+            return _rate_limited_response(request, attempt_retry_after)
     try:
         response = handler()
     except Exception:
         record_rate_limit_hit(scope, key, rate)
         raise
-    if 400 <= response.status_code < 500:
+    cancelled_by_idp = idp_cancelled and live_attempt is not None
+    if 400 <= response.status_code < 500 and not cancelled_by_idp:
         record_rate_limit_hit(scope, key, rate)
     return response
 
@@ -215,7 +244,8 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     """Handle OAuth2/OIDC authorization code callback, verify state, and establish session.
 
     Only failed callbacks count toward ``ENGAGE_THROTTLE_AUTH_CALLBACK``; a sign-in that completes
-    does not. See ``_with_failure_budget`` for what counts as a failure.
+    does not. Once the budget is spent, a callback still runs if its state belongs to a live attempt
+    bound to this browser. See ``_with_failure_budget`` for what counts as a failure.
 
     Args:
         request: Incoming HTTP GET callback with code and state parameters.
@@ -224,12 +254,15 @@ def callback_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     Returns:
         HTTP redirect to next_path on success, or rendered error response.
     """
+    state = request.GET.get("state", "").strip()
     return _with_failure_budget(
         request,
         scope="auth_callback",
         setting_name="ENGAGE_THROTTLE_AUTH_CALLBACK",
         default_rate="60/min",
         handler=lambda: _handle_callback(request, provider_id),
+        find_live_attempt=lambda: find_live_oauth_attempt(request, provider_id, state),
+        idp_cancelled=bool(request.GET.get("error")),
     )
 
 
@@ -269,6 +302,15 @@ def _handle_callback(request: HttpRequest, provider_id: uuid.UUID) -> HttpRespon
         error_msg = request.GET.get("error_description") or error_type
         logger.warning("Provider returned authorization error (%s): %s", error_type, error_msg)
         record_login_failure(provider.kind)
+        # A cancelled sign-in is over. Consuming its live attempt stops the same state from
+        # being replayed as an uncounted request. Only a live match is written.
+        cancelled = find_live_oauth_attempt(
+            request, provider.id, request.GET.get("state", "").strip()
+        )
+        if cancelled is not None:
+            OAuthAttempt.objects.filter(pk=cancelled.pk, consumed_at__isnull=True).update(
+                consumed_at=timezone.now()
+            )
         return render_identity_error(
             request,
             code="provider_error",
@@ -662,7 +704,8 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
     """Handle cross-site SAML 2.0 HTTP-POST ACS assertions and issue a same-site 303 hop.
 
     Only failed assertions count toward ``ENGAGE_THROTTLE_SAML_ACS``; a successful assertion does
-    not. See ``_with_failure_budget`` for what counts as a failure.
+    not. Once the budget is spent, an assertion still runs if its RelayState belongs to a live
+    attempt bound to this browser's flow cookie. See ``_with_failure_budget`` for what counts.
 
     Args:
         request: Incoming HTTP POST from the user's browser via the IdP.
@@ -677,6 +720,9 @@ def saml_acs_view(request: HttpRequest, provider_id: uuid.UUID) -> HttpResponse:
         setting_name="ENGAGE_THROTTLE_SAML_ACS",
         default_rate="60/min",
         handler=lambda: _handle_saml_acs(request, provider_id),
+        find_live_attempt=lambda: find_live_saml_attempt(
+            request, provider_id, request.POST.get("RelayState", "").strip()
+        ),
     )
 
 
