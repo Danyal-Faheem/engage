@@ -403,6 +403,32 @@ ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "60/
 ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
 ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
 
+_DATABASE_CACHE_BACKEND = "django.core.cache.backends.db.DatabaseCache"
+
+
+def _drf_default_throttle_classes(cache_backend: str) -> list[str]:
+    """Choose the DRF throttles that apply to API requests by default.
+
+    The global User and Anon throttles read and write the cache on every API request. With
+    ``DatabaseCache`` that adds several database queries per request, so they are enabled only for
+    other cache backends. Scoped throttles (export, check-in, calendar feed) always stay enabled.
+
+    Args:
+        cache_backend: Dotted path of the default cache backend.
+
+    Returns:
+        Dotted paths of the throttle classes for ``DEFAULT_THROTTLE_CLASSES``.
+    """
+    scoped = "engage.api.throttling.FailOpenScopedRateThrottle"
+    if cache_backend == _DATABASE_CACHE_BACKEND:
+        return [scoped]
+    return [
+        "engage.api.throttling.FailOpenUserRateThrottle",
+        "engage.api.throttling.FailOpenAnonRateThrottle",
+        scoped,
+    ]
+
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework.authentication.SessionAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
@@ -417,11 +443,7 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 25,
     # Same client identity as the auth rate limiter (engage.project.ratelimit.resolve_client_ip).
     "NUM_PROXIES": ENGAGE_TRUSTED_PROXY_COUNT if SECURE_PROXY_SSL_HEADER is not None else 0,
-    "DEFAULT_THROTTLE_CLASSES": [
-        "rest_framework.throttling.UserRateThrottle",
-        "rest_framework.throttling.AnonRateThrottle",
-        "rest_framework.throttling.ScopedRateThrottle",
-    ],
+    "DEFAULT_THROTTLE_CLASSES": _drf_default_throttle_classes(str(CACHES["default"]["BACKEND"])),
     "DEFAULT_THROTTLE_RATES": {
         "user": ENGAGE_THROTTLE_USER,
         "anon": ENGAGE_THROTTLE_ANON,

@@ -34,11 +34,12 @@ from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.api.throttling import FailOpenScopedRateThrottle, FailOpenThrottleMixin
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.branding import resolve_theme
@@ -372,8 +373,11 @@ class CalendarTokenView(APIView):
 _STARTUP_CALENDAR_FEED_RATE = str(getattr(settings, "ENGAGE_THROTTLE_CALENDAR_FEED", "60/min"))
 
 
-class CalendarFeedTokenThrottle(SimpleRateThrottle):
-    """Throttle external calendar feed requests per token hash (or IP when token is absent)."""
+class CalendarFeedTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
+    """Throttle external calendar feed requests per token hash (or IP when token is absent).
+
+    Fails open when the cache is unavailable (see ``FailOpenThrottleMixin``).
+    """
 
     scope = "calendar_feed"
 
@@ -1803,9 +1807,9 @@ class EventViewSet(viewsets.ModelViewSet):
         pin = request.data.get("pin")
         if pin is not None:
             # Only PIN guesses are rate limited; officer overrides below must not be throttled.
-            # Run ScopedRateThrottle directly so UserRateThrottle is not deducted a second time.
+            # Run the scoped throttle directly so UserRateThrottle is not deducted a second time.
             self.throttle_scope = "checkin"
-            checkin_throttle = ScopedRateThrottle()
+            checkin_throttle = FailOpenScopedRateThrottle()
             if not checkin_throttle.allow_request(request, self):
                 self.throttled(request, checkin_throttle.wait() or 0.0)
             attendance = self_check_in(user, self.get_object(), pin)

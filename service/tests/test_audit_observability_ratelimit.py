@@ -27,10 +27,17 @@ from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
+from rest_framework.request import Request
 from rest_framework.test import APIClient
 from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle, UserRateThrottle
 
 from engage import secret_store
+from engage.api.throttling import (
+    FailOpenAnonRateThrottle,
+    FailOpenScopedRateThrottle,
+    FailOpenUserRateThrottle,
+)
+from engage.api.views import CalendarFeedTokenThrottle
 from engage.audit.admin import AuditEventAdmin
 from engage.audit.context import get_audit_context, reset_audit_context, set_audit_context
 from engage.audit.models import AuditEvent
@@ -89,7 +96,7 @@ from engage.project.ratelimit import (
     record_rate_limit_hit,
     resolve_client_ip,
 )
-from engage.project.settings import _validated_positive_int
+from engage.project.settings import _drf_default_throttle_classes, _validated_positive_int
 
 User = get_user_model()
 
@@ -1199,6 +1206,73 @@ def test_record_hit_and_exhausted_on_database_cache() -> None:
         finally:
             with connection.cursor() as cursor:
                 cursor.execute("DROP TABLE IF EXISTS engage_test_split_cache")
+
+
+@pytest.mark.parametrize(
+    "throttle_cls",
+    [
+        FailOpenUserRateThrottle,
+        FailOpenAnonRateThrottle,
+        FailOpenScopedRateThrottle,
+        CalendarFeedTokenThrottle,
+    ],
+)
+def test_api_throttles_fail_open_when_cache_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    throttle_cls: type,
+) -> None:
+    """A throttle whose cache raises allows the request and logs only the exception class."""
+    monkeypatch.setattr(throttle_cls, "cache", _BrokenRateCache())
+    request = Request(RequestFactory().get("/api/v1/me/calendar.ics?token=abc"))
+    view = types.SimpleNamespace(throttle_scope="export")
+    with caplog.at_level(logging.WARNING, logger="engage.api.throttling"):
+        assert throttle_cls().allow_request(request, view) is True
+    messages = [r.getMessage() for r in caplog.records if r.name == "engage.api.throttling"]
+    assert len(messages) == 1
+    assert throttle_cls.__name__ in messages[0]
+    assert "RuntimeError" in messages[0]
+    assert "hunter2" not in messages[0]
+
+
+@pytest.mark.django_db
+def test_api_request_survives_broken_throttle_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broken throttle cache does not turn an API request into a server error."""
+    monkeypatch.setattr(FailOpenAnonRateThrottle, "cache", _BrokenRateCache())
+    monkeypatch.setattr(FailOpenUserRateThrottle, "cache", _BrokenRateCache())
+    assert APIClient().get("/api/v1/theme/").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("cache_backend", "global_user_and_anon"),
+    [
+        ("django.core.cache.backends.db.DatabaseCache", False),
+        ("django.core.cache.backends.redis.RedisCache", True),
+        ("django.core.cache.backends.filebased.FileBasedCache", True),
+        ("django.core.cache.backends.locmem.LocMemCache", True),
+    ],
+)
+def test_global_user_and_anon_throttles_only_without_database_cache(
+    cache_backend: str, global_user_and_anon: bool
+) -> None:
+    """Global User/Anon throttles are dropped on DatabaseCache; scoped throttles always remain."""
+    classes = _drf_default_throttle_classes(cache_backend)
+    scoped = "engage.api.throttling.FailOpenScopedRateThrottle"
+    assert scoped in classes
+    user_and_anon = {
+        "engage.api.throttling.FailOpenUserRateThrottle",
+        "engage.api.throttling.FailOpenAnonRateThrottle",
+    }
+    assert user_and_anon.issubset(classes) is global_user_and_anon
+
+
+def test_configured_default_throttles_follow_the_cache_setting() -> None:
+    """REST_FRAMEWORK uses the helper with the configured default cache backend."""
+    from django.conf import settings
+
+    assert settings.REST_FRAMEWORK["DEFAULT_THROTTLE_CLASSES"] == _drf_default_throttle_classes(
+        str(settings.CACHES["default"]["BACKEND"])
+    )
 
 
 @pytest.mark.django_db
