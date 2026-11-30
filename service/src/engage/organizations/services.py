@@ -39,6 +39,27 @@ def _is_staff(user: User | AnonymousUser | object) -> bool:
     return bool(getattr(user, "is_staff", False))
 
 
+def _live_active_officers(organization: Organization) -> QuerySet[Membership]:
+    """Return an organization's active officer memberships held by live accounts.
+
+    An erased or deactivated account can keep an ACTIVE officer row until the membership is
+    ended, so every officer quorum check must exclude it.
+
+    Args:
+        organization: Organization whose officers are counted.
+
+    Returns:
+        QuerySet of active officer memberships whose user is active and not erased.
+    """
+    return Membership.objects.filter(
+        organization=organization,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        user__is_active=True,
+        user__deleted_at__isnull=True,
+    )
+
+
 def _active_officer(user: User | AnonymousUser | object, organization: Organization) -> bool:
     """Check whether a user is an active officer of an organization.
 
@@ -51,12 +72,7 @@ def _active_officer(user: User | AnonymousUser | object, organization: Organizat
     """
     if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
         return False
-    return Membership.objects.filter(
-        organization=organization,
-        user=user,
-        state=Membership.State.ACTIVE,
-        role=Membership.Role.OFFICER,
-    ).exists()
+    return _live_active_officers(organization).filter(user=user).exists()
 
 
 def can_manage_organization(
@@ -729,6 +745,49 @@ def decline_membership(actor: User, membership: Membership) -> Membership:
 
 
 @transaction.atomic
+def ensure_can_erase_account(user: User) -> None:
+    """Refuse self-service erasure while the user is the only live officer of an active club.
+
+    The user row is locked first, then each active club the user leads, in the order the erasure
+    and the membership writers use. A concurrent leave by another officer waits for this check,
+    so it cannot pass the same officer count.
+
+    Args:
+        user: The signed-in User erasing their own account.
+
+    Raises:
+        ValidationError: If the user is the only live active officer of any active organization.
+    """
+    User.objects.select_for_update().get(pk=user.pk)
+    led_org_ids = list(
+        Membership.objects.filter(
+            user=user,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+            organization__status=Organization.Status.ACTIVE,
+        )
+        .order_by()
+        .values_list("organization_id", flat=True)
+    )
+    if not led_org_ids:
+        return
+    locked_orgs = list(
+        Organization.objects.select_for_update().filter(pk__in=led_org_ids).order_by("pk")
+    )
+    sole_clubs = sorted(
+        organization.name
+        for organization in locked_orgs
+        if not _live_active_officers(organization).exclude(user=user).exists()
+    )
+    if sole_clubs:
+        names = ", ".join(sole_clubs)
+        raise ValidationError(
+            f"You are the only officer of {names}. Appoint another officer or ask campus staff "
+            "before deleting your account."
+        )
+
+
+@transaction.atomic
 def leave_membership(user: User, membership: Membership) -> Membership:
     """Voluntarily relinquish an active or pending membership.
 
@@ -749,11 +808,7 @@ def leave_membership(user: User, membership: Membership) -> Membership:
     if locked.state not in {Membership.State.ACTIVE, Membership.State.PENDING}:
         raise ValidationError("This membership cannot be left.")
     if locked.is_officer:
-        active_officers = Membership.objects.filter(
-            organization_id=locked.organization_id,
-            role=Membership.Role.OFFICER,
-            state=Membership.State.ACTIVE,
-        ).count()
+        active_officers = _live_active_officers(locked.organization).count()
         if active_officers <= 1 and not _is_staff(user):
             raise ValidationError("Cannot leave as the last active officer.")
     old_state = locked.state

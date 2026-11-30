@@ -426,6 +426,18 @@ def test_self_service_account_deletion_tombstones_clears_pii_and_prevents_reviva
     assert user.deleted_at is None
     assert user.is_active is True
 
+    # The user is the club's only officer, so self-service erasure is refused until another
+    # officer exists. Promote the staff member to give the club a successor.
+    refused_res = client.post(
+        "/api/v1/me/delete/",
+        data=json.dumps({"confirmation": "DELETE"}),
+        content_type="application/json",
+    )
+    assert refused_res.status_code == 400
+    Membership.objects.filter(organization=club, user=staff).update(
+        role=Membership.Role.OFFICER, officer_title="Vice President"
+    )
+
     # Valid confirmation erases account and logs out.
     ok_res = client.post(
         "/api/v1/me/delete/",

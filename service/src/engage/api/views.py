@@ -38,7 +38,7 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
-from engage.accounts.privacy import erase_user, export_user_data
+from engage.accounts.privacy import erase_own_account, export_user_data
 from engage.api.throttling import FailOpenScopedRateThrottle, FailOpenThrottleMixin
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
@@ -855,7 +855,7 @@ class UserAccountDeleteView(APIView):
         serializer = UserAccountDeleteRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = cast(User, request.user)
-        erase_user(user, requested_by=user, reason="self_service")
+        erase_own_account(user)
         auth_logout(request._request)
         response = Response({"status": "erased"}, status=status.HTTP_200_OK)
         response["Cache-Control"] = "no-store"

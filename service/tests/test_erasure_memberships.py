@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from io import StringIO
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.test import Client
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -15,6 +19,7 @@ from engage.events.models import Attendance, Event, Registration
 from engage.events.services import register_for_event
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import Membership, Organization
+from engage.organizations.services import leave_membership
 
 
 @pytest.mark.django_db
@@ -204,3 +209,153 @@ def test_erasure_without_requester_records_system_actor() -> None:
     audit = AuditEvent.objects.get(action="membership.left", object_id=str(officer.pk))
     assert audit.actor_id is None
     assert audit.actor_kind == AuditEvent.ActorKind.SYSTEM
+
+
+def _leader(organization: Organization, user: User) -> Membership:
+    """Make ``user`` an active officer of ``organization``."""
+    return Membership.objects.create(
+        organization=organization,
+        user=user,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        officer_title="President",
+    )
+
+
+SOLE_OFFICER_MESSAGE = (
+    "You are the only officer of {clubs}. Appoint another officer or ask campus staff "
+    "before deleting your account."
+)
+
+
+@pytest.mark.django_db
+def test_self_service_erasure_refused_for_sole_officer_and_names_every_live_club() -> None:
+    """The sole officer of two live clubs is refused, the message names both, and nothing changes.
+
+    A club that is archived does not count, so its sole officer is not what blocks erasure.
+    """
+    staff = User.objects.create_user(
+        email="staff-guard@example.edu", display_name="Staff", is_staff=True
+    )
+    officer = User.objects.create_user(
+        email="sole-guard@example.edu", display_name="Sole", password="test-password-123"
+    )
+    chess = Organization.objects.create(slug="chess-guard", name="Chess Club", created_by=staff)
+    robotics = Organization.objects.create(
+        slug="robotics-guard", name="Robotics Club", created_by=staff
+    )
+    archived = Organization.objects.create(slug="old-guard", name="Old Club", created_by=staff)
+    _leader(chess, officer)
+    _leader(robotics, officer)
+    _leader(archived, officer)
+    Organization.objects.filter(pk=archived.pk).update(status=Organization.Status.ARCHIVED)
+
+    client = Client()
+    client.force_login(officer)
+    res = client.post(
+        "/api/v1/me/delete/",
+        data=json.dumps({"confirmation": "DELETE"}),
+        content_type="application/json",
+    )
+
+    assert res.status_code == 400
+    assert res.json() == [SOLE_OFFICER_MESSAGE.format(clubs="Chess Club, Robotics Club")]
+    officer.refresh_from_db()
+    assert officer.deleted_at is None
+    assert officer.is_active is True
+    assert (
+        Membership.objects.filter(
+            user=officer, state=Membership.State.ACTIVE, role=Membership.Role.OFFICER
+        ).count()
+        == 3
+    )
+
+
+@pytest.mark.django_db
+def test_self_service_erasure_allowed_with_co_officer_and_remaining_officer_cannot_leave() -> None:
+    """With a co-officer, erasure succeeds, and the remaining officer is then the last one."""
+    staff = User.objects.create_user(
+        email="staff-co@example.edu", display_name="Staff", is_staff=True
+    )
+    leaving = User.objects.create_user(
+        email="co-leaving@example.edu", display_name="Leaving", password="test-password-123"
+    )
+    remaining = User.objects.create_user(email="co-remaining@example.edu", display_name="Remaining")
+    club = Organization.objects.create(slug="co-club", name="Co Club", created_by=staff)
+    _leader(club, leaving)
+    remaining_membership = _leader(club, remaining)
+
+    client = Client()
+    client.force_login(leaving)
+    res = client.post(
+        "/api/v1/me/delete/",
+        data=json.dumps({"confirmation": "DELETE"}),
+        content_type="application/json",
+    )
+
+    assert res.status_code == 200
+    assert res.json() == {"status": "erased"}
+    leaving_membership = Membership.objects.get(organization=club, user=leaving)
+    assert leaving_membership.state == Membership.State.LEFT
+    assert leaving_membership.role == Membership.Role.MEMBER
+    with pytest.raises(ValidationError, match="Cannot leave as the last active officer"):
+        leave_membership(remaining, remaining_membership)
+
+
+@pytest.mark.django_db
+def test_officer_quorum_ignores_erased_accounts_that_still_hold_an_active_row() -> None:
+    """An erased account whose officer row is still ACTIVE does not count toward quorum.
+
+    Rows left behind before this change are simulated by deactivating the account directly.
+    """
+    staff = User.objects.create_user(
+        email="staff-legacy@example.edu", display_name="Staff", is_staff=True
+    )
+    survivor = User.objects.create_user(
+        email="legacy-survivor@example.edu", display_name="Survivor", password="test-password-123"
+    )
+    legacy = User.objects.create_user(email="legacy-erased@example.edu", display_name="Legacy")
+    club = Organization.objects.create(slug="legacy-club", name="Quorum Club", created_by=staff)
+    survivor_membership = _leader(club, survivor)
+    _leader(club, legacy)
+    User.objects.filter(pk=legacy.pk).update(is_active=False, deleted_at=timezone.now())
+
+    with pytest.raises(ValidationError, match="Cannot leave as the last active officer"):
+        leave_membership(survivor, survivor_membership)
+
+    client = Client()
+    client.force_login(survivor)
+    res = client.post(
+        "/api/v1/me/delete/",
+        data=json.dumps({"confirmation": "DELETE"}),
+        content_type="application/json",
+    )
+    assert res.status_code == 400
+    assert res.json() == [SOLE_OFFICER_MESSAGE.format(clubs="Quorum Club")]
+
+
+@pytest.mark.django_db
+def test_staff_erasure_of_sole_officer_proceeds_and_leaves_club_without_officer() -> None:
+    """Campus staff can erase a sole officer through the CLI; the club is left for staff to fix."""
+    staff = User.objects.create_user(
+        email="staff-cli-sole@example.edu", display_name="Staff", is_staff=True
+    )
+    sole = User.objects.create_user(email="sole-cli@example.edu", display_name="Sole")
+    club = Organization.objects.create(slug="cli-sole", name="Sole Club", created_by=staff)
+    sole_membership = _leader(club, sole)
+
+    call_command(
+        "engage_erase_user",
+        email="sole-cli@example.edu",
+        reason="gdpr",
+        yes=True,
+        stdout=StringIO(),
+    )
+
+    sole.refresh_from_db()
+    assert sole.deleted_at is not None
+    sole_membership.refresh_from_db()
+    assert sole_membership.state == Membership.State.LEFT
+    assert not Membership.objects.filter(
+        organization=club, role=Membership.Role.OFFICER, state=Membership.State.ACTIVE
+    ).exists()

@@ -42,6 +42,7 @@ from engage.lti.models import (
 )
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import ContextOrganization, Membership, Organization
+from engage.organizations.services import ensure_can_erase_account
 
 logger = logging.getLogger(__name__)
 
@@ -879,3 +880,24 @@ def erase_user(
     _delete_user_sessions(str(user.pk))
     user.refresh_from_db()
     return erasure_req
+
+
+def erase_own_account(user: User) -> ErasureRequest:
+    """Erase the signed-in user's own account, unless they are a club's only officer.
+
+    The officer check and the erasure share one transaction, so the officer locks taken by the
+    check are held until the erasure commits.
+
+    Args:
+        user: The signed-in User erasing their own account.
+
+    Returns:
+        Completed ErasureRequest instance.
+
+    Raises:
+        ValidationError: If the user is the only live active officer of an active organization.
+    """
+    with transaction.atomic():
+        ensure_can_erase_account(user)
+        return erase_user(user, requested_by=user, reason="self_service")
+
