@@ -600,7 +600,7 @@ python service/manage.py engage_doctor
 - **Database cache table**: When `CACHES` is `DatabaseCache`, checks that the cache table exists and fails with a `manage.py createcachetable` hint when it does not. The same check runs in `GET /healthz?detail=1` for staff, which reports `"status": "degraded"` with HTTP 200 and a `cache` block when the table is missing. Plain `GET /healthz` is unchanged.
 
 #### Command Options:
-- `--strict`: Exits with return code 1 if any warning is encountered (ideal for CI/CD gates and deployment pipelines).
+- `--strict`: Exits with return code 1 if any warning is encountered (ideal for CI/CD gates and deployment pipelines). `[INFO]` lines are notes, such as the approximate rate limits on `DatabaseCache`, and never count toward `--strict`.
 - `--skip-network`: Bypasses external HTTP reachability probes (useful in air-gapped environments or local container setup).
 
 ---

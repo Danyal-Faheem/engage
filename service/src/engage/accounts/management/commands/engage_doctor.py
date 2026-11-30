@@ -143,6 +143,14 @@ class Command(BaseCommand):
         self.fail_count += 1
         self.stdout.write(f"{self.style.ERROR('[FAIL]')} {message}")
 
+    def _info(self, message: str) -> None:
+        """Print an informational note. It is never counted as a warning or a failure.
+
+        Args:
+            message: Note about a trade-off the operator should know, not a problem to fix.
+        """
+        self.stdout.write(f"[INFO] {message}")
+
     def check_secret_key(self) -> None:
         """Validate SECRET_KEY configuration and entropy."""
         secret_key: str = getattr(settings, "SECRET_KEY", "")
@@ -772,22 +780,24 @@ class Command(BaseCommand):
         )
 
     def check_rate_limit_cache(self) -> None:
-        """Warn in production when rate limits run on a cache without atomic counters.
+        """Note in production when rate limits run on a cache without atomic counters.
 
         DatabaseCache and FileBasedCache have no atomic increment, so concurrent requests can
-        overshoot a limit. DatabaseCache also turns off the global API throttles. Only installs
-        with DEBUG off are checked. Redis and locmem are not warned about.
+        overshoot a limit. DatabaseCache also turns off the global API throttles. This is an
+        informational note, not a warning: the default Compose and Tutor installs use DatabaseCache,
+        so counting it would make ``--strict`` fail on every one of them. Only installs with DEBUG
+        off are noted. Redis and locmem are not noted.
         """
         if getattr(settings, "DEBUG", False):
             return
         backend = str(settings.CACHES.get("default", {}).get("BACKEND", ""))
         if backend == DATABASE_CACHE_BACKEND:
-            self._warn(
+            self._info(
                 "Rate limits are approximate and global API throttles are off; "
                 "configure ENGAGE_CACHE_URL (Redis) for production."
             )
         elif backend == FILE_BASED_CACHE_BACKEND:
-            self._warn(
+            self._info(
                 "Rate limits are approximate on FileBasedCache; "
                 "configure ENGAGE_CACHE_URL (Redis) for production."
             )

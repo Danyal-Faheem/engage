@@ -1633,11 +1633,11 @@ def test_healthz_detail_reports_database_cache_table_state(client: Client) -> No
 
 # --- Rate-limit cache warning: engage_doctor ---
 
-_RATE_LIMIT_CACHE_WARNING = (
+_RATE_LIMIT_CACHE_NOTE = (
     "Rate limits are approximate and global API throttles are off; "
     "configure ENGAGE_CACHE_URL (Redis) for production."
 )
-_FILE_CACHE_WARNING = (
+_FILE_CACHE_NOTE = (
     "Rate limits are approximate on FileBasedCache; "
     "configure ENGAGE_CACHE_URL (Redis) for production."
 )
@@ -1648,21 +1648,28 @@ _FILE_CACHE_WARNING = (
 @pytest.mark.parametrize(
     ("debug", "backend", "expected"),
     [
-        (False, "django.core.cache.backends.db.DatabaseCache", _RATE_LIMIT_CACHE_WARNING),
-        (False, "django.core.cache.backends.filebased.FileBasedCache", _FILE_CACHE_WARNING),
+        (False, "django.core.cache.backends.db.DatabaseCache", _RATE_LIMIT_CACHE_NOTE),
+        (False, "django.core.cache.backends.filebased.FileBasedCache", _FILE_CACHE_NOTE),
         (False, "django.core.cache.backends.redis.RedisCache", None),
         (False, "django.core.cache.backends.locmem.LocMemCache", None),
         (True, "django.core.cache.backends.db.DatabaseCache", None),
     ],
 )
-def test_doctor_warns_when_production_rate_limits_use_a_non_atomic_cache(
+def test_doctor_notes_production_rate_limits_on_a_non_atomic_cache(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    test_lti_registration: LTIRegistration,
     debug: bool,
     backend: str,
     expected: str | None,
 ) -> None:
-    """Production rate limits on DatabaseCache or FileBasedCache warn, and never fail the doctor."""
+    """Production rate limits on DatabaseCache or FileBasedCache are noted, never counted.
+
+    The note is informational, so --strict still exits 0 on an otherwise clean install. The
+    default Compose and Tutor installs run DatabaseCache, and every one of them would fail
+    --strict if the note counted as a warning. The LTI registration keeps the no-providers
+    warning from firing, so the install is clean apart from the cache backend.
+    """
     monkeypatch.setattr(settings, "DEBUG", debug)
     monkeypatch.setattr(
         settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
@@ -1674,14 +1681,15 @@ def test_doctor_warns_when_production_rate_limits_use_a_non_atomic_cache(
     )
     out = io.StringIO()
     with override_settings(CACHES={"default": {"BACKEND": backend, "LOCATION": str(tmp_path)}}):
-        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+        call_command("engage_doctor", skip_network=True, strict=True, no_color=True, stdout=out)
 
     output = out.getvalue()
-    assert "0 failures." in output
+    assert "0 warnings, 0 failures." in output
     if expected is None:
         assert "Rate limits are approximate" not in output
     else:
-        assert f"[WARN] {expected}" in output
+        assert f"[INFO] {expected}" in output
+        assert f"[WARN] {expected}" not in output
 
 
 @pytest.mark.django_db
