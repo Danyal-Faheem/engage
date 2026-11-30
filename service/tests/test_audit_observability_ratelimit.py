@@ -1292,8 +1292,9 @@ def test_spoofed_xff_ignored_and_drf_num_proxies_enforced(
 
     monkeypatch.setitem(AnonRateThrottle.THROTTLE_RATES, "anon", "2/min")
     anon = APIClient()
-    with override_settings(NUM_PROXIES=0):
-        # Rotating X-Forwarded-For with NUM_PROXIES=0 must still share REMOTE_ADDR bucket.
+    # With proxy trust off, rotating X-Forwarded-For is ignored and every request shares the
+    # REMOTE_ADDR bucket, for the API throttles and the login limits alike.
+    with override_settings(SECURE_PROXY_SSL_HEADER=None):
         assert (
             anon.get(
                 "/api/v1/theme/", REMOTE_ADDR="10.0.0.5", HTTP_X_FORWARDED_FOR="1.1.1.1"
@@ -1312,6 +1313,34 @@ def test_spoofed_xff_ignored_and_drf_num_proxies_enforced(
             ).status_code
             == 429
         )
+
+
+@pytest.mark.parametrize(
+    ("forwarded", "remote", "hops", "expected"),
+    [
+        # Two-hop chain: the second-from-right entry is the client the trusted proxies saw.
+        ("1.2.3.4, 198.51.100.99", "10.0.0.5", 2, "1.2.3.4"),
+        # Single-entry header with one trusted proxy: the entry is the client.
+        ("198.51.100.99", "10.0.0.5", 1, "198.51.100.99"),
+        # Fewer entries than trusted hops: fall back to the connection address.
+        ("198.51.100.99", "10.0.0.5", 2, "10.0.0.5"),
+        # IPv6 clients are grouped by their /64 prefix, as the login limits group them.
+        ("", "2001:db8:9:9::10", 1, "2001:db8:9:9::/64"),
+    ],
+)
+def test_api_throttle_identity_matches_the_login_rate_limit_key(
+    forwarded: str, remote: str, hops: int, expected: str
+) -> None:
+    """DRF throttles key a client exactly as the login rate limits do, for every proxy shape."""
+    headers = {"HTTP_X_FORWARDED_FOR": forwarded} if forwarded else {}
+    raw = RequestFactory().get("/api/v1/theme/", REMOTE_ADDR=remote, **headers)
+    with override_settings(
+        SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https"),
+        ENGAGE_TRUSTED_PROXY_COUNT=hops,
+        NUM_PROXIES=1,
+    ):
+        throttle_ident = FailOpenAnonRateThrottle().get_ident(Request(raw))
+        assert throttle_ident == rate_limit_client_key(raw) == expected
 
 
 @pytest.mark.django_db

@@ -19,11 +19,32 @@ from rest_framework.throttling import (
     UserRateThrottle,
 )
 
+from engage.project.ratelimit import rate_limit_client_key
+
 logger = logging.getLogger(__name__)
 
 
 class FailOpenThrottleMixin(BaseThrottle):
-    """Mixin listed before a DRF throttle class; it turns cache errors into an allowed request."""
+    """Mixin listed before a DRF throttle class; it turns cache errors into an allowed request.
+
+    It also replaces DRF's client identity with ``rate_limit_client_key``, the key the login rate
+    limits use, so an API client and a login client behind the same proxy are counted the same way.
+    """
+
+    def get_ident(self, request: Request) -> str:
+        """Identify the client as the login rate limits do.
+
+        DRF's default takes the leftmost ``X-Forwarded-For`` entry for short chains and keys IPv6
+        clients by full address. This uses the trusted-proxy address and the IPv6 /64 grouping that
+        ``ratelimit`` applies.
+
+        Args:
+            request: The DRF request being throttled.
+
+        Returns:
+            The client key used in the throttle's cache key.
+        """
+        return rate_limit_client_key(request._request)
 
     def allow_request(self, request: Request, view: Any) -> bool:
         """Delegate to the throttle, allowing the request if its cache raises.
