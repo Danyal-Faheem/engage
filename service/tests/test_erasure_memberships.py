@@ -10,6 +10,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -332,6 +333,31 @@ def test_officer_quorum_ignores_erased_accounts_that_still_hold_an_active_row() 
     )
     assert res.status_code == 400
     assert res.json() == [SOLE_OFFICER_MESSAGE.format(clubs="Quorum Club")]
+
+
+@pytest.mark.django_db
+def test_admin_action_erases_sole_officer_without_officer_check(
+    admin_client: Client, admin_user: User
+) -> None:
+    """The Django Admin erasure action is staff erasure, so the sole-officer rule does not apply."""
+    sole = User.objects.create_user(email="admin-sole@example.edu", display_name="Admin Sole")
+    club = Organization.objects.create(
+        slug="admin-sole-club", name="Admin Sole Club", created_by=admin_user
+    )
+    sole_membership = _leader(club, sole)
+
+    res = admin_client.post(
+        reverse("admin:accounts_user_changelist"),
+        {"action": "erase_selected_users", "_selected_action": [str(sole.pk)]},
+        follow=True,
+    )
+
+    assert res.status_code == 200
+    assert b"Erased and anonymized 1 user account(s)." in res.content
+    sole.refresh_from_db()
+    assert sole.deleted_at is not None
+    sole_membership.refresh_from_db()
+    assert sole_membership.state == Membership.State.LEFT
 
 
 @pytest.mark.django_db
