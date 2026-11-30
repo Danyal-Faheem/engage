@@ -1,6 +1,8 @@
 import copy
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -845,6 +847,31 @@ def test_release_workflow_uses_least_privilege_permissions_and_gates_on_verify()
     assert jobs["verify"]["permissions"] == {"contents": "read"}
     assert jobs["docker-release"]["permissions"] == {"contents": "read", "packages": "write"}
     assert jobs["packages-release"]["permissions"] == {"contents": "write"}
+
+
+def test_gunicorn_access_log_format_omits_query_strings_and_referers() -> None:
+    """Calendar-feed and OAuth URLs carry tokens in the query string, so the access log omits it.
+
+    The CMD is parsed the way the shell parses it, so a quoting mistake fails here as well.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    cmd_lines = [
+        line
+        for line in (repo_root / "service/Dockerfile").read_text("utf-8").splitlines()
+        if line.startswith("CMD ")
+    ]
+    assert len(cmd_lines) == 1
+    argv = json.loads(cmd_lines[0].removeprefix("CMD "))
+    assert argv[:2] == ["sh", "-c"]
+
+    tokens = shlex.split(argv[2])
+    assert tokens[tokens.index("--access-logfile") + 1] == "-"
+    log_format = tokens[tokens.index("--access-logformat") + 1]
+
+    atoms = re.findall(r"%\(([^)]*)\)s", log_format)
+    assert "U" in atoms, "the path atom is the only one that excludes the query string"
+    assert not {"r", "q", "f"} & set(atoms), "raw request, query and referer atoms leak tokens"
+    assert not any(atom.startswith("{") for atom in atoms), "request-header atoms are excluded"
 
 
 def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
