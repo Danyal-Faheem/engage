@@ -82,7 +82,13 @@ from engage.project.observability import (
     reset_metrics,
     scrub_sensitive_text,
 )
-from engage.project.ratelimit import check_rate_limit, rate_limit_client_key, resolve_client_ip
+from engage.project.ratelimit import (
+    check_rate_limit,
+    rate_limit_client_key,
+    rate_limit_exhausted,
+    record_rate_limit_hit,
+    resolve_client_ip,
+)
 from engage.project.settings import _validated_positive_int
 
 User = get_user_model()
@@ -1099,6 +1105,99 @@ def test_same_slash_64_shares_one_auth_bucket() -> None:
     second = RequestFactory().get("/", REMOTE_ADDR="2001:db8:7:7:ffff::2")
     assert check_rate_limit("grouping_test", rate_limit_client_key(first), "1/min")[0] is True
     assert check_rate_limit("grouping_test", rate_limit_client_key(second), "1/min")[0] is False
+
+
+class _BrokenRateCache:
+    """Cache stand-in whose every operation raises, as a down or misconfigured backend would."""
+
+    def get(self, *args: object, **kwargs: object) -> None:
+        """Raise like an unreachable cache backend.
+
+        Raises:
+            RuntimeError: Always, with a message that must never reach the logs.
+        """
+        raise RuntimeError("cache backend unreachable password=hunter2")
+
+    def set(self, *args: object, **kwargs: object) -> None:
+        """Raise like an unreachable cache backend.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("cache backend unreachable password=hunter2")
+
+    def add(self, *args: object, **kwargs: object) -> None:
+        """Raise like an unreachable cache backend.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("cache backend unreachable password=hunter2")
+
+    def incr(self, *args: object, **kwargs: object) -> None:
+        """Raise like an unreachable cache backend.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("cache backend unreachable password=hunter2")
+
+
+def test_rate_limit_helpers_fail_open_when_cache_raises(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A raising cache allows checks, reports no exhaustion and never raises from recording."""
+    monkeypatch.setattr("engage.project.ratelimit.caches", {"default": _BrokenRateCache()})
+    with caplog.at_level(logging.WARNING, logger="engage.project.ratelimit"):
+        assert check_rate_limit("fail_open", "client", "1/min") == (True, 0)
+        assert rate_limit_exhausted("fail_open", "client", "1/min") == (False, 0)
+        record_rate_limit_hit("fail_open", "client", "1/min")
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 3
+    assert all("RuntimeError" in message for message in messages)
+    assert not any("hunter2" in message for message in messages)
+
+
+def test_malformed_rate_is_a_configuration_error_not_fail_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A malformed rate string raises even when the cache is also broken."""
+    monkeypatch.setattr("engage.project.ratelimit.caches", {"default": _BrokenRateCache()})
+    with pytest.raises(ValueError):
+        check_rate_limit("bad_rate", "client", "bogus")
+
+
+def test_record_hit_and_exhausted_share_the_counter() -> None:
+    """Recorded hits count toward exhaustion without refusing; check_rate_limit sees them too."""
+    assert rate_limit_exhausted("split_scope", "client-a", "2/min") == (False, 0)
+    record_rate_limit_hit("split_scope", "client-a", "2/min")
+    record_rate_limit_hit("split_scope", "client-a", "2/min")
+    exhausted, retry_after = rate_limit_exhausted("split_scope", "client-a", "2/min")
+    assert exhausted is True
+    assert retry_after >= 1
+    assert check_rate_limit("split_scope", "client-a", "2/min")[0] is False
+
+
+@pytest.mark.django_db
+def test_record_hit_and_exhausted_on_database_cache() -> None:
+    """The get-then-set fallback used by DatabaseCache supports record and exhaustion."""
+    with override_settings(
+        CACHES={
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": "engage_test_split_cache",
+            }
+        }
+    ):
+        call_command("createcachetable", "engage_test_split_cache", verbosity=0)
+        try:
+            record_rate_limit_hit("db_split", "client-b", "2/min")
+            assert rate_limit_exhausted("db_split", "client-b", "2/min")[0] is False
+            record_rate_limit_hit("db_split", "client-b", "2/min")
+            assert rate_limit_exhausted("db_split", "client-b", "2/min")[0] is True
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("DROP TABLE IF EXISTS engage_test_split_cache")
 
 
 @pytest.mark.django_db

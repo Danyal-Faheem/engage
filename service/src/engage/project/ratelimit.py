@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
 import time
+from typing import NamedTuple
 
 from django.conf import settings
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
 from django.http import HttpRequest
+
+logger = logging.getLogger(__name__)
 
 _IPV6_64_NETWORK_MASK = ((1 << 128) - 1) ^ ((1 << 64) - 1)
 
@@ -57,8 +61,101 @@ def parse_rate(rate: str) -> tuple[int, int]:
     return limit, period
 
 
+class _Bucket(NamedTuple):
+    """One fixed-window rate limit bucket for a scope and client key."""
+
+    limit: int
+    cache_key: str
+    timeout: int
+    retry_after: int
+
+
+def _bucket(scope: str, key: str, rate: str) -> _Bucket:
+    """Compute the fixed-window bucket that applies right now.
+
+    Args:
+        scope: Logical endpoint or feature scope.
+        key: Caller discriminator, hashed into the cache key.
+        rate: Rate specification string (e.g. ``"30/min"``).
+
+    Returns:
+        The bucket with its limit, cache key, cache timeout and seconds until the window resets.
+
+    Raises:
+        ValueError: If the rate string is malformed (a configuration error, never swallowed).
+    """
+    limit, period = parse_rate(rate)
+    now = int(time.time())
+    window = now // period
+    retry_after = max(1, (window + 1) * period - now)
+    key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    return _Bucket(
+        limit=limit,
+        cache_key=f"rl:{scope}:{key_digest}:{window}",
+        timeout=retry_after + 5,
+        retry_after=retry_after,
+    )
+
+
+def _current_count(cache_backend: BaseCache, cache_key: str) -> int:
+    """Read a bucket's count, treating a missing or non-integer value as zero.
+
+    Args:
+        cache_backend: Cache holding the bucket.
+        cache_key: Bucket cache key.
+
+    Returns:
+        The number of units consumed in the current window.
+    """
+    existing = cache_backend.get(cache_key)
+    return existing if isinstance(existing, int) else 0
+
+
+def _increment(cache_backend: BaseCache, bucket: _Bucket) -> int:
+    """Add one unit to a bucket and return the resulting count.
+
+    Backends that override ``incr`` (Redis, locmem) increment atomically. Backends that do not
+    (``DatabaseCache``, ``FileBasedCache``) use the get-then-set fallback below. Concurrent requests
+    can read the same count and overwrite each other's increment there, so the limit is a soft limit
+    and can be exceeded by roughly the number of concurrent requests. An atomic version would need a
+    new table, which is deliberately not built.
+
+    Args:
+        cache_backend: Cache holding the bucket.
+        bucket: Bucket to increment.
+
+    Returns:
+        The count after the increment.
+    """
+    if type(cache_backend).incr is not BaseCache.incr:
+        cache_backend.add(bucket.cache_key, 0, timeout=bucket.timeout)
+        try:
+            return int(cache_backend.incr(bucket.cache_key))
+        except ValueError:
+            cache_backend.set(bucket.cache_key, 1, timeout=bucket.timeout)
+            return 1
+    # Soft limit: get-then-set (see the docstring above).
+    count = _current_count(cache_backend, bucket.cache_key) + 1
+    cache_backend.set(bucket.cache_key, count, timeout=bucket.timeout)
+    return count
+
+
+def _log_fail_open(scope: str, exc: Exception) -> None:
+    """Log a rate limit cache failure without its message, which may contain backend details.
+
+    Args:
+        scope: Rate limit scope that was being checked.
+        exc: The exception raised by the cache.
+    """
+    logger.warning(
+        "Rate limit cache error for scope=%s; failing open (%s)", scope, type(exc).__name__
+    )
+
+
 def check_rate_limit(scope: str, key: str, rate: str) -> tuple[bool, int]:
-    """Consume one unit in a cache-backed fixed-window rate limit bucket.
+    """Consume one unit in a fixed-window bucket and refuse once the limit is exceeded.
+
+    Fails open: if the cache raises, the request is allowed and a warning is logged.
 
     Args:
         scope: Logical endpoint or feature scope (e.g. ``"auth_login"``).
@@ -68,32 +165,57 @@ def check_rate_limit(scope: str, key: str, rate: str) -> tuple[bool, int]:
     Returns:
         Tuple ``(allowed, retry_after_seconds)``; ``retry_after_seconds`` is ``0`` when allowed.
     """
-    limit, period = parse_rate(rate)
-    now = int(time.time())
-    bucket = now // period
-    retry_after = max(1, (bucket + 1) * period - now)
-    key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-    cache_key = f"rl:{scope}:{key_digest}:{bucket}"
-
-    cache_backend = caches["default"]
-    existing = cache_backend.get(cache_key)
-    if isinstance(existing, int) and existing >= limit:
-        return False, retry_after
-
-    timeout = retry_after + 5
-    if type(cache_backend).incr is not BaseCache.incr:
-        cache_backend.add(cache_key, 0, timeout=timeout)
-        try:
-            count = int(cache_backend.incr(cache_key))
-        except ValueError:
-            cache_backend.set(cache_key, 1, timeout=timeout)
-            count = 1
-    else:
-        count = (int(existing) if isinstance(existing, int) else 0) + 1
-        cache_backend.set(cache_key, count, timeout=timeout)
-    if count > limit:
-        return False, retry_after
+    bucket = _bucket(scope, key, rate)
+    try:
+        cache_backend = caches["default"]
+        if _current_count(cache_backend, bucket.cache_key) >= bucket.limit:
+            return False, bucket.retry_after
+        count = _increment(cache_backend, bucket)
+    except Exception as exc:
+        _log_fail_open(scope, exc)
+        return True, 0
+    if count > bucket.limit:
+        return False, bucket.retry_after
     return True, 0
+
+
+def rate_limit_exhausted(scope: str, key: str, rate: str) -> tuple[bool, int]:
+    """Report whether a bucket has used its whole budget, without consuming a unit.
+
+    Pair with ``record_rate_limit_hit`` to count only specific outcomes, such as failed attempts.
+    Fails open: if the cache raises, the bucket is reported as not exhausted.
+
+    Args:
+        scope: Logical endpoint or feature scope.
+        key: Caller discriminator.
+        rate: Rate specification string (e.g. ``"60/min"``).
+
+    Returns:
+        Tuple ``(exhausted, retry_after_seconds)``; ``retry_after_seconds`` is ``0`` when not
+        exhausted.
+    """
+    bucket = _bucket(scope, key, rate)
+    try:
+        exhausted = _current_count(caches["default"], bucket.cache_key) >= bucket.limit
+    except Exception as exc:
+        _log_fail_open(scope, exc)
+        return False, 0
+    return (True, bucket.retry_after) if exhausted else (False, 0)
+
+
+def record_rate_limit_hit(scope: str, key: str, rate: str) -> None:
+    """Add one unit to a bucket without refusing anything. Fails open.
+
+    Args:
+        scope: Logical endpoint or feature scope.
+        key: Caller discriminator.
+        rate: Rate specification string (e.g. ``"60/min"``).
+    """
+    bucket = _bucket(scope, key, rate)
+    try:
+        _increment(caches["default"], bucket)
+    except Exception as exc:
+        _log_fail_open(scope, exc)
 
 
 def resolve_client_ip(request: HttpRequest) -> str:
