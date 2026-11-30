@@ -10,9 +10,11 @@ from engage.accounts.models import User
 def lock_user_for_write(user: User, refusal: str) -> None:
     """Lock the user row, then refuse the write if the account was erased or deactivated.
 
-    The lock is taken without key, so it conflicts only with erasure, which takes the same lock.
-    A write that waits here therefore sees the committed erasure, and it never reads a stale
-    ``is_active`` or ``deleted_at`` from the caller's in-memory copy. Callers must take this lock
+    The lock is taken without key, so foreign-key checks from writers that only insert rows that
+    reference the user do not wait on it. Any other transaction that updates the user row does wait
+    on it, including erasure, a last-login update, and a profile save. A write that waits here
+    therefore sees the committed erasure and never reads a stale ``is_active`` or ``deleted_at``
+    from the caller's in-memory copy. Callers must take this lock
     before any Event, Organization, Membership, or Registration lock. The documented order is
     User, Event, Organization, Membership, Registration, and erasure follows the same order.
 
