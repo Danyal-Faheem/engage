@@ -117,6 +117,7 @@ def test_login_uses_exact_registration_and_hashes_transaction_secrets(
 
     assert response.status_code == 302
     query = parse_qs(urlsplit(response["Location"]).query)
+    assert query["prompt"] == ["none"]
     state = query["state"][0]
     nonce = query["nonce"][0]
     attempt = OIDCLoginAttempt.objects.get()

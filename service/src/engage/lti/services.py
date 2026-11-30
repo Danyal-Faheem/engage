@@ -487,6 +487,7 @@ def authorization_url(
         "response_type": "id_token",
         "response_mode": "form_post",
         "scope": "openid",
+        "prompt": "none",
         "state": transaction_data.state,
         "nonce": transaction_data.nonce,
         "target_link_uri": transaction_data.attempt.expected_target,
