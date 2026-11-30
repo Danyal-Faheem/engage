@@ -632,8 +632,8 @@ def _lock_erasure_scope(user: User, *, now: datetime) -> None:
 
     Args:
         user: The locked User being erased.
-        now: Erasure timestamp; events starting after it are treated as future. Pass a value no
-            later than the one the erasure itself uses, so the lock set covers its scan.
+        now: Erasure timestamp; events starting after it are treated as future. Pass the same
+            value the erasure uses for its scans, so the lock set and the scans agree.
     """
     event_ids = list(
         Registration.objects.filter(
@@ -765,6 +765,132 @@ def _cancel_future_registrations_for_erasure(
     return changed
 
 
+def _existing_erasure_record(
+    locked: User, *, requested_by: User | None, reason: str
+) -> ErasureRequest:
+    """Return the completed erasure of an account that is already erased.
+
+    Creates a completed record only when the account has none, which covers accounts erased
+    before erasure records existed.
+
+    Args:
+        locked: The locked, already erased User.
+        requested_by: Acting User recorded if a record must be created.
+        reason: Reason recorded if a record must be created.
+
+    Returns:
+        The latest completed ErasureRequest for the account.
+    """
+    existing = (
+        ErasureRequest.objects.filter(
+            user=locked,
+            status=ErasureRequest.Status.COMPLETED,
+        )
+        .order_by("-completed_at", "-requested_at")
+        .first()
+    )
+    if existing is not None:
+        return existing
+    return ErasureRequest.objects.create(
+        user=locked,
+        requested_by=requested_by,
+        reason=reason,
+        status=ErasureRequest.Status.COMPLETED,
+        completed_at=locked.deleted_at,
+    )
+
+
+def _tombstone_locked_user(
+    locked: User,
+    *,
+    requested_by: User | None,
+    reason: str,
+    now: datetime,
+) -> ErasureRequest:
+    """Tombstone a live account whose User row and erasure scope the caller has locked.
+
+    Every step uses the one ``now`` that the caller passed to ``_lock_erasure_scope``. The
+    membership and registration scans therefore match the locked set, and no later Event lock is
+    taken after the Organization locks.
+
+    Args:
+        locked: The locked, live User being erased.
+        requested_by: Acting User initiating the erasure, or None for CLI.
+        reason: Short reason string, already trimmed, stored on the ErasureRequest and AuditEvent.
+        now: Erasure timestamp shared with the scope lock.
+
+    Returns:
+        Completed ErasureRequest instance.
+    """
+    actor = locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
+    _end_memberships_for_erasure(locked, actor=actor, now=now)
+    _cancel_future_registrations_for_erasure(locked, actor=actor, now=now)
+    original_email = locked.email
+    pending_filter = _pending_launch_filter(locked)
+    pending_ids: list[Any] = []
+    if pending_filter is not None:
+        pending_ids = list(
+            PendingLaunch.objects.filter(pending_filter).values_list("pk", flat=True)
+        )
+        if pending_ids:
+            OAuthAttempt.objects.filter(pending_launch_id__in=pending_ids).delete()
+
+    saml_filter = _saml_attempt_filter(pending_ids, original_email)
+    if saml_filter is not None:
+        SAMLAttempt.objects.filter(saml_filter).delete()
+    if pending_ids:
+        PendingLaunch.objects.filter(pk__in=pending_ids).delete()
+
+    target_user_id = str(locked.pk)
+    for ev in AuditEvent.objects.filter(changes__user_id=target_user_id):
+        if isinstance(ev.changes, dict) and "display_name" in ev.changes:
+            updated_changes = dict(ev.changes)
+            updated_changes["display_name"] = TOMBSTONE_DISPLAY_NAME
+            AuditEvent.objects.filter(pk=ev.pk).update(changes=updated_changes)
+
+    LaunchGrant.objects.filter(user=locked).delete()
+    DeepLinkSession.objects.filter(user=locked).delete()
+    AgsScoreJob.objects.filter(user=locked).delete()
+    LTIIdentity.objects.filter(user=locked).delete()
+    ProviderAccount.objects.filter(user=locked).delete()
+    CalendarFeedToken.objects.filter(user=locked).delete()
+    CheckInAttempt.objects.filter(user=locked).delete()
+    OutboundEmail.objects.filter(user=locked).delete()
+    ExternalUser.objects.filter(user=locked).update(user=None, username="")
+    locked.groups.clear()
+    locked.user_permissions.clear()
+
+    locked.email = None
+    locked.display_name = TOMBSTONE_DISPLAY_NAME
+    locked.is_active = False
+    locked.is_staff = False
+    locked.is_superuser = False
+    locked.share_course_signals = False
+    locked.last_login = None
+    locked.deleted_at = now
+    locked.set_unusable_password()
+    locked.save()
+
+    erasure_req = ErasureRequest.objects.create(
+        user=locked,
+        requested_by=requested_by,
+        reason=reason,
+        status=ErasureRequest.Status.COMPLETED,
+        completed_at=now,
+    )
+    record(
+        "user.erased",
+        locked,
+        actor=actor,
+        changes={
+            "reason": reason,
+            "tombstone": True,
+            "erasure_request_id": erasure_req.pk,
+        },
+    )
+    return erasure_req
+
+
 def erase_user(
     user: User,
     *,
@@ -775,7 +901,9 @@ def erase_user(
 
     Locks are taken in one order: the User row (without key, so foreign-key checks from event
     writers do not wait on it), then the Events of future registrations, then the clubs of open
-    memberships, then the membership and registration rows.
+    memberships, then the membership and registration rows. The scope is read and locked once, at
+    the timestamp the erasure uses, so the cancel and membership scans cover exactly the rows
+    that were locked.
 
     Active and pending memberships become ``LEFT`` and any officer role is demoted, so the
     account no longer counts toward an organization's officer quorum. Registrations for events
@@ -785,6 +913,8 @@ def erase_user(
     ``"Former member"``. No email is queued to the user.
     External identities (``ProviderAccount``, ``LTIIdentity``) are deleted so any future SSO or
     LTI login creates a fresh account instead of reviving the tombstone.
+
+    An account that is already erased returns its completed ErasureRequest and changes nothing.
 
     Args:
         user: Target User instance to erase.
@@ -798,94 +928,15 @@ def erase_user(
     with transaction.atomic():
         locked = User.objects.select_for_update(no_key=True).get(pk=user.pk)
         if locked.deleted_at is not None:
-            existing = (
-                ErasureRequest.objects.filter(
-                    user=locked,
-                    status=ErasureRequest.Status.COMPLETED,
-                )
-                .order_by("-completed_at", "-requested_at")
-                .first()
+            erasure_req = _existing_erasure_record(
+                locked, requested_by=requested_by, reason=clean_reason
             )
-            if existing is not None:
-                return existing
-            return ErasureRequest.objects.create(
-                user=locked,
-                requested_by=requested_by,
-                reason=clean_reason,
-                status=ErasureRequest.Status.COMPLETED,
-                completed_at=locked.deleted_at,
+        else:
+            now = timezone.now()
+            _lock_erasure_scope(locked, now=now)
+            erasure_req = _tombstone_locked_user(
+                locked, requested_by=requested_by, reason=clean_reason, now=now
             )
-
-        now = timezone.now()
-        actor = (
-            locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
-        )
-        _lock_erasure_scope(locked, now=now)
-        _end_memberships_for_erasure(locked, actor=actor, now=now)
-        _cancel_future_registrations_for_erasure(locked, actor=actor, now=now)
-        original_email = locked.email
-        pending_filter = _pending_launch_filter(locked)
-        pending_ids: list[Any] = []
-        if pending_filter is not None:
-            pending_ids = list(
-                PendingLaunch.objects.filter(pending_filter).values_list("pk", flat=True)
-            )
-            if pending_ids:
-                OAuthAttempt.objects.filter(pending_launch_id__in=pending_ids).delete()
-
-        saml_filter = _saml_attempt_filter(pending_ids, original_email)
-        if saml_filter is not None:
-            SAMLAttempt.objects.filter(saml_filter).delete()
-        if pending_ids:
-            PendingLaunch.objects.filter(pk__in=pending_ids).delete()
-
-        target_user_id = str(locked.pk)
-        for ev in AuditEvent.objects.filter(changes__user_id=target_user_id):
-            if isinstance(ev.changes, dict) and "display_name" in ev.changes:
-                updated_changes = dict(ev.changes)
-                updated_changes["display_name"] = TOMBSTONE_DISPLAY_NAME
-                AuditEvent.objects.filter(pk=ev.pk).update(changes=updated_changes)
-
-        LaunchGrant.objects.filter(user=locked).delete()
-        DeepLinkSession.objects.filter(user=locked).delete()
-        AgsScoreJob.objects.filter(user=locked).delete()
-        LTIIdentity.objects.filter(user=locked).delete()
-        ProviderAccount.objects.filter(user=locked).delete()
-        CalendarFeedToken.objects.filter(user=locked).delete()
-        CheckInAttempt.objects.filter(user=locked).delete()
-        OutboundEmail.objects.filter(user=locked).delete()
-        ExternalUser.objects.filter(user=locked).update(user=None, username="")
-        locked.groups.clear()
-        locked.user_permissions.clear()
-
-        locked.email = None
-        locked.display_name = TOMBSTONE_DISPLAY_NAME
-        locked.is_active = False
-        locked.is_staff = False
-        locked.is_superuser = False
-        locked.share_course_signals = False
-        locked.last_login = None
-        locked.deleted_at = now
-        locked.set_unusable_password()
-        locked.save()
-
-        erasure_req = ErasureRequest.objects.create(
-            user=locked,
-            requested_by=requested_by,
-            reason=clean_reason,
-            status=ErasureRequest.Status.COMPLETED,
-            completed_at=now,
-        )
-        record(
-            "user.erased",
-            locked,
-            actor=actor,
-            changes={
-                "reason": clean_reason,
-                "tombstone": True,
-                "erasure_request_id": erasure_req.pk,
-            },
-        )
 
     # Existing sessions of the erased user stop authenticating without a table scan: is_active is
     # False, and the unusable password changes the session auth hash. Expired rows are removed by
@@ -897,9 +948,10 @@ def erase_user(
 def erase_own_account(user: User) -> ErasureRequest:
     """Erase the signed-in user's own account, unless they are a club's only officer.
 
-    The Event locks come before the officer check, which takes the clubs, so the order matches
-    erase_user. The officer check and the erasure share one transaction, so the locks taken here
-    are held until the erasure commits.
+    One transaction takes the User row, then the Event and Organization locks for the erasure
+    scope, then the officer check, then the tombstone. The scope and the timestamp are computed
+    once, so the scan that ends memberships and cancels seats matches the rows that were locked.
+    The order matches erase_user.
 
     Args:
         user: The signed-in User erasing their own account.
@@ -912,6 +964,15 @@ def erase_own_account(user: User) -> ErasureRequest:
     """
     with transaction.atomic():
         locked = User.objects.select_for_update(no_key=True).get(pk=user.pk)
-        _lock_erasure_scope(locked, now=timezone.now())
-        ensure_can_erase_account(locked)
-        return erase_user(user, requested_by=user, reason="self_service")
+        if locked.deleted_at is not None:
+            erasure_req = _existing_erasure_record(locked, requested_by=user, reason="self_service")
+        else:
+            now = timezone.now()
+            _lock_erasure_scope(locked, now=now)
+            ensure_can_erase_account(locked)
+            erasure_req = _tombstone_locked_user(
+                locked, requested_by=user, reason="self_service", now=now
+            )
+
+    user.refresh_from_db()
+    return erasure_req

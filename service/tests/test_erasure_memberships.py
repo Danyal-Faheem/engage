@@ -411,6 +411,29 @@ def test_staff_erasure_of_sole_officer_proceeds_and_leaves_club_without_officer(
     ).exists()
 
 
+def _assert_documented_lock_order(locked: list[str]) -> None:
+    """Assert the whole lock sequence follows User, Event, Organization, Membership, Registration.
+
+    The User row may be taken again later in the same transaction, for example by the officer
+    check, so only the first lock of each model is compared. An Event lock must never come after an
+    Organization lock, because event services lock an event before its club. The full sequence is
+    checked, not a prefix, so a later scan that re-locks events fails the test.
+
+    Args:
+        locked: Model names in the order their select_for_update calls ran.
+    """
+    assert locked[0] == "User", locked
+    assert list(dict.fromkeys(locked)) == [
+        "User",
+        "Event",
+        "Organization",
+        "Membership",
+        "Registration",
+    ], locked
+    first_organization = locked.index("Organization")
+    assert "Event" not in locked[first_organization:], locked
+
+
 @pytest.mark.django_db
 def test_erasure_locks_user_then_events_then_organizations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both erasure entry points lock the User, then the Events, then the Organizations.
@@ -448,11 +471,11 @@ def test_erasure_locks_user_then_events_then_organizations(monkeypatch: pytest.M
 
     monkeypatch.setattr(QuerySet, "select_for_update", record)
     erase_own_account(users[0])
-    assert locked[:3] == ["User", "Event", "Organization"]
+    _assert_documented_lock_order(locked)
 
     locked.clear()
     erase_user(users[1], reason="gdpr_request")
-    assert locked[:3] == ["User", "Event", "Organization"]
+    _assert_documented_lock_order(locked)
 
 
 @pytest.mark.django_db(transaction=True)
