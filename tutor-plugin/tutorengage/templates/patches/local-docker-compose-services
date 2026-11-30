@@ -30,14 +30,14 @@ engage:
     ENGAGE_BRAND_PRIMARY_COLOR: {{ ENGAGE_BRAND_PRIMARY_COLOR|tojson }}
     ENGAGE_BRAND_LOGO_URL: {{ ENGAGE_BRAND_LOGO_URL|tojson }}
     ENGAGE_BRAND_NAME: {{ ENGAGE_BRAND_NAME|tojson }}
-    EMAIL_HOST: {{ ENGAGE_EMAIL_HOST|tojson }}
+    EMAIL_HOST: {{ ENGAGE_EMAIL_HOST|replace("$", "$$")|tojson }}
     EMAIL_PORT: "{{ ENGAGE_EMAIL_PORT }}"
-    EMAIL_HOST_USER: {{ ENGAGE_EMAIL_HOST_USER|tojson }}
+    EMAIL_HOST_USER: {{ ENGAGE_EMAIL_HOST_USER|replace("$", "$$")|tojson }}
     # Compose reads `$` as interpolation, so the password's `$` is doubled to arrive literally.
     EMAIL_HOST_PASSWORD: {{ ENGAGE_EMAIL_HOST_PASSWORD|replace("$", "$$")|tojson }}
     EMAIL_USE_TLS: "{% if ((ENGAGE_EMAIL_USE_TLS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     EMAIL_USE_SSL: "{% if ((ENGAGE_EMAIL_USE_SSL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
-    DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|tojson }}
+    DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|replace("$", "$$")|tojson }}
   depends_on:
     engage-postgres:
       condition: service_healthy
@@ -55,14 +55,14 @@ engage-worker:
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
-    EMAIL_HOST: {{ ENGAGE_EMAIL_HOST|tojson }}
+    EMAIL_HOST: {{ ENGAGE_EMAIL_HOST|replace("$", "$$")|tojson }}
     EMAIL_PORT: "{{ ENGAGE_EMAIL_PORT }}"
-    EMAIL_HOST_USER: {{ ENGAGE_EMAIL_HOST_USER|tojson }}
+    EMAIL_HOST_USER: {{ ENGAGE_EMAIL_HOST_USER|replace("$", "$$")|tojson }}
     # Compose reads `$` as interpolation, so the password's `$` is doubled to arrive literally.
     EMAIL_HOST_PASSWORD: {{ ENGAGE_EMAIL_HOST_PASSWORD|replace("$", "$$")|tojson }}
     EMAIL_USE_TLS: "{% if ((ENGAGE_EMAIL_USE_TLS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     EMAIL_USE_SSL: "{% if ((ENGAGE_EMAIL_USE_SSL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
-    DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|tojson }}
+    DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|replace("$", "$$")|tojson }}
   command: ["python", "service/manage.py", "engage_worker", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
   # The image HEALTHCHECK probes gunicorn on :8000, which the worker never serves, so it stayed
   # unhealthy. The loop touches the heartbeat file, and this checks its age. The limit is the

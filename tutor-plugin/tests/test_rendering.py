@@ -776,3 +776,26 @@ def test_email_password_dollar_signs_are_escaped_for_compose(tutor_config, servi
     env_vars = document["services"][service]["environment"]
 
     assert env_vars["EMAIL_HOST_PASSWORD"] == 'pa$$s"w\\rd'
+
+
+@pytest.mark.parametrize(("template", "service"), _EMAIL_SERVICES)
+def test_email_host_login_and_sender_dollar_signs_are_escaped_for_compose(
+    tutor_config, template, service
+):
+    """Compose interpolates `$` in every value, so the host, login, and sender get the same escape.
+
+    Each value is written as a JSON string, so `$$` is the Compose spelling of a literal `$`.
+    """
+    _, env, config = tutor_config
+    config = {
+        **config,
+        "ENGAGE_EMAIL_HOST": "smtp$relay.example.edu",
+        "ENGAGE_EMAIL_HOST_USER": "mail$user@example.edu",
+        "ENGAGE_DEFAULT_FROM_EMAIL": "no$reply@example.edu",
+    }
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["EMAIL_HOST"] == "smtp$$relay.example.edu"
+    assert env_vars["EMAIL_HOST_USER"] == "mail$$user@example.edu"
+    assert env_vars["DEFAULT_FROM_EMAIL"] == "no$$reply@example.edu"
