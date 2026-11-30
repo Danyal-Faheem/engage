@@ -27,6 +27,13 @@ from .models import ContextOrganization, Membership, Organization
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
 
+# Refusal for a membership write that would give a closed account a club seat or role. An account
+# is closed once it is erased or deactivated, and the write reads that from the locked user row.
+_CLOSED_ACCOUNT_REFUSAL = (
+    "This account is closed. Erased or inactive users cannot join, be restored, "
+    "or take a club role."
+)
+
 
 def _is_staff(user: User | AnonymousUser | object) -> bool:
     """Check whether a user instance has staff privileges.
@@ -684,8 +691,12 @@ def approve_membership(actor: User, membership: Membership) -> Membership:
         Active Membership instance.
 
     Raises:
+        PermissionDenied: If the member account is inactive or erased.
         ValidationError: If membership is not pending or organization is archived.
     """
+    # The User row comes before the club rows, the documented order, so an erasure cannot commit
+    # between this check and the approval.
+    lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
     _require_membership_manager(actor, locked)
     if locked.state != Membership.State.PENDING:
@@ -908,8 +919,11 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
         Restored active Membership instance.
 
     Raises:
+        PermissionDenied: If the member account is inactive or erased.
         ValidationError: If membership was not removed or organization is archived.
     """
+    # Taken before the club rows, the documented order. A removed erased account must stay out.
+    lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
     _require_membership_manager(actor, locked)
     if locked.state != Membership.State.REMOVED:
@@ -951,9 +965,10 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
         Updated Membership instance with officer role.
 
     Raises:
-        PermissionDenied: If actor is not campus staff.
+        PermissionDenied: If actor is not campus staff, or the member account is inactive or erased.
         ValidationError: If member is not active or organization is archived.
     """
+    lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can appoint officers.")
@@ -1049,11 +1064,12 @@ def create_membership_for_staff(
         Created Membership instance.
 
     Raises:
-        PermissionDenied: If actor is not staff.
+        PermissionDenied: If actor is not staff, or the user is inactive or erased.
         ValidationError: If parameters violate organization or membership constraints.
     """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can create memberships directly.")
+    lock_user_for_write(user, _CLOSED_ACCOUNT_REFUSAL)
     if organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations cannot accept members.")
     if state not in {Membership.State.ACTIVE, Membership.State.PENDING}:
@@ -1117,6 +1133,10 @@ def admin_update_membership(
     """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can edit memberships.")
+    # The member's User row comes before the club rows, the documented order. This takes it without
+    # refusing: the grant paths below refuse a closed account from the locked row, and removals
+    # still go through, so staff can take an inactive member out of a club.
+    User.objects.select_for_update(no_key=True).get(pk=membership.user_id)
     locked = _lock_membership(membership)
     if role not in Membership.Role.values or state not in Membership.State.values:
         raise ValidationError("Unknown membership role or state.")

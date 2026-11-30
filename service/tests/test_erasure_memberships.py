@@ -27,7 +27,16 @@ from engage.events.models import Attendance, Event, Registration
 from engage.events.services import register_for_event, self_check_in, update_event
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import Membership, Organization
-from engage.organizations.services import leave_membership, request_membership
+from engage.organizations.services import (
+    admin_update_membership,
+    appoint_officer,
+    approve_membership,
+    create_membership_for_staff,
+    leave_membership,
+    remove_member,
+    request_membership,
+    restore_membership,
+)
 
 
 @pytest.mark.django_db
@@ -587,6 +596,153 @@ def test_stale_copy_of_an_erased_user_cannot_register_join_or_check_in() -> None
 
     assert not Registration.objects.filter(user=learner).exists()
     assert not Membership.objects.filter(user=learner).exists()
+
+
+def _member_of(organization: Organization, user: User, state: str) -> Membership:
+    """Create an ordinary member row for ``user`` in ``state``."""
+    return Membership.objects.create(
+        organization=organization, user=user, role=Membership.Role.MEMBER, state=state
+    )
+
+
+@pytest.mark.django_db
+def test_restore_refuses_an_erased_member_read_before_erasure() -> None:
+    """A removed member whose account was erased cannot be restored, even from a stale copy.
+
+    Erasure leaves a REMOVED row as it is, so the club row is still restorable. The copy still
+    reads the account as active, so only the user row locked inside the restore shows the erasure.
+    """
+    staff = User.objects.create_user(email="restore-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(email="restore-erased@example.edu", display_name="Former")
+    club = Organization.objects.create(slug="restore-club", name="Restore Club", created_by=staff)
+    removed = remove_member(staff, _member_of(club, learner, Membership.State.ACTIVE))
+    stale = Membership.objects.select_related("user").get(pk=removed.pk)
+    erase_user(User.objects.get(pk=learner.pk), reason="gdpr_request")
+    assert stale.user.is_active is True
+
+    with pytest.raises(PermissionDenied):
+        restore_membership(staff, stale)
+
+    assert Membership.objects.get(pk=removed.pk).state == Membership.State.REMOVED
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("role", "state"),
+    [
+        pytest.param(Membership.Role.MEMBER, Membership.State.ACTIVE, id="restore-member"),
+        pytest.param(Membership.Role.OFFICER, Membership.State.ACTIVE, id="restore-officer"),
+    ],
+)
+def test_admin_update_refuses_to_restore_a_deactivated_member(role: str, state: str) -> None:
+    """Staff cannot restore a deactivated account into a club, as a member or as an officer."""
+    staff = User.objects.create_user(email="admin-restore-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(
+        email="admin-restore-inactive@example.edu", display_name="Inactive"
+    )
+    club = Organization.objects.create(slug="admin-restore", name="Admin Restore", created_by=staff)
+    removed = remove_member(staff, _member_of(club, learner, Membership.State.ACTIVE))
+    User.objects.filter(pk=learner.pk).update(is_active=False)
+
+    with pytest.raises(PermissionDenied):
+        admin_update_membership(staff, removed, role=role, state=state, officer_title="President")
+
+    row = Membership.objects.get(pk=removed.pk)
+    assert row.state == Membership.State.REMOVED
+    assert row.role == Membership.Role.MEMBER
+
+
+@pytest.mark.django_db
+def test_appoint_officer_refuses_a_deactivated_member() -> None:
+    """A deactivated account that still holds an active row cannot be made an officer."""
+    staff = User.objects.create_user(email="appoint-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(email="appoint-inactive@example.edu", display_name="Idle")
+    club = Organization.objects.create(slug="appoint-club", name="Appoint Club", created_by=staff)
+    membership = _member_of(club, learner, Membership.State.ACTIVE)
+    User.objects.filter(pk=learner.pk).update(is_active=False)
+
+    with pytest.raises(PermissionDenied):
+        appoint_officer(staff, membership, title="President")
+
+    assert Membership.objects.get(pk=membership.pk).role == Membership.Role.MEMBER
+
+
+@pytest.mark.django_db
+def test_approve_refuses_a_pending_request_from_an_erased_account() -> None:
+    """Erasure ends a pending request, so approving a stale copy of it must not reinstate it."""
+    staff = User.objects.create_user(email="approve-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(email="approve-erased@example.edu", display_name="Gone")
+    club = Organization.objects.create(slug="approve-club", name="Approve Club", created_by=staff)
+    pending = _member_of(club, learner, Membership.State.PENDING)
+    stale = Membership.objects.select_related("user").get(pk=pending.pk)
+    erase_user(User.objects.get(pk=learner.pk), reason="gdpr_request")
+
+    with pytest.raises(PermissionDenied):
+        approve_membership(staff, stale)
+
+    assert Membership.objects.get(pk=pending.pk).state == Membership.State.LEFT
+
+
+@pytest.mark.django_db
+def test_staff_cannot_create_a_membership_for_an_erased_account() -> None:
+    """Staff cannot create an active membership for an account read before it was erased."""
+    staff = User.objects.create_user(email="create-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(email="create-erased@example.edu", display_name="Gone")
+    club = Organization.objects.create(slug="create-club", name="Create Club", created_by=staff)
+    stale = User.objects.get(pk=learner.pk)
+    erase_user(User.objects.get(pk=learner.pk), reason="gdpr_request")
+
+    with pytest.raises(PermissionDenied):
+        create_membership_for_staff(staff, club, stale)
+
+    assert not Membership.objects.filter(user=learner).exists()
+
+
+@pytest.mark.django_db
+def test_removing_a_deactivated_member_still_goes_through() -> None:
+    """The closed-account refusal covers grants only, so staff can still take a member out."""
+    staff = User.objects.create_user(email="remove-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(email="remove-inactive@example.edu", display_name="Idle")
+    club = Organization.objects.create(slug="remove-club", name="Remove Club", created_by=staff)
+    membership = _member_of(club, learner, Membership.State.ACTIVE)
+    User.objects.filter(pk=learner.pk).update(is_active=False)
+
+    updated = admin_update_membership(
+        staff,
+        membership,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.REMOVED,
+    )
+
+    assert updated.state == Membership.State.REMOVED
+
+
+@pytest.mark.django_db
+def test_admin_update_locks_the_user_row_before_the_club(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The member's User row is locked before the club rows, the documented order.
+
+    The restore path takes the club rows. If the update locked the club first, the restore's user
+    lock would come after it, the reverse of the order erasure uses, and the two could deadlock.
+    """
+    staff = User.objects.create_user(email="order-admin-staff@example.edu", is_staff=True)
+    learner = User.objects.create_user(email="order-admin-member@example.edu")
+    club = Organization.objects.create(slug="order-admin", name="Order Admin", created_by=staff)
+    membership = remove_member(staff, _member_of(club, learner, Membership.State.ACTIVE))
+
+    locked: list[str] = []
+    original = QuerySet.select_for_update
+
+    def record(self: QuerySet, *args: Any, **kwargs: Any) -> QuerySet:
+        locked.append(self.model.__name__)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", record)
+    admin_update_membership(
+        staff, membership, role=Membership.Role.MEMBER, state=Membership.State.ACTIVE
+    )
+
+    assert locked[0] == "User", locked
+    assert locked.index("Organization") > locked.index("User"), locked
 
 
 @pytest.mark.django_db(transaction=True)
