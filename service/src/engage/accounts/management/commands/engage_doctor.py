@@ -29,7 +29,7 @@ from engage.identity.saml import build_sp_urls
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
 from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
-from engage.project.cache_health import database_cache_status
+from engage.project.cache_health import DATABASE_CACHE_BACKEND, database_cache_status
 from engage.secret_store import CODE_KEY_MISSING, SecretStoreError, decrypt, key_problem
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
@@ -49,6 +49,7 @@ REPEATED_FAILURE_ATTEMPTS = 3
 FAILING_JOBS_SHOWN = 5
 # The development default for ENGAGE_PUBLIC_BASE_URL. A launch URL built from it is dead.
 PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
+FILE_BASED_CACHE_BACKEND = "django.core.cache.backends.filebased.FileBasedCache"
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -766,6 +767,27 @@ class Command(BaseCommand):
             "until it exists. Run: manage.py createcachetable"
         )
 
+    def check_rate_limit_cache(self) -> None:
+        """Warn in production when rate limits run on a cache without atomic counters.
+
+        DatabaseCache and FileBasedCache have no atomic increment, so concurrent requests can
+        overshoot a limit. DatabaseCache also turns off the global API throttles. Only installs
+        with DEBUG off are checked. Redis and locmem are not warned about.
+        """
+        if getattr(settings, "DEBUG", False):
+            return
+        backend = str(settings.CACHES.get("default", {}).get("BACKEND", ""))
+        if backend == DATABASE_CACHE_BACKEND:
+            self._warn(
+                "Rate limits are approximate and global API throttles are off; "
+                "configure ENGAGE_CACHE_URL (Redis) for production."
+            )
+        elif backend == FILE_BASED_CACHE_BACKEND:
+            self._warn(
+                "Rate limits are approximate on FileBasedCache; "
+                "configure ENGAGE_CACHE_URL (Redis) for production."
+            )
+
     def check_public_base_url(self) -> None:
         """Verify ENGAGE_PUBLIC_BASE_URL is the public address, not unset or the placeholder.
 
@@ -881,6 +903,7 @@ class Command(BaseCommand):
         self.check_database()
         self.check_migrations()
         self.check_cache_table()
+        self.check_rate_limit_cache()
         self.check_staticfiles()
         self.check_login_providers_and_lti(skip_network=skip_network)
         self.check_public_base_url()
