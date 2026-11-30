@@ -472,7 +472,9 @@ def test_self_service_account_deletion_tombstones_clears_pii_and_prevents_reviva
     assert not PendingLaunch.objects.filter(registration=reg, subject="sub-alice-1").exists()
     assert not OAuthAttempt.objects.exists()
     assert not SAMLAttempt.objects.exists()
-    assert not Session.objects.filter(session_key=session_store.session_key).exists()
+    # Erasure no longer scans session rows. The erased user's session stops authenticating (see
+    # test_erased_user_sessions_stop_authenticating), and the row is purged after it expires.
+    assert Session.objects.filter(session_key=session_store.session_key).exists()
     assert Session.objects.filter(session_key="corrupt-session-key").exists()
 
     ext_user: ExternalUser = fp["ext_user"]

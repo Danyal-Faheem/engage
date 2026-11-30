@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Any
 
 from django.conf import settings
+from django.contrib.sessions.models import Session
 from django.core.management.base import BaseCommand, CommandParser
 from django.db import transaction
 from django.db.models import Q, QuerySet
@@ -32,7 +33,9 @@ BATCH_SIZE: int = 500
 class Command(BaseCommand):
     """Purge expired or consumed transient records from database."""
 
-    help = "Purge expired or consumed transient records (OAuth, LTI, CheckIn, Connectors)."
+    help = (
+        "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors)."
+    )
 
     def add_arguments(self, parser: CommandParser) -> None:
         """Register CLI options for dry-run execution.
@@ -137,8 +140,10 @@ class Command(BaseCommand):
             updated_at__lte=retention_cutoff,
         )
         audit_qs = AuditEvent.objects.filter(at__lte=audit_cutoff)
+        session_qs = Session.objects.filter(expire_date__lt=now)
 
         models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
+            ("Session", Session, session_qs),
             ("PendingLaunch", PendingLaunch, pending_qs),
             ("OIDCLoginAttempt", OIDCLoginAttempt, oidc_qs),
             ("OAuthAttempt", OAuthAttempt, oauth_qs),

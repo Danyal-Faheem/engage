@@ -6,7 +6,6 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from django.contrib.sessions.models import Session
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
@@ -158,23 +157,6 @@ def _saml_attempt_filter(pending_ids: list[Any], email: str | None) -> Q | None:
         query |= Q(resolved_profile_json__email__iexact=email)
         has_clause = True
     return query if has_clause else None
-
-
-def _delete_user_sessions(user_id: str) -> int:
-    """Delete any Django sessions authenticated as ``user_id``, ignoring corrupt payloads."""
-    deleted = 0
-    to_delete: list[str] = []
-    for session in Session.objects.all().iterator():
-        try:
-            decoded = session.get_decoded()
-        except Exception:
-            continue
-        if str(decoded.get("_auth_user_id", "")) == user_id:
-            to_delete.append(session.session_key)
-    if to_delete:
-        count, _ = Session.objects.filter(session_key__in=to_delete).delete()
-        deleted = int(count)
-    return deleted
 
 
 def export_user_data(user: User) -> dict[str, Any]:
@@ -876,8 +858,9 @@ def erase_user(
             },
         )
 
-    # Clear active sessions after releasing the User row lock (is_active=False already blocks auth).
-    _delete_user_sessions(str(user.pk))
+    # Existing sessions of the erased user stop authenticating without a table scan: is_active is
+    # False, and the unusable password changes the session auth hash. Expired rows are removed by
+    # engage_purge_expired.
     user.refresh_from_db()
     return erasure_req
 
@@ -900,4 +883,3 @@ def erase_own_account(user: User) -> ErasureRequest:
     with transaction.atomic():
         ensure_can_erase_account(user)
         return erase_user(user, requested_by=user, reason="self_service")
-
