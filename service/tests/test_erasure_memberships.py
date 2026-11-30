@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from functools import partial
 from io import StringIO
+from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connection
+from django.db.models.query import QuerySet
 from django.db.models.signals import post_save
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.accounts.privacy import erase_user
+from engage.accounts.privacy import erase_own_account, erase_user
 from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, Registration
-from engage.events.services import register_for_event
+from engage.events.services import register_for_event, update_event
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import leave_membership
@@ -403,3 +407,120 @@ def test_staff_erasure_of_sole_officer_proceeds_and_leaves_club_without_officer(
     assert not Membership.objects.filter(
         organization=club, role=Membership.Role.OFFICER, state=Membership.State.ACTIVE
     ).exists()
+
+
+@pytest.mark.django_db
+def test_erasure_locks_user_then_events_then_organizations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both erasure entry points lock the User, then the Events, then the Organizations.
+
+    Event services lock an event together with its organization, so an erasure that locked a
+    club before the events could wait on a registration holding the event while that registration
+    waits on the club. Recording the lock calls pins the order without relying on timing.
+    """
+    staff = User.objects.create_user(email="order-staff@example.edu", is_staff=True)
+    club = Organization.objects.create(slug="order-club", name="Order Club", created_by=staff)
+    now = timezone.now()
+    users = [
+        User.objects.create_user(email=f"order-erased-{index}@example.edu") for index in range(2)
+    ]
+    for user in users:
+        Membership.objects.create(
+            organization=club, user=user, role=Membership.Role.MEMBER, state=Membership.State.ACTIVE
+        )
+        event = Event.objects.create(
+            organization=club,
+            title="Order event",
+            status=Event.Status.PUBLISHED,
+            starts_at=now + timedelta(days=1),
+            ends_at=now + timedelta(days=1, hours=2),
+            creator=staff,
+        )
+        Registration.objects.create(event=event, user=user)
+
+    locked: list[str] = []
+    original = QuerySet.select_for_update
+
+    def record(self: QuerySet, *args: Any, **kwargs: Any) -> QuerySet:
+        locked.append(self.model.__name__)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", record)
+    erase_own_account(users[0])
+    assert locked[:3] == ["User", "Event", "Organization"]
+
+    locked.clear()
+    erase_user(users[1], reason="gdpr_request")
+    assert locked[:3] == ["User", "Event", "Organization"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_erasure_and_club_writes_do_not_deadlock(race: Any) -> None:
+    """Erasure racing a registration or an event cancellation in the same club never deadlocks.
+
+    Every round uses a fresh club. The erased user is an ordinary member with a future seat. In
+    alternate rounds another learner registers, or an officer cancels the event. Both calls must
+    succeed, since a database deadlock surfaces as an error outcome. The erased user then holds no
+    live seat and no open membership, and the other writer's effect is kept.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    staff = User.objects.create_user(email="race-staff@example.edu", is_staff=True)
+    for index in range(6):
+        now = timezone.now()
+        club = Organization.objects.create(
+            slug=f"race-erase-{index}", name=f"Race erase {index}", created_by=staff
+        )
+        officer = User.objects.create_user(email=f"race-officer-{index}@example.edu")
+        erased = User.objects.create_user(email=f"race-erased-{index}@example.edu")
+        Membership.objects.create(
+            organization=club,
+            user=officer,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+            officer_title="Chair",
+        )
+        Membership.objects.create(
+            organization=club,
+            user=erased,
+            role=Membership.Role.MEMBER,
+            state=Membership.State.ACTIVE,
+        )
+        event = Event.objects.create(
+            organization=club,
+            title="Race event",
+            status=Event.Status.PUBLISHED,
+            starts_at=now + timedelta(days=2),
+            ends_at=now + timedelta(days=2, hours=2),
+            creator=staff,
+        )
+        Registration.objects.create(event=event, user=erased)
+
+        if index % 2 == 0:
+            learner = User.objects.create_user(email=f"race-learner-{index}@example.edu")
+            outcomes = race(
+                partial(erase_own_account, erased),
+                partial(register_for_event, event, learner),
+            )
+        else:
+            learner = None
+            outcomes = race(
+                partial(erase_own_account, erased),
+                partial(update_event, staff, event, status=Event.Status.CANCELLED),
+            )
+
+        assert outcomes == [None, None], outcomes
+        erased.refresh_from_db()
+        assert erased.deleted_at is not None
+        assert not Registration.objects.filter(
+            user=erased, status=Registration.Status.REGISTERED
+        ).exists()
+        assert not Membership.objects.filter(
+            user=erased, state__in=[Membership.State.ACTIVE, Membership.State.PENDING]
+        ).exists()
+        if learner is None:
+            event.refresh_from_db()
+            assert event.status == Event.Status.CANCELLED
+        else:
+            assert Registration.objects.get(event=event, user=learner).status == (
+                Registration.Status.REGISTERED
+            )
