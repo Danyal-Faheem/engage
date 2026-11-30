@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from django.core.management import call_command
 from django.db import connections
@@ -35,6 +35,8 @@ from .services import process_next_job, recover_hung_jobs
 
 logger = logging.getLogger(__name__)
 
+_StepResult = TypeVar("_StepResult")
+
 # The worker's liveness file. The loop touches it at the top of each iteration and after each
 # item, and the Compose / Tutor worker healthcheck reads its age.
 WORKER_HEARTBEAT_PATH = "/tmp/engage-worker-heartbeat"
@@ -43,12 +45,21 @@ DEFAULT_ROUND_BUDGET = 10
 
 @dataclass
 class DrainCounts:
-    """Per-queue processed item counts from a worker drain pass."""
+    """Per-queue processed item counts and failure count from a worker drain pass.
+
+    Attributes:
+        sync: Sync jobs processed.
+        ags: AGS score jobs processed.
+        jobs: Generic background jobs processed.
+        email: Outbound emails processed.
+        failures: Queue turns or recovery steps that raised an unexpected exception.
+    """
 
     sync: int = 0
     ags: int = 0
     jobs: int = 0
     email: int = 0
+    failures: int = 0
 
 
 def touch_heartbeat(path: str | Path = WORKER_HEARTBEAT_PATH) -> None:
@@ -151,16 +162,102 @@ def execute_sync_job(
     emit(message, is_error=result.status != "succeeded")
 
 
-def recover_and_enqueue() -> list[SyncJob]:
-    """Recover hung items across all queues and enqueue due scheduled sync jobs.
+def _log_unexpected(label: str, exc: Exception) -> None:
+    """Log an unexpected worker failure by exception class, without its message.
+
+    Exception messages can carry URLs and recipient addresses, so the ERROR line names only the
+    class. The traceback, which includes the message, is logged at DEBUG.
+
+    Args:
+        label: Queue or recovery step name for the log line.
+        exc: The exception that was raised.
+    """
+    logger.error("Worker %s failed (%s)", label, type(exc).__name__)
+    logger.debug("Worker %s traceback", label, exc_info=exc)
+
+
+def _run_step(
+    label: str, step: Callable[[], _StepResult], counts: DrainCounts | None
+) -> _StepResult | None:
+    """Run one recovery or enqueue step, logging and skipping it if it raises.
+
+    Args:
+        label: Step name for the log line.
+        step: Zero-argument callable to run.
+        counts: Optional counts whose ``failures`` grows by one when the step raises.
 
     Returns:
-        List of newly enqueued ``SyncJob`` rows.
+        The step's result, or None if it raised.
     """
-    recover_hung_jobs()
-    recover_hung_outbound_emails()
-    recover_hung_ags_score_jobs()
-    return enqueue_due()
+    try:
+        return step()
+    except Exception as exc:
+        _log_unexpected(label, exc)
+        _close_unusable_connections()
+        if counts is not None:
+            counts.failures += 1
+        return None
+
+
+def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
+    """Recover hung items across all queues and enqueue due scheduled sync jobs.
+
+    Each step is isolated: a step that raises is logged and skipped, and the remaining steps
+    still run.
+
+    Args:
+        counts: Optional counts whose ``failures`` grows by one for each step that raises.
+
+    Returns:
+        List of newly enqueued ``SyncJob`` rows, empty when enqueueing raised.
+    """
+    _run_step("recover_hung_jobs", recover_hung_jobs, counts)
+    _run_step("recover_hung_outbound_emails", recover_hung_outbound_emails, counts)
+    _run_step("recover_hung_ags_score_jobs", recover_hung_ags_score_jobs, counts)
+    enqueued = _run_step("enqueue_due", enqueue_due, counts)
+    return enqueued if enqueued is not None else []
+
+
+def _drain_queue(
+    queue: str,
+    process_next: Callable[[], object | None],
+    *,
+    budget_per_round: int,
+    should_stop: Callable[[], bool],
+    on_item: Callable[[], None] | None,
+) -> tuple[int, int]:
+    """Process up to ``budget_per_round`` items from one queue, isolating its failures.
+
+    An unexpected exception ends this queue's turn for the round. It is logged, unusable
+    connections are closed, and the caller moves on to the next queue. ``KeyboardInterrupt``
+    and ``SystemExit`` are not ``Exception`` subclasses, so they still propagate.
+
+    Args:
+        queue: Queue name for the log line.
+        process_next: Claims and processes one item, returning None when the queue is empty.
+        budget_per_round: Maximum items pulled from this queue in one round.
+        should_stop: Predicate checked before each item.
+        on_item: Optional callback invoked after each processed item.
+
+    Returns:
+        ``(processed, failures)`` for this turn, where ``failures`` is 0 or 1.
+    """
+    processed = 0
+    for _ in range(budget_per_round):
+        if should_stop():
+            break
+        try:
+            item = process_next()
+        except Exception as exc:
+            _log_unexpected(queue, exc)
+            _close_unusable_connections()
+            return processed, 1
+        if item is None:
+            break
+        processed += 1
+        if on_item is not None:
+            on_item()
+    return processed, 0
 
 
 def drain_all_queues(
@@ -175,7 +272,8 @@ def drain_all_queues(
 
     Each round processes up to ``budget_per_round`` items from each queue before rotating to
     the next queue, repeating until a full round processes zero items or ``should_stop()``
-    returns True.
+    returns True. A queue that raises an unexpected exception is logged and skipped for the rest
+    of that round, so the other queues still run.
 
     Args:
         worker_id: Identifier of the claiming worker.
@@ -185,56 +283,48 @@ def drain_all_queues(
         on_item: Optional callback invoked after each processed item (e.g. touch heartbeat).
 
     Returns:
-        ``DrainCounts`` summarizing items processed per queue.
+        ``DrainCounts`` summarizing items processed per queue and queue failures.
     """
     counts = DrainCounts()
     stop = should_stop or (lambda: False)
     run_sync = sync_executor or execute_sync_job
 
+    def claim_and_run_sync() -> object | None:
+        claimed_sync = claim_next_sync_job(worker_id)
+        if claimed_sync is None:
+            return None
+        run_sync(claimed_sync)
+        return claimed_sync
+
+    def drain(queue: str, process_next: Callable[[], object | None]) -> int:
+        processed, failed = _drain_queue(
+            queue,
+            process_next,
+            budget_per_round=budget_per_round,
+            should_stop=stop,
+            on_item=on_item,
+        )
+        counts.failures += failed
+        return processed
+
     while not stop():
         round_processed = 0
 
-        for _ in range(budget_per_round):
-            if stop():
-                break
-            claimed_sync = claim_next_sync_job(worker_id)
-            if claimed_sync is None:
-                break
-            run_sync(claimed_sync)
-            counts.sync += 1
-            round_processed += 1
-            if on_item is not None:
-                on_item()
+        step = drain("sync queue", claim_and_run_sync)
+        counts.sync += step
+        round_processed += step
 
-        for _ in range(budget_per_round):
-            if stop():
-                break
-            if process_next_ags_score_job() is None:
-                break
-            counts.ags += 1
-            round_processed += 1
-            if on_item is not None:
-                on_item()
+        step = drain("AGS queue", process_next_ags_score_job)
+        counts.ags += step
+        round_processed += step
 
-        for _ in range(budget_per_round):
-            if stop():
-                break
-            if process_next_job(worker_id) is None:
-                break
-            counts.jobs += 1
-            round_processed += 1
-            if on_item is not None:
-                on_item()
+        step = drain("jobs queue", lambda: process_next_job(worker_id))
+        counts.jobs += step
+        round_processed += step
 
-        for _ in range(budget_per_round):
-            if stop():
-                break
-            if process_next_outbound_email(worker_id) is None:
-                break
-            counts.email += 1
-            round_processed += 1
-            if on_item is not None:
-                on_item()
+        step = drain("email queue", lambda: process_next_outbound_email(worker_id))
+        counts.email += step
+        round_processed += step
 
         if round_processed == 0:
             break

@@ -75,7 +75,8 @@ class Command(BaseCommand):
             raise CommandError("Please specify --once or --loop.")
 
         if once:
-            enqueued = worker_module.recover_and_enqueue()
+            recovery = worker_module.DrainCounts()
+            enqueued = worker_module.recover_and_enqueue(recovery)
             self.stdout.write(f"Enqueued {len(enqueued)} scheduled sync job(s).")
             worker_id = f"worker-once-{uuid.uuid4().hex[:8]}"
             counts = worker_module.drain_all_queues(
@@ -90,6 +91,12 @@ class Command(BaseCommand):
                     f"{counts.jobs} job(s), {counts.email} email(s)."
                 )
             )
+            failures = recovery.failures + counts.failures
+            if failures:
+                raise CommandError(
+                    f"{failures} worker step(s) failed after draining; see the error lines in "
+                    "the log."
+                )
             return
 
         worker_id = f"worker-loop-{uuid.uuid4().hex[:8]}"

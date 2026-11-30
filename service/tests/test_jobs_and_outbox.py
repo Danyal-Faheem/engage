@@ -937,6 +937,106 @@ def test_engage_worker_once_drains_all_four_queues_and_validates_flags() -> None
 
 
 @pytest.mark.django_db
+def test_failing_queue_is_logged_by_class_name_and_other_queues_still_drain(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An unexpected error in one queue is logged by class name only; the others still drain."""
+    now = timezone.now()
+    kind = "test.isolation_job"
+    ran: list[dict[str, Any]] = []
+    register_handler(kind, ran.append)
+    try:
+        bg_job = enqueue(kind, {"ok": True}, not_before=now)
+        email = queue_email(
+            recipient="isolation@example.edu", subject="Isolation", body="Body", not_before=now
+        )
+        assert email is not None
+
+        def broken_ags() -> None:
+            raise RuntimeError("upstream refused https://lms.example.test/?token=secret-token-1")
+
+        monkeypatch.setattr(worker_module, "process_next_ags_score_job", broken_ags)
+        with caplog.at_level(logging.ERROR, logger=worker_module.logger.name):
+            counts = worker_module.drain_all_queues("w-isolation")
+
+        bg_job.refresh_from_db()
+        email.refresh_from_db()
+        assert bg_job.status == Job.Status.SUCCEEDED
+        assert email.status == OutboundEmail.Status.SENT
+        assert ran == [{"ok": True}]
+        # The AGS queue raises in round one, and again in round two because round one drained
+        # other items. Each raised turn is counted and logged.
+        assert (counts.ags, counts.jobs, counts.email, counts.failures) == (0, 1, 1, 2)
+        assert "Worker AGS queue failed (RuntimeError)" in caplog.text
+        assert "secret-token-1" not in caplog.text
+    finally:
+        unregister_handler(kind)
+
+
+@pytest.mark.django_db
+def test_failing_recovery_step_is_logged_and_enqueue_still_runs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A recovery step that raises is logged and counted; the remaining steps still run."""
+    calls: list[str] = []
+
+    def broken_recovery() -> int:
+        calls.append("recover_hung_outbound_emails")
+        raise OSError("could not reach https://internal.example.test/mail")
+
+    def spy_enqueue() -> list[SyncJob]:
+        calls.append("enqueue_due")
+        return []
+
+    monkeypatch.setattr(worker_module, "recover_hung_outbound_emails", broken_recovery)
+    monkeypatch.setattr(worker_module, "enqueue_due", spy_enqueue)
+    recovery = worker_module.DrainCounts()
+    with caplog.at_level(logging.ERROR, logger=worker_module.logger.name):
+        assert worker_module.recover_and_enqueue(recovery) == []
+
+    assert calls == ["recover_hung_outbound_emails", "enqueue_due"]
+    assert recovery.failures == 1
+    assert "Worker recover_hung_outbound_emails failed (OSError)" in caplog.text
+    assert "internal.example.test" not in caplog.text
+
+
+@pytest.mark.django_db
+def test_keyboard_interrupt_is_not_swallowed_by_queue_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queue isolation catches Exception only, so an operator interrupt still stops the drain."""
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker_module, "process_next_ags_score_job", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        worker_module.drain_all_queues("w-interrupt")
+
+
+@pytest.mark.django_db
+def test_worker_and_sync_once_drain_then_exit_nonzero_when_a_step_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both --once commands still drain the other queues, then fail so cron and CI notice."""
+
+    def broken_ags() -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(worker_module, "process_next_ags_score_job", broken_ags)
+    now = timezone.now()
+    for command in ("engage_worker", "engage_sync"):
+        email = queue_email(
+            recipient=f"{command}-fail@example.edu", subject="Once", body="Body", not_before=now
+        )
+        assert email is not None
+        with pytest.raises(CommandError, match="worker step"):
+            call_command(command, "--once", stdout=StringIO())
+        email.refresh_from_db()
+        assert email.status == OutboundEmail.Status.SENT
+
+
+@pytest.mark.django_db
 def test_worker_loop_handles_sigquit_and_recovers_db_without_false_heartbeat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

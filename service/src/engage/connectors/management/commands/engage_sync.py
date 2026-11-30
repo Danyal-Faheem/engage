@@ -17,6 +17,7 @@ from engage.connectors.services import (
     sync_course,
 )
 from engage.jobs.worker import (
+    DrainCounts,
     drain_all_queues,
     execute_sync_job,
     recover_and_enqueue,
@@ -193,7 +194,8 @@ class Command(BaseCommand):
             return
 
         if once:
-            enqueued = recover_and_enqueue()
+            recovery = DrainCounts()
+            enqueued = recover_and_enqueue(recovery)
             self.stdout.write(f"Enqueued {len(enqueued)} scheduled job(s).")
             worker_id = f"worker-once-{uuid.uuid4().hex[:8]}"
             counts = drain_all_queues(worker_id, sync_executor=self._execute_job)
@@ -206,6 +208,12 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.SUCCESS(f"Drained {counts.jobs} background job(s)."))
             if counts.email:
                 self.stdout.write(self.style.SUCCESS(f"Drained {counts.email} outbound email(s)."))
+            failures = recovery.failures + counts.failures
+            if failures:
+                raise CommandError(
+                    f"{failures} worker step(s) failed after draining; see the error lines in "
+                    "the log."
+                )
             return
 
         if loop:
