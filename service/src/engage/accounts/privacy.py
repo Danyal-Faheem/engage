@@ -8,7 +8,7 @@ from typing import Any
 
 from django.contrib.sessions.models import Session
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from engage.accounts.models import ErasureRequest, User
@@ -638,6 +638,126 @@ def export_user_data(user: User) -> dict[str, Any]:
     }
 
 
+def _end_memberships_for_erasure(user: User, *, actor: User | None, now: datetime) -> int:
+    """Set the user's active and pending memberships to LEFT and demote any officer role.
+
+    Organizations are locked before their memberships, the order every membership writer uses,
+    so a concurrent leave or officer change cannot interleave. No email is queued.
+
+    Args:
+        user: The locked User being erased.
+        actor: Acting user recorded on the audit event and role change, or None for a system run.
+        now: Timestamp applied to rows whose role changed.
+
+    Returns:
+        Number of memberships changed.
+    """
+    open_states = [Membership.State.ACTIVE, Membership.State.PENDING]
+    open_org_ids = list(
+        Membership.objects.filter(user=user, state__in=open_states)
+        .order_by()
+        .values_list("organization_id", flat=True)
+    )
+    if not open_org_ids:
+        return 0
+    list(Organization.objects.select_for_update().filter(pk__in=open_org_ids).order_by("pk"))
+    memberships = (
+        Membership.objects.select_for_update(of=("self",))
+        .select_related("organization")
+        .filter(user=user, state__in=open_states)
+        .order_by("pk")
+    )
+    changed = 0
+    for membership in memberships:
+        old_state = membership.state
+        old_role = membership.role
+        membership.state = Membership.State.LEFT
+        membership.role = Membership.Role.MEMBER
+        membership.officer_title = ""
+        if old_role != membership.role:
+            membership.role_changed_by = actor
+            membership.role_changed_at = now
+        membership.save()
+        record(
+            "membership.left",
+            membership,
+            actor=actor,
+            organization=membership.organization,
+            changes={
+                "user_id": str(user.pk),
+                "state": [old_state, Membership.State.LEFT],
+                "role": [old_role, Membership.Role.MEMBER],
+                "reason": "user_erased",
+            },
+        )
+        changed += 1
+    return changed
+
+
+def _cancel_future_registrations_for_erasure(
+    user: User, *, actor: User | None, now: datetime
+) -> int:
+    """Cancel the user's registered seats for events that have not started yet.
+
+    Events are locked before their registrations. A registration that already has live
+    (checked in and not voided) attendance is kept, because check-in opens before the start time
+    and cancelling it would orphan the attendance. Past registrations and every attendance row are
+    left unchanged. No email is queued; this does not call ``cancel_registration``, which emails.
+
+    Args:
+        user: The locked User being erased.
+        actor: Acting user recorded on the cancellation, or None for a system run.
+        now: Erasure timestamp; events starting after it are treated as future.
+
+    Returns:
+        Number of registrations cancelled.
+    """
+    future_registered = Registration.objects.filter(
+        user=user,
+        status=Registration.Status.REGISTERED,
+        event__starts_at__gt=now,
+    ).order_by()
+    event_ids = list(future_registered.values_list("event_id", flat=True).distinct())
+    if not event_ids:
+        return 0
+    list(Event.objects.select_for_update().filter(pk__in=event_ids).order_by("pk"))
+    live_attendance = Attendance.objects.filter(
+        registration=OuterRef("pk"),
+        checked_in_at__isnull=False,
+        voided_at__isnull=True,
+    )
+    registrations = (
+        Registration.objects.select_for_update(of=("self",))
+        .select_related("event__organization")
+        .filter(
+            user=user,
+            status=Registration.Status.REGISTERED,
+            event__starts_at__gt=now,
+        )
+        .filter(~Exists(live_attendance))
+        .order_by("pk")
+    )
+    changed = 0
+    for registration in registrations:
+        registration.status = Registration.Status.CANCELLED
+        registration.cancelled_by = actor
+        registration.cancelled_at = now
+        registration.save()
+        record(
+            "registration.cancelled",
+            registration,
+            actor=actor,
+            changes={
+                "user_id": str(user.pk),
+                "event_id": str(registration.event_id),
+                "status": [Registration.Status.REGISTERED, Registration.Status.CANCELLED],
+                "reason": "user_erased",
+            },
+        )
+        changed += 1
+    return changed
+
+
 def erase_user(
     user: User,
     *,
@@ -646,8 +766,12 @@ def erase_user(
 ) -> ErasureRequest:
     """Anonymize a user into an inactive tombstone and remove linked auth/transient PII.
 
-    Memberships, registrations, attendance records, audit events, and authored organization/event
-    foreign keys are preserved for institutional integrity and resolve to ``"Former member"``.
+    Active and pending memberships become ``LEFT`` and any officer role is demoted, so the
+    account no longer counts toward an organization's officer quorum. Registrations for events
+    that have not started are cancelled, except where the registration already has live
+    attendance. Past registrations, attendance records, audit events, and authored
+    organization/event foreign keys are preserved for institutional integrity and resolve to
+    ``"Former member"``. No email is queued to the user.
     External identities (``ProviderAccount``, ``LTIIdentity``) are deleted so any future SSO or
     LTI login creates a fresh account instead of reviving the tombstone.
 
@@ -682,6 +806,11 @@ def erase_user(
             )
 
         now = timezone.now()
+        actor = (
+            locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
+        )
+        _end_memberships_for_erasure(locked, actor=actor, now=now)
+        _cancel_future_registrations_for_erasure(locked, actor=actor, now=now)
         original_email = locked.email
         pending_filter = _pending_launch_filter(locked)
         pending_ids: list[Any] = []
@@ -734,9 +863,6 @@ def erase_user(
             reason=clean_reason,
             status=ErasureRequest.Status.COMPLETED,
             completed_at=now,
-        )
-        actor = (
-            locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
         )
         record(
             "user.erased",

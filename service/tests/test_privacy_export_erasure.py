@@ -482,9 +482,9 @@ def test_self_service_account_deletion_tombstones_clears_pii_and_prevents_reviva
     members_res = staff_client.get(f"/api/v1/organizations/{club.slug}/members/")
     assert members_res.status_code == 200
     member_payloads = members_res.json()
-    erased_entry = next(m for m in member_payloads if m["user"]["id"] == str(user.pk))
-    assert erased_entry["user"]["display_name"] == "Former member"
-    assert erased_entry["user"]["email"] is None
+    # Erasure leaves the club, so the active roster no longer lists the erased account.
+    assert all(m["user"]["id"] != str(user.pk) for m in member_payloads)
+    assert Membership.objects.get(organization=club, user=user).state == Membership.State.LEFT
 
     audit_res = staff_client.get(f"/api/v1/organizations/{club.slug}/audit-events/")
     assert audit_res.status_code == 200
