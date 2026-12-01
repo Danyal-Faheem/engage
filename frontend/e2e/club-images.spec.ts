@@ -54,6 +54,14 @@ test.describe("club logo and cover uploads", () => {
       /^\/media\/[0-9a-f]{64}.*\.webp$/,
     );
     expect(await page.locator('img[src^="/media/"]').count()).toBeGreaterThanOrEqual(2);
+
+    // Put the seeded club back as it was. The visual baselines and later specs read this club, and
+    // the seed's own logo and cover URLs show again once the uploads are detached.
+    const editAgain = await openEditClub(page);
+    await editAgain.getByRole("button", { name: "Remove logo" }).click();
+    await editAgain.getByRole("button", { name: "Remove cover" }).click();
+    await editAgain.getByRole("button", { name: "Save changes" }).click();
+    await expect(editAgain).toBeHidden();
   });
 
   test("the edit dialog has no serious accessibility violations with a pending upload", async ({
