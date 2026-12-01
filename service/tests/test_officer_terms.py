@@ -238,3 +238,24 @@ def test_two_workers_ending_the_same_seat_demote_and_notify_once(race: Any, staf
         Notification.objects.filter(user=officer, kind=NotificationKind.OFFICER_TERM_ENDED).count()
         == 1
     )
+
+
+@pytest.mark.django_db
+def test_the_digest_lists_inactive_clubs_but_not_archived_ones(
+    staff: User, club: Organization
+) -> None:
+    """An archived club cannot take officers, so the digest does not ask staff to appoint any."""
+    today = timezone.localdate()
+    archived = create_organization(staff, slug="d4-archived", name="D4 Archived")
+    gone = _officer(staff, archived, "d4-gone@example.edu")
+    _seat(gone, archived, ends_on=today - timedelta(days=1))
+    Organization.objects.filter(pk=archived.pk).update(status=Organization.Status.ARCHIVED)
+    lapsed = _officer(staff, club, "d4-lapsed@example.edu")
+    _seat(lapsed, club, ends_on=today - timedelta(days=1))
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.INACTIVE)
+
+    assert end_expired_officer_terms(today=today) == 2
+
+    digest = Notification.objects.get(user=staff, kind=NotificationKind.OFFICER_TERM_ENDED)
+    assert "D4 Club" in digest.body
+    assert "D4 Archived" not in digest.body

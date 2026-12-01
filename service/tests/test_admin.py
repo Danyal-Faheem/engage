@@ -5,6 +5,7 @@ from django.test import Client
 from django.urls import reverse
 
 from engage.accounts.models import User
+from engage.audit.models import AuditEvent
 from engage.connectors.models import Connector, SiteGroup, SyncJob
 from engage.events.models import ContextEvent, Event
 from engage.events.services import (
@@ -112,6 +113,44 @@ def test_organization_admin_shows_reactivation_refusal_on_the_form(
     assert "Archived organizations cannot be reactivated here." in response.content.decode()
     organization.refresh_from_db()
     assert organization.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_organization_admin_reactivates_an_inactive_club_through_the_service(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+    Organization.objects.filter(pk=organization.pk).update(status=Organization.Status.INACTIVE)
+
+    response = admin_client.post(
+        reverse("admin:organizations_organization_change", args=[organization.pk]),
+        {**ORGANIZATION_FORM, "slug": "chess", "name": "Chess Club", "status": "active"},
+    )
+
+    assert response.status_code == 302
+    organization.refresh_from_db()
+    assert organization.status == Organization.Status.ACTIVE
+    assert AuditEvent.objects.filter(action="organization.reactivated").count() == 1
+
+
+@pytest.mark.django_db
+def test_organization_admin_refuses_a_status_change_it_cannot_apply(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+
+    response = admin_client.post(
+        reverse("admin:organizations_organization_change", args=[organization.pk]),
+        {**ORGANIZATION_FORM, "slug": "chess", "name": "Chess Club", "status": "inactive"},
+    )
+
+    assert response.status_code == 200
+    assert (
+        "Here a club can only be archived, or an inactive club made active again."
+        in response.content.decode()
+    )
+    organization.refresh_from_db()
+    assert organization.status == Organization.Status.ACTIVE
 
 
 @pytest.mark.django_db

@@ -605,6 +605,12 @@ export const api = {
       });
     },
 
+    reactivate: async (idOrSlug: string): Promise<Organization> => {
+      return request<Organization>(`/api/v1/organizations/${idOrSlug}/reactivate/`, {
+        method: "POST",
+      });
+    },
+
     updateMemberStatus: async (
       idOrSlug: string,
       action: "approve" | "decline" | "remove" | "restore" | "appoint_officer" | "remove_officer",

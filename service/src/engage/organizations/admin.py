@@ -27,6 +27,7 @@ from .services import (
     archive_organization,
     create_membership_for_staff,
     create_organization,
+    reactivate_organization,
     update_organization,
 )
 
@@ -61,7 +62,10 @@ class OrganizationAdminForm(forms.ModelForm):
             )
 
     def clean(self) -> dict[str, Any]:
-        """Reject reactivating an archived organization, which no service supports.
+        """Limit status edits to the ones the services apply: archive, or reactivate a club.
+
+        Any other status change is a form error, so it is never dropped on save. Archived clubs
+        cannot be reactivated here.
 
         Returns:
             The cleaned form data.
@@ -69,12 +73,18 @@ class OrganizationAdminForm(forms.ModelForm):
         cleaned = super().clean() or {}
         if not cleaned.get("kind"):
             cleaned["kind"] = Organization.Kind.CLUB
-        if (
-            not self.instance._state.adding
-            and self.instance.status == Organization.Status.ARCHIVED
-            and cleaned.get("status") == Organization.Status.ACTIVE
-        ):
-            self.add_error("status", "Archived organizations cannot be reactivated here.")
+        if not self.instance._state.adding:
+            current = self.instance.status
+            new = cleaned.get("status")
+            if current == Organization.Status.ARCHIVED and new == Organization.Status.ACTIVE:
+                self.add_error("status", "Archived organizations cannot be reactivated here.")
+            elif new not in (None, current, Organization.Status.ARCHIVED) and not (
+                current == Organization.Status.INACTIVE and new == Organization.Status.ACTIVE
+            ):
+                self.add_error(
+                    "status",
+                    "Here a club can only be archived, or an inactive club made active again.",
+                )
         return cleaned
 
 
@@ -146,6 +156,11 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
             updated = update_organization(user, current, **changed)
             if obj.status == Organization.Status.ARCHIVED and current.status != obj.status:
                 updated = archive_organization(user, updated)
+            elif (
+                current.status == Organization.Status.INACTIVE
+                and obj.status == Organization.Status.ACTIVE
+            ):
+                updated = reactivate_organization(user, updated)
         else:
             fields = {name: getattr(obj, name) for name in EDITABLE_ORGANIZATION_FIELDS}
             updated = create_organization(user, **fields)

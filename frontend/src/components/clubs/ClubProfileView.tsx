@@ -18,6 +18,7 @@ import {
   useLeaveOrganization,
   useOrganization,
   useOrganizationMembers,
+  useReactivateOrganization,
   useUpdateMemberStatus,
 } from "../../hooks/useOrganizations";
 import { organizationCategoryLabel } from "../../lib/labels";
@@ -84,6 +85,7 @@ export const ClubProfileView: React.FC = () => {
   const joinMutation = useJoinOrganization();
   const leaveMutation = useLeaveOrganization();
   const followMutation = useFollowOrganization();
+  const reactivateMutation = useReactivateOrganization();
   const updateMemberStatusMutation = useUpdateMemberStatus();
 
   const isMember = Boolean(organization?.is_member);
@@ -229,6 +231,14 @@ export const ClubProfileView: React.FC = () => {
               Join club
             </Button>
           )}
+          {isStaff && organization.status === "inactive" && (
+            <Button
+              isLoading={reactivateMutation.isPending}
+              onClick={() => reactivateMutation.mutate(organization.id)}
+            >
+              Reactivate club
+            </Button>
+          )}
           {canFollow && (
             <Button
               variant={isFollowing ? "secondary" : "outline"}
@@ -260,7 +270,10 @@ export const ClubProfileView: React.FC = () => {
             </>
           )}
         </div>
-        {(joinMutation.isError || leaveMutation.isError || followMutation.isError) && (
+        {(joinMutation.isError ||
+          leaveMutation.isError ||
+          followMutation.isError ||
+          reactivateMutation.isError) && (
           <p role="alert" className="text-small text-danger-text">
             That did not go through. Try again.
           </p>

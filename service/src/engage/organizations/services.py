@@ -964,7 +964,8 @@ def ensure_can_erase_account(user: User) -> None:
         user: The signed-in User erasing their own account.
 
     Raises:
-        ValidationError: If the user is the only live active officer of any active organization.
+        ValidationError: If the user is the only live active officer of any club that is not
+            archived, whether it is active or inactive.
     """
     User.objects.select_for_update(no_key=True).get(pk=user.pk)
     open_org_ids = list(
@@ -982,7 +983,7 @@ def ensure_can_erase_account(user: User) -> None:
     )
     sole_clubs: list[str] = []
     for organization in locked_orgs:
-        if organization.status != Organization.Status.ACTIVE:
+        if organization.status == Organization.Status.ARCHIVED:
             continue
         leads = Membership.objects.filter(
             organization=organization,
@@ -1202,6 +1203,7 @@ def appoint_officer(
         PermissionDenied: If actor is not campus staff, or the member account is inactive or erased.
         ValidationError: If member is not active, the organization is archived, the position is
             not this club's, a position and a title are both given, or the seat has already ended.
+            An inactive club may take officers.
     """
     lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
@@ -1209,7 +1211,7 @@ def appoint_officer(
         raise PermissionDenied("Only campus staff can appoint officers.")
     if locked.state != Membership.State.ACTIVE:
         raise ValidationError("Only active members can become officers.")
-    if locked.organization.status != Organization.Status.ACTIVE:
+    if locked.organization.status == Organization.Status.ARCHIVED:
         raise ValidationError("Archived organizations cannot appoint officers.")
     seated = _seat_position(locked, position, title)
     today = timezone.localdate()
@@ -1644,10 +1646,16 @@ def _end_officer_term(membership_pk: uuid.UUID, day: date) -> Organization | Non
 def _tell_staff_about_clubs_without_officers(clubs: list[Organization]) -> None:
     """Send campus staff one notice listing the clubs that a term end left without officers.
 
+    Archived clubs are left out, because they cannot take officers.
+
     Args:
         clubs: Clubs whose officers had their seats ended in this pass.
     """
-    empty = sorted(club.name for club in clubs if not _live_active_officers(club).exists())
+    empty = sorted(
+        club.name
+        for club in clubs
+        if club.status != Organization.Status.ARCHIVED and not _live_active_officers(club).exists()
+    )
     if not empty:
         return
     recipients = list(User.objects.filter(is_staff=True, is_active=True, deleted_at__isnull=True))
@@ -1741,7 +1749,8 @@ def create_membership_for_staff(
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can create memberships directly.")
     lock_user_for_write(user, _CLOSED_ACCOUNT_REFUSAL)
-    if organization.status != Organization.Status.ACTIVE:
+    organization = Organization.objects.select_for_update().get(pk=organization.pk)
+    if organization.status == Organization.Status.ARCHIVED:
         raise ValidationError("Archived organizations cannot accept members.")
     if state not in {Membership.State.ACTIVE, Membership.State.PENDING}:
         raise ValidationError("Staff-created memberships must be active or pending.")
@@ -3568,6 +3577,85 @@ def _inactivate_lapsed_club(club_pk: uuid.UUID, term_pk: uuid.UUID) -> bool:
         email_body=text,
     )
     return True
+
+
+@transaction.atomic
+def reactivate_organization(actor: User, organization: Organization) -> Organization:
+    """Make an inactive club active again, as campus staff.
+
+    The approved renewal for the newest term whose window has opened is recorded too. Without it
+    the next worker pass would find no renewal for that term and make the club inactive again.
+    Each active officer is told.
+
+    Lock order: the club, then the renewal row.
+
+    Args:
+        actor: The reactivating staff user.
+        organization: The inactive club.
+
+    Returns:
+        The reactivated club.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If the club is a course space, already active, or archived.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can reactivate clubs.")
+    locked = Organization.objects.select_for_update().get(pk=organization.pk)
+    if locked.kind != Organization.Kind.CLUB:
+        raise ValidationError("Only clubs can be reactivated.")
+    if locked.status == Organization.Status.ARCHIVED:
+        raise ValidationError("Archived organizations cannot be reactivated.")
+    if locked.status == Organization.Status.ACTIVE:
+        raise ValidationError("This club is already active.")
+    previous = locked.status
+    now = timezone.now()
+    term = Term.objects.filter(renewal_opened_at__isnull=False).order_by("-starts_on").first()
+    if term is not None:
+        renewal = (
+            OrganizationRenewal.objects.select_for_update()
+            .filter(organization=locked, term=term)
+            .first()
+        )
+        if renewal is None:
+            renewal = OrganizationRenewal(organization=locked, term=term)
+        renewal.status = OrganizationRenewal.Status.APPROVED
+        renewal.reviewer = actor
+        renewal.reviewed_at = now
+        renewal.comment = ""
+        renewal.save()
+        record(
+            "club.renewal_reviewed",
+            renewal,
+            actor=actor,
+            organization=locked,
+            changes={"term": term.name, "decision": "approve", "reason": "staff_reactivated"},
+        )
+    locked.status = Organization.Status.ACTIVE
+    locked.save(update_fields=["status", "updated_at"])
+    record(
+        "organization.reactivated",
+        locked,
+        actor=actor,
+        organization=locked,
+        changes={
+            "status": [previous, locked.status],
+            "reason": "staff_reactivated",
+        },
+    )
+    text = f"{locked.name} is active again. Campus staff reactivated it."
+    notify_many(
+        [membership.user for membership in _live_active_officers(locked).select_related("user")],
+        NotificationKind.CLUB_RENEWAL,
+        title=f"{locked.name} is active again",
+        body=text,
+        url=f"/clubs/{locked.slug}",
+        organization=locked,
+        email_subject=f"{locked.name} is active again",
+        email_body=text,
+    )
+    return locked
 
 
 def lapse_clubs_without_renewal(*, today: date | None = None) -> int:

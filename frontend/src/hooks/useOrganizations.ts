@@ -269,6 +269,20 @@ export function useArchiveOrganization() {
 }
 
 /**
+ * Mutation hook for making an inactive club active again (campus staff only). Refreshes the
+ * club lists and the club page, so the status badge and the Reactivate action update.
+ */
+export function useReactivateOrganization() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (orgId: string) => api.organizations.reactivate(orgId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["organizations"] });
+    },
+  });
+}
+
+/**
  * Parameters for updating member status.
  */
 export interface UpdateMemberStatusParams {

@@ -167,6 +167,7 @@ from engage.organizations.services import (
     list_officer_positions,
     managed_organizations_for,
     post_announcement,
+    reactivate_organization,
     recommended_organizations_for,
     remove_announcement,
     remove_member,
@@ -1507,7 +1508,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         qs = visible_organizations_for(
             user,
             include_former_course_spaces=self.action == "retrieve",
-            include_managed_inactive=self.action in {"retrieve", "renewal"},
+            include_managed_inactive=self.action in {"retrieve", "renewal", "reactivate"},
         )
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
@@ -1662,6 +1663,21 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         archived = archive_organization(user, self.get_object())
         return self._detail_response(archived)
+
+    @action(detail=True, methods=["post"])
+    def reactivate(self, request: Request, pk: str | None = None) -> Response:
+        """Make an inactive club active again (campus staff only, enforced by the service).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response containing the reactivated organization details.
+        """
+        user = cast(User, request.user)
+        reactivated = reactivate_organization(user, self.get_object())
+        return self._detail_response(reactivated)
 
     @action(detail=True, methods=["post"])
     def join(self, request: Request, pk: str | None = None) -> Response:

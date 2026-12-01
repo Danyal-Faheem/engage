@@ -361,3 +361,28 @@ def test_an_inactive_club_leaves_the_directory_but_its_officer_can_open_and_rene
     assert renewal["club_status"] == "inactive"
     assert renewal["can_submit"] is True
     assert Membership.objects.filter(organization=renewing_club, user=student).exists()
+
+
+@pytest.mark.django_db
+def test_only_campus_staff_reactivate_an_inactive_club_over_the_api(
+    api: APIClient, renewing_club: Organization, student: User, staff: User
+) -> None:
+    term = Term.objects.get(name="Winter 2027")
+    ends_on = renewal_grace_ends_on(term)
+    assert ends_on is not None
+    lapse_clubs_without_renewal(today=ends_on + timedelta(days=1))
+    url = f"/api/v1/organizations/{renewing_club.slug}/reactivate/"
+    outsider = User.objects.create_user(email="d2a-outsider-react@example.edu")
+
+    assert api.post(url, **_as(outsider)).status_code == 404
+    assert api.post(url, **_as(student)).status_code == 403
+    renewing_club.refresh_from_db()
+    assert renewing_club.status == Organization.Status.INACTIVE
+
+    response = api.post(url, **_as(staff))
+    assert response.status_code == 200
+    assert response.json()["status"] == "active"
+    renewing_club.refresh_from_db()
+    assert renewing_club.status == Organization.Status.ACTIVE
+
+    assert api.post(url, **_as(staff)).status_code == 400

@@ -21,10 +21,12 @@ from engage.organizations.models import (
     Term,
 )
 from engage.organizations.services import (
+    appoint_officer,
     create_membership_for_staff,
     create_organization,
     lapse_clubs_without_renewal,
     open_renewal_window_if_due,
+    reactivate_organization,
     renewal_grace_ends_on,
     renewal_status_for,
     review_club_renewal,
@@ -438,3 +440,116 @@ def test_an_older_renewal_approved_after_a_later_lapse_does_not_ping_pong(
     assert lapse_clubs_without_renewal() == 0
     club.refresh_from_db()
     assert club.status == Organization.Status.ACTIVE
+
+
+def _lapsed_club(staff: User, officer: User, term: Term, slug: str) -> Organization:
+    """Return a club that did not renew for a term whose grace period has ended."""
+    club = _club(staff, officer, slug=slug)
+    open_renewal_window_if_due()
+    lapse_clubs_without_renewal(today=_grace_end(term) + timedelta(days=1))
+    club.refresh_from_db()
+    assert club.status == Organization.Status.INACTIVE
+    return club
+
+
+@pytest.mark.django_db
+def test_staff_can_seat_officers_and_members_in_an_inactive_club(
+    staff: User, officer: User, term: Term
+) -> None:
+    club = _lapsed_club(staff, officer, term, "d2r-seat")
+    newcomer = User.objects.create_user(email="d2r-newcomer@example.edu")
+    membership = create_membership_for_staff(staff, club, newcomer)
+    appointed = appoint_officer(staff, membership, title="President")
+    assert appointed.role == Membership.Role.OFFICER
+
+    seated = User.objects.create_user(email="d2r-seated@example.edu")
+    row = create_membership_for_staff(staff, club, seated, role=Membership.Role.OFFICER)
+    assert row.role == Membership.Role.OFFICER
+
+
+@pytest.mark.django_db
+def test_an_archived_club_still_refuses_new_officers_and_members_with_accurate_messages(
+    staff: User, officer: User, term: Term
+) -> None:
+    club = _club(staff, officer, slug="d2r-archived")
+    newcomer = User.objects.create_user(email="d2r-archived-new@example.edu")
+    membership = create_membership_for_staff(staff, club, newcomer)
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.ARCHIVED)
+
+    with pytest.raises(ValidationError, match="Archived organizations cannot appoint officers."):
+        appoint_officer(staff, membership, title="President")
+    with pytest.raises(ValidationError, match="Archived organizations cannot accept members."):
+        create_membership_for_staff(
+            staff, club, User.objects.create_user(email="d2r-archived-two@example.edu")
+        )
+
+
+@pytest.mark.django_db
+def test_a_lapsed_club_whose_officer_term_ended_can_be_seated_and_renewed_again(
+    staff: User, officer: User, term: Term
+) -> None:
+    """The dead end: no live officer, so no renewal. Staff seat a new officer, who renews."""
+    club = _lapsed_club(staff, officer, term, "d2r-dead-end")
+    Membership.objects.filter(organization=club, user=officer).update(
+        ends_on=timezone.localdate() - timedelta(days=1)
+    )
+    newcomer = User.objects.create_user(email="d2r-heir@example.edu")
+    appoint_officer(staff, create_membership_for_staff(staff, club, newcomer), title="Treasurer")
+
+    renewal = submit_club_renewal(newcomer, club, officers_confirmed=True)
+    review_club_renewal(staff, renewal, decision="approve")
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
+    assert lapse_clubs_without_renewal(today=_grace_end(term) + timedelta(days=2)) == 0
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_staff_reactivation_is_audited_and_no_worker_pass_undoes_it(
+    staff: User, officer: User, term: Term
+) -> None:
+    club = _lapsed_club(staff, officer, term, "d2r-reactivate")
+    with pytest.raises(PermissionDenied):
+        reactivate_organization(officer, club)
+
+    reactivated = reactivate_organization(staff, club)
+    assert reactivated.status == Organization.Status.ACTIVE
+    assert AuditEvent.objects.filter(action="organization.reactivated").count() == 1
+    assert (
+        Notification.objects.filter(
+            user=officer, kind=NotificationKind.CLUB_RENEWAL, title=f"{club.name} is active again"
+        ).count()
+        == 1
+    )
+    renewal = OrganizationRenewal.objects.get(organization=club, term=term)
+    assert renewal.status == Status.APPROVED
+    assert renewal.reviewer == staff
+
+    assert lapse_clubs_without_renewal(today=_grace_end(term) + timedelta(days=60)) == 0
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_reactivation_refuses_active_and_archived_clubs(staff: User, officer: User) -> None:
+    club = _club(staff, officer, slug="d2r-refuse")
+    with pytest.raises(ValidationError, match="already active"):
+        reactivate_organization(staff, club)
+
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.ARCHIVED)
+    club.refresh_from_db()
+    with pytest.raises(ValidationError, match="Archived organizations cannot be reactivated."):
+        reactivate_organization(staff, club)
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_reactivating_a_club_with_no_officers_still_works(staff: User, term: Term) -> None:
+    club = create_organization(staff, slug="d2r-empty", name="Empty Club")
+    Organization.objects.filter(pk=club.pk).update(
+        created_at=timezone.now() - timedelta(days=60), status=Organization.Status.INACTIVE
+    )
+    club.refresh_from_db()
+    assert reactivate_organization(staff, club).status == Organization.Status.ACTIVE

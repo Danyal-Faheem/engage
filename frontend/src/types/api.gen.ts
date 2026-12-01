@@ -2214,6 +2214,32 @@ export interface paths {
     patch: operations["organizations_positions_partial_update"];
     trace?: never;
   };
+  "/api/v1/organizations/{id}/reactivate/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Make an inactive club active again (campus staff only, enforced by the service).
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response containing the reactivated organization details.
+     */
+    post: operations["organizations_reactivate_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/organizations/{id}/remove-member/": {
     parameters: {
       query?: never;
@@ -6647,6 +6673,34 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OfficerPosition"];
+        };
+      };
+    };
+  };
+  organizations_reactivate_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["OrganizationDetail"];
+        "application/x-www-form-urlencoded": components["schemas"]["OrganizationDetail"];
+        "multipart/form-data": components["schemas"]["OrganizationDetail"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OrganizationDetail"];
         };
       };
     };

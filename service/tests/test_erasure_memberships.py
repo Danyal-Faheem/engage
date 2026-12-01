@@ -653,6 +653,31 @@ def test_admin_update_refuses_to_restore_a_deactivated_member(role: str, state: 
 
 
 @pytest.mark.django_db
+def test_sole_officer_of_an_inactive_club_cannot_erase_their_own_account() -> None:
+    """An inactive club still has its people and its renewal, so its sole officer stays."""
+    staff = User.objects.create_user(email="inactive-guard-staff@example.edu", is_staff=True)
+    officer = User.objects.create_user(
+        email="inactive-guard@example.edu", display_name="Lapsed", password="test-password-123"
+    )
+    club = Organization.objects.create(slug="lapsed-guard", name="Lapsed Club", created_by=staff)
+    _leader(club, officer)
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.INACTIVE)
+
+    client = Client()
+    client.force_login(officer)
+    res = client.post(
+        "/api/v1/me/delete/",
+        data=json.dumps({"confirmation": "DELETE"}),
+        content_type="application/json",
+    )
+
+    assert res.status_code == 400
+    assert res.json() == [SOLE_OFFICER_MESSAGE.format(clubs="Lapsed Club")]
+    officer.refresh_from_db()
+    assert officer.deleted_at is None
+
+
+@pytest.mark.django_db
 def test_appoint_officer_refuses_a_deactivated_member() -> None:
     """A deactivated account that still holds an active row cannot be made an officer."""
     staff = User.objects.create_user(email="appoint-staff@example.edu", is_staff=True)

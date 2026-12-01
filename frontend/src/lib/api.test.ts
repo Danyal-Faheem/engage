@@ -148,3 +148,24 @@ describe("api.events.rsvp", () => {
     expect(init.body).toBeUndefined();
   });
 });
+
+describe("api.organizations.reactivate", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts to the staff reactivate route for the club", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.organizations.reactivate("chess-club");
+
+    const [path, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(path).toBe("/api/v1/organizations/chess-club/reactivate/");
+    expect(init.method).toBe("POST");
+  });
+});
