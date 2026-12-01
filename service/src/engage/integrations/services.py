@@ -390,6 +390,30 @@ class WebhookDeliveryError(Exception):
     """A receiver answered with a status other than 2xx. The job queue retries the delivery."""
 
 
+class WebhookSecretUnavailableError(Exception):
+    """The endpoint's signing secret cannot be opened with the configured keys.
+
+    The fault is in the operator's keys, not the receiver's, so the job queue retries the
+    delivery and the failure is not counted toward auto-disable.
+    """
+
+
+def _secret_opens(sealed: str) -> bool:
+    """Say whether a stored signing secret can be opened with the configured keys.
+
+    Args:
+        sealed: The stored Fernet token of the secret.
+
+    Returns:
+        True when a configured key opens it.
+    """
+    try:
+        secret_store.decrypt(sealed)
+    except SecretStoreError:
+        return False
+    return True
+
+
 def deliver_webhook(payload: dict[str, Any]) -> None:
     """Background handler: POST one signed event to one endpoint.
 
@@ -402,7 +426,7 @@ def deliver_webhook(payload: dict[str, Any]) -> None:
     Raises:
         WebhookDeliveryError: If the receiver answers with a status other than 2xx.
         GuardError: If the URL is refused now, or the response is redirected or too large.
-        SecretStoreError: If the stored secret cannot be opened with the configured keys.
+        WebhookSecretUnavailableError: If the stored secret cannot be opened with the keys.
     """
     endpoint_id = payload.get("endpoint_id")
     event_type = payload.get("event_type")
@@ -418,7 +442,16 @@ def deliver_webhook(payload: dict[str, Any]) -> None:
     endpoint = WebhookEndpoint.objects.filter(pk=endpoint_id).first()
     if endpoint is None or not endpoint.active or event_type not in endpoint.events:
         return
-    secret = secret_store.decrypt(endpoint.secret_encrypted)
+    try:
+        secret = secret_store.decrypt(endpoint.secret_encrypted)
+    except SecretStoreError as err:
+        logger.error(
+            "Webhook endpoint %s not sent: its signing secret cannot be opened (%s). "
+            "Check ENGAGE_SECRETS_KEYS.",
+            endpoint.pk,
+            err.code,
+        )
+        raise WebhookSecretUnavailableError(err.code) from None
     raw_body = body.encode("utf-8")
     timestamp = int(time.time())
     signature = sign_webhook_body(secret, raw_body, timestamp)
@@ -448,13 +481,21 @@ def record_webhook_delivery_failure(payload: dict[str, Any]) -> None:
     """Count a delivery that failed for its last time, and disable the endpoint at the limit.
 
     The count is one atomic UPDATE. Disabling is a second conditional UPDATE, so when several
-    failures land together the endpoint is disabled, and audited, exactly once.
+    failures land together the endpoint is disabled, and audited, exactly once. A failure caused by
+    a signing secret that cannot be opened is not counted: the key is at fault, not the receiver.
 
     Args:
         payload: The payload of the failed delivery job.
     """
     endpoint_id = payload.get("endpoint_id")
     if not isinstance(endpoint_id, str):
+        return
+    sealed = (
+        WebhookEndpoint.objects.filter(pk=endpoint_id)
+        .values_list("secret_encrypted", flat=True)
+        .first()
+    )
+    if sealed is not None and not _secret_opens(sealed):
         return
     WebhookEndpoint.objects.filter(pk=endpoint_id).update(failure_count=F("failure_count") + 1)
     disabled = WebhookEndpoint.objects.filter(

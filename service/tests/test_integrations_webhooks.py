@@ -21,6 +21,7 @@ from django.utils import timezone
 from engage import http_guard, secret_store
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
+from engage.events.services import create_event, publish_event
 from engage.http_guard import GuardedResponse
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import (
@@ -32,6 +33,7 @@ from engage.integrations.services import (
 )
 from engage.jobs.models import Job
 from engage.jobs.services import process_next_job
+from engage.organizations.services import create_organization
 
 PUBLIC_URL = "https://8.8.8.8/hook"
 SIGNATURE_PATTERN = re.compile(r"^t=\d+,v1=[0-9a-f]{64}$")
@@ -500,3 +502,46 @@ def test_readme_documents_every_event_type() -> None:
 
     for event_type in WebhookEventType.values:
         assert f"`{event_type}`" in section
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["missing", "wrong"])
+def test_a_secret_the_store_cannot_open_is_retried_and_never_counts_toward_disabling(
+    staff: User,
+    settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+    mode: str,
+) -> None:
+    """A missing or wrong ENGAGE_SECRETS_KEYS is an operator problem, not a receiver's failure.
+
+    Ten deliveries that cannot be signed leave the endpoint active, with no failure counted and no
+    request sent to the receiver.
+    """
+    endpoint, _ = _endpoint(staff, events=[WebhookEventType.EVENT_PUBLISHED])
+    calls = _capture_guarded(monkeypatch)
+    club = create_organization(staff, slug=f"key-{mode}-club", name="Key Club")
+    start = timezone.now() + timedelta(days=2)
+    for index in range(10):
+        event = create_event(
+            staff,
+            club,
+            title=f"Talk {index}",
+            starts_at=start + timedelta(hours=index),
+            ends_at=start + timedelta(hours=index, minutes=30),
+        )
+        with django_capture_on_commit_callbacks(execute=True):
+            publish_event(staff, event)
+    assert Job.objects.filter(kind=WEBHOOK_DELIVER_JOB).count() == 10
+
+    settings.ENGAGE_SECRETS_KEYS = () if mode == "missing" else (secret_store.generate_key(),)
+    _drain(timezone.now() + timedelta(days=1))
+
+    endpoint.refresh_from_db()
+    assert endpoint.active is True
+    assert endpoint.failure_count == 0
+    assert calls == []
+    codes = set(
+        Job.objects.filter(kind=WEBHOOK_DELIVER_JOB).values_list("last_error_code", flat=True)
+    )
+    assert codes == {"WebhookSecretUnavailableError"}
