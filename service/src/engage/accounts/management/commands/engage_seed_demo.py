@@ -330,6 +330,7 @@ class Command(BaseCommand):
                     "location": "Auditorium B",
                     "capacity": 100,
                     "checkin_pin": seal_checkin_value("123456"),
+                    "checkin_secret": new_checkin_secret_token(),
                     "creator": officer,
                     "description": (
                         "Guest speaker talk exploring deep learning algorithms "
@@ -395,6 +396,7 @@ class Command(BaseCommand):
                     "timezone": "UTC",
                     "location": "Engineering Quad Lab 101",
                     "checkin_pin": seal_checkin_value("735091"),
+                    "checkin_secret": new_checkin_secret_token(),
                     "creator": officer,
                     "description": "Planning session for the spring hackathon. Not yet published.",
                 },
@@ -413,6 +415,7 @@ class Command(BaseCommand):
                     "timezone": "UTC",
                     "location": "Engineering Quad Lab 101",
                     "checkin_pin": seal_checkin_value("246810"),
+                    "checkin_secret": new_checkin_secret_token(),
                     "creator": officer,
                     "description": "Seeded for check-in error handling tests.",
                 },
