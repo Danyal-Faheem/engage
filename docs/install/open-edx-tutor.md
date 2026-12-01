@@ -20,12 +20,16 @@ tutor config save
 
 The plugin pins `tutor==22.0.2`. Installing it replaces any other Tutor version in that environment.
 
+If the environment has no `pip` (a uv-managed venv, for example), run `uv pip install --python <tutor-venv>/bin/python -e ./tutor-plugin` instead.
+
 **Build from source until the release image exists.** Until a release image is published to ghcr.io for your version, launch does not build Engage. Set `ENGAGE_SOURCE_DIR` to a checkout and build the image before you launch:
 
 ```bash
 tutor config save --set ENGAGE_SOURCE_DIR=/path/to/engage/checkout
 tutor images build engage
 ```
+
+Before a release image exists, `tutor images build engage` may print a buildx cache-import error. The error is not fatal.
 
 ## Platform Initialization
 
@@ -39,16 +43,25 @@ tutor dev launch
 tutor local launch
 ```
 
+`tutor local launch` asks "Are you configuring a production platform?". For local testing, answer `n`. That answer sets plain HTTP (`ENABLE_HTTPS=false`). The `-I` flag skips the questions and keeps the saved configuration, so it does not switch to plain HTTP.
+
+For plain HTTP, run `tutor config save --set ENGAGE_INSECURE_LOCAL=true` before launching. Without it, Engage marks its session and CSRF cookies `Secure`, the browser drops them over `http://`, and the first admin sign-in fails with a 403. The flag takes effect only when `ENABLE_HTTPS` is false. It is for local testing only, never production.
+
 During initialization, Tutor automatically:
 1. Provisions the PostgreSQL database (`engage`) and a dedicated non-superuser role (`engage_app`).
 2. Applies all Django schema migrations and runs the operational doctor (`manage.py engage_doctor`).
 3. Provisions an OAuth2 Application in the Open edX LMS for silent user single sign-on.
 4. Generates an LTI 1.3 Tool Registration and Deployment (`deployment_id = "1"`) linking Open edX with Engage.
 
+The launch output can contain the generated OAuth and connector client secrets, because the LMS init task writes them into its command text. Do not paste launch output into tickets or chat.
+
+To check the install, run the doctor: `tutor local exec engage python service/manage.py engage_doctor` (use `tutor dev exec` on a dev install). See [Operations](../operations.md) for what the checks mean.
+
 ## Pre-release Install Notes
 
 - **Missing `engage` database on Docker Desktop.** On a fresh install the `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
 - **LTI passport JWKS warning.** Open edX's LTI passport JWKS endpoint returns HTTP 500 until an LTI block using the passport has been rendered once, so `engage_doctor` may warn about it on a new install. View the demo course unit once to clear it. The init task does not fail on this warning.
+- **Test mail to `example.com`.** In local tests the worker logs SMTP refusals for `example.com` recipients from Tutor's SMTP relay. This is expected. The worker retries each message, then marks it failed.
 
 ## First Engage Staff Account
 
@@ -63,6 +76,14 @@ tutor local exec engage python service/manage.py createsuperuser
 ```
 
 Enter an email address and a password when prompted. Engage uses the email as the login name. The account is a superuser and campus staff, so it can sign in at `/admin/login/` on the Engage host, and that session also signs the browser in to the Engage app. To make a learner who has already launched Engage campus staff, sign in to `/admin/` as this account, open **Users**, select the learner, tick **Staff status** and save.
+
+Without a terminal, the interactive command prints "Superuser creation skipped due to not running in a TTY" and creates no account. Use the non-interactive form instead. Export `DJANGO_SUPERUSER_PASSWORD` in your shell first, then run:
+
+```bash
+tutor dev exec -T -e DJANGO_SUPERUSER_PASSWORD engage python service/manage.py createsuperuser --noinput --email <address>
+```
+
+For a local production install, use `tutor local exec` in place of `tutor dev exec`. The command prints "Superuser created successfully."
 
 ## Account Linking on First Open edX Launch
 
@@ -84,7 +105,13 @@ tutor engage import-demo-course --env local
 
 The import command dynamically unpacks the course archive in memory, templates the LTI launch and OIDC URLs using the active `ENGAGE_HOST` and scheme, streams the tar archive into the CMS modulestore without writing to the host, publishes the LTI consumer blocks, and auto-enrolls default student and admin users. For plain-HTTP `tutor local` testing (`ENABLE_HTTPS=false`), run `tutor config save --set ENGAGE_INSECURE_LOCAL=true` before launching (local testing only, never production).
 
-A user that does not exist yet is reported by name in the import output, with the command that creates it. The import fails only when neither `admin` nor `student` exists. Create the missing users and run the import again.
+A user that does not exist yet is reported by name in the import output, with the command that creates it. The import fails only when neither `admin` nor `student` exists. Create the missing users and run the import again. Tutor writes the password into the command text of `tutor dev do createuser`, so leave out `--password` and let Tutor prompt for it.
+
+The demo course's LTI block shares the learner's username, so demo learners are matched directly and never see the account-link page.
+
+## Roster Sync
+
+Engage syncs course rosters every six hours by default (the connector's sync interval). To sync one course now, run `tutor dev exec engage python service/manage.py engage_sync --course <course-uuid>` (or `tutor local exec` on a local install). The course UUID is in the URL of the course's page under **Connectors > Courses** in the Engage admin.
 
 ## Live Source Mounting (Development)
 

@@ -91,6 +91,10 @@ tutor dev exec engage python service/manage.py createsuperuser
 
 Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in at `/admin/login/` with the account you created; that session also signs you in to the app.
 
+Without a terminal, `createsuperuser` prints a skip message and creates no account. In a script, export `DJANGO_SUPERUSER_PASSWORD` and run `tutor dev exec -T -e DJANGO_SUPERUSER_PASSWORD engage python service/manage.py createsuperuser --noinput --email <address>`. Expect "Superuser created successfully."
+
+For a plain-HTTP `tutor local` test install, answer `n` to "Are you configuring a production platform?" and run `tutor config save --set ENGAGE_INSECURE_LOCAL=true` before `tutor local launch`. Without it, the first admin sign-in fails with a 403 CSRF error. Local testing only.
+
 For the demo course, first create the Open edX users `admin` and `student`. The import needs at least one of them.
 
 ```bash
@@ -148,7 +152,7 @@ Expected result: Moodle answers at `http://localhost:8120` and Engage at `http:/
 
 ### Moodle on a real site, and Canvas
 
-These are configured in each platform's admin pages, with no commands in this repository. For Moodle, install the `local_engage` plugin and use the Connect wizard: [Moodle](docs/lms/moodle.md). Until a release zip is published, copy `moodle-plugin/local_engage` into place. For Canvas, create the developer keys and the login provider by hand: [Canvas](docs/lms/canvas.md).
+Set these up in each platform's admin pages. For Moodle, install the `local_engage` plugin and use the Connect wizard, which needs no shell: [Moodle](docs/lms/moodle.md). Until a release zip is published, copy `moodle-plugin/local_engage` into place. For Canvas, create the developer keys and the login provider by hand. Canvas also needs `manage.py` commands to list and sync courses: [Canvas](docs/lms/canvas.md).
 
 ## Architecture
 
