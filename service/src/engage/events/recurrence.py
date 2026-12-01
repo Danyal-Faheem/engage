@@ -13,6 +13,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from dateutil.relativedelta import relativedelta
@@ -27,7 +28,9 @@ MAX_INTERVAL = 52
 # Monthly repeats use days that exist in every month, so no occurrence is silently skipped.
 MONTHLY_MAX_DAY = 28
 
-FREQUENCIES: dict[str, int] = {"DAILY": DAILY, "WEEKLY": WEEKLY, "MONTHLY": MONTHLY}
+# dateutil's frequency codes, typed as the literals its rrule constructor accepts.
+_FreqCode = Literal[0, 1, 2, 3, 4, 5, 6]
+FREQUENCIES: dict[str, _FreqCode] = {"DAILY": DAILY, "WEEKLY": WEEKLY, "MONTHLY": MONTHLY}
 WEEKDAY_INDEX: dict[str, int] = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 WEEKDAY_NAMES: dict[str, str] = {
     "MO": "Monday",

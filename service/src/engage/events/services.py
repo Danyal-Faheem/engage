@@ -2136,6 +2136,23 @@ def _series_rows(
     return list(rows.order_by("series_original_start", "pk"))
 
 
+def _original_start(event: Event) -> datetime:
+    """Return a series date's original start, which every series date has.
+
+    Args:
+        event: A date of a series.
+
+    Returns:
+        The instant the rule produced for this date.
+
+    Raises:
+        ValidationError: If the event is not a series date.
+    """
+    if event.series_original_start is None:
+        raise ValidationError({"occurrence": "Choose a date that belongs to this series."})
+    return event.series_original_start
+
+
 def _is_referenced(event: Event) -> bool:
     """Tell whether anything still points at an event, so it cannot be deleted.
 
@@ -2506,9 +2523,7 @@ def split_event_series(
     old_zone = ZoneInfo(locked.timezone)
     old_rule = _parsed_rule(locked.rrule)
     old_instants = _series_instants(locked, old_rule)
-    pivot = occurrence.series_original_start
-    if pivot is None:
-        raise ValidationError({"occurrence": "Choose a date that belongs to this series."})
+    pivot = _original_start(occurrence)
 
     schedule: dict[str, Any] = {}
     if starts_at is not None:
@@ -2571,7 +2586,7 @@ def split_event_series(
 
     dates = {to_local(instant, new_zone).date(): instant for instant in new_instants}
     for row in _series_rows(locked, from_original=pivot):
-        target = dates.get(to_local(row.series_original_start, old_zone).date())
+        target = dates.get(to_local(_original_start(row), old_zone).date())
         if target is None:
             if row.pk == occurrence.pk or _is_referenced(row):
                 Event.objects.filter(pk=row.pk).update(series_detached=True)
@@ -2644,7 +2659,7 @@ def cancel_event_series(
         if scope == SERIES_SCOPE_THIS:
             rows = _series_rows(locked, pk=occurrence.pk)
         else:
-            pivot = occurrence.series_original_start
+            pivot = _original_start(occurrence)
             old_zone = ZoneInfo(locked.timezone)
             old_rule = _parsed_rule(locked.rrule)
             locked.rrule = str(
