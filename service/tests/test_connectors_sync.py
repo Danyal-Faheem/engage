@@ -1376,6 +1376,66 @@ def test_first_login_inside_the_debounce_queues_no_lms_sync(
 
 
 @pytest.mark.django_db
+def test_first_login_queues_a_launch_sync_when_the_reconcile_fails(
+    connector: Connector,
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """A failed local reconcile after a first link falls back to a queued launch sync."""
+    _ctx, course = _launch_course(connector)
+    ext = ExternalUser.objects.create(
+        connector=connector, external_user_id="link-id-3", username="fallback"
+    )
+    Enrollment.objects.create(course=course, external_user=ext, role=Enrollment.Role.LEARNER)
+    user = User.objects.create_user(email="fallback@example.edu", display_name="Fallback")
+    account = ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        external_user_id="link-id-3",
+        user=user,
+        username="fallback",
+    )
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("reconcile failed")
+
+    monkeypatch.setattr("engage.connectors.services.reconcile_spaces", fail)
+    with django_capture_on_commit_callbacks(execute=True):
+        link_external_users_for(account)
+
+    queued = SyncJob.objects.get(course=course, status=SyncJob.Status.QUEUED)
+    assert queued.reason == SyncJob.Reason.LAUNCH
+
+
+@pytest.mark.django_db
+def test_first_login_on_a_disabled_connector_waits_for_the_queued_sync(
+    connector: Connector,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """A disabled connector grants no memberships from a link. Its launch sync waits unclaimed."""
+    _ctx, course = _launch_course(connector)
+    connector.enabled = False
+    connector.save(update_fields=["enabled", "updated_at"])
+    ext = ExternalUser.objects.create(
+        connector=connector, external_user_id="link-id-4", username="paused"
+    )
+    Enrollment.objects.create(course=course, external_user=ext, role=Enrollment.Role.LEARNER)
+    user = User.objects.create_user(email="paused@example.edu", display_name="Paused")
+    account = ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        external_user_id="link-id-4",
+        user=user,
+        username="paused",
+    )
+
+    with django_capture_on_commit_callbacks(execute=True):
+        link_external_users_for(account)
+
+    assert not Membership.objects.filter(user=user).exists()
+    queued = SyncJob.objects.get(course=course, status=SyncJob.Status.QUEUED)
+    assert queued.reason == SyncJob.Reason.LAUNCH
+
+
+@pytest.mark.django_db
 def test_first_login_queues_a_launch_sync_when_the_course_never_synced(
     connector: Connector,
 ) -> None:

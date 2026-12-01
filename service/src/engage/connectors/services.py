@@ -2036,9 +2036,11 @@ def link_external_users_for(account: ProviderAccount) -> int:
 def _reconcile_linked_course(course_id: uuid.UUID) -> None:
     """Rebuild one course's memberships after a learner links, without an LMS fetch.
 
-    Runs after the link commits, in its own transaction. The course row is locked first, as a sync
-    locks it before it reconciles, so a sync of the same course serialises with this one. A failure
-    is logged and not raised: the next sync reconciles the course anyway.
+    Runs after the link commits, in its own transaction. The course row is locked with SKIP LOCKED,
+    so a login never waits behind a sync that holds it. The reconcile is skipped, and the normal
+    launch sync queued instead, when the row is busy, the connector is disabled, the course is
+    missing from the LMS, or the reconcile fails. A disabled connector's jobs wait unclaimed, so
+    the queued job does the same.
 
     Args:
         course_id: Primary key of the tracked course.
@@ -2046,15 +2048,50 @@ def _reconcile_linked_course(course_id: uuid.UUID) -> None:
     try:
         with transaction.atomic():
             course = (
-                Course.objects.select_for_update(of=("self",))
+                Course.objects.select_for_update(of=("self",), skip_locked=True)
                 .select_related("connector")
                 .filter(pk=course_id)
                 .first()
             )
-            if course is not None:
+            if (
+                course is not None
+                and course.connector.enabled
+                and course.status != Course.Status.MISSING
+            ):
                 reconcile_spaces(course)
+                return
     except Exception:
         logger.exception("Could not reconcile memberships for course %s after a link", course_id)
+    _queue_launch_sync(course_id)
+
+
+def _queue_launch_sync(course_id: uuid.UUID) -> None:
+    """Queue one launch sync for a course. The queued-job index keeps it to one per course.
+
+    Args:
+        course_id: Primary key of the course to sync.
+    """
+    try:
+        connector_id = (
+            Course.objects.filter(pk=course_id).values_list("connector_id", flat=True).first()
+        )
+        if connector_id is None:
+            return
+        with transaction.atomic():
+            SyncJob.objects.bulk_create(
+                [
+                    SyncJob(
+                        connector_id=connector_id,
+                        course_id=course_id,
+                        reason=SyncJob.Reason.LAUNCH,
+                        status=SyncJob.Status.QUEUED,
+                        not_before=timezone.now(),
+                    )
+                ],
+                ignore_conflicts=True,
+            )
+    except Exception:
+        logger.exception("Could not queue a launch sync for course %s after a link", course_id)
 
 
 def _supports_site_groups(connector: Connector) -> bool:
