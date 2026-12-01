@@ -29,6 +29,7 @@ class NotificationKind(models.TextChoices):
     CLUB_APPLICATION = "club_application", "Club applications, founder requests and their decisions"
     CLUB_RENEWAL = "club_renewal", "Club renewal openings and decisions"
     BADGE_AWARDED = "badge_awarded", "Badges you earn"
+    REPORT_OUTCOME = "report_outcome", "Outcomes of content reports you filed"
 
 
 class ReminderOffset(models.TextChoices):

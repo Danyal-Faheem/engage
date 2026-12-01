@@ -47,6 +47,7 @@ from engage.lti.models import (
     RegistrationInvite,
 )
 from engage.media.models import MediaAsset
+from engage.moderation.models import ContentReport
 from engage.notifications.models import (
     Notification,
     NotificationPreference,
@@ -108,6 +109,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Membership", "restored_by"): "acted_references.membership_restorations",
     ("organizations.Announcement", "author"): "announcements",
     ("organizations.Announcement", "removed_by"): "acted_references.announcements_removed",
+    ("moderation.ContentReport", "reporter"): "content_reports",
+    ("moderation.ContentReport", "handled_by"): "acted_references.content_reports_handled",
     (
         "organizations.ContextOrganization",
         "created_by",
@@ -171,6 +174,9 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Membership", "restored_by"): "kept_anonymized_actor",
     ("organizations.Announcement", "author"): "cleared_post_kept",
     ("organizations.Announcement", "removed_by"): "kept_anonymized_actor",
+    # The report stays for staff. Only the link to the reporter and the details text go.
+    ("moderation.ContentReport", "reporter"): "kept_unlinked_details_cleared",
+    ("moderation.ContentReport", "handled_by"): "kept_anonymized_actor",
     ("organizations.ContextOrganization", "created_by"): "kept_anonymized_actor",
     ("media.MediaAsset", "uploaded_by"): "kept_asset_uploader_cleared",
     ("events.Event", "creator"): "kept_anonymized_actor",
@@ -841,6 +847,12 @@ def export_user_data(user: User) -> dict[str, Any]:
             .order_by("id")
             .values_list("id", flat=True)
         ],
+        "content_reports_handled": [
+            str(pk)
+            for pk in ContentReport.objects.filter(handled_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
         "club_applications_reviewed": [
             str(pk)
             for pk in OrganizationApplication.objects.filter(reviewer=user)
@@ -917,6 +929,21 @@ def export_user_data(user: User) -> dict[str, Any]:
         for post in Announcement.objects.filter(author=user).order_by("published_at", "id")
     ]
 
+    # Own reports only. Staff notes and who handled a report are not the reporter's data.
+    content_reports = [
+        {
+            "id": str(report.pk),
+            "target_type": report.target_type,
+            "target_id": str(report.target_id),
+            "reason": report.reason,
+            "details": report.details,
+            "status": report.status,
+            "created_at": _iso(report.created_at),
+            "handled_at": _iso(report.handled_at),
+        }
+        for report in ContentReport.objects.filter(reporter=user).order_by("created_at", "id")
+    ]
+
     return {
         "exported_at": now.isoformat(),
         "profile": {
@@ -945,6 +972,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "notification_preferences": notification_preferences,
         "push_subscriptions": push_subscriptions,
         "announcements": announcements,
+        "content_reports": content_reports,
         "reminder_dispatches": reminder_dispatches,
         "course_data": course_data,
         "calendar_feed_tokens": calendar_feed_tokens,
@@ -1257,6 +1285,9 @@ def _tombstone_locked_user(
     MediaAsset.objects.filter(uploaded_by=locked).update(uploaded_by=None)
     # The post stays for members; only the link to the author goes.
     Announcement.objects.filter(author=locked).update(author=None)
+    # An open report still reaches staff. Only the reporter link and the free text go.
+    ContentReport.objects.filter(reporter=locked).update(reporter=None, details="")
+    ContentReport.objects.filter(handled_by=locked).update(handled_by=None)
     locked.groups.clear()
     locked.user_permissions.clear()
 

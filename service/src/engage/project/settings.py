@@ -115,6 +115,7 @@ INSTALLED_APPS = [
     "engage.jobs",
     "engage.notifications",
     "engage.audit",
+    "engage.moderation",
     "engage.reports",
     "engage.media",
     "engage.badges",
@@ -498,6 +499,8 @@ REST_FRAMEWORK = {
         "media_upload": "20/hour",
         # Founder requests look up an account by email, so each student gets a small hourly budget.
         "club_founder": "30/hour",
+        # Filing a report is cheap, so each account gets a small hourly budget against abuse.
+        "content_report": "10/hour",
     },
 }
 
@@ -514,6 +517,10 @@ SPECTACULAR_SETTINGS = {
         "EventStatusEnum": "engage.events.models.Event.Status",
         "EventReviewDecisionEnum": "engage.events.models.EventReview.Decision",
         "NotificationKindEnum": "engage.notifications.models.NotificationKind",
+        "ContentReportTargetTypeEnum": "engage.moderation.models.ContentReport.TargetType",
+        "ContentReportReasonEnum": "engage.moderation.models.ContentReport.Reason",
+        "ContentReportStatusEnum": "engage.moderation.models.ContentReport.Status",
+        "ContentReportResolveActionEnum": "engage.moderation.models.ContentReport.ResolveAction",
         # Two models have an "audience" choice field. Name both, so neither is renamed by a hash.
         "AudienceEnum": "engage.events.models.Event.Audience",
         "AnnouncementAudienceEnum": "engage.organizations.models.Announcement.Audience",
