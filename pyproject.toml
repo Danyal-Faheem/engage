@@ -19,6 +19,7 @@ dev = [
     "lxml-stubs>=0.5.1",
     "mypy>=1.13,<2",
     "pytest>=8.3,<9",
+    "types-python-dateutil>=2.9,<3",
     "pytest-django>=4.9,<5",
     "ruff>=0.9,<1",
 ]

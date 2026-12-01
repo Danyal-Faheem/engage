@@ -470,6 +470,7 @@ dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "pyjwt" },
     { name = "pylti1p3" },
+    { name = "python-dateutil" },
     { name = "redis" },
     { name = "signxml" },
     { name = "whitenoise" },
@@ -491,6 +492,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pyjwt", specifier = ">=2.9,<3" },
     { name = "pylti1p3", specifier = "==2.0.0" },
+    { name = "python-dateutil", specifier = ">=2.9,<3" },
     { name = "redis", specifier = ">=5,<6" },
     { name = "signxml", specifier = ">=5.3,<6" },
     { name = "whitenoise", specifier = ">=6.9,<7" },
@@ -510,6 +512,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-django" },
     { name = "ruff" },
+    { name = "types-python-dateutil" },
 ]
 
 [package.metadata]
@@ -523,6 +526,7 @@ dev = [
     { name = "pytest", specifier = ">=8.3,<9" },
     { name = "pytest-django", specifier = ">=4.9,<5" },
     { name = "ruff", specifier = ">=0.9,<1" },
+    { name = "types-python-dateutil", specifier = ">=2.9,<3" },
 ]
 
 [[package]]
@@ -1348,6 +1352,15 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "tutor", specifier = "==22.0.2" }]
+
+[[package]]
+name = "types-python-dateutil"
+version = "2.9.0.20261122"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9c/e1/061ae807e1d0dc1cd54ae2b43e04bbda4faa80d5ce2b81ed1bedd34d2c27/types_python_dateutil-2.9.0.20261122.tar.gz", hash = "sha256:1db0012e9e63028891e36fd8a9f685dc4e8cf89353fbefcf6b1eb55538e9f7ed", size = 17919, upload-time = "2026-11-22T08:59:23.569Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/46/38042f56835e926128d129e1d327bef8bf3803ec791af393f9f5e827bc96/types_python_dateutil-2.9.0.20261122-py3-none-any.whl", hash = "sha256:c2c257d7ce04f8ede622bb2452223461ee3016872f59d2351522723073e226ff", size = 18519, upload-time = "2026-11-22T08:59:22.835Z" },
+]
 
 [[package]]
 name = "types-pyyaml"
