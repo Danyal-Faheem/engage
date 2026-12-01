@@ -126,6 +126,10 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
             form: The ModelForm instance.
             change: True when editing an existing connector.
         """
+        if "enabled" in getattr(form, "changed_data", ()):
+            # A staff change replaces the platform's decision, so a later connect push must not
+            # re-enable this connector.
+            obj.disabled_by_platform_at = None
         save_connector(obj)
         changed_fields = [
             str(field)

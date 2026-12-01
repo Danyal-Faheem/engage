@@ -115,7 +115,7 @@ class Command(BaseCommand):
         _require_backend(backend_url)
         with transaction.atomic():
             Connector.objects.exclude(kind=Connector.Kind.CANVAS).filter(enabled=True).update(
-                enabled=False
+                enabled=False, disabled_by_platform_at=None
             )
             provider, _ = LoginProvider.objects.update_or_create(
                 kind="canvas",
@@ -126,6 +126,7 @@ class Command(BaseCommand):
                     "base_url": f"{base_url}/fake_canvas",
                     "internal_base_url": f"{backend_url}/fake_canvas",
                     "enabled": True,
+                    "disabled_by_platform_at": None,
                 },
             )
             connector, _ = Connector.objects.update_or_create(
@@ -141,6 +142,7 @@ class Command(BaseCommand):
                     "create_group_spaces": True,
                     "course_staff_manage_spaces": True,
                     "enabled": True,
+                    "disabled_by_platform_at": None,
                 },
             )
             observer_profile = USER_PROFILES["observer"]

@@ -18,6 +18,7 @@ from django.core.cache import CacheKeyWarning
 from django.core.cache.backends.filebased import FileBasedCache
 from django.core.management import call_command
 from django.test import Client, override_settings
+from django.urls import reverse
 from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
 
@@ -978,6 +979,8 @@ def test_disconnect_turns_off_moodle_login_and_connector(registration: LTIRegist
     connector = Connector.objects.get()
     assert provider.enabled is False
     assert connector.enabled is False
+    assert provider.disabled_by_platform_at is not None
+    assert connector.disabled_by_platform_at is not None
     registration.refresh_from_db()
     assert registration.enabled is True
     event = AuditEvent.objects.get(action="platform_connect.disconnected")
@@ -1037,14 +1040,109 @@ def test_reconnect_after_disconnect_enables_the_pair_again(registration: LTIRegi
     assert response.status_code == 200, response.content
     assert LoginProvider.objects.get().enabled is True
     assert Connector.objects.get().enabled is True
+    assert LoginProvider.objects.get().disabled_by_platform_at is None
+    assert Connector.objects.get().disabled_by_platform_at is None
 
 
-def test_push_keeps_a_provider_that_staff_disabled_without_a_disconnect(
+def test_second_disconnect_keeps_the_marker_so_reconnect_enables_again(
     registration: LTIRegistration,
 ) -> None:
     body = _body()
     assert _post(body, _token(body)).status_code == 200
-    LoginProvider.objects.update(enabled=False)
-    rotated = _body(ws_token="rotated-after-staff-disable-012")
+    assert _disconnect().status_code == 200
+    assert _disconnect().status_code == 200
+    assert LoginProvider.objects.get().disabled_by_platform_at is not None
+    assert Connector.objects.get().disabled_by_platform_at is not None
+    rotated = _body(ws_token="rotated-after-second-disconnect")
     assert _post(rotated, _token(rotated)).status_code == 200
-    assert LoginProvider.objects.get().enabled is False
+    assert LoginProvider.objects.get().enabled is True
+    assert Connector.objects.get().enabled is True
+
+
+def test_reconnect_enables_again_after_the_audit_log_is_purged(
+    registration: LTIRegistration,
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    assert _disconnect().status_code == 200
+    # The retention purge deletes audit rows in bulk; the re-enable must not depend on them.
+    AuditEvent.objects.all().delete()
+    rotated = _body(ws_token="rotated-after-audit-purge-0123")
+    assert _post(rotated, _token(rotated)).status_code == 200
+    assert LoginProvider.objects.get().enabled is True
+    assert Connector.objects.get().enabled is True
+
+
+def _admin_save_enabled(
+    admin_client: Client,
+    provider: LoginProvider,
+    connector: Connector,
+    registration: LTIRegistration,
+    *,
+    enabled: bool,
+) -> None:
+    """Save both rows through their admin change forms, as staff do, with ``enabled`` set."""
+    flag = {"enabled": "on"} if enabled else {}
+    provider_url = reverse("admin:identity_loginprovider_change", args=[provider.pk])
+    provider_res = admin_client.post(
+        provider_url,
+        {
+            "name": provider.name,
+            "kind": provider.kind,
+            "base_url": provider.base_url,
+            "internal_base_url": "",
+            "issuer": "",
+            "discovery_url": "",
+            "scopes": "",
+            "client_id": provider.client_id,
+            "client_secret_env": "",
+            **flag,
+        },
+    )
+    assert provider_res.status_code == 302, provider_res.content[:2000]
+    connector_url = reverse("admin:connectors_connector_change", args=[connector.pk])
+    connector_res = admin_client.post(
+        connector_url,
+        {
+            "name": connector.name,
+            "kind": connector.kind,
+            "base_url": connector.base_url,
+            "internal_base_url": "",
+            "external_account_id": "",
+            "client_id": "",
+            "client_secret_env": "",
+            "login_provider": str(provider.pk),
+            "registration": str(registration.pk),
+            "sync_interval": "06:00:00",
+            "auto_track_launched_courses": "on",
+            "create_course_spaces": "on",
+            "create_group_spaces": "on",
+            "course_staff_manage_spaces": "on",
+            **flag,
+        },
+    )
+    assert connector_res.status_code == 302, connector_res.content[:2000]
+
+
+def test_staff_enable_then_disable_after_disconnect_stays_off_after_reconnect(
+    registration: LTIRegistration, admin_client: Client
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    assert _disconnect().status_code == 200
+    provider = LoginProvider.objects.get()
+    connector = Connector.objects.get()
+    _admin_save_enabled(admin_client, provider, connector, registration, enabled=True)
+    provider.refresh_from_db()
+    connector.refresh_from_db()
+    assert provider.enabled is True
+    assert provider.disabled_by_platform_at is None
+    assert connector.enabled is True
+    assert connector.disabled_by_platform_at is None
+    _admin_save_enabled(admin_client, provider, connector, registration, enabled=False)
+    rotated = _body(ws_token="rotated-after-staff-disable-456")
+    assert _post(rotated, _token(rotated)).status_code == 200
+    provider.refresh_from_db()
+    connector.refresh_from_db()
+    assert provider.enabled is False
+    assert connector.enabled is False

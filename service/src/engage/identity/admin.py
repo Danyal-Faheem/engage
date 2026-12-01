@@ -269,6 +269,10 @@ class LoginProviderAdmin(admin.ModelAdmin):
             form: The admin model form.
             change: True when editing an existing login provider.
         """
+        if "enabled" in getattr(form, "changed_data", ()):
+            # A staff change replaces the platform's decision, so a later connect push must not
+            # re-enable this provider.
+            obj.disabled_by_platform_at = None
         super().save_model(request, obj, form, change)
         changed_fields = [
             str(field)

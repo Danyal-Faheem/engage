@@ -507,7 +507,6 @@ def _apply_provider(
     registration: LTIRegistration,
     credentials: _Credentials,
     name: str,
-    turned_off: frozenset[str],
 ) -> LoginProvider:
     """Create or update the Moodle login provider for a registration.
 
@@ -515,7 +514,6 @@ def _apply_provider(
         registration: The locked registration.
         credentials: Validated credentials with an OAuth client.
         name: Display name.
-        turned_off: Ids that the latest platform disconnect turned off; these are enabled again.
 
     Returns:
         The saved provider.
@@ -556,8 +554,9 @@ def _apply_provider(
         provider.base_url = credentials.base_url
     provider.name = provider.name or name
     provider.client_id = credentials.oauth_client_id
-    if provider._state.adding or str(provider.pk) in turned_off:
+    if provider._state.adding or provider.disabled_by_platform_at is not None:
         provider.enabled = True
+        provider.disabled_by_platform_at = None
     elif provider.client_secret_env and os.environ.get(provider.client_secret_env):
         logger.warning(
             "Login provider %s: its environment secret shadows the pushed one", provider.pk
@@ -581,7 +580,6 @@ def _apply_connector(
     name: str,
     *,
     clear_login_provider: bool = False,
-    turned_off: frozenset[str],
 ) -> tuple[Connector, bool]:
     """Create or update the Moodle connector for a registration.
 
@@ -592,7 +590,6 @@ def _apply_connector(
         name: Display name.
         clear_login_provider: Clear any existing ``connector.login_provider`` when the paired
             registration uses a non-LMS login provider.
-        turned_off: Ids that the latest platform disconnect turned off; these are enabled again.
 
     Returns:
         The saved connector and whether it was created.
@@ -629,8 +626,9 @@ def _apply_connector(
         connector.login_provider = provider
     elif clear_login_provider:
         connector.login_provider = None
-    if created or str(connector.pk) in turned_off:
+    if created or connector.disabled_by_platform_at is not None:
         connector.enabled = True
+        connector.disabled_by_platform_at = None
     elif connector.client_secret_env and os.environ.get(connector.client_secret_env):
         logger.warning("Connector %s: its environment secret shadows the pushed one", connector.pk)
     connector.client_secret_encrypted = encrypt(credentials.ws_token)
@@ -697,33 +695,6 @@ def _authenticate(authorization: str, body: bytes, client_address: str) -> LTIRe
     return registration
 
 
-def _turned_off_by_disconnect(registration: LTIRegistration) -> frozenset[str]:
-    """Return the ids that the latest platform disconnect turned off, until a push supersedes it.
-
-    A later successful connect push re-enables these rows. A disconnect only counts when it is the
-    newest connect event for the registration, so a staff decision made after a push is kept.
-
-    Args:
-        registration: The registration being pushed.
-
-    Returns:
-        Login provider and connector ids as strings; the ids are UUIDs, so one set is enough.
-    """
-    last = (
-        AuditEvent.objects.filter(
-            action__in=(DISCONNECT_ACTION, APPLIED_ACTION),
-            changes__registration_id=str(registration.pk),
-        )
-        .order_by("-at", "-id")
-        .first()
-    )
-    if last is None or last.action != DISCONNECT_ACTION:
-        return frozenset()
-    changes = last.changes if isinstance(last.changes, dict) else {}
-    ids = [*changes.get("login_provider_ids", []), *changes.get("connector_ids", [])]
-    return frozenset(str(item) for item in ids)
-
-
 @sensitive_variables("authorization", "body", "token", "credentials")
 def handle_push(authorization: str, body: bytes, client_address: str = "") -> ConnectResult:
     """Authenticate a pushed credential set and store it.
@@ -757,7 +728,6 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
         host = origin_of(credentials.base_url)[1]
         name = credentials.site_name or f"Moodle ({host})"
         clear_connector_provider = False
-        turned_off = _turned_off_by_disconnect(locked)
         try:
             if (
                 locked.login_provider is not None
@@ -766,7 +736,7 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
                 provider = None
                 clear_connector_provider = True
             elif credentials.oauth_client_id:
-                provider = _apply_provider(locked, credentials, name, turned_off)
+                provider = _apply_provider(locked, credentials, name)
             else:
                 provider = None
             connector, created = _apply_connector(
@@ -775,7 +745,6 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
                 provider,
                 name,
                 clear_login_provider=clear_connector_provider,
-                turned_off=turned_off,
             )
         except SecretStoreError as err:
             raise ConnectError(err.code if err.code in _ERRORS else "secrets_key_invalid") from None
@@ -804,9 +773,10 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
 def handle_disconnect(authorization: str, body: bytes, client_address: str = "") -> int:
     """Turn off the Moodle sign-in provider and connector paired with a platform registration.
 
-    The request only turns things off, so it needs no secrets and skips the key check. It is also
-    accepted for a registration still pending approval. The registration itself stays enabled, so
-    a later connect push needs no new approval.
+    The request only turns things off, so it needs no secrets and skips the key check. Every row it
+    turns off is marked with ``disabled_by_platform_at``, which is what a later connect push
+    re-enables. Rows that are already off keep their marker, so repeated notices change nothing.
+    The registration itself stays enabled, so a later connect push needs no new approval.
 
     Args:
         authorization: The ``Authorization`` header value.
@@ -830,6 +800,7 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
     if base_url is None:
         raise ConnectError("invalid_payload")
     _issuer_base_url(base_url, registration)
+    now = timezone.now()
     with transaction.atomic():
         locked = (
             LTIRegistration.objects.select_for_update(of=("self",))
@@ -842,9 +813,14 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
         provider = locked.login_provider
         # Only a Moodle provider is turned off. An institutional SSO paired with the same
         # registration must keep working for everyone who signs in with it.
-        if provider is not None and provider.kind == "moodle" and provider.enabled:
+        if (
+            provider is not None
+            and provider.kind == "moodle"
+            and provider.enabled
+        ):
             provider.enabled = False
-            provider.save(update_fields=["enabled"])
+            provider.disabled_by_platform_at = now
+            provider.save(update_fields=["enabled", "disabled_by_platform_at"])
             provider_ids.append(str(provider.pk))
         connector_ids: list[str] = []
         connectors = Connector.objects.filter(
@@ -852,7 +828,8 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
         )
         for connector in connectors:
             connector.enabled = False
-            connector.save(update_fields=["enabled"])
+            connector.disabled_by_platform_at = now
+            connector.save(update_fields=["enabled", "disabled_by_platform_at"])
             connector_ids.append(str(connector.pk))
         record(
             DISCONNECT_ACTION,

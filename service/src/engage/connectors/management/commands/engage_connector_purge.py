@@ -117,7 +117,8 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             connector.enabled = False
-            connector.save(update_fields=["enabled", "updated_at"])
+            connector.disabled_by_platform_at = None
+            connector.save(update_fields=["enabled", "disabled_by_platform_at", "updated_at"])
             all_spaces.update(status=Organization.Status.ARCHIVED, updated_at=timezone.now())
             group_memberships.delete()
             course_groups.delete()

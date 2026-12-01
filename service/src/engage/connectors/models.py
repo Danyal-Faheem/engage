@@ -85,6 +85,15 @@ class Connector(models.Model):
         help_text="Client secret or token stored encrypted (set by the Moodle connect wizard).",
     )
     enabled = models.BooleanField(default=True)
+    disabled_by_platform_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "Set when a platform disconnect turned this connector off. A later connect push "
+            "re-enables it. Cleared by any staff change to enabled."
+        ),
+    )
     sync_interval = models.DurationField(
         default=datetime.timedelta(hours=6),
         help_text="Interval between periodic synchronizations.",

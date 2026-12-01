@@ -193,6 +193,7 @@ class Command(BaseCommand):
                     "base_url": f"{base_url}/fake_oauth",
                     "internal_base_url": f"{backend_url}/fake_oauth",
                     "enabled": True,
+                    "disabled_by_platform_at": None,
                 },
             )
 
@@ -607,6 +608,7 @@ class Command(BaseCommand):
                 "client_id": CONNECTOR_CLIENT_ID,
                 "client_secret_env": "ENGAGE_DEMO_CONNECTOR_SECRET",
                 "enabled": True,
+                "disabled_by_platform_at": None,
                 "sync_interval": timedelta(days=3650),
                 # A learner launch on an existing course tracks it and queues a sync (see
                 # note_launch). An untracked course must stay untracked until someone tracks it.

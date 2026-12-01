@@ -172,6 +172,15 @@ class LoginProvider(models.Model):
         help_text="Client secret stored encrypted (set by the Moodle connect wizard).",
     )
     enabled = models.BooleanField(default=True)
+    disabled_by_platform_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "Set when a platform disconnect turned this provider off. A later connect push "
+            "re-enables it. Cleared by any staff change to enabled."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
