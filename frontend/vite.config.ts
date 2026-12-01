@@ -34,6 +34,15 @@ export default defineConfig(({ mode }) => ({
         target: backendTarget,
         changeOrigin: false,
       },
+      // Served by Django outside the /api prefix; the e2e suite reads them through this server.
+      "/manifest.webmanifest": {
+        target: backendTarget,
+        changeOrigin: false,
+      },
+      "/sw.js": {
+        target: backendTarget,
+        changeOrigin: false,
+      },
       "/media": {
         target: backendTarget,
         changeOrigin: false,
