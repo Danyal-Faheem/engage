@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 from icalendar import Calendar
 from rest_framework.test import APIClient
@@ -195,3 +196,18 @@ def test_public_feed_ignores_a_personal_token_and_needs_no_sign_in(
 
     assert response.status_code == 200
     assert _summaries(response.content) == {"Open to all"}
+
+
+@pytest.mark.django_db
+def test_public_feed_budget_is_per_client_ip_not_per_token(settings: Any) -> None:
+    """Varying ``?token=`` does not give a public feed a fresh budget; the IP does."""
+    settings.ENGAGE_PUBLIC_CALENDAR = True
+    settings.ENGAGE_THROTTLE_CALENDAR_FEED = "2/min"
+    cache.clear()
+
+    anonymous = APIClient()
+    assert anonymous.get(f"{CAMPUS_PATH}?token=first").status_code == 200
+    assert anonymous.get(f"{CAMPUS_PATH}?token=second").status_code == 200
+    throttled = anonymous.get(f"{CAMPUS_PATH}?token=third")
+    assert throttled.status_code == 429
+    assert int(throttled["Retry-After"]) >= 1

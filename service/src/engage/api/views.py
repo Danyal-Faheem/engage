@@ -475,9 +475,6 @@ class CalendarTokenRevokeView(APIView):
         return Response(_calendar_link_body(None, active=False), status=status.HTTP_200_OK)
 
 
-_STARTUP_CALENDAR_FEED_RATE = str(getattr(settings, "ENGAGE_THROTTLE_CALENDAR_FEED", "60/min"))
-
-
 class CalendarFeedTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
     """Throttle external calendar feed requests per token hash (or IP when token is absent).
 
@@ -487,11 +484,9 @@ class CalendarFeedTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
     scope = "calendar_feed"
 
     def get_rate(self) -> str | None:
-        """Read runtime ``ENGAGE_THROTTLE_CALENDAR_FEED`` overrides or DRF throttle rates."""
+        """Read ``ENGAGE_THROTTLE_CALENDAR_FEED`` per request, or DRF's rate when blank."""
         configured = str(getattr(settings, "ENGAGE_THROTTLE_CALENDAR_FEED", "") or "")
-        if configured and configured != _STARTUP_CALENDAR_FEED_RATE:
-            return configured
-        return super().get_rate()
+        return configured or super().get_rate()
 
     def get_cache_key(self, request: Request, view: Any) -> str | None:
         """Build a stable cache key from the SHA-256 of ``?token=`` or the client IP."""
@@ -500,6 +495,27 @@ class CalendarFeedTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
             ident = f"token:{hashlib.sha256(raw_token.encode('utf-8')).hexdigest()}"
         else:
             ident = f"ip:{self.get_ident(request)}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class PublicCalendarFeedThrottle(CalendarFeedTokenThrottle):
+    """Throttle the public calendar feeds per client IP, whatever the query string says.
+
+    A ``token`` parameter does not change the bucket, so the feeds cannot be spread across buckets
+    by varying it. The budget is ``ENGAGE_THROTTLE_CALENDAR_FEED``.
+    """
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        """Build the cache key from the client IP only.
+
+        Args:
+            request: The incoming HTTP request.
+            view: The view being throttled.
+
+        Returns:
+            The cache key for this client's bucket.
+        """
+        ident = f"ip:{self.get_ident(request)}"
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -654,7 +670,7 @@ class CampusCalendarFeedView(APIView):
     # No session and no token: anyone with the URL can subscribe, so only public events appear.
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [CalendarFeedTokenThrottle]
+    throttle_classes = [PublicCalendarFeedThrottle]
     renderer_classes = [CalendarRenderer, JSONRenderer]
 
     @extend_schema(responses={(200, "text/calendar"): bytes})
@@ -679,7 +695,7 @@ class ClubCalendarFeedView(APIView):
 
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [CalendarFeedTokenThrottle]
+    throttle_classes = [PublicCalendarFeedThrottle]
     renderer_classes = [CalendarRenderer, JSONRenderer]
 
     @extend_schema(responses={(200, "text/calendar"): bytes})
