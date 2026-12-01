@@ -267,23 +267,32 @@ for block in store.get_items(course_key, qualifiers={{"category": "lti_consumer"
         fmt.echo_error(f"Course import failed with exit code {res}.")
         raise click.Abort()
 
+    # Missing users are warned about by name. The script exits 3 only when nobody was enrolled;
+    # Tutor raises on any non-zero exit, so that case surfaces as its "Command failed" error.
     enroll_script = """
     ./manage.py lms shell -c '
+import sys
 from django.contrib.auth import get_user_model
 from common.djangoapps.student.models import CourseEnrollment
 from opaque_keys.edx.locator import CourseLocator
 
 User = get_user_model()
 course_key = CourseLocator(org="Engage", course="ENG101", run="Demo")
+enrolled = []
 for username in ["admin", "student"]:
     try:
         user = User.objects.get(username=username)
-        CourseEnrollment.enroll(user, course_key)
-        print(f"Enrolled {username}")
     except User.DoesNotExist:
-        pass
+        print(f"WARNING: demo user {username} does not exist, so it was not enrolled.")
+        print(f"Create it with: tutor TUTOR_ENV do createuser {username} EMAIL")
+        continue
+    CourseEnrollment.enroll(user, course_key)
+    enrolled.append(username)
+    print(f"Enrolled {username}")
+if not enrolled:
+    sys.exit(3)
 '
-    """
+    """.replace("TUTOR_ENV", environment)
     res = runner.docker_compose("exec", "-T", "lms", "sh", "-c", enroll_script)
     if res != 0:
         fmt.echo_error(f"Course enrollment failed with exit code {res}.")

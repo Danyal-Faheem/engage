@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from click.testing import CliRunner
+from tutor.exceptions import TutorError
 
 from tutorengage.commands import engage_command, template_demo_course_archive
 
@@ -607,3 +608,127 @@ def test_images_build_engage_without_source_dir_fails_clearly(monkeypatch, rende
 
     assert result.exit_code != 0
     assert "Image 'engage' could not be found" in str(result.exception)
+
+
+def _run_demo_import(monkeypatch, lms_exit: int | Exception):
+    """Run import-demo-course; the fake runner's LMS enrolment call returns or raises lms_exit."""
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.side_effect = [0, lms_exit]
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENGAGE_DEV_PORT": 8010,
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.DevContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+    result = CliRunner().invoke(
+        engage_command,
+        ["import-demo-course", "--env", "dev"],
+        obj=Context("/tmp"),
+    )
+    lms_shell_call = mock_runner.docker_compose.call_args_list[1]
+    script = lms_shell_call.args[5]
+    return result, script
+
+
+def _exec_lms_enrol_script(monkeypatch, script: str, existing_users: set[str]):
+    """Run the LMS enrolment Python against stub Open edX modules.
+
+    Returns:
+        A tuple of (users enrolled, exit code or None when the script finished, stdout).
+    """
+    import sys
+    import types
+
+    enrolled: list[str] = []
+
+    class MissingUserError(Exception):
+        pass
+
+    class Users:
+        def get(self, username: str) -> str:
+            if username not in existing_users:
+                raise MissingUserError
+            return username
+
+    class User:
+        objects = Users()
+        DoesNotExist = MissingUserError
+
+    class CourseEnrollment:
+        @staticmethod
+        def enroll(user: str, course_key: object) -> None:
+            enrolled.append(user)
+
+    class CourseLocator:
+        def __init__(self, **parts: str) -> None:
+            self.parts = parts
+
+    stubs = {
+        "django.contrib.auth": types.SimpleNamespace(get_user_model=lambda: User),
+        "common.djangoapps.student.models": types.SimpleNamespace(
+            CourseEnrollment=CourseEnrollment
+        ),
+        "opaque_keys.edx.locator": types.SimpleNamespace(CourseLocator=CourseLocator),
+    }
+    for name, module in stubs.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    code = script.split("-c '", 1)[1].rsplit("'", 1)[0]
+    exit_code: int | None = None
+    try:
+        exec(compile(code, "<lms shell>", "exec"), {"__name__": "__main__"})
+    except SystemExit as exc:
+        exit_code = int(exc.code) if isinstance(exc.code, int) else None
+    return enrolled, exit_code
+
+
+def test_demo_enrolment_warns_about_missing_users_and_enrols_the_rest(monkeypatch, capsys):
+    _, script = _run_demo_import(monkeypatch, lms_exit=0)
+
+    enrolled, exit_code = _exec_lms_enrol_script(monkeypatch, script, existing_users={"admin"})
+
+    out = capsys.readouterr().out
+    assert enrolled == ["admin"]
+    assert exit_code is None
+    assert "WARNING: demo user student does not exist" in out
+    assert "Create it with: tutor dev do createuser student EMAIL" in out
+    assert "WARNING: demo user admin" not in out
+
+
+def test_demo_enrolment_exits_3_and_names_users_when_none_exist(monkeypatch, capsys):
+    # Tutor raises TutorError on any non-zero exit, so script exit 3 reaches the command this way.
+    tutor_error = TutorError("Command failed with status 3: docker compose exec -T lms sh -c")
+    result, script = _run_demo_import(monkeypatch, lms_exit=tutor_error)
+
+    enrolled, exit_code = _exec_lms_enrol_script(monkeypatch, script, existing_users=set())
+
+    assert result.exit_code != 0
+    assert "successfully imported" not in result.output
+    assert "Command failed with status 3" in str(result.exception)
+    assert enrolled == []
+    assert exit_code == 3
+    out = capsys.readouterr().out
+    assert "WARNING: demo user admin does not exist" in out
+    assert "WARNING: demo user student does not exist" in out
+
+
+def test_demo_enrolment_is_quiet_when_all_demo_users_exist(monkeypatch, capsys):
+    _, script = _run_demo_import(monkeypatch, lms_exit=0)
+
+    enrolled, exit_code = _exec_lms_enrol_script(
+        monkeypatch, script, existing_users={"admin", "student"}
+    )
+
+    assert enrolled == ["admin", "student"]
+    assert exit_code is None
+    assert "WARNING" not in capsys.readouterr().out
