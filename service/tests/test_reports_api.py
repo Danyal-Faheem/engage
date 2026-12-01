@@ -347,6 +347,21 @@ def test_csv_escapes_formulas_and_suppresses_small_counts(
 
 
 @pytest.mark.django_db
+def test_report_csv_downloads_have_their_own_budget(
+    api_client: APIClient, staff: User, rolled_up: None
+) -> None:
+    """Five report CSV downloads use up their own budget, and not the personal data export's."""
+    api_client.force_authenticate(user=staff)
+    for _ in range(5):
+        assert api_client.get(CAMPUS_URL, _window(format="csv")).status_code == status.HTTP_200_OK
+    assert (
+        api_client.get(CAMPUS_URL, _window(format="csv")).status_code
+        == status.HTTP_429_TOO_MANY_REQUESTS
+    )
+    assert api_client.get("/api/v1/me/export/").status_code == status.HTTP_200_OK
+
+
+@pytest.mark.django_db
 def test_csv_series_and_bad_table_names(
     api_client: APIClient, staff: User, rolled_up: None
 ) -> None:

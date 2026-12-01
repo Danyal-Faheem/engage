@@ -234,7 +234,7 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Opt-out in course spaces:** learners who have turned off course signals (`share_course_signals`) are left out of course-space counts, both in the rollups and in the live queries. The existing course attendance summary and rosters do not apply this switch. Decide whether they should.
 - **Membership figures:** Engage keeps no membership history. Membership counts use the current active memberships and their join dates. A past day's figure can therefore differ from the figure at the time, and a membership that ended before the rollup is not counted on earlier days.
 - **Recent days move:** rollups for the last seven complete days are recomputed hourly, so a late check-in or a voided attendance reaches the reports. Older days are not recomputed except by `engage_rollup_stats`.
-- **CSV downloads** share the export budget of five per hour per user, and the JSON report does not use it.
+- **CSV downloads** have a budget of five per hour per user of their own, separate from the personal data export's budget, and the JSON report does not use it.
 
 ## 9. Your obligations as the operator
 

@@ -489,6 +489,8 @@ REST_FRAMEWORK = {
         # The public record link uses the calendar feeds' budget, in a bucket of its own.
         "public_record": ENGAGE_THROTTLE_CALENDAR_FEED,
         "export": ENGAGE_THROTTLE_EXPORT,
+        # Report CSV downloads have a budget of their own, so they never use up the personal export.
+        "report_export": ENGAGE_THROTTLE_EXPORT,
         # Image uploads are expensive to decode, so each client gets a small fixed budget.
         "media_upload": "20/hour",
         # Founder requests look up an account by email, so each student gets a small hourly budget.

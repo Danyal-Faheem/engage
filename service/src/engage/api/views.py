@@ -1419,7 +1419,7 @@ class CampusReportView(APIView):
 
     permission_classes = [IsAuthenticated]
     renderer_classes = [JSONRenderer, ReportCsvRenderer]
-    report_export_scope = "export"
+    report_export_scope = "report_export"
 
     @extend_schema(responses={200: CampusReportSerializer})
     def get(self, request: Request) -> Response:
@@ -1457,7 +1457,7 @@ class OrganizationReportView(APIView):
 
     permission_classes = [IsAuthenticated]
     renderer_classes = [JSONRenderer, ReportCsvRenderer]
-    report_export_scope = "export"
+    report_export_scope = "report_export"
 
     @extend_schema(responses={200: OrganizationReportSerializer})
     def get(self, request: Request, pk: uuid.UUID) -> Response:
