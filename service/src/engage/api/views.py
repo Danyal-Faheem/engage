@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
 from django.http import Http404, HttpResponse, StreamingHttpResponse
@@ -29,7 +30,7 @@ from rest_framework import status, viewsets
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
-from rest_framework.generics import get_object_or_404
+from rest_framework.generics import ListAPIView, get_object_or_404
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.request import Request
@@ -71,6 +72,12 @@ from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linkin
 from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role, lms_course_url
 from engage.lti.tool_keys import MissingToolKeyError
+from engage.notifications.models import Notification
+from engage.notifications.services import (
+    list_channel_preferences,
+    mark_notifications_read,
+    set_channel_preference,
+)
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -109,6 +116,10 @@ from .serializers import (
     EventWriteSerializer,
     MembershipSerializer,
     MyInvolvementSerializer,
+    NotificationPreferencesResponseSerializer,
+    NotificationPreferenceUpdateSerializer,
+    NotificationReadSerializer,
+    NotificationSerializer,
     OrganizationDetailSerializer,
     OrganizationListSerializer,
     OrganizationWriteSerializer,
@@ -824,6 +835,115 @@ class UserPreferencesView(APIView):
             {"share_course_signals": user.share_course_signals},
             status=status.HTTP_200_OK,
         )
+
+
+@extend_schema_view(
+    get=extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="unread",
+                type=OpenApiTypes.BOOL,
+                required=False,
+                description="Set to 1 to list only unread notifications.",
+            )
+        ]
+    )
+)
+class MyNotificationsView(ListAPIView):
+    """Paginated in-app notifications for the signed-in learner, newest first."""
+
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self) -> QuerySet[Notification]:
+        """Return only the caller's notifications, optionally filtered to unread.
+
+        Returns:
+            Queryset ordered newest first.
+        """
+        if getattr(self, "swagger_fake_view", False):
+            return Notification.objects.none()
+        user = cast(User, self.request.user)
+        queryset = Notification.objects.filter(user=user)
+        if self.request.query_params.get("unread") in {"1", "true"}:
+            queryset = queryset.filter(read_at__isnull=True)
+        return queryset.order_by("-created_at", "id")
+
+
+class MyNotificationsReadView(APIView):
+    """Mark the caller's notifications as read, by id or all of them."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=NotificationReadSerializer, responses={200: OpenApiTypes.OBJECT})
+    def post(self, request: Request) -> Response:
+        """Mark the given ids, or every unread notification, as read.
+
+        Ids that belong to other users are ignored.
+
+        Args:
+            request: The incoming request with ``ids`` or ``all``.
+
+        Returns:
+            Response with the number of notifications updated.
+        """
+        user = cast(User, request.user)
+        serializer = NotificationReadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        ids = None if serializer.validated_data.get("all") else serializer.validated_data["ids"]
+        updated = mark_notifications_read(user, ids=ids)
+        return Response({"updated": updated}, status=status.HTTP_200_OK)
+
+
+class MyNotificationPreferencesView(APIView):
+    """Per-kind email and in-app choices for the signed-in learner."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={200: NotificationPreferencesResponseSerializer})
+    def get(self, request: Request) -> Response:
+        """List every notification kind with its effective channels.
+
+        Args:
+            request: The incoming request.
+
+        Returns:
+            Response with the ``preferences`` table.
+        """
+        user = cast(User, request.user)
+        return Response({"preferences": list_channel_preferences(user)}, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        request=NotificationPreferenceUpdateSerializer,
+        responses={200: NotificationPreferencesResponseSerializer},
+    )
+    def patch(self, request: Request) -> Response:
+        """Change one or more channels and return the full table.
+
+        Args:
+            request: The incoming request with a ``preferences`` list of changes.
+
+        Returns:
+            Response with the updated ``preferences`` table.
+
+        Raises:
+            ValidationError: If a change turns off a transactional email.
+        """
+        user = cast(User, request.user)
+        serializer = NotificationPreferenceUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            with transaction.atomic():
+                for change in serializer.validated_data["preferences"]:
+                    set_channel_preference(
+                        user,
+                        change["kind"],
+                        email=change.get("email"),
+                        in_app=change.get("in_app"),
+                    )
+        except DjangoValidationError as exc:
+            raise ValidationError(exc.message_dict) from exc
+        return Response({"preferences": list_channel_preferences(user)}, status=status.HTTP_200_OK)
 
 
 class UserDataExportView(APIView):

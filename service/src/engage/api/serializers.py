@@ -12,6 +12,8 @@ from engage.audit.models import AuditEvent
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
+from engage.notifications.models import Notification, NotificationKind
+from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import _is_staff
 
@@ -548,6 +550,94 @@ class UserPreferencesSerializer(serializers.Serializer):
     """Serializer for user privacy and signal-sharing preferences."""
 
     share_course_signals = serializers.BooleanField()
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    """Read-only in-app notification row for the inbox."""
+
+    class Meta:
+        """Expose the inbox fields. Email addresses and delivery state are not included."""
+
+        model = Notification
+        fields = ("id", "kind", "title", "body", "url", "read_at", "created_at")
+        read_only_fields = fields
+
+
+class NotificationPreferenceSerializer(serializers.Serializer):
+    """One kind's channel settings as shown in the preferences table."""
+
+    kind = serializers.ChoiceField(choices=NotificationKind.choices, read_only=True)
+    title = serializers.CharField(read_only=True)
+    transactional = serializers.BooleanField(read_only=True)
+    email = serializers.BooleanField(read_only=True)
+    in_app = serializers.BooleanField(read_only=True)
+
+
+class NotificationPreferencesResponseSerializer(serializers.Serializer):
+    """Full preference table returned by GET and PATCH."""
+
+    preferences = NotificationPreferenceSerializer(many=True)
+
+
+class NotificationPreferenceChangeSerializer(serializers.Serializer):
+    """One requested channel change. At least one of email or in_app must be given."""
+
+    kind = serializers.ChoiceField(choices=NotificationKind.choices)
+    email = serializers.BooleanField(required=False)
+    in_app = serializers.BooleanField(required=False)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """Require a channel to change and refuse to turn off a transactional email.
+
+        Args:
+            attrs: Validated field values.
+
+        Returns:
+            The validated attributes.
+
+        Raises:
+            serializers.ValidationError: If neither channel is given, or email is turned off for
+                a transactional kind.
+        """
+        if "email" not in attrs and "in_app" not in attrs:
+            raise serializers.ValidationError("Give email or in_app to change.")
+        if attrs.get("email") is False and attrs["kind"] in TRANSACTIONAL_KINDS:
+            raise serializers.ValidationError(
+                {"email": "This email is required and cannot be turned off."}
+            )
+        return attrs
+
+
+class NotificationPreferenceUpdateSerializer(serializers.Serializer):
+    """Body of a preferences PATCH: a list of channel changes."""
+
+    preferences = NotificationPreferenceChangeSerializer(many=True, allow_empty=False)
+
+
+class NotificationReadSerializer(serializers.Serializer):
+    """Body of a mark-as-read POST: either ``ids`` or ``all``, never both."""
+
+    ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, allow_empty=False, max_length=500
+    )
+    all = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """Require exactly one of ``ids`` or ``all``.
+
+        Args:
+            attrs: Validated field values.
+
+        Returns:
+            The validated attributes.
+
+        Raises:
+            serializers.ValidationError: If both or neither are given.
+        """
+        has_ids = "ids" in attrs
+        if has_ids == bool(attrs.get("all")):
+            raise serializers.ValidationError("Give either ids or all: true.")
+        return attrs
 
 
 class CourseAttendanceSummarySerializer(serializers.Serializer):
