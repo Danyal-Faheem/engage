@@ -66,6 +66,14 @@ test.describe("event approval and co-hosting", () => {
     await expect(
       page.getByRole("button", { name: `Remove ${CO_HOST_CLUB} as co-host`, exact: true }),
     ).toBeVisible();
+
+    // Taking the club off puts the event back to its own host, and the list says so.
+    await page
+      .getByRole("button", { name: `Remove ${CO_HOST_CLUB} as co-host`, exact: true })
+      .click();
+    await expect(
+      page.getByText("No other clubs co-host this event.", { exact: true }),
+    ).toBeVisible();
   });
 
   test("a waiting event is hidden until staff approve it", async ({ page, browser }) => {
