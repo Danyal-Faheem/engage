@@ -12,7 +12,7 @@ from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 from engage.organizations.models import Organization
 
-from .models import Attendance, ContextEvent, Event, Registration
+from .models import Attendance, ContextEvent, Event, EventSeries, Registration
 from .services import (
     _active_registration_count,
     cancel_registration,
@@ -290,6 +290,65 @@ class ContextEventAdmin(admin.ModelAdmin):
         Args:
             request: The incoming HTTP request.
             obj: Optional ContextEvent instance.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(EventSeries)
+class EventSeriesAdmin(admin.ModelAdmin):
+    """Read-only admin view of repeating events. Series change through the app and the API."""
+
+    list_display = ("title", "organization", "rrule", "status", "published_at")
+    list_filter = ("status",)
+    search_fields = ("title",)
+    readonly_fields = (
+        "id",
+        "organization",
+        "created_by",
+        "rrule",
+        "timezone",
+        "dtstart_local",
+        "duration",
+        "title",
+        "status",
+        "published_at",
+        "generated_until",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Disallow creating series through admin, so the rule is always validated.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: EventSeries | None = None) -> bool:
+        """Show series read-only in admin.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: Optional EventSeries instance.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: EventSeries | None = None) -> bool:
+        """Disallow deleting series through admin, since their dates are kept.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: Optional EventSeries instance.
 
         Returns:
             Always False.
