@@ -830,8 +830,9 @@ def request_membership(organization: Organization, user: User) -> Membership:
 def _officer_seat_started_on(membership: Membership, today: date) -> date:
     """Return the day an officer seat started, for the past-role record.
 
-    The seat's own start is used when it has one. Otherwise the day the membership was approved
-    or created stands in for it. The result is never after ``today``.
+    The seat's own start is used when it has one. Otherwise the day the officer role was set
+    stands in for it, then the day the membership was approved or created. The result is never
+    after ``today``.
 
     Args:
         membership: The membership whose seat is ending.
@@ -842,7 +843,7 @@ def _officer_seat_started_on(membership: Membership, today: date) -> date:
     """
     if membership.starts_on is not None:
         return min(membership.starts_on, today)
-    began = membership.decision_at or membership.created_at
+    began = membership.role_changed_at or membership.decision_at or membership.created_at
     return min(timezone.localdate(began), today) if began is not None else today
 
 

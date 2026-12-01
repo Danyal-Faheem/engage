@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -197,3 +197,20 @@ def test_erasure_deletes_past_roles_and_the_export_lists_their_dates(
     erase_user(learner, reason="gdpr_transient")
 
     assert not OfficerTermRecord.objects.filter(user=learner).exists()
+
+
+@pytest.mark.django_db
+def test_a_seat_without_a_start_day_is_dated_from_when_its_role_was_set(
+    staff: User, learner: User, fall: Term, robotics: Organization
+) -> None:
+    """With no start day, the past role is dated from when the officer role was set, not joining."""
+    membership = _officer_membership(staff, robotics, learner, title="Secretary")
+    Membership.objects.filter(pk=membership.pk).update(
+        starts_on=None,
+        role_changed_at=datetime(2026, 9, 14, 12, tzinfo=UTC),
+        decision_at=datetime(2026, 8, 30, 12, tzinfo=UTC),
+    )
+
+    remove_officer_role(staff, membership)
+
+    assert OfficerTermRecord.objects.get(user=learner).started_on == date(2026, 9, 14)
