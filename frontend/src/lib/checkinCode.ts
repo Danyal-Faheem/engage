@@ -21,8 +21,9 @@ const CODE_PATTERN = /^[A-Z2-7]{8}$/;
 
 /**
  * What the server says when a room code is refused. Mirrors CHECKIN_CODE_REFUSED in
- * service/src/engage/events/services.py. The server cannot say whether a code expired or was
- * mistyped, so the copy covers both.
+ * service/src/engage/events/services.py. Shown here for a code that is malformed before any
+ * request is sent. A code from the last few minutes that the server recognises gets its own
+ * "expired" message, so this copy covers only the codes it cannot recognise.
  */
 export const CHECKIN_CODE_REFUSED_COPY =
   "This code has expired or is not valid. Scan the screen again.";

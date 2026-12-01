@@ -2849,9 +2849,10 @@ def split_event_series(
     and takes the dates of the new rule in order. The pivot takes the first new date. Each later
     date takes the new date in the same place of the old rule, so a date removed from the pattern
     leaves its place empty instead of pulling the dates after it onto earlier days. Cancelled dates
-    keep their status and their place, so they are never created again as live dates. A date that
-    was edited on its own keeps its own time and stays detached. A later date
-    with no place left stays in the old series, detached, when it has registrations, and is
+    keep their status and their place, so they are never created again as live dates. The date the
+    change starts from rejoins the new series, even if it was edited on its own before. Later dates
+    that were edited on their own keep their own time and stay detached. A later date with no place
+    left stays in the old series, detached, when it has registrations, and is
     deleted otherwise. Cancelled dates with no place are left as they are. New dates that no old
     date fills are created as drafts or published.
 
