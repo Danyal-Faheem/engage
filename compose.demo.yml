@@ -21,6 +21,9 @@
 
 name: engage-demo
 
+# The three Engage services share one image tag, so Compose builds the image once and does not
+# pull it. `down --rmi local` keeps this image, because it has a custom tag. Remove it with
+# `docker image rm engage:demo`.
 x-engage-build: &engage-build
   context: .
   dockerfile: service/Dockerfile
@@ -99,6 +102,7 @@ services:
   # Migrates, seeds the demo once, and runs the doctor. Later starts skip the seed.
   engage-init:
     build: *engage-build
+    image: engage:demo
     restart: "no"
     environment: *engage-env
     volumes:
@@ -117,6 +121,7 @@ services:
 
   engage:
     build: *engage-build
+    image: engage:demo
     restart: unless-stopped
     environment: *engage-env
     volumes:
@@ -140,6 +145,7 @@ services:
 
   engage-worker:
     build: *engage-build
+    image: engage:demo
     restart: unless-stopped
     stop_signal: SIGTERM
     environment: *engage-env

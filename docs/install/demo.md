@@ -1,7 +1,10 @@
 # Try it in one command
 
 The demo runs Engage on your computer with fictional people and data, so you can click around
-without setting anything up. You need Docker with Compose v2. Nothing else is installed.
+without setting anything up. You need Docker with Docker Compose. Nothing else is installed. The
+steps below were tested with Docker Compose **v5.6.0** (`docker compose version`). Older releases
+were not tested. The stack relies on `up --wait` with one-shot services that exit, so check that
+behaviour first if you use another release.
 
 > **Demo mode, not for production.** The demo signs people in without a password, runs with
 > `DJANGO_DEBUG=1`, and uses demo data. Never run it on a server that people outside your own
@@ -14,7 +17,8 @@ make demo
 ```
 
 This is the same as `docker compose -f compose.demo.yml up --build --wait`. The first run builds
-the image, which takes a few minutes. Later runs start in well under a minute.
+the image, which takes a few minutes. The three Engage services share one image, `engage:demo`,
+so it builds once. Later runs start in well under a minute.
 
 Open **http://localhost:8000** and choose one of the people:
 
