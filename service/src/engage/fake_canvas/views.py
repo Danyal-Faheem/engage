@@ -13,10 +13,13 @@ Enabled only when ``ENGAGE_TEST_FAKE_CANVAS=1`` and ``DJANGO_DEBUG=1``.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
+import tempfile
 from functools import wraps
 from html import escape
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -248,13 +251,176 @@ ENROLLMENTS_BY_COURSE: dict[str, tuple[dict[str, Any], ...]] = {
     "103": (),
 }
 
-_ENROLLMENT_TYPE_PARAM_MAP: dict[str, str] = {
+ENROLLMENT_ROLE_TYPES: dict[str, str] = {
     "teacher": "TeacherEnrollment",
     "ta": "TaEnrollment",
     "designer": "DesignerEnrollment",
     "student": "StudentEnrollment",
     "observer": "ObserverEnrollment",
 }
+ENROLLMENT_CHANGES_FILE_NAME = "canvas_enrollment_changes.json"
+ADDED_ENROLLMENT_ID_BASE = 19000
+
+
+def _changes_path() -> Path:
+    """Return the file that records the enrolment changes made by the test commands.
+
+    The path is computed on each call, so a test can point ``BASE_DIR`` at a temporary directory.
+
+    Returns:
+        ``<BASE_DIR>/fake_canvas/canvas_enrollment_changes.json``.
+    """
+    return Path(settings.BASE_DIR) / "fake_canvas" / ENROLLMENT_CHANGES_FILE_NAME
+
+
+def _read_changes() -> dict[str, list[dict[str, Any]]]:
+    """Return the recorded enrolment changes. A missing file means there are none.
+
+    Returns:
+        ``{"added": [enrolment row, ...], "removed": [{"course_id", "user_id"}, ...]}``. A
+        ``removed`` entry hides the fixture enrolment of that user in that course.
+    """
+    try:
+        raw = _changes_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"added": [], "removed": []}
+    data: dict[str, list[dict[str, Any]]] = json.loads(raw)
+    return data
+
+
+def _write_changes(changes: dict[str, list[dict[str, Any]]]) -> None:
+    """Replace the changes file atomically, so a request never reads a partial file.
+
+    Args:
+        changes: The complete set of recorded changes.
+    """
+    path = _changes_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{ENROLLMENT_CHANGES_FILE_NAME}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(changes, handle)
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def _check_course_and_user(course_id: str, user_id: int) -> None:
+    """Check that a course and a user are fixture values.
+
+    Args:
+        course_id: Canvas course ID.
+        user_id: Canvas user ID.
+
+    Raises:
+        ValueError: If the course or the user is not in the fixtures.
+    """
+    if course_id not in ENROLLMENTS_BY_COURSE:
+        raise ValueError(f"Unknown fake Canvas course: {course_id!r}.")
+    if not any(profile["id"] == user_id for profile in USER_PROFILES.values()):
+        raise ValueError(f"Unknown fake Canvas user ID: {user_id}.")
+
+
+def _record_removal(changes: dict[str, list[dict[str, Any]]], course_id: str, user_id: int) -> None:
+    """Hide the user's fixture enrolment in the course and drop any enrolment added there.
+
+    Args:
+        changes: Changes to update in place.
+        course_id: Canvas course ID, already checked against the fixtures.
+        user_id: Canvas user ID, already checked against the fixtures.
+    """
+    key = {"course_id": int(course_id), "user_id": user_id}
+    if key not in changes["removed"]:
+        changes["removed"].append(key)
+    changes["added"] = [
+        row
+        for row in changes["added"]
+        if (row["course_id"], row["user_id"]) != (int(course_id), user_id)
+    ]
+
+
+def enrol_user(
+    course_id: str, user_id: int, role: str = "student", section_id: int | None = None
+) -> None:
+    """Enrol a fixture user in a fixture course, replacing any enrolment they hold there.
+
+    Args:
+        course_id: Canvas course ID of a fixture course.
+        user_id: Canvas user ID of a fixture profile.
+        role: Enrolment role key from ``ENROLLMENT_ROLE_TYPES``.
+        section_id: Section to enrol into. Defaults to the course's first section.
+
+    Raises:
+        ValueError: If the course, user, role or section is not a fixture value.
+    """
+    _check_course_and_user(course_id, user_id)
+    if role not in ENROLLMENT_ROLE_TYPES:
+        raise ValueError(f"Unknown enrolment role: {role!r}.")
+    sections = SECTIONS_BY_COURSE[course_id]
+    if section_id is None:
+        section_id = sections[0]["id"] if sections else None
+    elif section_id not in {section["id"] for section in sections}:
+        raise ValueError(f"Section {section_id} is not in course {course_id}.")
+    profile = next(p for p in USER_PROFILES.values() if p["id"] == user_id)
+
+    changes = _read_changes()
+    _record_removal(changes, course_id, user_id)
+    next_id = max((row["id"] for row in changes["added"]), default=ADDED_ENROLLMENT_ID_BASE) + 1
+    changes["added"].append(
+        {
+            "id": next_id,
+            "type": ENROLLMENT_ROLE_TYPES[role],
+            "user_id": user_id,
+            "course_id": int(course_id),
+            "course_section_id": section_id,
+            "enrollment_state": "active",
+            "workflow_state": "active",
+            "user": {
+                "id": profile["id"],
+                "name": profile["name"],
+                "login_id": profile["login_id"],
+            },
+        }
+    )
+    _write_changes(changes)
+
+
+def unenrol_user(course_id: str, user_id: int) -> None:
+    """Remove a fixture user's enrolment in a fixture course. Doing it twice changes nothing more.
+
+    Args:
+        course_id: Canvas course ID of a fixture course.
+        user_id: Canvas user ID of a fixture profile.
+
+    Raises:
+        ValueError: If the course or the user is not a fixture value.
+    """
+    _check_course_and_user(course_id, user_id)
+    changes = _read_changes()
+    _record_removal(changes, course_id, user_id)
+    _write_changes(changes)
+
+
+def course_enrollment_rows(course_id: str) -> list[dict[str, Any]] | None:
+    """Return a course's enrolments with the recorded changes applied.
+
+    Args:
+        course_id: Canvas course ID.
+
+    Returns:
+        The enrolment rows, or None when the course is not a fixture course.
+    """
+    fixtures = ENROLLMENTS_BY_COURSE.get(course_id)
+    if fixtures is None:
+        return None
+    changes = _read_changes()
+    suppressed = {(item["course_id"], item["user_id"]) for item in changes["removed"]}
+    rows = [row for row in fixtures if (row["course_id"], row["user_id"]) not in suppressed]
+    return rows + [row for row in changes["added"] if str(row["course_id"]) == course_id]
+
 
 AUTHORIZE_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -691,7 +857,7 @@ def account_courses_view(request: HttpRequest, account_id: str) -> JsonResponse:
     includes = set(request.GET.getlist("include[]")) | set(request.GET.getlist("include"))
     raw_types = request.GET.getlist("enrollment_type[]") or request.GET.getlist("enrollment_type")
     mapped_types = {
-        _ENROLLMENT_TYPE_PARAM_MAP.get(item.strip().lower(), item.strip())
+        ENROLLMENT_ROLE_TYPES.get(item.strip().lower(), item.strip())
         for item in raw_types
         if item.strip()
     }
@@ -756,7 +922,7 @@ def course_enrollments_view(request: HttpRequest, course_id: str) -> JsonRespons
     Returns:
         Paginated JsonResponse of enrollment objects, or 404 when unknown.
     """
-    enrollments = ENROLLMENTS_BY_COURSE.get(course_id)
+    enrollments = course_enrollment_rows(course_id)
     if enrollments is None:
         return _canvas_error(404, "The specified resource does not exist.")
-    return _paginated_response(request, list(enrollments), max_per_page=ENROLLMENTS_MAX_PER_PAGE)
+    return _paginated_response(request, enrollments, max_per_page=ENROLLMENTS_MAX_PER_PAGE)

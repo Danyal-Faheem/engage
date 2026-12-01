@@ -26,6 +26,7 @@ from engage.connectors.adapters.canvas import CANVAS_ALLOWLIST, CanvasConnectorA
 from engage.connectors.http import ConnectorHttpClient
 from engage.connectors.models import (
     Connector,
+    Course,
     CourseGroup,
     CourseGroupMembership,
     Enrollment,
@@ -33,6 +34,9 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.connectors.services import discover_courses, sync_course, track_course
+from engage.fake_canvas.management.commands.engage_fake_canvas_enrol import (
+    Command as EnrolFakeCanvasCommand,
+)
 from engage.fake_canvas.management.commands.engage_seed_fake_canvas import (
     Command as SeedFakeCanvasCommand,
 )
@@ -567,3 +571,147 @@ def test_engage_seed_fake_canvas_fails_before_writing_when_the_backend_is_down(
 
     assert not Connector.objects.filter(kind=Connector.Kind.CANVAS).exists()
     assert not LoginProvider.objects.filter(kind="canvas").exists()
+
+
+def _enrolled_user_ids(client: Client, course_id: str) -> list[int]:
+    """Read every enrolment page of a fake Canvas course and return the user IDs."""
+    user_ids: list[int] = []
+    page = 1
+    while True:
+        response = client.get(
+            f"/fake_canvas/api/v1/courses/{course_id}/enrollments",
+            {"page": page},
+            HTTP_AUTHORIZATION=f"Bearer {API_TOKEN}",
+        )
+        assert response.status_code == 200
+        rows = response.json()
+        if not rows:
+            return user_ids
+        user_ids.extend(row["user_id"] for row in rows)
+        page += 1
+
+
+@pytest.mark.urls(__name__)
+def test_engage_fake_canvas_enrol_and_unenrol_change_the_enrolment_list(
+    client: Client, settings: Any, tmp_path: Path
+) -> None:
+    """engage_fake_canvas_enrol changes the enrolments that the next request returns."""
+    settings.BASE_DIR = tmp_path
+
+    call_command(EnrolFakeCanvasCommand(), "--course", "102", "--user", "2006", "--section", "503")
+    assert USER_PROFILES["student2"]["id"] in _enrolled_user_ids(client, "102")
+
+    call_command(EnrolFakeCanvasCommand(), "--course", "101", "--user", "2001", "--remove")
+    assert USER_PROFILES["learner"]["id"] not in _enrolled_user_ids(client, "101")
+
+    # Enrolling again replaces the earlier row, so the user keeps one enrolment with the new role.
+    call_command(EnrolFakeCanvasCommand(), "--course", "102", "--user", "2006", "--role", "ta")
+    rows = [
+        row
+        for row in client.get(
+            "/fake_canvas/api/v1/courses/102/enrollments",
+            HTTP_AUTHORIZATION=f"Bearer {API_TOKEN}",
+        ).json()
+        if row["user_id"] == USER_PROFILES["student2"]["id"]
+    ]
+    assert [row["type"] for row in rows] == ["TaEnrollment"]
+
+    with pytest.raises(CommandError, match="Unknown fake Canvas course"):
+        call_command(EnrolFakeCanvasCommand(), "--course", "999", "--user", "2006")
+
+
+def _sync_now(connector: Connector, course: Course) -> None:
+    """Run one sync of the course in the foreground, as a worker claim does."""
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    assert sync_course(job).status == "succeeded"
+
+
+@pytest.mark.django_db
+@pytest.mark.urls(__name__)
+def test_canvas_sync_reflects_enrolment_changes_made_with_the_fake_command(
+    client: Client, settings: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A second sync mirrors an enrolment added and an enrolment removed since the first."""
+    settings.BASE_DIR = tmp_path
+    monkeypatch.setenv("FAKE_CANVAS_OAUTH_SECRET", OAUTH_CLIENT_SECRET)
+    monkeypatch.setenv("FAKE_CANVAS_API_TOKEN", API_TOKEN)
+    provider = LoginProvider.objects.create(
+        kind="canvas",
+        name="Campus Canvas",
+        base_url=BASE,
+        internal_base_url=BASE,
+        client_id=OAUTH_CLIENT_ID,
+        client_secret_env="FAKE_CANVAS_OAUTH_SECRET",
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.CANVAS,
+        name="Fake Canvas",
+        login_provider=provider,
+        base_url=BASE,
+        internal_base_url=BASE,
+        client_secret_env="FAKE_CANVAS_API_TOKEN",
+        create_course_spaces=True,
+        create_group_spaces=True,
+        course_staff_manage_spaces=True,
+    )
+    learner = User.objects.create_user(
+        email=USER_PROFILES["learner"]["primary_email"], display_name="Clara Canvas"
+    )
+    student2 = User.objects.create_user(
+        email=USER_PROFILES["student2"]["primary_email"], display_name="Sam Student"
+    )
+    for user, profile in ((learner, "learner"), (student2, "student2")):
+        ProviderAccount.objects.create(
+            provider=provider,
+            user=user,
+            external_user_id=str(USER_PROFILES[profile]["id"]),
+            username=USER_PROFILES[profile]["login_id"],
+        )
+
+    bridge = _bridge_session(client)
+
+    def bridged_adapter(target_connector: Connector) -> CanvasConnectorAdapter:
+        http_client = ConnectorHttpClient(
+            target_connector,
+            CANVAS_ALLOWLIST,
+            session=bridge,
+            max_attempts=1,
+        )
+        return CanvasConnectorAdapter(target_connector, client=http_client)
+
+    monkeypatch.setattr("engage.connectors.services.get_adapter", bridged_adapter)
+
+    discover_courses(connector)
+    course_101 = track_course(connector, "101")
+    course_102 = track_course(connector, "102")
+    _sync_now(connector, course_101)
+    _sync_now(connector, course_102)
+    assert Membership.objects.filter(
+        organization=course_101.space, user=learner, state=Membership.State.ACTIVE
+    ).exists()
+    assert not Membership.objects.filter(
+        organization=course_102.space, user=student2, state=Membership.State.ACTIVE
+    ).exists()
+
+    call_command(EnrolFakeCanvasCommand(), "--course", "102", "--user", "2006", "--section", "503")
+    call_command(EnrolFakeCanvasCommand(), "--course", "101", "--user", "2001", "--remove")
+    _sync_now(connector, course_101)
+    _sync_now(connector, course_102)
+
+    course_102.refresh_from_db()
+    section_503 = CourseGroup.objects.get(course=course_102, external_id="503")
+    assert Membership.objects.filter(
+        organization=course_102.space, user=student2, state=Membership.State.ACTIVE
+    ).exists()
+    assert Membership.objects.filter(
+        organization=section_503.space, user=student2, state=Membership.State.ACTIVE
+    ).exists()
+    assert not Membership.objects.filter(
+        organization=course_101.space, user=learner, state=Membership.State.ACTIVE
+    ).exists()
