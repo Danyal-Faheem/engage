@@ -755,7 +755,7 @@ def test_daily_run_claims_each_campus_day_once(
 def test_failed_pass_leaves_the_day_open_for_the_next_loop(
     staff: User, learner: User, robotics: Organization, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A pass that fails outside any badge leaves the day unfinished, so the next loop resumes it."""
+    """A pass that fails outside any badge leaves the day open, so the next loop resumes it."""
     _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
     _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
     original = badge_services._evaluate_pass
@@ -771,6 +771,45 @@ def test_failed_pass_leaves_the_day_open_for_the_next_loop(
     monkeypatch.setattr(badge_services, "_evaluate_pass", original)
     assert run_daily_badge_evaluation(today=TODAY) == 1
     assert BadgeEvaluationRun.objects.get(day=TODAY).finished_at is not None
+
+
+@pytest.mark.django_db
+def test_a_failing_badge_does_not_stop_the_other_badges(
+    staff: User,
+    learner: User,
+    robotics: Organization,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A badge that raises is logged. The other badges still award, and the day still finishes."""
+    # The broken badge has the lower primary key, so it is evaluated first.
+    broken = BadgeClass.objects.create(
+        id=uuid.UUID(int=1),
+        name="Broken",
+        rule_type=BadgeClass.RuleType.ATTENDED_EVENTS,
+        rule_count=1,
+    )
+    healthy = BadgeClass.objects.create(
+        id=uuid.UUID(int=2),
+        name="Healthy",
+        rule_type=BadgeClass.RuleType.ATTENDED_EVENTS,
+        rule_count=1,
+    )
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    original = badge_services._award_once
+
+    def flaky(badge: BadgeClass, user: User, evidence: dict[str, list[str]]) -> bool:
+        if badge.pk == broken.pk:
+            raise RuntimeError("boom")
+        return original(badge, user, evidence)
+
+    monkeypatch.setattr(badge_services, "_award_once", flaky)
+
+    assert run_daily_badge_evaluation(today=TODAY) == 1
+    assert len(_awards(healthy, learner)) == 1
+    assert _awards(broken, learner) == []
+    assert BadgeEvaluationRun.objects.get(day=TODAY).finished_at is not None
+    assert str(broken.pk) in caplog.text
 
 
 @pytest.mark.django_db

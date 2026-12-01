@@ -424,7 +424,12 @@ def _evaluate_pass(day: date, *, limit: int | None) -> tuple[int, bool]:
         budget = None if limit is None else limit - awarded
         if budget == 0:
             return awarded, False
-        count, finished = _evaluate_badge(badge, today=day, budget=budget)
+        try:
+            count, finished = _evaluate_badge(badge, today=day, budget=budget)
+        except Exception:
+            # A failing badge counts as finished for the day, so it is not retried on every loop.
+            logger.exception("Badge %s could not be evaluated for %s", badge.pk, day)
+            continue
         awarded += count
         if not finished:
             return awarded, False
@@ -456,7 +461,8 @@ def run_daily_badge_evaluation(*, today: date | None = None) -> int:
     A pass writes at most ``BADGE_AWARDS_PER_RUN`` awards. The day is marked finished only when
     every badge was reached, so a pass that hit the cap resumes on the next worker loop. Students
     who already hold a badge are excluded in SQL, so each resumed pass starts where the last one
-    stopped.
+    stopped. A badge that raises is logged and counts as reached, so one bad badge cannot hold the
+    day open and is retried on the next campus day. An error outside any badge leaves the day open.
 
     Args:
         today: The campus day. Defaults to today in the campus time zone.
