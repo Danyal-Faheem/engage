@@ -568,14 +568,16 @@ class EventQuestionWriteSerializer(serializers.Serializer[dict[str, Any]]):
     """Fields an event manager sends for an RSVP question. Partial on PATCH."""
 
     kind = serializers.ChoiceField(choices=EventQuestion.Kind.choices)
-    label = serializers.CharField(max_length=300)
-    help_text = serializers.CharField(max_length=2000, allow_blank=True, required=False)
+    label = serializers.CharField(max_length=300)  # type: ignore[assignment]
+    help_text = serializers.CharField(  # type: ignore[assignment]
+        max_length=2000, allow_blank=True, required=False
+    )
     options = serializers.ListField(
         child=serializers.CharField(max_length=200, allow_blank=True),
         max_length=20,
         required=False,
     )
-    required = serializers.BooleanField(required=False)
+    required = serializers.BooleanField(required=False)  # type: ignore[assignment]
     sort = serializers.IntegerField(min_value=0, max_value=1000, required=False)
 
 
@@ -696,8 +698,26 @@ class EventCreateSerializer(EventWriteSerializer):
 
     questions = EventQuestionWriteSerializer(many=True, required=False)
 
-    class Meta(EventWriteSerializer.Meta):
-        fields = (*EventWriteSerializer.Meta.fields, "questions")
+    class Meta:
+        model = Event
+        fields = (
+            "organization",
+            "title",
+            "description",
+            "category",
+            "status",
+            "audience",
+            "starts_at",
+            "ends_at",
+            "timezone",
+            "location",
+            "capacity",
+            "waitlist_enabled",
+            "waitlist_mode",
+            "offer_hours",
+            "questions",
+        )
+        read_only_fields = ("status",)
 
 
 # Fields each edit scope may change. Anything else in a series PATCH is refused, not ignored.
@@ -935,7 +955,7 @@ class RegistrationAnswerSerializer(serializers.ModelSerializer):
     """One attendee answer with the question it answers. Shown on the manager roster only."""
 
     question = serializers.UUIDField(source="question_id", read_only=True)
-    label = serializers.CharField(source="question.label", read_only=True)
+    label = serializers.CharField(source="question.label", read_only=True)  # type: ignore[assignment]
     kind = serializers.CharField(source="question.kind", read_only=True)
 
     class Meta:
@@ -952,8 +972,19 @@ class RosterRegistrationSerializer(RegistrationSerializer):
 
     answers = RegistrationAnswerSerializer(many=True, read_only=True)
 
-    class Meta(RegistrationSerializer.Meta):
-        fields = (*RegistrationSerializer.Meta.fields, "answers")
+    class Meta:
+        model = Registration
+        fields = (
+            "id",
+            "event",
+            "user",
+            "status",
+            "registered_at",
+            "waitlisted_at",
+            "waitlist_position",
+            "offer_expires_at",
+            "answers",
+        )
         read_only_fields = fields
 
 
