@@ -53,7 +53,7 @@ export const CalendarFeedSection: React.FC = () => {
     setIsRevokeOpen(false);
   };
 
-  const mutationError = rotate.isError ? rotate.error : revoke.isError ? revoke.error : null;
+  const mutationError = rotate.isError ? rotate.error : null;
 
   const turnOffButton = (
     <Button variant="tertiary" onClick={() => setIsRevokeOpen(true)}>
@@ -178,6 +178,11 @@ export const CalendarFeedSection: React.FC = () => {
         maxWidth="sm"
       >
         <div className="space-y-4">
+          {revoke.isError && (
+            <Alert variant="danger" aria-live="assertive">
+              {requestErrorMessage(revoke.error, "The link is still on. Try again.")}
+            </Alert>
+          )}
           <p className="text-body text-text">
             Calendar apps that use this link will stop getting your RSVPs. You can create a new link
             later.
