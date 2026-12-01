@@ -10,7 +10,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("notifications", "0008_event_review_kind"),
+        ("notifications", "0009_badge_awarded_kind"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
