@@ -2767,6 +2767,7 @@ export interface components {
     /**
      * @description * `membership_update` - Club membership changes
      *     * `officer_appointed` - Officer appointments
+     *     * `officer_term_ended` - Officer terms that end
      *     * `event_updated` - Time or place changes to events you are going to
      *     * `event_cancelled` - Event cancellations
      *     * `registration_confirmed` - Event registration confirmations
@@ -2782,6 +2783,7 @@ export interface components {
     NotificationKindEnum:
       | "membership_update"
       | "officer_appointed"
+      | "officer_term_ended"
       | "event_updated"
       | "event_cancelled"
       | "registration_confirmed"

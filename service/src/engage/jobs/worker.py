@@ -32,6 +32,7 @@ from engage.notifications.services import (
     process_next_outbound_email,
     recover_hung_outbound_emails,
 )
+from engage.organizations.services import end_expired_officer_terms
 
 from .services import process_next_job, recover_hung_jobs
 
@@ -204,6 +205,8 @@ def _run_step(
 def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
     """Recover hung items, enqueue due sync jobs, send reminders, expire offers and extend series.
 
+    Officer seats whose term has ended are also ended here.
+
     Each step is isolated: a step that raises is logged and skipped, and the remaining steps
     still run. Reminders and offer expiry are checked on every loop. Each one is a short indexed
     query. A dispatch row makes a reminder go out once even when several workers run, and an
@@ -222,6 +225,7 @@ def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
     _run_step("dispatch_due_reminders", dispatch_due_reminders, counts)
     _run_step("expire_waitlist_offers", expire_waitlist_offers, counts)
     _run_step("extend_event_series", extend_event_series, counts)
+    _run_step("end_expired_officer_terms", end_expired_officer_terms, counts)
     return enqueued if enqueued is not None else []
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import uuid
 from collections.abc import Mapping
@@ -24,7 +25,7 @@ from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
-from engage.notifications.services import notify, notify_queryset, single_line
+from engage.notifications.services import notify, notify_many, notify_queryset, single_line
 
 from .models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
@@ -43,6 +44,8 @@ if TYPE_CHECKING:
 
 # Refusal for a membership write that would give a closed account a club seat or role. An account
 # is closed once it is erased or deactivated, and the write reads that from the locked user row.
+logger = logging.getLogger(__name__)
+
 _CLOSED_ACCOUNT_REFUSAL = (
     "This account is closed. Erased or inactive users cannot join, be restored, "
     "or take a club role."
@@ -1487,6 +1490,134 @@ def delete_officer_position(actor: User, position: OfficerPosition) -> None:
         changes={"title": locked.title},
     )
     locked.delete()
+
+
+OFFICER_TERM_BATCH_SIZE = 50
+
+
+def _seat_has_ended(membership: Membership, day: date) -> bool:
+    """Check whether an officer's seat ended before a day.
+
+    A seat ends at the close of its last day, so it has ended only on the day after.
+
+    Args:
+        membership: The officer's membership.
+        day: The campus-local day to check against.
+
+    Returns:
+        True when the seat has an end date and that date is before ``day``.
+    """
+    ends = membership.term_ends_on
+    return ends is not None and ends < day
+
+
+@transaction.atomic
+def _end_officer_term(membership_pk: uuid.UUID, day: date) -> Organization | None:
+    """Demote one officer whose seat has ended, and tell that officer.
+
+    The club and membership locks are taken and the seat is checked again under them, so two
+    workers that pick the same row demote it once and notify once.
+
+    Args:
+        membership_pk: Primary key of the officer's membership.
+        day: The campus-local day the seat is checked against.
+
+    Returns:
+        The club when the officer was demoted here, otherwise None.
+    """
+    current = Membership.objects.filter(pk=membership_pk).first()
+    if current is None:
+        return None
+    locked = _lock_membership(current)
+    if locked.role != Membership.Role.OFFICER or locked.state != Membership.State.ACTIVE:
+        return None
+    if not _seat_has_ended(locked, day):
+        return None
+    organization = locked.organization
+    _demote_locked(locked, None, reason="term_ended")
+    text = f"Your officer term with {organization.name} has ended, so you are a member again."
+    notify(
+        locked.user,
+        NotificationKind.OFFICER_TERM_ENDED,
+        title=f"Your officer term with {organization.name} has ended",
+        body=text,
+        url=f"/clubs/{organization.slug}",
+        organization=organization,
+        email_subject=f"{organization.name}: your officer term has ended",
+        email_body=text,
+    )
+    return organization
+
+
+@transaction.atomic
+def _tell_staff_about_clubs_without_officers(clubs: list[Organization]) -> None:
+    """Send campus staff one notice listing the clubs that a term end left without officers.
+
+    Args:
+        clubs: Clubs whose officers had their seats ended in this pass.
+    """
+    empty = sorted(club.name for club in clubs if not _live_active_officers(club).exists())
+    if not empty:
+        return
+    recipients = list(User.objects.filter(is_staff=True, is_active=True, deleted_at__isnull=True))
+    if not recipients:
+        return
+    listed = ", ".join(empty[:20])
+    if len(empty) > 20:
+        listed = f"{listed} and {len(empty) - 20} more"
+    text = (
+        f"These clubs have no officers now that their terms have ended: {listed}. "
+        "Appoint new officers for them."
+    )
+    notify_many(
+        recipients,
+        NotificationKind.OFFICER_TERM_ENDED,
+        title="Clubs with no officers",
+        body=text,
+        url="/clubs",
+        email_subject="Clubs with no officers after a term ended",
+        email_body=text,
+    )
+
+
+def end_expired_officer_terms(*, today: date | None = None) -> int:
+    """Demote officers whose seat has ended, then tell campus staff about clubs left empty.
+
+    A seat ends on its own end date, or on its term's last day when it has no end date of its
+    own. The officer keeps the seat through that last day. Each officer is handled in its own
+    transaction, so one failure is logged and the others still end. A club left with no officers
+    is still demoted, and campus staff get one notice that lists those clubs.
+
+    Args:
+        today: The campus-local day to check against. Defaults to today.
+
+    Returns:
+        The number of officers demoted in this call.
+    """
+    day = today or timezone.localdate()
+    candidates = list(
+        Membership.objects.filter(role=Membership.Role.OFFICER, state=Membership.State.ACTIVE)
+        .filter(Q(ends_on__lt=day) | Q(ends_on__isnull=True, term__ends_on__lt=day))
+        .order_by("pk")
+        .values_list("pk", flat=True)[:OFFICER_TERM_BATCH_SIZE]
+    )
+    demoted = 0
+    clubs: dict[uuid.UUID, Organization] = {}
+    for pk in candidates:
+        try:
+            organization = _end_officer_term(pk, day)
+        except Exception:
+            logger.exception("Could not end the officer term of membership %s", pk)
+            continue
+        if organization is not None:
+            demoted += 1
+            clubs.setdefault(organization.pk, organization)
+    if clubs:
+        try:
+            _tell_staff_about_clubs_without_officers(list(clubs.values()))
+        except Exception:
+            logger.exception("Could not tell campus staff about clubs left without officers")
+    return demoted
 
 
 @transaction.atomic
