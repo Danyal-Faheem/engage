@@ -1,4 +1,4 @@
-.PHONY: moodle-dev moodle-dev-down moodle-dev-reset sync check test test-postgres collectstatic lint format build docker-build compose-config tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-api-types frontend-api-check frontend-build frontend-qa frontend-test frontend-e2e
+.PHONY: moodle-dev moodle-dev-down moodle-dev-reset sync check test test-postgres collectstatic lint format build docker-build compose-config demo demo-down tutor-plugin typecheck qa frontend-install frontend-lint frontend-format frontend-typecheck frontend-api-types frontend-api-check frontend-build frontend-qa frontend-test frontend-e2e
 
 sync:
 	uv sync --locked --all-packages --group dev
@@ -77,6 +77,15 @@ docker-build:
 
 compose-config:
 	DJANGO_SECRET_KEY=local-development-only POSTGRES_ADMIN_PASSWORD=local-admin-password ENGAGE_DB_PASSWORD=local-app-password ENGAGE_SECRETS_KEY=local-development-only docker compose -f compose.yml config
+
+# One-command local demo with fictional data, for trying Engage. Not for production; see
+# docs/install/demo.md. Reset with `make demo-down`.
+demo:
+	docker compose -f compose.demo.yml up --build --wait
+	@echo "Engage demo is running. Open http://localhost:$${ENGAGE_PORT:-8000} and choose a demo person."
+
+demo-down:
+	docker compose -f compose.demo.yml down -v
 
 tutor-plugin:
 	uv run --package tutor-contrib-engage python -c 'import tutorengage.plugin'

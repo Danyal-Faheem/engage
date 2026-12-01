@@ -1,0 +1,153 @@
+# One-command local demo of Engage, with fictional people and data. Demo only: not for production.
+#
+#   docker compose -f compose.demo.yml up --build      (or: make demo)
+#   then open http://localhost:8000 and choose "Try as a student", "Try as an officer" or
+#   "Try as staff". No password is needed.
+#
+# Reset every demo record, key and database: docker compose -f compose.demo.yml down -v
+#
+# What differs from compose.yml, on purpose:
+#   - DJANGO_DEBUG=1 and ENGAGE_DEMO_MODE=1. Demo sign-in needs both. The settings refuse
+#     ENGAGE_DEMO_MODE without DEBUG, and the sign-in only answers requests for localhost.
+#   - No secret is written in this file or in the repository. The demo-keys service generates the
+#     Django key, the Fernet key and the database passwords once, into the demo-state volume.
+#     down -v deletes them with the data.
+#   - Engage is published on 127.0.0.1 only. PostgreSQL publishes no port at all.
+#   - Mail is printed to the container log instead of sent.
+
+name: engage-demo
+
+x-engage-build: &engage-build
+  context: .
+  dockerfile: service/Dockerfile
+
+x-engage-env: &engage-env
+  DJANGO_DEBUG: "1"
+  ENGAGE_DEMO_MODE: "1"
+  ENGAGE_PUBLIC_BASE_URL: http://localhost:${ENGAGE_PORT:-8000}
+  APP_PUBLIC_HOSTS: localhost,127.0.0.1
+  ENGAGE_TRUST_PROXY: "0"
+  ENGAGE_EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+  ENGAGE_WORKER_INTERVAL: "30"
+
+services:
+  # Runs once, before anything else. It writes the generated secrets into demo-state, and leaves
+  # them alone on later starts, so a restart keeps the same keys and the same data.
+  demo-keys:
+    image: alpine:3.21
+    restart: "no"
+    volumes:
+      - demo-state:/demo-state
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        cd /demo-state
+        if [ -f engage.env ]; then
+          exit 0
+        fi
+        hex() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+        urlsafe() { head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_'; }
+        umask 077
+        db_admin=$$(hex)
+        db_app=$$(hex)
+        printf '%s' "$$db_admin" > db-admin-password
+        cat > engage.env.tmp <<EOF
+        export DJANGO_SECRET_KEY=$$(hex)
+        export ENGAGE_SECRETS_KEY=$$(urlsafe)
+        export ENGAGE_DB_PASSWORD=$$db_app
+        export DATABASE_URL=postgresql://engage_app:$$db_app@postgres:5432/engage
+        export DATABASE_ADMIN_URL=postgresql://engage_admin:$$db_admin@postgres:5432/engage
+        EOF
+        mv engage.env.tmp engage.env
+        # UID 999 is the engage user in the image, and the postgres user in its image.
+        chown 999:999 db-admin-password engage.env
+        chmod 0400 db-admin-password engage.env
+
+  postgres:
+    image: postgres:16.4-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: engage
+      POSTGRES_USER: engage_admin
+      POSTGRES_PASSWORD_FILE: /demo-state/db-admin-password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - demo-state:/demo-state:ro
+    depends_on:
+      demo-keys:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U engage_admin -d engage"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Migrates, seeds the demo once, and runs the doctor. Later starts skip the seed.
+  engage-init:
+    build: *engage-build
+    restart: "no"
+    environment: *engage-env
+    volumes:
+      - demo-state:/demo-state:ro
+      - engage-media:/app/media
+    depends_on:
+      postgres:
+        condition: service_healthy
+      demo-keys:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - ". /demo-state/engage.env && python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py createcachetable && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_seed_showcase && python service/manage.py engage_doctor"
+
+  engage:
+    build: *engage-build
+    restart: unless-stopped
+    environment: *engage-env
+    volumes:
+      - demo-state:/demo-state:ro
+      - engage-media:/app/media
+    depends_on:
+      engage-init:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - ". /demo-state/engage.env && exec gunicorn --bind 0.0.0.0:8000 --workers 2 --timeout 30 --graceful-timeout 30 --worker-tmp-dir /dev/shm --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger --access-logfile - --error-logfile - engage.project.wsgi:application"
+    ports:
+      - "127.0.0.1:${ENGAGE_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+
+  engage-worker:
+    build: *engage-build
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    environment: *engage-env
+    volumes:
+      - demo-state:/demo-state:ro
+      - engage-media:/app/media
+    depends_on:
+      engage-init:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - ". /demo-state/engage.env && exec python service/manage.py engage_worker --loop --interval 30"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/engage-worker-heartbeat') < int(os.environ.get('ENGAGE_WORKER_INTERVAL', '30')) + 2100 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+volumes:
+  demo-state:
+  postgres-data:
+  engage-media:
