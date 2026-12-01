@@ -6,6 +6,8 @@ Engage is a web app that one college or university runs for its own students. St
 
 Each installation serves one institution and keeps its data in a PostgreSQL database that the institution runs. Engage is free software under the AGPL-3.0-or-later license.
 
+![Events list on a 1280-pixel screen in the light theme, showing upcoming campus events for a learner](docs/images/events-list-1280-light.png)
+
 ## Status
 
 Engage is at pre-release 0.1.0-rc.2. The container image and the Python packages are not yet published, so the Tutor and Compose paths build from a checkout. Upgrades are not guaranteed before v0.1.0. See [Operations](docs/operations.md).
@@ -23,12 +25,17 @@ Engage is at pre-release 0.1.0-rc.2. The container image and the Python packages
 Each entry describes what the code does today. The linked guides have the details.
 
 - **Clubs.** Students apply to start a club, founders confirm it, and staff review it. Clubs have officer positions with terms, and a renewal window opens each term with a grace period. Members request to join and officers approve or decline. Students can follow a club without joining.
+  ![Club page on a 1280-pixel screen in the light theme, with club updates and a follow button](docs/images/club-page-1280-light.png)
 - **Events.** Events can repeat as a series. A full event takes a waitlist, and offers expire. Officers can ask RSVP questions and agreements, add co-hosts, and send events to staff review when `ENGAGE_EVENT_APPROVAL` asks for it. Capacity changes lock the event row, so seats are not oversold.
+  ![Events list on a 375-pixel phone in the light theme, with a learner scanning upcoming events](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme, with RSVP and waitlist buttons](docs/images/event-detail-phone-375-light.png)
 - **Check-in.** Officers check people in by hand, or run a Present screen that shows a room code (a new code every 30 seconds) and a six-digit PIN. Learners can check themselves in with the code shown at the event, and officers can give each registered learner a signed attendee pass. Repeated wrong codes are limited.
+  ![Present check-in screen on a 1280-pixel screen in the light theme, where an officer shows the room code](docs/images/checkin-present-1280-light.png)
 - **Announcements and notifications.** Club updates go to all members or to officers only. Learners get an inbox, email, reminders 24 hours and 1 hour before an event, and optional web push on up to ten devices. Each email carries a one-click unsubscribe link.
 - **Calendars.** Each learner has a personal `.ics` feed link that can be turned off. Every event has an `.ics` download. An operator can turn on public campus and club feeds with `ENGAGE_PUBLIC_CALENDAR`.
 - **Involvement record and badges.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. Staff define badge classes and rules in the admin. A daily job awards them and tells the learner.
+  ![Involvement record on a 1280-pixel screen in the light theme, listing a learner's clubs, events and officer seats by term](docs/images/involvement-record-1280-light.png)
 - **Reports and exports.** Campus and club reports are built from daily rollups. Campus breakdowns hide counts from 1 to 4. Attendance can be exported as CSV.
+  ![Staff reports page on a 1280-pixel screen in the light theme, showing campus activity by day](docs/images/reports-1280-light.png)
 - **Content reports.** Members can report an update, an event or a club. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
 - **API tokens and webhooks.** Staff issue read-only API tokens for published campus events and listed clubs. Webhooks send signed JSON for changes to public events and to the registrations, attendance and memberships that belong to them.
 - **Installable app.** The web app installs to a home screen. Only the app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device.
@@ -42,6 +49,8 @@ Each entry describes what the code does today. The linked guides have the detail
 | Canvas | LTI 1.3 tool, Canvas sign-in and roster connector, set up by hand with developer keys | Not yet run against a live Canvas instance. |
 
 Sign-in also works with any institutional OIDC or SAML 2.0 identity provider. Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. See [Moodle](docs/lms/moodle.md#sign-in-options).
+
+![Moodle Connect to Engage page on a 1280-pixel screen in the light theme, where an administrator pastes an invite and connects Engage](docs/images/moodle-connect-1280-light.png)
 
 ## How it differs
 
@@ -81,6 +90,8 @@ tutor dev exec engage python service/manage.py createsuperuser
 ```
 
 Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in with the account you created. For the demo course, run `tutor engage import-demo-course --env dev`. Full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
+
+![Engage opened in a new tab from an Open edX course on a 1280-pixel screen in the light theme, showing the learner's club and event pages](docs/images/openedx-launch-1280-light.png)
 
 ### Docker Compose
 
