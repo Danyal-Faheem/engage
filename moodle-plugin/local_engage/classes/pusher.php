@@ -38,6 +38,12 @@ class pusher {
     /** @var string Path of the disconnect endpoint on the Engage origin. */
     public const DISCONNECT_PATH = '/lti/platform/disconnect/';
 
+    /** @var string Path of the nudge endpoint on the Engage origin. */
+    public const NUDGE_PATH = '/lti/platform/nudge/';
+
+    /** @var string[] The membership changes a nudge may name. */
+    public const NUDGE_REASONS = ['enrolment', 'group', 'cohort'];
+
     /** @var int Lifetime of the signed assertion in seconds (Engage accepts at most 300). */
     public const ASSERTION_LIFETIME = 120;
 
@@ -165,21 +171,67 @@ class pusher {
      */
     public function disconnect(string $engageorigin, string $clientid): bool {
         global $CFG;
-        $payload = ['base_url' => $CFG->wwwroot, 'action' => 'disconnect'];
-        $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $body = json_encode(['base_url' => $CFG->wwwroot, 'action' => 'disconnect'], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $response = $this->post_signed($engageorigin . self::DISCONNECT_PATH, $body, $clientid);
+        return $response !== null && self::accepted($response, 'disconnected');
+    }
+
+    /**
+     * Sign a JSON body with the site's LTI platform key and post it to an Engage endpoint.
+     *
+     * @param string $url The full Engage URL.
+     * @param string $body The exact JSON body; it is signed and sent as given.
+     * @param string $clientid The client id of the Engage tool registration (the audience).
+     * @return array|null The transport response, or null when the site has no usable platform key.
+     */
+    private function post_signed(string $url, string $body, string $clientid): ?array {
         try {
             $assertion = self::sign($body, $clientid);
         } catch (\moodle_exception $exception) {
-            return false;
+            return null;
         }
-        $response = $this->transport->post_json($engageorigin . self::DISCONNECT_PATH, $body, [
+        return $this->transport->post_json($url, $body, [
             'Authorization: Bearer ' . $assertion,
             'Content-Type: application/json',
             'Accept: application/json',
         ]);
+    }
+
+    /**
+     * Whether Engage answered 2xx with the expected status word.
+     *
+     * @param array $response The transport response.
+     * @param string $status The status word Engage must return, such as "disconnected".
+     * @return bool
+     */
+    private static function accepted(array $response, string $status): bool {
         $data = json_decode($response['body'], true);
         return $response['status'] >= 200 && $response['status'] < 300
-            && is_array($data) && ($data['status'] ?? null) === 'disconnected';
+            && is_array($data) && ($data['status'] ?? null) === $status;
+    }
+
+    /**
+     * Tell Engage that enrolments, groups or cohorts changed, so it queues a sync soon.
+     *
+     * The signed body holds the base URL, the action 'nudge', the reason and, for enrolment and
+     * group changes, the Moodle course id. It holds no user data. A nudge is best effort: Engage
+     * coalesces repeats and its scheduled sync covers anything missed, so a refusal is only logged.
+     *
+     * @param string $engageorigin The normalised Engage origin.
+     * @param string $clientid The client id of the Engage tool registration in Moodle.
+     * @param string $reason One of NUDGE_REASONS.
+     * @param string|null $courseid The Moodle course id, or null for a cohort change.
+     * @return bool True only when Engage answered 2xx with status "nudged".
+     */
+    public function nudge(string $engageorigin, string $clientid, string $reason, ?string $courseid = null): bool {
+        global $CFG;
+        $payload = ['base_url' => $CFG->wwwroot, 'action' => 'nudge', 'reason' => $reason];
+        if ($courseid !== null) {
+            $payload['course_id'] = $courseid;
+        }
+        $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $response = $this->post_signed($engageorigin . self::NUDGE_PATH, $body, $clientid);
+        return $response !== null && self::accepted($response, 'nudged');
     }
 
     /**

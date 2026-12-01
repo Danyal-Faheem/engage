@@ -102,6 +102,17 @@ class connect_wizard {
     }
 
     /**
+     * Whether setup finished and the site is paired with Engage, read from stored config only.
+     *
+     * Cheap enough for event observers, which run on every membership change.
+     *
+     * @return bool
+     */
+    public static function is_connected(): bool {
+        return (string) get_config('local_engage', 'wizardstate') === self::STATE_CONNECTED;
+    }
+
+    /**
      * The last push error, for display.
      *
      * @return array{code: string, detail: string}|null Null when the last push did not fail.

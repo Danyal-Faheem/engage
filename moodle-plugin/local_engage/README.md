@@ -18,6 +18,12 @@ described in INSTALL.md section 3a: `classes/connect_wizard.php` holds its logic
   sign-in provider and connector when it answers 2xx with `disconnected`; the registration stays
   enabled. If the notice fails, the page says so and Engage staff turn the sign-in provider and
   connector off there.
+- **Change nudges.** Enrolment, group and cohort changes on a connected site queue a signed
+  `POST /lti/platform/nudge/` to Engage, which then syncs the affected course (or refreshes the
+  cohorts) about a minute later. The nudge names only the course id and the reason; it carries no
+  user data. It runs from cron as an adhoc task, so a slow or unreachable Engage never delays the
+  change. A refusal is printed to the cron output and not retried; Engage's scheduled sync covers
+  it.
 - **Sync timing.** A wizard-created connector syncs every 6 hours (`sync_interval`), and a user's
   sign-in queues a sync of that user's tracked courses (at most once per course every 5 minutes).
   **Sync now** on the Connector admin page and `engage_sync --once` run one immediately.
