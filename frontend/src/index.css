@@ -233,15 +233,12 @@
 }
 
 /*
- * Printing the involvement record: black text on white, with the navigation, footer and controls
- * hidden. Each term starts a new page. Colours are forced here because dark mode follows the OS.
+ * Printing the involvement record: black text on white. The shell header and footer and the record
+ * controls are hidden with `print:hidden`, so content headers such as a shared record's "Shared by"
+ * line still print. Each term starts a new page. Colours are forced here because dark mode follows
+ * the OS.
  */
 @media print {
-  header,
-  footer {
-    display: none !important;
-  }
-
   html,
   body {
     background: #fff !important;

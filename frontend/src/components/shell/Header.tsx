@@ -43,7 +43,7 @@ export const Header: React.FC = () => {
     <>
       {/* Colours come from the header tokens (--header-*) so a preset can restyle the bar. Presets
           must not add a shadow here: the neutral header is flat by design (DESIGN.md). */}
-      <header className="sticky top-0 z-30 w-full border-b border-(--header-border) bg-(--header-bg) text-(color:--header-fg)">
+      <header className="print:hidden sticky top-0 z-30 w-full border-b border-(--header-border) bg-(--header-bg) text-(color:--header-fg)">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <Link
             to={base || "/"}
@@ -68,13 +68,15 @@ export const Header: React.FC = () => {
         </div>
       </header>
       {contextId && (
-        <CourseBar
-          title={course?.title || course?.label || "Course"}
-          code={course?.title ? course.label : null}
-          backUrl={course?.return_url ?? null}
-        />
+        <div className="print:hidden">
+          <CourseBar
+            title={course?.title || course?.label || "Course"}
+            code={course?.title ? course.label : null}
+            backUrl={course?.return_url ?? null}
+          />
+        </div>
       )}
-      <div className="border-b border-border bg-surface">
+      <div className="print:hidden border-b border-border bg-surface">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <NavTabs label="Primary" items={tabs} className="border-b-0" />
         </div>

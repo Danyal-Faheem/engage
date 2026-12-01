@@ -44,6 +44,16 @@ test.describe("Involvement record and share links", () => {
     await expect(share.getByRole("button", { name: /Revoke link/ })).toHaveCount(1);
     await expect(share.locator(".font-mono")).toHaveCount(0);
 
+    // Printed, the student's page keeps the record and hides the navigation and every control.
+    await page.emulateMedia({ media: "print" });
+    await expect(page.getByRole("button", { name: "Print or save as PDF" })).toBeHidden();
+    await expect(shareSection(page)).toBeHidden();
+    await expect(page.getByRole("navigation", { name: "Primary" })).toBeHidden();
+    await expect(
+      page.getByRole("heading", { name: "Your involvement record", exact: true }),
+    ).toBeVisible();
+    await page.emulateMedia({ media: "screen" });
+
     // A fresh browser context has no session, so the shared page must open without signing in.
     const visitor = await browser.newContext();
     try {
@@ -53,6 +63,11 @@ test.describe("Involvement record and share links", () => {
         sharedPage.getByRole("heading", { name: "Involvement record", exact: true }),
       ).toBeVisible();
       await expect(sharedPage.getByText(/^Shared by .+ · expires /)).toBeVisible();
+
+      // Printed, the shared record must still carry its "Shared by" line.
+      await sharedPage.emulateMedia({ media: "print" });
+      await expect(sharedPage.getByText(/^Shared by .+ · expires /)).toBeVisible();
+      await sharedPage.emulateMedia({ media: "screen" });
       await expect(sharedPage.getByRole("button", { name: "Print or save as PDF" })).toHaveCount(0);
       await expect(sharedPage.getByRole("region", { name: "Share your record" })).toHaveCount(0);
 

@@ -88,7 +88,7 @@ function AppShell() {
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-16">
           <Outlet />
         </main>
-        <footer className="border-t border-border bg-surface py-4">
+        <footer className="print:hidden border-t border-border bg-surface py-4">
           <div className="mx-auto flex max-w-7xl items-center justify-end px-4 text-small text-muted sm:px-6 lg:px-8">
             <Link
               to="/accessibility"
