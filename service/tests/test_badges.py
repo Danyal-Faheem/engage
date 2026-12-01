@@ -435,6 +435,26 @@ def test_officer_seat_without_a_term_does_not_count(
 
 
 @pytest.mark.django_db
+def test_officer_seat_in_a_term_that_has_not_started_counts_from_its_first_day(
+    learner: User, robotics: Organization
+) -> None:
+    """A seat set to a future term does not count until that term starts."""
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+    summer = Term.objects.create(
+        name="Summer 2027", starts_on=date(2027, 6, 1), ends_on=date(2027, 8, 15)
+    )
+    _seat(robotics, learner, summer)
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+    assert evaluate_badges(today=summer.starts_on) == 1
+    assert BadgeAward.objects.get(badge=badge, user=learner).evidence == {
+        "term_ids": [str(summer.pk)]
+    }
+
+
+@pytest.mark.django_db
 def test_officer_rule_issuer_scope_ignores_other_clubs(
     learner: User, robotics: Organization, chess: Organization, fall: Term, spring: Term
 ) -> None:

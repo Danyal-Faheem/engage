@@ -125,15 +125,19 @@ def _attendance_evidence(badge: BadgeClass) -> dict[uuid.UUID, list[str]]:
     return counted
 
 
-def _officer_term_evidence(badge: BadgeClass, terms: Sequence[Term]) -> dict[uuid.UUID, list[str]]:
+def _officer_term_evidence(
+    badge: BadgeClass, terms: Sequence[Term], *, today: date
+) -> dict[uuid.UUID, list[str]]:
     """Return, per student, the distinct terms with an officer seat, earliest term first.
 
-    A current seat counts under the term it is set to. A past seat is placed in the term that holds
-    its start day, as the involvement record places it. A seat with no term does not count.
+    A current seat counts under the term it is set to, once that term has started. A past seat is
+    placed in the term that holds its start day, as the involvement record places it. A seat with
+    no term, or with a term that has not started yet, does not count.
 
     Args:
         badge: The badge whose rule is counted.
         terms: Every term, ordered latest start first.
+        today: The campus day. A seat counts only when its term started on or before this day.
 
     Returns:
         Term ids by student, earliest term first.
@@ -142,6 +146,7 @@ def _officer_term_evidence(badge: BadgeClass, terms: Sequence[Term]) -> dict[uui
         role=Membership.Role.OFFICER,
         state=Membership.State.ACTIVE,
         term__isnull=False,
+        term__starts_on__lte=today,
         organization__kind=Organization.Kind.CLUB,
     )
     past = OfficerTermRecord.objects.filter(organization__kind=Organization.Kind.CLUB)
@@ -223,7 +228,7 @@ def qualifying_evidence(badge: BadgeClass, *, today: date) -> dict[uuid.UUID, di
         counted = _attendance_evidence(badge)
         key = "attendance_ids"
     elif badge.rule_type == BadgeClass.RuleType.OFFICER_TERM:
-        counted = _officer_term_evidence(badge, terms)
+        counted = _officer_term_evidence(badge, terms, today=today)
         key = "term_ids"
     elif badge.rule_type == BadgeClass.RuleType.MEMBER_TERMS:
         counted = _member_term_evidence(badge, terms, today=today)
