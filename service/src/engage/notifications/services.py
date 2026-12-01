@@ -22,6 +22,7 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from engage.events.models import Event, Registration
+from engage.jobs.models import Job
 from engage.jobs.services import enqueue
 from engage.organizations.models import Announcement
 
@@ -655,6 +656,22 @@ def _announcement_is_shown(raw_id: str) -> bool:
     return Announcement.objects.filter(
         pk=pk, removed_at__isnull=True, hidden_pending_review_at__isnull=True
     ).exists()
+
+
+def discard_unsent_pushes(announcement: Announcement) -> None:
+    """Delete the queued push jobs of a removed update, so the worker never claims them.
+
+    A push already running or sent cannot be recalled. ``deliver_push`` also skips a removed
+    update's push, so this only keeps the queue free of jobs that would do nothing.
+
+    Args:
+        announcement: The removed announcement.
+    """
+    Job.objects.filter(
+        kind=PUSH_SEND_JOB,
+        status=Job.Status.QUEUED,
+        payload__announcement_id=str(announcement.pk),
+    ).delete()
 
 
 def deliver_push(payload: dict[str, Any]) -> None:

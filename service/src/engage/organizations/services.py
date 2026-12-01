@@ -31,7 +31,13 @@ from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
-from engage.notifications.services import notify, notify_many, notify_queryset, single_line
+from engage.notifications.services import (
+    discard_unsent_pushes,
+    notify,
+    notify_many,
+    notify_queryset,
+    single_line,
+)
 
 from .models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
@@ -2734,6 +2740,7 @@ def remove_announcement(actor: User, announcement: Announcement) -> Announcement
     locked.save(update_fields=["removed_at", "removed_by"])
     Notification.objects.filter(announcement=locked).delete()
     _discard_unsent_emails(locked)
+    discard_unsent_pushes(locked)
     record("announcement.removed", locked, actor=actor, changes={"title": locked.title})
     return locked
 

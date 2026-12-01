@@ -348,3 +348,21 @@ def test_a_removed_update_sends_no_queued_push(
     run_pending_jobs()
 
     assert sent_pushes == []
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("vapid")
+def test_removing_an_update_deletes_only_its_own_queued_pushes(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    _subscribe(member)
+    removed = _post(officer, club)
+    kept = post_announcement(officer, club, title="Bake sale", body="Friday at noon.")
+    deliver_announcement_fanout({"announcement_id": str(removed.pk)})
+    deliver_announcement_fanout({"announcement_id": str(kept.pk)})
+    assert Job.objects.filter(kind=PUSH_SEND_JOB).count() == 2
+
+    remove_announcement(staff, removed)
+
+    remaining = [job.payload["announcement_id"] for job in Job.objects.filter(kind=PUSH_SEND_JOB)]
+    assert remaining == [str(kept.pk)]
