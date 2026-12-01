@@ -259,6 +259,70 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/content-reports/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List reported items that have open reports, for campus staff.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         Response containing one entry per reported item, newest report first.
+     */
+    get: operations["content_reports_list"];
+    put?: never;
+    /**
+     * @description File a report. One open report per member and item; a third one hides an update.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         Response containing the new report, with status 201.
+     */
+    post: operations["content_reports_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/content-reports/{id}/resolve/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Resolve every open report on the item of this report (campus staff only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request; body carries ``action`` and an optional ``note``.
+     *         pk: The newest open report on the item, as the queue shows it.
+     *
+     *     Returns:
+     *         Response with the number of reports resolved.
+     */
+    post: operations["content_reports_resolve_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/courses/{id}/attendance-summary/": {
     parameters: {
       query?: never;
@@ -2842,6 +2906,18 @@ export interface components {
        *         True when the announcement is live and the caller may remove it.
        */
       readonly can_remove: boolean;
+      /**
+       * @description Report whether open reports have hidden this update from members.
+       *
+       *     Only managers receive hidden updates, so only they see this flag set.
+       *
+       *     Args:
+       *         obj: The announcement.
+       *
+       *     Returns:
+       *         True while the update is hidden pending staff review.
+       */
+      readonly hidden_pending_review: boolean;
     };
     /**
      * @description * `all_members` - All members
@@ -3184,6 +3260,85 @@ export interface components {
     ClubRenewalSubmit: {
       officers_confirmed: boolean;
     };
+    /** @description The report the reporter gets back. It never shows who handled it or the staff note. */
+    ContentReport: {
+      /** Format: uuid */
+      readonly id: string;
+      target_type: components["schemas"]["ContentReportTargetTypeEnum"];
+      /** Format: uuid */
+      target_id: string;
+      reason: components["schemas"]["ContentReportReasonEnum"];
+      status?: components["schemas"]["ContentReportStatusEnum"];
+      /** Format: date-time */
+      created_at?: string;
+    };
+    /** @description Input for filing a report on an update, event or club. */
+    ContentReportCreate: {
+      target_type: components["schemas"]["ContentReportTargetTypeEnum"];
+      /** Format: uuid */
+      target_id: string;
+      reason: components["schemas"]["ContentReportReasonEnum"];
+      /** @default  */
+      details: string;
+    };
+    /** @description One reported item on the staff queue, with its open reports summarized. */
+    ContentReportQueueItem: {
+      readonly target_type: components["schemas"]["ContentReportTargetTypeEnum"];
+      /** Format: uuid */
+      readonly target_id: string;
+      readonly target_title: string;
+      readonly target_path: string;
+      readonly target_state: string;
+      readonly open_count: number;
+      readonly reason_counts: {
+        [key: string]: number;
+      };
+      readonly latest_reason: components["schemas"]["ContentReportReasonEnum"];
+      readonly latest_details: string;
+      /** Format: date-time */
+      readonly latest_reported_at: string;
+      /** Format: uuid */
+      readonly latest_report_id: string;
+    };
+    /**
+     * @description * `spam` - Spam
+     *     * `harassment` - Harassment
+     *     * `inappropriate` - Inappropriate
+     *     * `other` - Something else
+     * @enum {string}
+     */
+    ContentReportReasonEnum: "spam" | "harassment" | "inappropriate" | "other";
+    /** @description Input for resolving the open reports on one item. */
+    ContentReportResolve: {
+      action: components["schemas"]["ContentReportResolveActionEnum"];
+      /** @default  */
+      note: string;
+    };
+    /**
+     * @description * `dismiss` - Dismiss the reports
+     *     * `remove_content` - Remove the content
+     *     * `actioned` - Mark as actioned
+     * @enum {string}
+     */
+    ContentReportResolveActionEnum: "dismiss" | "remove_content" | "actioned";
+    /** @description How many open reports a resolution closed. */
+    ContentReportResolved: {
+      readonly resolved: number;
+    };
+    /**
+     * @description * `open` - Open
+     *     * `actioned` - Actioned
+     *     * `dismissed` - Dismissed
+     * @enum {string}
+     */
+    ContentReportStatusEnum: "open" | "actioned" | "dismissed";
+    /**
+     * @description * `announcement` - Update
+     *     * `event` - Event
+     *     * `organization` - Club or course space
+     * @enum {string}
+     */
+    ContentReportTargetTypeEnum: "announcement" | "event" | "organization";
     /** @description Serializer for course event attendance summary metrics. */
     CourseAttendanceSummary: {
       /** Format: uuid */
@@ -3917,6 +4072,7 @@ export interface components {
      *     * `club_application` - Club applications, founder requests and their decisions
      *     * `club_renewal` - Club renewal openings and decisions
      *     * `badge_awarded` - Badges you earn
+     *     * `report_outcome` - Outcomes of content reports you filed
      * @enum {string}
      */
     NotificationKindEnum:
@@ -3936,7 +4092,8 @@ export interface components {
       | "announcement"
       | "club_application"
       | "club_renewal"
-      | "badge_awarded";
+      | "badge_awarded"
+      | "report_outcome";
     /** @description One kind's channel settings as shown in the preferences table. */
     NotificationPreference: {
       readonly kind: components["schemas"]["NotificationKindEnum"];
@@ -5010,6 +5167,77 @@ export interface operations {
         };
         content: {
           "text/calendar": string;
+        };
+      };
+    };
+  };
+  content_reports_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ContentReportQueueItem"][];
+        };
+      };
+    };
+  };
+  content_reports_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ContentReportCreate"];
+        "application/x-www-form-urlencoded": components["schemas"]["ContentReportCreate"];
+        "multipart/form-data": components["schemas"]["ContentReportCreate"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ContentReport"];
+        };
+      };
+    };
+  };
+  content_reports_resolve_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ContentReportResolve"];
+        "application/x-www-form-urlencoded": components["schemas"]["ContentReportResolve"];
+        "multipart/form-data": components["schemas"]["ContentReportResolve"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ContentReportResolved"];
         };
       };
     };
