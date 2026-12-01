@@ -496,6 +496,15 @@ def test_readme_snippet_verifies_a_real_delivery_and_rejects_forgeries(
     assert verify(secret, stale_header, body) is False
 
 
+def test_readme_tells_receivers_to_deduplicate_on_the_signed_body_id() -> None:
+    """The Engage-Delivery header is not signed, so duplicates are told apart by the body's id."""
+    section = _readme_section()
+    header_line = next(line for line in section.splitlines() if "`Engage-Delivery`" in line)
+
+    assert "not signed" in header_line
+    assert "deduplicate on the `id` in the signed body" in section
+
+
 def test_readme_documents_every_event_type() -> None:
     """Each subscribable event type appears by name in the README section."""
     section = _readme_section()

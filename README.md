@@ -712,7 +712,7 @@ Staff can let other systems read published campus events and listed clubs, and b
 - **Auto-disable:** after 10 consecutive deliveries fail for their last time, the endpoint is disabled and the change is audited. Staff re-enable it in admin, which clears the count. A delivery that succeeds resets the count.
 - **Headers:**
   - `Engage-Event`: the event type, for example `registration.created`.
-  - `Engage-Delivery`: an id that stays the same across retries of one delivery. Use it to discard duplicates.
+  - `Engage-Delivery`: an id that stays the same across retries of one delivery. It is a convenience, and it is not signed. To discard duplicates, deduplicate on the `id` in the signed body: every retry of a delivery sends the same body, so the same `id`.
   - `Engage-Signature`: `t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<raw body>` keyed with the endpoint's secret. It is made fresh for each attempt.
 
 | Event type | Sent when |
