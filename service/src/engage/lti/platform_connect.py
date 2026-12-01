@@ -599,7 +599,8 @@ def _apply_connector(
         provider: The paired login provider, if any.
         name: Display name.
         clear_login_provider: Clear any existing ``connector.login_provider`` when the paired
-            registration uses a non-LMS login provider.
+            registration uses a provider this connector does not link: an institutional one, or
+            a Moodle core one configured for another site.
 
     Returns:
         The saved connector and whether it was created.
