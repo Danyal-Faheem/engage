@@ -201,9 +201,13 @@ self.addEventListener("notificationclick", (event) => {
       if (open) {
         await open.focus();
         if ("navigate" in open) {
-          await open.navigate(target);
+          try {
+            await open.navigate(target);
+            return;
+          } catch (error) {
+            // Some browsers refuse to navigate a window they do not control: open a new one below.
+          }
         }
-        return;
       }
       await self.clients.openWindow(target);
     })(),

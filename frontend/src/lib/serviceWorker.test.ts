@@ -48,11 +48,22 @@ function request(
   } satisfies FakeRequest;
 }
 
+/** A window the worker can find with clients.matchAll. */
+interface FakeClient {
+  url: string;
+  focus: () => Promise<unknown>;
+  navigate: (url: string) => Promise<unknown>;
+}
+
 /** Loads the worker into a fresh sandbox and returns handles for the test. */
-function loadWorker(network: (input: string | FakeRequest) => Promise<Response>) {
+function loadWorker(
+  network: (input: string | FakeRequest) => Promise<Response>,
+  windows: FakeClient[] = [],
+) {
   const listeners: Record<string, Listener[]> = {};
   const stores = new Map<string, Map<string, Response>>();
   const fetchMock = vi.fn(network);
+  const openedWindows: string[] = [];
 
   const fakeCaches = {
     open: async (name: string) => {
@@ -81,8 +92,11 @@ function loadWorker(network: (input: string | FakeRequest) => Promise<Response>)
     skipWaiting: async () => undefined,
     clients: {
       claim: async () => undefined,
-      matchAll: async () => [],
-      openWindow: async () => null,
+      matchAll: async () => windows,
+      openWindow: async (url: string) => {
+        openedWindows.push(url);
+        return null;
+      },
     },
     registration: { showNotification: async () => undefined },
   };
@@ -134,7 +148,29 @@ function loadWorker(network: (input: string | FakeRequest) => Promise<Response>)
     return responded ? await responded : undefined;
   };
 
-  return { dispatchActivate, dispatchFetch, dispatchInstall, fetchMock, stores, listeners };
+  /** Dispatches a notificationclick for a notification carrying `data`, and waits for the work. */
+  const dispatchNotificationClick = async (data: { url: string }): Promise<void> => {
+    let pending: Promise<unknown> | undefined;
+    const event = {
+      notification: { close: () => undefined, data },
+      waitUntil: (value: Promise<unknown>) => {
+        pending = value;
+      },
+    };
+    for (const listener of listeners.notificationclick ?? []) listener(event as FakeEvent);
+    await pending;
+  };
+
+  return {
+    dispatchActivate,
+    dispatchFetch,
+    dispatchInstall,
+    dispatchNotificationClick,
+    fetchMock,
+    openedWindows,
+    stores,
+    listeners,
+  };
 }
 
 describe("service worker: what may be answered from the cache", () => {
@@ -229,6 +265,30 @@ describe("service worker: what may be answered from the cache", () => {
     }
     await worker.dispatchActivate();
     expect([...worker.stores.keys()].sort()).toEqual(["engage-assets-v2", "engage-shell-v2"]);
+  });
+
+  it("focuses the open app window and navigates it to the notification's page", async () => {
+    const navigate = vi.fn(async () => undefined);
+    const worker = loadWorker(
+      async () => basicResponse(200),
+      [{ url: `${ORIGIN}/events/1`, focus: async () => undefined, navigate }],
+    );
+    await worker.dispatchNotificationClick({ url: "/events/42" });
+    expect(navigate).toHaveBeenCalledWith("/events/42");
+    expect(worker.openedWindows).toEqual([]);
+  });
+
+  it("opens a new window on the page when the open window refuses to navigate", async () => {
+    const navigate = vi.fn(async () => {
+      throw new TypeError("navigate refused");
+    });
+    const worker = loadWorker(
+      async () => basicResponse(200),
+      [{ url: `${ORIGIN}/events/1`, focus: async () => undefined, navigate }],
+    );
+    await worker.dispatchNotificationClick({ url: "/events/42" });
+    expect(navigate).toHaveBeenCalledWith("/events/42");
+    expect(worker.openedWindows).toEqual(["/events/42"]);
   });
 
   it("keeps hashed bundles in their own cache, served cache-first", async () => {
