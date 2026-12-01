@@ -7,6 +7,7 @@ from typing import Any
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.db import connection
 from django.db.models import Q, QuerySet
+from rest_framework.exceptions import ValidationError
 
 # The same configuration builds the vector and the query, so a match and its rank agree and do not
 # depend on the database default. No extension or stored column is needed; the vector is built per
@@ -34,7 +35,13 @@ def text_search(
 
     Returns:
         The filtered queryset, unchanged when ``text`` is blank.
+
+    Raises:
+        ValidationError: If ``text`` contains a NUL character, which PostgreSQL cannot store in a
+            query string.
     """
+    if "\x00" in text:
+        raise ValidationError({"q": "Search text cannot contain a NUL character."})
     term = text.strip()
     if not term:
         return queryset

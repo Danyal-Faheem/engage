@@ -266,6 +266,18 @@ def test_blank_search_changes_nothing(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("path", ["/api/v1/events/", "/api/v1/organizations/"])
+def test_a_nul_character_in_the_search_text_is_a_bad_request(
+    api: APIClient, learner: User, events: dict[str, Event], path: str
+) -> None:
+    # PostgreSQL refuses a NUL character in a query string, so it must never reach the database.
+    response = api.get(path, {"q": "rover\x00"}, **auth_header_for_user(learner))
+
+    assert response.status_code == 400
+    assert "q" in response.json()
+
+
+@pytest.mark.django_db
 def test_search_with_no_match_is_empty(
     api: APIClient, learner: User, events: dict[str, Event]
 ) -> None:
