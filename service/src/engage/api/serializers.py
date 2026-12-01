@@ -36,6 +36,11 @@ from engage.events.services import (
     waitlist_position,
 )
 from engage.media.models import MediaAsset
+from engage.moderation.models import (
+    REPORT_DETAILS_MAX_LENGTH,
+    REPORT_NOTE_MAX_LENGTH,
+    ContentReport,
+)
 from engage.notifications.models import Notification, NotificationKind
 from engage.notifications.push import validate_push_endpoint, validate_subscription_keys
 from engage.notifications.services import TRANSACTIONAL_KINDS
@@ -2389,3 +2394,59 @@ class OrganizationReportSerializer(serializers.Serializer[dict[str, Any]]):
     totals = OrganizationTotalsSerializer()
     series = ReportSeriesPointSerializer(many=True)
     events = OrganizationEventSerializer(many=True)
+
+
+class ContentReportCreateSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for filing a report on an update, event or club."""
+
+    target_type = serializers.ChoiceField(choices=ContentReport.TargetType.choices)
+    target_id = serializers.UUIDField()
+    reason = serializers.ChoiceField(choices=ContentReport.Reason.choices)
+    details = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=REPORT_DETAILS_MAX_LENGTH,
+    )
+
+
+class ContentReportSerializer(serializers.ModelSerializer):
+    """The report the reporter gets back. It never shows who handled it or the staff note."""
+
+    class Meta:
+        model = ContentReport
+        fields = ("id", "target_type", "target_id", "reason", "status", "created_at")
+
+
+class ContentReportQueueItemSerializer(serializers.Serializer[dict[str, Any]]):
+    """One reported item on the staff queue, with its open reports summarized."""
+
+    target_type = serializers.ChoiceField(choices=ContentReport.TargetType.choices, read_only=True)
+    target_id = serializers.UUIDField(read_only=True)
+    target_title = serializers.CharField(read_only=True)
+    target_path = serializers.CharField(read_only=True)
+    target_state = serializers.CharField(read_only=True)
+    open_count = serializers.IntegerField(read_only=True)
+    reason_counts = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    latest_reason = serializers.ChoiceField(choices=ContentReport.Reason.choices, read_only=True)
+    latest_details = serializers.CharField(read_only=True)
+    latest_reported_at = serializers.DateTimeField(read_only=True)
+    latest_report_id = serializers.UUIDField(read_only=True)
+
+
+class ContentReportResolveSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for resolving the open reports on one item."""
+
+    action = serializers.ChoiceField(choices=ContentReport.ResolveAction.choices)
+    note = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=REPORT_NOTE_MAX_LENGTH,
+    )
+
+
+class ContentReportResolvedSerializer(serializers.Serializer[dict[str, Any]]):
+    """How many open reports a resolution closed."""
+
+    resolved = serializers.IntegerField(read_only=True)

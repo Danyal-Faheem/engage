@@ -15,6 +15,7 @@ from .views import (
     ClubApplicationViewSet,
     ClubCalendarFeedView,
     ClubRenewalViewSet,
+    ContentReportViewSet,
     CourseAttendanceSummaryView,
     DeepLinkViewSet,
     EventAttendanceCsvView,
@@ -55,6 +56,7 @@ router.register(r"deep-links", DeepLinkViewSet, basename="deep-link")
 router.register(r"terms", TermViewSet, basename="term")
 router.register(r"applications", ClubApplicationViewSet, basename="club-application")
 router.register(r"renewals", ClubRenewalViewSet, basename="club-renewal")
+router.register(r"content-reports", ContentReportViewSet, basename="content-report")
 
 urlpatterns = [
     path("theme/", ThemeView.as_view(), name="theme"),

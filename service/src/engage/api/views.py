@@ -55,12 +55,16 @@ from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import SimpleRateThrottle
+from rest_framework.throttling import BaseThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_own_account, export_user_data
-from engage.api.throttling import FailOpenScopedRateThrottle, FailOpenThrottleMixin
+from engage.api.throttling import (
+    ContentReportThrottle,
+    FailOpenScopedRateThrottle,
+    FailOpenThrottleMixin,
+)
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.badges.services import active_awards_for
@@ -132,6 +136,12 @@ from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role, lms_course_url
 from engage.lti.tool_keys import MissingToolKeyError
 from engage.media.services import MAX_UPLOAD_BYTES, upload_media
+from engage.moderation.models import ContentReport
+from engage.moderation.services import (
+    open_report_queue,
+    report_content,
+    resolve_content_reports,
+)
 from engage.notifications.models import Notification
 from engage.notifications.push import push_enabled
 from engage.notifications.services import (
@@ -240,6 +250,11 @@ from .serializers import (
     ClubRenewalSerializer,
     ClubRenewalStatusSerializer,
     ClubRenewalSubmitSerializer,
+    ContentReportCreateSerializer,
+    ContentReportQueueItemSerializer,
+    ContentReportResolvedSerializer,
+    ContentReportResolveSerializer,
+    ContentReportSerializer,
     CourseAttendanceSummarySerializer,
     CourseDataCourseSerializer,
     DeepLinkCandidateSerializer,
@@ -4661,6 +4676,108 @@ class EventSeriesViewSet(
         """
         user = cast(User, request.user)
         return self._series_response(publish_event_series(user, self.get_object()))
+
+
+class ContentReportViewSet(viewsets.GenericViewSet):
+    """File a report on an update, event or club, and for campus staff: the queue and resolution.
+
+    Anything the caller cannot see gets the same 404 as a missing item, so a reply never shows
+    whether hidden content exists.
+    """
+
+    queryset = ContentReport.objects.none()
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "post", "head", "options"]
+    lookup_value_regex = r"[0-9a-fA-F-]{36}"
+    # ``ContentReportThrottle`` reads this attribute, so the staff queue is not counted against it.
+    content_report_scope = "content_report"
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        """Add the per-account budget for filing reports. Other actions keep the default throttles.
+
+        Returns:
+            The throttles for this request.
+        """
+        throttles = super().get_throttles()
+        if self.action == "create":
+            throttles.append(ContentReportThrottle())
+        return throttles
+
+    @extend_schema(
+        request=ContentReportCreateSerializer,
+        responses={201: ContentReportSerializer},
+    )
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """File a report. One open report per member and item; a third one hides an update.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing the new report, with status 201.
+        """
+        user = cast(User, request.user)
+        serializer = ContentReportCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        report = report_content(
+            user,
+            data["target_type"],
+            data["target_id"],
+            reason=data["reason"],
+            details=data["details"],
+        )
+        return Response(
+            ContentReportSerializer(report).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(responses=ContentReportQueueItemSerializer(many=True))
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """List reported items that have open reports, for campus staff.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing one entry per reported item, newest report first.
+        """
+        queue = open_report_queue(cast(User, request.user))
+        return Response(ContentReportQueueItemSerializer(queue, many=True).data)
+
+    @extend_schema(
+        request=ContentReportResolveSerializer,
+        responses={200: ContentReportResolvedSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def resolve(self, request: Request, pk: str | None = None) -> Response:
+        """Resolve every open report on the item of this report (campus staff only).
+
+        Args:
+            request: The incoming HTTP request; body carries ``action`` and an optional ``note``.
+            pk: Any open report on the item.
+
+        Returns:
+            Response with the number of reports resolved.
+        """
+        user = cast(User, request.user)
+        if not user.is_staff:
+            raise PermissionDenied("Only campus staff can review reports.")
+        report = get_object_or_404(ContentReport, pk=pk)
+        serializer = ContentReportResolveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        resolved = resolve_content_reports(
+            user,
+            report,
+            action=data["action"],
+            note=data["note"],
+        )
+        return Response({"resolved": resolved})
 
 
 class DeepLinkUnavailable(APIException):

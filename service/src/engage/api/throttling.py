@@ -116,3 +116,24 @@ class ApiTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
         if not isinstance(token, ApiToken):
             return None
         return self.cache_format % {"scope": self.scope, "ident": str(token.pk)}
+
+
+class ContentReportThrottle(FailOpenScopedRateThrottle):
+    """Budget for filing content reports, counted per signed-in account instead of per client IP.
+
+    The view names its scope in ``content_report_scope``. The default scoped throttle reads
+    ``throttle_scope``, so a view's other actions are not counted against this budget.
+    """
+
+    scope_attr = "content_report_scope"
+
+    def get_ident(self, request: Request) -> str:
+        """Key the budget on the account, so members behind one campus address do not share it.
+
+        Args:
+            request: The DRF request being throttled. The view requires a signed-in user.
+
+        Returns:
+            The account key used in the throttle's cache key.
+        """
+        return f"user:{request.user.pk}"
