@@ -56,6 +56,9 @@ CLOCK_LEEWAY_SECONDS = 30
 RATE_LIMIT_ATTEMPTS = 10
 RATE_LIMIT_ADDRESS_ATTEMPTS = 30
 RATE_LIMIT_WINDOW_SECONDS = 60
+# Nudges are best-effort and the plugin already coalesces them, so they get their own budget.
+NUDGE_ATTEMPTS = 30
+NUDGE_ADDRESS_ATTEMPTS = 60
 JWKS_MAX_BYTES = 256 * 1024
 JWKS_TIMEOUT = (3.0, 5.0)
 JWKS_CACHE_TIMEOUT = 300
@@ -656,15 +659,20 @@ def _queue_sync(connector: Connector) -> None:
 
 
 @sensitive_variables("authorization", "body", "token")
-def _authenticate(authorization: str, body: bytes, client_address: str) -> LTIRegistration:
+def _authenticate(
+    authorization: str, body: bytes, client_address: str, *, channel: str = ""
+) -> LTIRegistration:
     """Verify a platform's bearer assertion over the exact body and refuse a replayed ``jti``.
 
-    Shared by the connect and disconnect pushes, so both are held to the same checks.
+    Shared by the connect, disconnect and nudge pushes, so all are held to the same checks. Each
+    channel other than the default has its own rate-limit buckets, so a burst on one endpoint
+    cannot use up the attempts that another one needs.
 
     Args:
         authorization: The ``Authorization`` header value.
         body: The raw request body, at most MAX_BODY_BYTES.
         client_address: The caller's address, for the pre-authentication rate limit.
+        channel: The endpoint's rate-limit namespace; empty for connect and disconnect.
 
     Returns:
         The registration that the assertion names.
@@ -674,9 +682,14 @@ def _authenticate(authorization: str, body: bytes, client_address: str) -> LTIRe
     """
     if len(body) > MAX_BODY_BYTES:
         raise ConnectError("too_large")
+    prefix, address_limit, registration_limit = (
+        (f"{channel}:", NUDGE_ADDRESS_ATTEMPTS, NUDGE_ATTEMPTS)
+        if channel
+        else ("", RATE_LIMIT_ADDRESS_ATTEMPTS, RATE_LIMIT_ATTEMPTS)
+    )
     # Pre-authentication limit per caller address: it bounds junk assertions and the JWKS fetches
     # they would trigger, without letting a stranger lock the real platform out.
-    _rate_limit(f"addr:{_digest(client_address or 'unknown')}", RATE_LIMIT_ADDRESS_ATTEMPTS)
+    _rate_limit(f"{prefix}addr:{_digest(client_address or 'unknown')}", address_limit)
     scheme, _, token = authorization.partition(" ")
     token = token.strip()
     if scheme.lower() != "bearer" or not token:
@@ -686,7 +699,7 @@ def _authenticate(authorization: str, body: bytes, client_address: str) -> LTIRe
     if registration is None:
         raise ConnectError("invalid_assertion")
     jti, expires_at = _verify_assertion(token, registration, body)
-    _rate_limit(f"reg:{registration.pk}", RATE_LIMIT_ATTEMPTS)
+    _rate_limit(f"{prefix}reg:{registration.pk}", registration_limit)
     try:
         with transaction.atomic():
             ConnectAssertion.objects.create(
