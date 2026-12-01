@@ -1315,16 +1315,16 @@ def test_launch_by_a_mirrored_learner_leaves_a_fresh_course_alone(connector: Con
 
 
 @pytest.mark.django_db
-def test_first_launch_after_a_login_link_still_syncs_for_the_space_membership(
+def test_first_login_link_queues_a_sync_for_the_space_membership(
     connector: Connector,
 ) -> None:
     """A rostered learner who logs in inside the sync debounce still gets a space membership.
 
-    The login links the ExternalUser row. link_external_users_for queues nothing for a course
-    synced under five minutes ago, so the learner is mirrored but has no membership in the space.
-    The launch must queue a sync, or the learner sees no spaces.
+    The login links the ExternalUser row for the first time. That link queues a launch sync even
+    though the course synced under five minutes ago, since the learner has no membership until a
+    sync runs.
     """
-    ctx, course = _launch_course(connector)
+    _ctx, course = _launch_course(connector)
     ext = ExternalUser.objects.create(
         connector=connector, external_user_id="link-id-1", username="rostered"
     )
@@ -1338,14 +1338,72 @@ def test_first_launch_after_a_login_link_still_syncs_for_the_space_membership(
         user=user,
         username="rostered",
     )
+
     link_external_users_for(account)
-    assert not SyncJob.objects.filter(course=course).exists()
 
-    note_launch(ctx, user=user)
+    queued = SyncJob.objects.get(course=course, status=SyncJob.Status.QUEUED)
+    assert queued.reason == SyncJob.Reason.LAUNCH
 
-    queued = SyncJob.objects.filter(course=course, status=SyncJob.Status.QUEUED)
-    assert queued.count() == 1
-    assert queued.get().reason == SyncJob.Reason.LAUNCH
+
+@pytest.mark.django_db
+def test_first_login_inside_the_debounce_gets_space_memberships_after_the_queued_sync(
+    connector: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first sign-in within five minutes of a sync still gets course and section memberships.
+
+    The sync mirrors the enrolment before the learner has a login, so no membership exists yet.
+    The first link queues a launch sync inside the debounce. Running that sync, with no scheduled
+    sync involved, creates the memberships in the course and section spaces.
+    """
+    remote_c = RemoteCourse(
+        external_id="course-v1:Campus+CS102+2026_T1",
+        title="Intro to CS II",
+        short_code="CS102",
+        starts_at=timezone.now(),
+        ends_at=None,
+    )
+    member = RemoteMember(username="dana", external_user_id="201")
+    adapter = FakeConnectorAdapter(
+        course=remote_c,
+        enrollments=[RemoteEnrollment(member=member, role="learner", is_active=True)],
+        groups=[RemoteGroup(kind="section", external_id="sec-a", name="A", members=(member,))],
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
+    course = Course.objects.create(
+        connector=connector,
+        external_id=remote_c.external_id,
+        title=remote_c.title,
+        short_code=remote_c.short_code,
+        tracked=True,
+    )
+    first_sync = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.MANUAL,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+    assert sync_course(first_sync).status == "succeeded"
+
+    user = resolve_provider_user(
+        connector.login_provider,
+        Profile(external_user_id="201", username="dana", email="dana@example.edu", name="Dana"),
+    )
+
+    launch = claim_next_job("worker-test", now=timezone.now())
+    assert launch is not None
+    assert launch.course_id == course.pk
+    assert launch.reason == SyncJob.Reason.LAUNCH
+    assert sync_course(launch).status == "succeeded"
+
+    course.refresh_from_db()
+    section = CourseGroup.objects.get(course=course, external_id="sec-a")
+    assert Membership.objects.filter(
+        organization_id=course.space_id, user=user, state=Membership.State.ACTIVE
+    ).exists()
+    assert Membership.objects.filter(
+        organization_id=section.space_id, user=user, state=Membership.State.ACTIVE
+    ).exists()
 
 
 @pytest.mark.django_db

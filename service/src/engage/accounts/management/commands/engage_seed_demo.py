@@ -669,10 +669,12 @@ class Command(BaseCommand):
             ]
             for user, role in members:
                 account = ProviderAccount.objects.get(provider=provider, user=user)
+                # Linked on creation, so link_external_users_for sees no first link and queues
+                # no launch sync for the seeded course.
                 external_user, _ = ExternalUser.objects.update_or_create(
                     connector=connector,
                     external_user_id=account.external_user_id,
-                    defaults={"username": account.username, "last_seen_at": now},
+                    defaults={"username": account.username, "last_seen_at": now, "user": user},
                 )
                 link_external_users_for(account)
                 enrollment, _ = Enrollment.objects.update_or_create(

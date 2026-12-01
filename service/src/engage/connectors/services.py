@@ -1958,7 +1958,9 @@ def link_external_users_for(account: ProviderAccount) -> int:
 
     Updates ExternalUser rows for the given provider and external user ID to
     point to account.user. If any linked tracked courses have a sync due,
-    enqueues a launch-reason sync job.
+    enqueues a launch-reason sync job. A first link also counts as due even inside the
+    debounce window: memberships are derived only by a sync, so the learner has none until
+    one runs.
 
     Args:
         account: The ProviderAccount instance that was authenticated.
@@ -1966,6 +1968,14 @@ def link_external_users_for(account: ProviderAccount) -> int:
     Returns:
         The number of ExternalUser records updated.
     """
+    first_link = (
+        ExternalUser.objects.filter(
+            connector__login_provider=account.provider,
+            external_user_id=account.external_user_id,
+        )
+        .exclude(user=account.user)
+        .exists()
+    )
     updated_count = ExternalUser.objects.filter(
         connector__login_provider=account.provider,
         external_user_id=account.external_user_id,
@@ -1985,7 +1995,7 @@ def link_external_users_for(account: ProviderAccount) -> int:
     jobs_to_create: list[SyncJob] = []
     debounce_threshold = now - datetime.timedelta(minutes=5)
     for course in tracked_courses:
-        if course.synced_at is None or course.synced_at <= debounce_threshold:
+        if first_link or course.synced_at is None or course.synced_at <= debounce_threshold:
             jobs_to_create.append(
                 SyncJob(
                     connector=course.connector,
