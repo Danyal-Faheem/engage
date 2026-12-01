@@ -156,8 +156,50 @@ def roster_is_visible_to(user: User | AnonymousUser | object, organization: Orga
     return True
 
 
+def _inactive_clubs_managed_by(user: User | AnonymousUser | object) -> QuerySet[Organization]:
+    """Return the inactive clubs a user may open to renew them.
+
+    Staff may open every inactive club. An officer may open the inactive clubs they hold a seat
+    in. Nobody else may open one.
+
+    Args:
+        user: The requesting user.
+
+    Returns:
+        QuerySet of inactive club Organizations.
+    """
+    inactive = Organization.objects.filter(
+        kind=Organization.Kind.CLUB, status=Organization.Status.INACTIVE
+    )
+    if _is_staff(user):
+        return inactive
+    if not isinstance(user, User):
+        return Organization.objects.none()
+    return inactive.filter(
+        pk__in=Membership.objects.filter(
+            user=user, role=Membership.Role.OFFICER, state=Membership.State.ACTIVE
+        ).values("organization")
+    )
+
+
+def is_active_officer(user: User | AnonymousUser | object, organization: Organization) -> bool:
+    """Check whether a user holds an active officer seat in an organization.
+
+    Args:
+        user: The requesting user.
+        organization: The club to check.
+
+    Returns:
+        True if the user is a live, active officer of the club.
+    """
+    return _active_officer(user, organization)
+
+
 def visible_organizations_for(
-    user: User | AnonymousUser | object, *, include_former_course_spaces: bool = False
+    user: User | AnonymousUser | object,
+    *,
+    include_former_course_spaces: bool = False,
+    include_managed_inactive: bool = False,
 ) -> QuerySet[Organization]:
     """Return active organizations visible to the given user.
 
@@ -169,11 +211,19 @@ def visible_organizations_for(
         include_former_course_spaces: Also include course spaces the user left, so the leaver
             can open one and read membership_status "left". Used for a single-object read only,
             never for lists, so the space does not reappear in the leaver's directory.
+        include_managed_inactive: Also include inactive clubs the user may renew (see
+            ``_inactive_clubs_managed_by``). Used for a single-object read or renewal only, never
+            for lists, so an inactive club stays out of the directory.
 
     Returns:
         QuerySet of visible Organization instances.
     """
     queryset = Organization.objects.filter(status=Organization.Status.ACTIVE)
+    if include_managed_inactive:
+        managed = _inactive_clubs_managed_by(user)
+        queryset = Organization.objects.filter(
+            Q(status=Organization.Status.ACTIVE) | Q(pk__in=managed.values("pk"))
+        )
     if not getattr(user, "is_authenticated", False):
         return queryset.filter(visibility=Organization.Visibility.LISTED)
     if _is_staff(user):
@@ -2600,6 +2650,18 @@ def _lock_live_users(users: Iterable[User]) -> list[User]:
         if locked.is_active and locked.deleted_at is None:
             live.append(locked)
     return live
+
+
+def can_start_club_application(user: User | AnonymousUser | object) -> bool:
+    """Report whether a user may start a club application under the campus setting.
+
+    Args:
+        user: The user to check.
+
+    Returns:
+        True when applications are open to everyone, or the user is campus staff.
+    """
+    return settings.ENGAGE_CLUB_APPLICATIONS == "open" or _is_staff(user)
 
 
 def _application_is_open_to_apply(actor: User) -> None:

@@ -135,21 +135,29 @@ from engage.organizations.models import (
     Membership,
     OfficerPosition,
     Organization,
+    OrganizationApplication,
+    OrganizationRenewal,
     Term,
 )
 from engage.organizations.services import (
     ANNOUNCEMENT_FEED_LIMIT,
+    _is_staff,
+    add_application_founder,
     appoint_officer,
     approve_membership,
     archive_organization,
     associate_organization,
     can_manage_organization,
+    can_start_club_application,
+    confirm_application_founder,
+    create_club_application,
     create_officer_position,
     create_organization,
     decline_membership,
     delete_officer_position,
     edit_announcement,
     follow_organization,
+    is_active_officer,
     leave_membership,
     list_officer_positions,
     managed_organizations_for,
@@ -158,13 +166,20 @@ from engage.organizations.services import (
     remove_announcement,
     remove_member,
     remove_officer_role,
+    renewal_status_for,
     request_membership,
     restore_membership,
+    review_club_application,
+    review_club_renewal,
     roster_is_visible_to,
+    submit_club_application,
+    submit_club_renewal,
     unfollow_organization,
+    update_club_application,
     update_officer_position,
     update_organization,
     visible_announcements_for,
+    visible_applications_for,
     visible_organizations_for,
 )
 from engage.search import SEARCH_RANK, text_search
@@ -183,6 +198,14 @@ from .serializers import (
     AuthMeSerializer,
     CalendarTokenResponseSerializer,
     CheckInDisplaySerializer,
+    ClubApplicationFounderAddSerializer,
+    ClubApplicationReviewSerializer,
+    ClubApplicationSerializer,
+    ClubApplicationWriteSerializer,
+    ClubRenewalReviewSerializer,
+    ClubRenewalSerializer,
+    ClubRenewalStatusSerializer,
+    ClubRenewalSubmitSerializer,
     CourseAttendanceSummarySerializer,
     CourseDataCourseSerializer,
     DeepLinkCandidateSerializer,
@@ -382,6 +405,7 @@ class AuthMeView(APIView):
         for context in contexts_data:
             context["course_space"] = spaces.get(str(context["id"]))
         data["contexts"] = contexts_data
+        data["can_start_club"] = can_start_club_application(user)
         data["manages_organizations"] = [
             {"id": str(org.pk), "slug": org.slug, "name": org.name}
             for org in managed_organizations_for(user)
@@ -1472,7 +1496,11 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Organization.objects.none()
         user = cast(User, self.request.user)
-        qs = visible_organizations_for(user, include_former_course_spaces=self.action == "retrieve")
+        qs = visible_organizations_for(
+            user,
+            include_former_course_spaces=self.action == "retrieve",
+            include_managed_inactive=self.action in {"retrieve", "renewal"},
+        )
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -1671,6 +1699,58 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             raise NotFound("No active or pending membership found in this organization.")
         left = leave_membership(user, membership)
         return Response(MembershipSerializer(left, context={"request": request}).data)
+
+    @extend_schema(
+        request=ClubRenewalSubmitSerializer,
+        responses={status.HTTP_200_OK: ClubRenewalStatusSerializer},
+    )
+    @action(detail=True, methods=["get", "post"], url_path="renewal")
+    def renewal(self, request: Request, pk: str | None = None) -> Response:
+        """Read a club's renewal position, or submit its renewal for the current term.
+
+        Only an active officer of the club may submit. Its officers and campus staff may read it.
+        Staff approve or decline the renewal in the review queue.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response with the club status, the term, whether the window is open, the grace end, the
+            club's renewal and whether the caller may submit.
+
+        Raises:
+            PermissionDenied: If the caller reads without being an officer or staff.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        if request.method == "POST":
+            serializer = ClubRenewalSubmitSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            submit_club_renewal(
+                user, org, officers_confirmed=serializer.validated_data["officers_confirmed"]
+            )
+        elif not can_manage_organization(user, org):
+            raise PermissionDenied("Only the club's officers and campus staff can see its renewal.")
+        fresh = Organization.objects.get(pk=org.pk)
+        position = renewal_status_for(fresh)
+        renewed = position.renewal
+        can_submit = (
+            is_active_officer(user, fresh)
+            and position.window_open
+            and fresh.kind == Organization.Kind.CLUB
+            and fresh.status != Organization.Status.ARCHIVED
+            and (renewed is None or renewed.status == OrganizationRenewal.Status.DECLINED)
+        )
+        payload = {
+            "club_status": fresh.status,
+            "term": position.term,
+            "window_open": position.window_open,
+            "grace_ends_on": position.grace_ends_on,
+            "can_submit": can_submit,
+            "renewal": renewed,
+        }
+        return Response(ClubRenewalStatusSerializer(payload).data)
 
     @extend_schema(
         request=None,
@@ -2348,6 +2428,300 @@ class TermViewSet(viewsets.ReadOnlyModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Term.objects.none()
         return Term.objects.all()
+
+
+def _application_service_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """Rename the API's application fields to the names the service takes.
+
+    Args:
+        data: Validated input from ClubApplicationWriteSerializer.
+
+    Returns:
+        The same values keyed by the service's keyword names.
+    """
+    fields = dict(data)
+    if "proposed_name" in fields:
+        fields["name"] = fields.pop("proposed_name")
+    if "proposed_slug" in fields:
+        fields["slug"] = fields.pop("proposed_slug")
+    return fields
+
+
+class ClubApplicationViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Club applications: start and edit a draft, add founders, send it to staff, and review it.
+
+    A person sees their own applications and the ones they are a founder of. Staff see all of
+    them. Anyone else gets a 404, so a stranger cannot tell that a draft exists.
+    """
+
+    queryset = OrganizationApplication.objects.none()
+    permission_classes = [IsAuthenticated]
+    filter_backends: list[Any] = []
+    http_method_names = ["get", "post", "patch", "head", "options"]
+
+    def get_queryset(self) -> QuerySet[OrganizationApplication]:
+        """Return the applications the caller may read, newest first.
+
+        Returns:
+            Visible applications with founders and the created club loaded. The list may be
+            narrowed with ``?status=``.
+        """
+        if getattr(self, "swagger_fake_view", False):
+            return OrganizationApplication.objects.none()
+        user = cast(User, self.request.user)
+        queryset = (
+            visible_applications_for(user)
+            .select_related("created_organization")
+            .prefetch_related("founders__user")
+        )
+        requested = self.request.query_params.get("status")
+        if self.action == "list" and requested:
+            queryset = queryset.filter(status=requested)
+        return queryset.order_by("-created_at", "id")
+
+    def get_serializer_class(self) -> type:
+        """Pick the input shape for writes and the read shape otherwise.
+
+        Returns:
+            The serializer class for the action.
+        """
+        if self.action in {"create", "partial_update"}:
+            return ClubApplicationWriteSerializer
+        return ClubApplicationSerializer
+
+    def _respond(
+        self, application_pk: uuid.UUID, http_status: int = status.HTTP_200_OK
+    ) -> Response:
+        """Serialize an application as it is now, with the caller's permissions.
+
+        Args:
+            application_pk: The application's primary key.
+            http_status: The HTTP status to return.
+
+        Returns:
+            Response containing the application.
+        """
+        fresh = self.get_queryset().get(pk=application_pk)
+        return Response(
+            ClubApplicationSerializer(fresh, context=self.get_serializer_context()).data,
+            status=http_status,
+        )
+
+    @extend_schema(
+        request=ClubApplicationWriteSerializer,
+        responses={status.HTTP_201_CREATED: ClubApplicationSerializer},
+    )
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Start a club application as a draft. The caller becomes its first founder.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing the new draft, with status 201.
+        """
+        serializer = ClubApplicationWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        application = create_club_application(
+            cast(User, request.user), **_application_service_fields(serializer.validated_data)
+        )
+        return self._respond(application.pk, status.HTTP_201_CREATED)
+
+    @extend_schema(
+        request=ClubApplicationWriteSerializer,
+        responses={status.HTTP_200_OK: ClubApplicationSerializer},
+    )
+    def partial_update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Change a draft, or an application that staff sent back, as its submitter.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing the updated application.
+        """
+        application = self.get_object()
+        serializer = ClubApplicationWriteSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        update_club_application(
+            cast(User, request.user),
+            application,
+            **_application_service_fields(serializer.validated_data),
+        )
+        return self._respond(application.pk)
+
+    @extend_schema(
+        request=ClubApplicationFounderAddSerializer,
+        responses={status.HTTP_201_CREATED: ClubApplicationSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def founders(self, request: Request, pk: str | None = None) -> Response:
+        """Add a founder by the exact email of their account. The founder is asked to confirm.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Application primary key.
+
+        Returns:
+            Response containing the application, with status 201.
+        """
+        application = self.get_object()
+        serializer = ClubApplicationFounderAddSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        add_application_founder(
+            cast(User, request.user), application, email=serializer.validated_data["email"]
+        )
+        return self._respond(application.pk, status.HTTP_201_CREATED)
+
+    @extend_schema(request=None, responses={status.HTTP_200_OK: ClubApplicationSerializer})
+    @action(detail=True, methods=["post"])
+    def confirm(self, request: Request, pk: str | None = None) -> Response:
+        """Confirm that the caller is a founder of this application.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Application primary key.
+
+        Returns:
+            Response containing the application.
+        """
+        application = self.get_object()
+        confirm_application_founder(cast(User, request.user), application)
+        return self._respond(application.pk)
+
+    @extend_schema(request=None, responses={status.HTTP_200_OK: ClubApplicationSerializer})
+    @action(detail=True, methods=["post"])
+    def submit(self, request: Request, pk: str | None = None) -> Response:
+        """Send a draft, or an application with requested changes, to staff for review.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Application primary key.
+
+        Returns:
+            Response containing the submitted application.
+        """
+        application = self.get_object()
+        submit_club_application(cast(User, request.user), application)
+        return self._respond(application.pk)
+
+    @extend_schema(
+        request=ClubApplicationReviewSerializer,
+        responses={status.HTTP_200_OK: ClubApplicationSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def review(self, request: Request, pk: str | None = None) -> Response:
+        """Approve, send back for changes, or decline a submitted application. Staff only.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Application primary key.
+
+        Returns:
+            Response containing the decided application.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+        """
+        user = cast(User, request.user)
+        if not _is_staff(user):
+            raise PermissionDenied("Only campus staff can review club applications.")
+        application = self.get_object()
+        serializer = ClubApplicationReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        review_club_application(
+            user,
+            application,
+            decision=serializer.validated_data["decision"],
+            comment=serializer.validated_data["comment"],
+        )
+        return self._respond(application.pk)
+
+
+class ClubRenewalViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Club renewals for campus staff: the review queue, and approve or decline."""
+
+    queryset = OrganizationRenewal.objects.none()
+    permission_classes = [IsAuthenticated]
+    filter_backends: list[Any] = []
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self) -> QuerySet[OrganizationRenewal]:
+        """Return every renewal, newest first.
+
+        Returns:
+            Renewals with their club and term loaded.
+        """
+        if getattr(self, "swagger_fake_view", False):
+            return OrganizationRenewal.objects.none()
+        return OrganizationRenewal.objects.select_related("organization", "term").order_by(
+            "-submitted_at", "id"
+        )
+
+    @extend_schema(responses={status.HTTP_200_OK: ClubRenewalSerializer(many=True)})
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """List renewals by status, defaulting to those awaiting review. Staff only.
+
+        Args:
+            request: The incoming HTTP request. ``status`` narrows the list.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            A page of renewals.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+        """
+        if not _is_staff(cast(User, request.user)):
+            raise PermissionDenied("Only campus staff can see club renewals.")
+        requested = request.query_params.get("status", OrganizationRenewal.Status.SUBMITTED)
+        queryset = self.get_queryset().filter(status=requested)
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(ClubRenewalSerializer(page, many=True).data)
+        return Response(ClubRenewalSerializer(queryset, many=True).data)
+
+    @extend_schema(
+        request=ClubRenewalReviewSerializer,
+        responses={status.HTTP_200_OK: ClubRenewalSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def review(self, request: Request, pk: str | None = None) -> Response:
+        """Approve or decline a submitted renewal. Staff only.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Renewal primary key.
+
+        Returns:
+            Response containing the decided renewal.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+        """
+        user = cast(User, request.user)
+        if not _is_staff(user):
+            raise PermissionDenied("Only campus staff can review club renewals.")
+        renewal = self.get_object()
+        serializer = ClubRenewalReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        decided = review_club_renewal(
+            user,
+            renewal,
+            decision=serializer.validated_data["decision"],
+            comment=serializer.validated_data["comment"],
+        )
+        return Response(ClubRenewalSerializer(decided).data)
 
 
 def _flag_param(params: Mapping[str, str], name: str) -> bool:

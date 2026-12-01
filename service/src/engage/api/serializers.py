@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -29,18 +30,25 @@ from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
     ANNOUNCEMENT_TITLE_MAX_LENGTH,
+    CLUB_APPLICATION_ADVISOR_MAX_LENGTH,
+    CLUB_APPLICATION_PURPOSE_MAX_LENGTH,
+    CLUB_REVIEW_COMMENT_MAX_LENGTH,
     HANDOVER_NOTES_MAX_LENGTH,
     OFFICER_POSITION_TITLE_MAX_LENGTH,
     Announcement,
+    ApplicationFounder,
     Membership,
     OfficerPosition,
     Organization,
+    OrganizationApplication,
+    OrganizationRenewal,
     Term,
 )
 from engage.organizations.services import (
     _is_staff,
     announcement_can_edit,
     announcement_can_remove,
+    can_start_club_application,
 )
 
 
@@ -98,6 +106,7 @@ class AuthMeSerializer(UserMeSerializer):
     context_title = serializers.CharField(read_only=True, allow_null=True)
     contexts = UserContextSerializer(many=True, read_only=True)
     manages_organizations = ManagedOrganizationSerializer(many=True, read_only=True)
+    can_start_club = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -107,8 +116,20 @@ class AuthMeSerializer(UserMeSerializer):
             "context_title",
             "contexts",
             "manages_organizations",
+            "can_start_club",
         )
         read_only_fields = fields
+
+    def get_can_start_club(self, obj: User) -> bool:
+        """Report whether this user may start a club application under the campus setting.
+
+        Args:
+            obj: The current user.
+
+        Returns:
+            True when applications are open to everyone, or the user is campus staff.
+        """
+        return can_start_club_application(obj)
 
 
 class OrganizationShortSerializer(serializers.ModelSerializer):
@@ -1514,4 +1535,282 @@ class OfficerPositionEditSerializer(serializers.Serializer[dict[str, Any]]):
     is_primary_contact = serializers.BooleanField(required=False)
     handover_notes = serializers.CharField(
         max_length=HANDOVER_NOTES_MAX_LENGTH, required=False, allow_blank=True
+    )
+
+
+class ClubApplicationFounderSerializer(serializers.ModelSerializer):
+    """A founder of a club application: their display name and whether they have confirmed.
+
+    Email addresses are never shown here, so a founder list cannot be used to look people up.
+    """
+
+    display_name = serializers.CharField(source="user.display_name", read_only=True)
+    is_me = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ApplicationFounder
+        fields = ("id", "display_name", "confirmed_at", "is_me")
+        read_only_fields = fields
+
+    def get_is_me(self, obj: ApplicationFounder) -> bool:
+        """Report whether this founder row is the requesting user's own.
+
+        Args:
+            obj: The founder row.
+
+        Returns:
+            True when the row belongs to the requesting user.
+        """
+        request = self.context.get("request")
+        return request is not None and request.user.pk == obj.user_id
+
+
+class _ClubApplicationViewer:
+    """Works out what the requesting user may do with one application, from its loaded founders."""
+
+    def __init__(self, application: OrganizationApplication, user: Any) -> None:
+        """Remember the application and the requesting user.
+
+        Args:
+            application: The application, with its founders prefetched.
+            user: The requesting user, or an anonymous user.
+        """
+        self.application = application
+        self.user = user
+        self.is_authenticated = bool(getattr(user, "is_authenticated", False))
+        self.is_submitter = self.is_authenticated and application.submitted_by_id == user.pk
+        self.founder_row = (
+            next((f for f in application.founders.all() if f.user_id == user.pk), None)
+            if self.is_authenticated
+            else None
+        )
+        self.editable = application.status in {
+            OrganizationApplication.Status.DRAFT,
+            OrganizationApplication.Status.CHANGES_REQUESTED,
+        }
+
+
+class ClubApplicationSerializer(serializers.ModelSerializer):
+    """Read shape of a club application, with what the requesting user may do next."""
+
+    founders = ClubApplicationFounderSerializer(many=True, read_only=True)
+    club_slug = serializers.SerializerMethodField()
+    confirmed_founder_count = serializers.SerializerMethodField()
+    minimum_founders = serializers.SerializerMethodField()
+    is_submitter = serializers.SerializerMethodField()
+    can_edit = serializers.SerializerMethodField()
+    can_confirm = serializers.SerializerMethodField()
+    can_review = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OrganizationApplication
+        fields = (
+            "id",
+            "proposed_name",
+            "proposed_slug",
+            "purpose",
+            "category",
+            "advisor_name",
+            "advisor_email",
+            "status",
+            "review_comment",
+            "club_slug",
+            "submitted_at",
+            "reviewed_at",
+            "created_at",
+            "updated_at",
+            "founders",
+            "confirmed_founder_count",
+            "minimum_founders",
+            "is_submitter",
+            "can_edit",
+            "can_confirm",
+            "can_review",
+        )
+        read_only_fields = fields
+
+    def _viewer(self, obj: OrganizationApplication) -> _ClubApplicationViewer:
+        """Return the viewer helper for one application, built once per object.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            The helper that answers what the requesting user may do.
+        """
+        request = self.context.get("request")
+        user = request.user if request is not None else None
+        return _ClubApplicationViewer(obj, user)
+
+    def get_club_slug(self, obj: OrganizationApplication) -> str | None:
+        """Return the web address of the club this application created, once approved.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            The club's slug, or None before approval.
+        """
+        club = obj.created_organization
+        return club.slug if club is not None else None
+
+    def get_confirmed_founder_count(self, obj: OrganizationApplication) -> int:
+        """Count the founders who have confirmed, the submitter included.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            The number of confirmed founder rows.
+        """
+        return sum(1 for founder in obj.founders.all() if founder.confirmed_at is not None)
+
+    def get_minimum_founders(self, obj: OrganizationApplication) -> int:
+        """Return the number of confirmed founders a submission needs.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            The campus setting for the founder minimum.
+        """
+        return int(settings.ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS)
+
+    def get_is_submitter(self, obj: OrganizationApplication) -> bool:
+        """Report whether the requesting user started this application.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            True for the submitter.
+        """
+        return self._viewer(obj).is_submitter
+
+    def get_can_edit(self, obj: OrganizationApplication) -> bool:
+        """Report whether the requesting user may edit and send this application now.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            True for the submitter while the application is a draft or has requested changes.
+        """
+        viewer = self._viewer(obj)
+        return viewer.is_submitter and viewer.editable
+
+    def get_can_confirm(self, obj: OrganizationApplication) -> bool:
+        """Report whether the requesting user is a founder still to confirm.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            True when the user is an unconfirmed founder and the application is still open.
+        """
+        viewer = self._viewer(obj)
+        return (
+            viewer.editable
+            and viewer.founder_row is not None
+            and viewer.founder_row.confirmed_at is None
+        )
+
+    def get_can_review(self, obj: OrganizationApplication) -> bool:
+        """Report whether the requesting user may decide this application.
+
+        Args:
+            obj: The application.
+
+        Returns:
+            True for campus staff while the application is awaiting review.
+        """
+        viewer = self._viewer(obj)
+        return (
+            bool(getattr(viewer.user, "is_staff", False))
+            and obj.status == OrganizationApplication.Status.SUBMITTED
+        )
+
+
+class ClubApplicationWriteSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for starting or changing a club application. Partial updates are allowed."""
+
+    proposed_name = serializers.CharField(max_length=255)
+    proposed_slug = serializers.SlugField(max_length=120)
+    purpose = serializers.CharField(
+        max_length=CLUB_APPLICATION_PURPOSE_MAX_LENGTH, required=False, allow_blank=True
+    )
+    category = serializers.ChoiceField(choices=Organization.Category.choices, required=False)
+    advisor_name = serializers.CharField(
+        max_length=CLUB_APPLICATION_ADVISOR_MAX_LENGTH, required=False, allow_blank=True
+    )
+    advisor_email = serializers.EmailField(required=False, allow_blank=True)
+
+
+class ClubApplicationFounderAddSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for adding a founder by the exact email address of their account."""
+
+    email = serializers.EmailField()
+
+
+class ClubApplicationReviewSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for a staff decision on a submitted club application."""
+
+    decision = serializers.ChoiceField(choices=["approve", "request_changes", "decline"])
+    comment = serializers.CharField(
+        max_length=CLUB_REVIEW_COMMENT_MAX_LENGTH, required=False, allow_blank=True, default=""
+    )
+
+
+class ClubRenewalOrganizationSerializer(serializers.ModelSerializer):
+    """The club a renewal belongs to, in the staff review queue."""
+
+    class Meta:
+        model = Organization
+        fields = ("slug", "name", "status")
+        read_only_fields = fields
+
+
+class ClubRenewalSerializer(serializers.ModelSerializer):
+    """Read shape of a club renewal for a term."""
+
+    organization = ClubRenewalOrganizationSerializer(read_only=True)
+    term = TermSerializer(read_only=True)
+
+    class Meta:
+        model = OrganizationRenewal
+        fields = (
+            "id",
+            "status",
+            "organization",
+            "term",
+            "comment",
+            "submitted_at",
+            "reviewed_at",
+        )
+        read_only_fields = fields
+
+
+class ClubRenewalStatusSerializer(serializers.Serializer[dict[str, Any]]):
+    """A club's renewal position for the current term, as its officers see it."""
+
+    club_status = serializers.CharField(read_only=True)
+    term = TermSerializer(read_only=True, allow_null=True)
+    window_open = serializers.BooleanField(read_only=True)
+    grace_ends_on = serializers.DateField(read_only=True, allow_null=True)
+    can_submit = serializers.BooleanField(read_only=True)
+    renewal = ClubRenewalSerializer(read_only=True, allow_null=True)
+
+
+class ClubRenewalSubmitSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for submitting a renewal. The officer must confirm the officers are up to date."""
+
+    officers_confirmed = serializers.BooleanField()
+
+
+class ClubRenewalReviewSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for a staff decision on a submitted renewal."""
+
+    decision = serializers.ChoiceField(choices=["approve", "decline"])
+    comment = serializers.CharField(
+        max_length=CLUB_REVIEW_COMMENT_MAX_LENGTH, required=False, allow_blank=True, default=""
     )

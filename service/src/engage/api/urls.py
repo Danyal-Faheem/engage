@@ -11,7 +11,9 @@ from .views import (
     CalendarTokenRevokeView,
     CalendarTokenView,
     CampusCalendarFeedView,
+    ClubApplicationViewSet,
     ClubCalendarFeedView,
+    ClubRenewalViewSet,
     CourseAttendanceSummaryView,
     DeepLinkViewSet,
     EventAttendanceCsvView,
@@ -42,6 +44,8 @@ router.register(r"events", EventViewSet, basename="event")
 router.register(r"event-series", EventSeriesViewSet, basename="event-series")
 router.register(r"deep-links", DeepLinkViewSet, basename="deep-link")
 router.register(r"terms", TermViewSet, basename="term")
+router.register(r"applications", ClubApplicationViewSet, basename="club-application")
+router.register(r"renewals", ClubRenewalViewSet, basename="club-renewal")
 
 urlpatterns = [
     path("theme/", ThemeView.as_view(), name="theme"),
