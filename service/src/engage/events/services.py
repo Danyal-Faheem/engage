@@ -9,11 +9,12 @@ import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.db.models import Count, Exists, Max, OuterRef, Q, QuerySet, Subquery, Sum
@@ -66,10 +67,6 @@ from .recurrence import (
     to_local,
     upcoming_horizon,
 )
-
-if TYPE_CHECKING:
-    from django.contrib.auth.models import AnonymousUser
-
 
 logger = logging.getLogger(__name__)
 
@@ -250,11 +247,53 @@ def _event_webhook_data(event: Event) -> dict[str, Any]:
     }
 
 
+def _publicly_visible_event(event_id: UUID) -> bool:
+    """Say whether the anonymous public can see a published event, as the public API shows it.
+
+    This is the rule of ``visible_events_for`` for an anonymous visitor, narrowed to events of
+    clubs, so that a webhook never carries what a token could not read.
+
+    Args:
+        event_id: The event to check.
+
+    Returns:
+        True when the event is published, for campus, and hosted by a listed, active club.
+    """
+    return (
+        visible_events_for(AnonymousUser())
+        .filter(pk=event_id, organization__kind=Organization.Kind.CLUB)
+        .exists()
+    )
+
+
+def _listed_club_event(event: Event) -> bool:
+    """Say whether an event's audience and host are public, whatever the event's status is.
+
+    A cancelled event is no longer visible to the public, but its cancellation is still news to a
+    receiver that was told about the publish. So this checks what makes an event public, not its
+    status.
+
+    Args:
+        event: The saved event, with its organization.
+
+    Returns:
+        True when the event is for campus, and its host is a listed, active club.
+    """
+    organization = event.organization
+    return (
+        event.audience == Event.Audience.CAMPUS
+        and organization.kind == Organization.Kind.CLUB
+        and organization.visibility == Organization.Visibility.LISTED
+        and organization.status == Organization.Status.ACTIVE
+    )
+
+
 def _announce_event_change(event: Event, old_status: str, *, calendar_changed: bool) -> None:
     """Queue the webhook for a change to an event's public state, once the change commits.
 
     A publish, a cancellation and an edit to a live event are announced. Edits to drafts and to
-    events waiting for review are not, because nothing public has changed.
+    events waiting for review are not, because nothing public has changed. Nothing is announced
+    for an event that the public could not see.
 
     Args:
         event: The saved event.
@@ -269,18 +308,26 @@ def _announce_event_change(event: Event, old_status: str, *, calendar_changed: b
         announced = WebhookEventType.EVENT_UPDATED
     else:
         return
+    if announced == WebhookEventType.EVENT_CANCELLED:
+        if not _listed_club_event(event):
+            return
+    elif not _publicly_visible_event(event.pk):
+        return
     emit_webhook_event(announced, object_id=str(event.pk), data=_event_webhook_data(event))
 
 
 def _announce_registration(registration: Registration, event_type: str) -> None:
     """Queue the webhook for a registration that was created or cancelled.
 
-    The payload carries the user id only, never the person's name or email.
+    The payload carries the user id only, never the person's name or email. Nothing is queued for
+    an event the public cannot see.
 
     Args:
         registration: The saved registration.
         event_type: ``registration.created`` or ``registration.cancelled``.
     """
+    if not _publicly_visible_event(registration.event_id):
+        return
     emit_webhook_event(
         event_type,
         object_id=str(registration.pk),
@@ -302,12 +349,16 @@ def _announce_attendance(
 ) -> None:
     """Queue the webhook for an attendance record that was recorded or voided.
 
+    Nothing is queued for an event the public cannot see.
+
     Args:
         attendance: The saved attendance record.
         event_id: The event the attendance belongs to.
         user_id: The attendee's user id.
         event_type: ``attendance.recorded`` or ``attendance.voided``.
     """
+    if not _publicly_visible_event(event_id):
+        return
     emit_webhook_event(
         event_type,
         object_id=str(attendance.pk),

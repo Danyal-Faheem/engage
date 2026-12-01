@@ -29,7 +29,7 @@ from engage.events.services import (
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB, create_webhook_endpoint
 from engage.jobs.models import Job
-from engage.organizations.models import Membership
+from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     approve_membership,
     create_organization,
@@ -294,3 +294,104 @@ def test_endpoints_hear_only_the_events_they_subscribe_to(
     _step(capture, cancel_event, staff, event)
     jobs = Job.objects.filter(kind=WEBHOOK_DELIVER_JOB)
     assert [job.payload["endpoint_id"] for job in jobs] == [str(cancel_only.pk)]
+
+
+@pytest.mark.django_db
+def test_members_only_events_and_their_people_are_not_announced(
+    staff: User,
+    learner: User,
+    every_event: WebhookEndpoint,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """Webhooks carry only what the anonymous public sees, so a members-only event is silent."""
+    capture = django_capture_on_commit_callbacks
+    club = create_organization(staff, slug="members-only-club", name="Members Only Club")
+    start = timezone.now() + timedelta(days=2)
+    event = create_event(
+        staff,
+        club,
+        title="Members only",
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+        audience=Event.Audience.MEMBER,
+    )
+
+    _step(capture, publish_event, staff, event)
+    _step(capture, update_event, staff, event, title="Members only, renamed")
+    assert _types() == []
+
+    membership = _step(capture, request_membership, club, learner)
+    if membership.state == Membership.State.PENDING:
+        membership = _step(capture, approve_membership, staff, membership)
+    before = len(_types())
+    registration = _step(capture, register_for_event, event, learner)
+    _step(capture, check_in_registration, staff, registration)
+    _step(capture, cancel_event, staff, event)
+
+    assert _types()[before:] == []
+
+
+@pytest.mark.django_db
+def test_unlisted_clubs_are_not_announced(
+    staff: User,
+    learner: User,
+    every_event: WebhookEndpoint,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """An unlisted club is not in the public directory, so its events and memberships are silent."""
+    capture = django_capture_on_commit_callbacks
+    club = create_organization(
+        staff,
+        slug="unlisted-club",
+        name="Unlisted Club",
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    start = timezone.now() + timedelta(days=2)
+    event = create_event(
+        staff,
+        club,
+        title="Unlisted open day",
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+    )
+
+    _step(capture, publish_event, staff, event)
+    _step(capture, update_event, staff, event, title="Unlisted open day, renamed")
+    _step(capture, cancel_event, staff, event)
+    _step(capture, request_membership, club, learner)
+
+    assert _types() == []
+
+
+@pytest.mark.django_db
+def test_course_spaces_are_not_announced_even_for_campus_events(
+    staff: User,
+    learner: User,
+    every_event: WebhookEndpoint,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """A listed course space can host a campus event, but it is not a club, so nothing is sent."""
+    capture = django_capture_on_commit_callbacks
+    space = create_organization(
+        staff,
+        slug="course-space-hooks",
+        name="Course Space Hooks",
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    start = timezone.now() + timedelta(days=2)
+    event = create_event(
+        staff,
+        space,
+        title="Course session",
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+        audience=Event.Audience.CAMPUS,
+    )
+
+    _step(capture, publish_event, staff, event)
+    registration = _step(capture, register_for_event, event, learner)
+    _step(capture, check_in_registration, staff, registration)
+    _step(capture, cancel_event, staff, event)
+    _step(capture, request_membership, space, learner)
+
+    assert _types() == []

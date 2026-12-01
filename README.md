@@ -707,6 +707,7 @@ Staff can let other systems read published campus events and listed clubs, and b
 
 - **Create:** Integrations → Webhook endpoints → Add. Enter an `https` URL that resolves only to public addresses. Plain `http`, loopback, private and link-local addresses, and URLs with credentials are refused. The signing secret is shown once, on the page after saving.
 - **Delivery:** each event is a `POST` with a JSON body to every active endpoint subscribed to its type. The body is signed, as described below. A `2xx` response is success. Any other response, a timeout, or a redirect is retried with backoff, 30 s, 60 s, 120 s and then 240 s, for five attempts in all. Redirects are not followed, and a request times out after 10 seconds.
+- **What is sent:** webhooks cover public clubs and campus events only, the same things an API token can read. An event is sent only when an anonymous visitor can see it: published, for campus, hosted by a listed, active club. Members-only events, unlisted clubs and course spaces are never sent, and neither are the registrations, check-ins and memberships that belong to them. A cancellation is sent for an event that was public before it was cancelled.
 - **Auto-disable:** after 10 consecutive deliveries fail for their last time, the endpoint is disabled and the change is audited. Staff re-enable it in admin, which clears the count. A delivery that succeeds resets the count.
 - **Headers:**
   - `Engage-Event`: the event type, for example `registration.created`.

@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, Q, QuerySet
@@ -51,9 +52,6 @@ from .models import (
     RecordShare,
     Term,
 )
-
-if TYPE_CHECKING:
-    from django.contrib.auth.models import AnonymousUser
 
 # Refusal for a membership write that would give a closed account a club seat or role. An account
 # is closed once it is erased or deactivated, and the write reads that from the locked user row.
@@ -756,10 +754,16 @@ def _announce_membership(membership: Membership) -> None:
     """Queue the webhook for a membership change, once the change commits.
 
     The payload carries ids, the state and the role. It never carries the member's name or email.
+    Only a listed, active club is announced, the same clubs the public API lists.
 
     Args:
         membership: The saved membership.
     """
+    listed_club = visible_organizations_for(AnonymousUser()).filter(
+        pk=membership.organization_id, kind=Organization.Kind.CLUB
+    )
+    if not listed_club.exists():
+        return
     emit_webhook_event(
         WebhookEventType.MEMBERSHIP_CHANGED,
         object_id=str(membership.pk),
