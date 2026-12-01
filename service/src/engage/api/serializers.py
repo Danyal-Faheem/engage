@@ -691,6 +691,15 @@ class EventWriteSerializer(serializers.ModelSerializer):
         read_only_fields = ("status",)
 
 
+class EventCreateSerializer(EventWriteSerializer):
+    """Create body: the event fields, plus RSVP questions saved in the same transaction."""
+
+    questions = EventQuestionWriteSerializer(many=True, required=False)
+
+    class Meta(EventWriteSerializer.Meta):
+        fields = (*EventWriteSerializer.Meta.fields, "questions")
+
+
 # Fields each edit scope may change. Anything else in a series PATCH is refused, not ignored.
 SERIES_OCCURRENCE_FIELDS = (
     "title",

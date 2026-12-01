@@ -172,6 +172,7 @@ from .serializers import (
     DeepLinkRespondRequestSerializer,
     DeepLinkRespondResponseSerializer,
     DeepLinkSessionSerializer,
+    EventCreateSerializer,
     EventDetailSerializer,
     EventListSerializer,
     EventQuestionSerializer,
@@ -2452,7 +2453,9 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         if self.action == "list":
             return EventListSerializer
-        if self.action in ("create", "update", "partial_update"):
+        if self.action == "create":
+            return EventCreateSerializer
+        if self.action in ("update", "partial_update"):
             return EventWriteSerializer
         return EventDetailSerializer
 
@@ -2471,9 +2474,6 @@ class EventViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        question_data = request.data.get("questions", []) if hasattr(request.data, "get") else []
-        questions = EventQuestionWriteSerializer(data=question_data, many=True)
-        questions.is_valid(raise_exception=True)
         event = create_event(
             actor=user,
             organization=data["organization"],
@@ -2490,7 +2490,7 @@ class EventViewSet(viewsets.ModelViewSet):
             waitlist_enabled=data.get("waitlist_enabled", False),
             waitlist_mode=data.get("waitlist_mode", Event.WaitlistMode.AUTO),
             offer_hours=data.get("offer_hours", 24),
-            questions=questions.validated_data,
+            questions=data.get("questions", []),
         )
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data,

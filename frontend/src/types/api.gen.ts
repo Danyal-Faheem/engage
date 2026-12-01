@@ -2209,6 +2209,28 @@ export interface components {
      * @enum {string}
      */
     EventCategoryEnum: "workshop" | "social" | "speaker" | "competition" | "meeting";
+    /** @description Create body: the event fields, plus RSVP questions saved in the same transaction. */
+    EventCreate: {
+      /** Format: uuid */
+      organization: string;
+      title: string;
+      description?: string;
+      category?: components["schemas"]["EventCategoryEnum"] | components["schemas"]["BlankEnum"];
+      readonly status: components["schemas"]["EventStatusEnum"];
+      audience?: components["schemas"]["AudienceEnum"];
+      /** Format: date-time */
+      starts_at: string;
+      /** Format: date-time */
+      ends_at: string;
+      timezone?: string;
+      location?: string;
+      /** Format: int64 */
+      capacity?: number | null;
+      waitlist_enabled?: boolean;
+      waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
+      offer_hours?: number;
+      questions?: components["schemas"]["EventQuestionWrite"][];
+    };
     /** @description Detailed serializer for campus event with caller registration state and PIN. */
     EventDetail: {
       /** Format: uuid */
@@ -3561,9 +3583,9 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["EventWrite"];
-        "application/x-www-form-urlencoded": components["schemas"]["EventWrite"];
-        "multipart/form-data": components["schemas"]["EventWrite"];
+        "application/json": components["schemas"]["EventCreate"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventCreate"];
+        "multipart/form-data": components["schemas"]["EventCreate"];
       };
     };
     responses: {
@@ -3572,7 +3594,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["EventWrite"];
+          "application/json": components["schemas"]["EventCreate"];
         };
       };
     };
