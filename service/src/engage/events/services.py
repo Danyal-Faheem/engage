@@ -1092,15 +1092,17 @@ def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
     A seat goes straight to REGISTERED when the mode is ``auto``, when the event has no capacity
     limit, or when it has started. Otherwise, in ``offer`` mode, the person becomes OFFERED until
     ``offer_expires_at``. A waitlisted person who has lost access to the event (for example a
-    members-only event after they leave the club) keeps their place but is skipped. Nothing
-    happens for an event that is not published or has ended.
+    members-only event after they leave the club) keeps their place but is skipped. When the event
+    has no capacity limit, people holding an open offer are seated too, since an offer then holds
+    nothing back. Open offers are first clamped to the start, so one can never outlast the event.
+    Nothing else happens for an event that is not published or has ended.
 
     Args:
         event: Locked Event, with ``organization`` loaded for the access and notification checks.
         now: Reference time for the end check and offer deadline. Defaults to the current time.
 
     Returns:
-        Number of waitlisted people promoted or offered a spot.
+        Number of people seated from the waitlist or from an open offer.
     """
     now = now or timezone.now()
     if event.status != Event.Status.PUBLISHED or event.ends_at <= now:
