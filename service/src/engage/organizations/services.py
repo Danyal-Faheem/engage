@@ -1202,8 +1202,9 @@ def appoint_officer(
     Raises:
         PermissionDenied: If actor is not campus staff, or the member account is inactive or erased.
         ValidationError: If member is not active, the organization is archived, the position is
-            not this club's, a position and a title are both given, or the seat has already ended.
-            An inactive club may take officers.
+            not this club's, a position and a title are both given, the seat has already ended, or
+            a course space is given a term, an end date or a position. An inactive club may take
+            officers.
     """
     lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
@@ -1213,6 +1214,12 @@ def appoint_officer(
         raise ValidationError("Only active members can become officers.")
     if locked.organization.status == Organization.Status.ARCHIVED:
         raise ValidationError("Archived organizations cannot appoint officers.")
+    if locked.organization.kind != Organization.Kind.CLUB and (
+        term is not None or ends_on is not None or position is not None
+    ):
+        raise ValidationError(
+            "Course spaces take an officer title only, not a term, end date or position."
+        )
     seated = _seat_position(locked, position, title)
     today = timezone.localdate()
     seat_ends = ends_on if ends_on is not None else (term.ends_on if term is not None else None)
@@ -1683,7 +1690,8 @@ def end_expired_officer_terms(*, today: date | None = None) -> int:
     """Demote officers whose seat has ended, then tell campus staff about clubs left empty.
 
     A seat ends on its own end date, or on its term's last day when it has no end date of its
-    own. The officer keeps the seat through that last day. Each officer is handled in its own
+    own. The officer keeps the seat through that last day. Only clubs have terms: a course space's
+    seats belong to the LMS sync and are never ended here. Each officer is handled in its own
     transaction, so one failure is logged and the others still end. A club left with no officers
     is still demoted, and campus staff get one notice that lists those clubs.
 
@@ -1695,7 +1703,11 @@ def end_expired_officer_terms(*, today: date | None = None) -> int:
     """
     day = today or timezone.localdate()
     candidates = list(
-        Membership.objects.filter(role=Membership.Role.OFFICER, state=Membership.State.ACTIVE)
+        Membership.objects.filter(
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+            organization__kind=Organization.Kind.CLUB,
+        )
         .filter(Q(ends_on__lt=day) | Q(ends_on__isnull=True, term__ends_on__lt=day))
         .order_by("pk")
         .values_list("pk", flat=True)[:OFFICER_TERM_BATCH_SIZE]

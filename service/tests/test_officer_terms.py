@@ -7,6 +7,7 @@ from functools import partial
 from typing import Any
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.utils import timezone
 
@@ -17,7 +18,9 @@ from engage.notifications.models import Notification, NotificationKind
 from engage.organizations import services as org_services
 from engage.organizations.models import Membership, Organization, Term
 from engage.organizations.services import (
+    appoint_officer,
     create_membership_for_staff,
+    create_officer_position,
     create_organization,
     end_expired_officer_terms,
 )
@@ -259,3 +262,52 @@ def test_the_digest_lists_inactive_clubs_but_not_archived_ones(
     digest = Notification.objects.get(user=staff, kind=NotificationKind.OFFICER_TERM_ENDED)
     assert "D4 Club" in digest.body
     assert "D4 Archived" not in digest.body
+
+
+def _course_space(staff: User, slug: str) -> Organization:
+    """A course space, whose seats belong to the LMS sync and never end by a club's term rules."""
+    return Organization.objects.create(
+        slug=slug, name=slug.title(), kind=Organization.Kind.COURSE_SPACE, created_by=staff
+    )
+
+
+@pytest.mark.django_db
+def test_the_end_of_a_term_never_demotes_a_course_space_officer(staff: User) -> None:
+    today = timezone.localdate()
+    space = _course_space(staff, "d4-space-ends")
+    holder = _officer(staff, space, "d4-space-holder@example.edu")
+    membership = _seat(holder, space, ends_on=today - timedelta(days=1))
+
+    assert end_expired_officer_terms(today=today) == 0
+
+    membership.refresh_from_db()
+    assert membership.role == Membership.Role.OFFICER
+    assert not AuditEvent.objects.filter(action="membership.role_changed").exists()
+
+
+@pytest.mark.django_db
+def test_a_course_space_takes_an_officer_title_but_no_term_end_or_position(
+    staff: User, club: Organization
+) -> None:
+    today = timezone.localdate()
+    space = _course_space(staff, "d4-space-appoint")
+    member = create_membership_for_staff(
+        staff, space, User.objects.create_user(email="d4-space-member@example.edu")
+    )
+    term = Term.objects.create(
+        name="D4 Term", starts_on=today - timedelta(days=5), ends_on=today + timedelta(days=60)
+    )
+    position = create_officer_position(staff, club, title="President")
+
+    with pytest.raises(ValidationError, match="Course spaces take an officer title only"):
+        appoint_officer(staff, member, term=term)
+    with pytest.raises(ValidationError, match="Course spaces take an officer title only"):
+        appoint_officer(staff, member, ends_on=today + timedelta(days=30))
+    with pytest.raises(ValidationError, match="Course spaces take an officer title only"):
+        appoint_officer(staff, member, position=position)
+    member.refresh_from_db()
+    assert member.role == Membership.Role.MEMBER
+
+    appointed = appoint_officer(staff, member, title="Teaching assistant")
+    assert appointed.role == Membership.Role.OFFICER
+    assert appointed.officer_title == "Teaching assistant"
