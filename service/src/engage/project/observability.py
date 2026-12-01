@@ -38,7 +38,9 @@ _SCRUB_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
-_ALLOWED_PROVIDER_KINDS: frozenset[str] = frozenset({"openedx", "moodle", "canvas", "oidc", "saml"})
+_ALLOWED_PROVIDER_KINDS: frozenset[str] = frozenset(
+    {"openedx", "moodle", "moodle_core", "canvas", "oidc", "saml"}
+)
 _ALLOWED_HTTP_METHODS: frozenset[str] = frozenset(
     {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 )

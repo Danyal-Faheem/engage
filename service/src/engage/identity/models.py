@@ -125,12 +125,13 @@ class LoginProvider(models.Model):
     PROVIDER_KINDS = [
         ("openedx", "Open edX"),
         ("moodle", "Moodle"),
+        ("moodle_core", "Moodle 5.3+ (core OAuth 2)"),
         ("canvas", "Canvas"),
         ("oidc", "OIDC (Institutional)"),
         ("saml", "SAML 2.0 (Institutional)"),
     ]
 
-    LMS_KINDS: ClassVar[frozenset[str]] = frozenset({"openedx", "moodle", "canvas"})
+    LMS_KINDS: ClassVar[frozenset[str]] = frozenset({"openedx", "moodle", "moodle_core", "canvas"})
     BLOCKED_ENV_VARS: ClassVar[frozenset[str]] = BLOCKED_SECRET_ENV_VARS
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -188,7 +189,7 @@ class LoginProvider(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=("kind", "base_url", "client_id"),
-                condition=models.Q(kind__in=("openedx", "moodle", "canvas")),
+                condition=models.Q(kind__in=("openedx", "moodle", "moodle_core", "canvas")),
                 name="identity_login_provider_lms_unique",
             ),
             models.UniqueConstraint(
@@ -197,7 +198,7 @@ class LoginProvider(models.Model):
                 name="identity_login_provider_oidc_unique",
             ),
             models.CheckConstraint(
-                condition=~models.Q(kind__in=("openedx", "moodle", "canvas"))
+                condition=~models.Q(kind__in=("openedx", "moodle", "moodle_core", "canvas"))
                 | (~models.Q(base_url="") & ~models.Q(client_id="")),
                 name="identity_login_provider_lms_required_fields",
             ),

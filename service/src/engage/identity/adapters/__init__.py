@@ -9,6 +9,7 @@ from engage.identity.models import LoginProvider
 from .base import LaunchSubjectCheck, OAuthAdapter, OAuthExchangeError, Profile
 from .canvas import CanvasOAuthAdapter, CanvasOAuthError
 from .moodle import MoodleOAuthAdapter, MoodleOAuthError
+from .moodle_core import MoodleCoreOAuthAdapter, MoodleCoreOAuthError
 from .oidc import OidcIdentityAdapter, OidcIdentityError
 from .openedx import OpenEdxOAuthAdapter, OpenEdxOAuthError
 
@@ -33,6 +34,8 @@ def get_adapter(provider: LoginProvider) -> OAuthAdapter:
         return OpenEdxOAuthAdapter(provider)
     if provider.kind == "moodle":
         return MoodleOAuthAdapter(provider)
+    if provider.kind == "moodle_core":
+        return MoodleCoreOAuthAdapter(provider)
     if provider.kind == "canvas":
         return CanvasOAuthAdapter(provider)
     if provider.kind == "oidc":
@@ -64,6 +67,8 @@ __all__ = [
     "CanvasOAuthAdapter",
     "CanvasOAuthError",
     "LaunchSubjectCheck",
+    "MoodleCoreOAuthAdapter",
+    "MoodleCoreOAuthError",
     "MoodleOAuthAdapter",
     "MoodleOAuthError",
     "OAuthAdapter",
