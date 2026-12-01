@@ -24,6 +24,7 @@ from PIL import Image, ImageOps, features
 
 from engage.accounts.models import User
 from engage.audit.services import record
+from engage.badges.models import BadgeClass
 from engage.organizations.models import Organization
 from engage.organizations.services import can_manage_organization
 
@@ -297,7 +298,10 @@ def _is_referenced(asset: MediaAsset) -> bool:
     Returns:
         True when an organization points at the asset.
     """
-    return Organization.objects.filter(Q(logo_id=asset.pk) | Q(cover_id=asset.pk)).exists()
+    in_organization = Organization.objects.filter(
+        Q(logo_id=asset.pk) | Q(cover_id=asset.pk)
+    ).exists()
+    return in_organization or BadgeClass.objects.filter(image_id=asset.pk).exists()
 
 
 def _is_expired(asset: MediaAsset, cutoff: datetime) -> bool:
@@ -352,7 +356,7 @@ def _purge_one(pk: uuid.UUID, cutoff: datetime) -> int:
 
 
 def purge_unreferenced_media(*, now: datetime, dry_run: bool = False) -> int:
-    """Delete assets that no organization uses and that have been orphaned for 30 days.
+    """Delete assets that no organization or badge uses and that have been orphaned for 30 days.
 
     An asset that was never attached expires 30 days after upload. Each candidate is locked and
     checked again before deletion, so an attach that wins the race keeps its asset.
@@ -365,10 +369,16 @@ def purge_unreferenced_media(*, now: datetime, dry_run: bool = False) -> int:
         The number of assets deleted, or the number that would be deleted.
     """
     cutoff = now - ORPHAN_RETENTION
-    candidates = MediaAsset.objects.filter(
-        Q(orphaned_at__lt=cutoff) | Q(orphaned_at__isnull=True, created_at__lt=cutoff)
-    ).filter(
-        ~Exists(Organization.objects.filter(Q(logo_id=OuterRef("pk")) | Q(cover_id=OuterRef("pk"))))
+    candidates = (
+        MediaAsset.objects.filter(
+            Q(orphaned_at__lt=cutoff) | Q(orphaned_at__isnull=True, created_at__lt=cutoff)
+        )
+        .filter(
+            ~Exists(
+                Organization.objects.filter(Q(logo_id=OuterRef("pk")) | Q(cover_id=OuterRef("pk")))
+            )
+        )
+        .filter(~Exists(BadgeClass.objects.filter(image_id=OuterRef("pk"))))
     )
     if dry_run:
         return candidates.count()

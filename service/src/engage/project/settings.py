@@ -117,6 +117,7 @@ INSTALLED_APPS = [
     "engage.audit",
     "engage.reports",
     "engage.media",
+    "engage.badges",
     "engage.api",
 ]
 
