@@ -15,8 +15,15 @@ from rest_framework.test import APIClient
 from engage.accounts.models import User
 from engage.accounts.privacy import export_user_data
 from engage.audit.models import AuditEvent
-from engage.events.models import Event, EventReview
-from engage.events.services import NEW_EVENT_FANOUT_JOB, create_event, publish_event, review_event
+from engage.events.models import Event, EventReview, EventSeries
+from engage.events.services import (
+    NEW_EVENT_FANOUT_JOB,
+    create_event,
+    create_event_series,
+    publish_event,
+    publish_event_series,
+    review_event,
+)
 from engage.jobs.models import Job
 from engage.notifications.models import Notification, NotificationKind
 from engage.organizations.models import Membership, Organization
@@ -272,3 +279,66 @@ def test_concurrent_approvals_record_one_decision_and_queue_one_notice(
     assert EventReview.objects.filter(event=waiting).count() == 1
     assert _fanout_jobs() == 1
     assert len(_review_notices(officer)) == 1
+
+
+def _next_tuesday() -> Any:
+    """Return 18:00 UTC on the first Tuesday at least two days from now, for a weekly series."""
+    day = timezone.now() + timedelta(days=2)
+    while day.weekday() != 1:
+        day += timedelta(days=1)
+    return day.replace(hour=18, minute=0, second=0, microsecond=0)
+
+
+@pytest.fixture
+def waiting_series(settings: Any, club: Organization, officer: User) -> EventSeries:
+    """A four-date weekly series an officer published under approval, so every date waits."""
+    settings.ENGAGE_EVENT_APPROVAL = "all"
+    start = _next_tuesday()
+    series = create_event_series(
+        officer,
+        club,
+        rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=4",
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
+        title="Weekly review",
+        event_timezone="UTC",
+    )
+    publish_event_series(officer, series)
+    return series
+
+
+def test_a_series_date_sent_back_is_resubmitted_on_its_own(
+    staff: User, officer: User, waiting_series: EventSeries
+) -> None:
+    """Publish all dates does nothing once the series is live, so the date is resubmitted alone."""
+    first = Event.objects.filter(series=waiting_series).order_by("starts_at").first()
+    assert first is not None
+    review_event(
+        staff, first, decision=EventReview.Decision.CHANGES_REQUESTED, comment="Fix the room."
+    )
+    first.refresh_from_db()
+    assert first.status == Event.Status.DRAFT
+
+    publish_event_series(officer, waiting_series)
+    first.refresh_from_db()
+    assert first.status == Event.Status.DRAFT
+
+    publish_event(officer, first)
+    first.refresh_from_db()
+    assert first.status == Event.Status.PENDING_REVIEW
+
+
+def test_approving_several_dates_of_a_series_queues_one_notice(
+    staff: User, waiting_series: EventSeries
+) -> None:
+    """Members hear about a series once, from the first date approved, not once per date."""
+    first, second, *_ = Event.objects.filter(series=waiting_series).order_by("starts_at")
+
+    review_event(staff, first, decision=EventReview.Decision.APPROVED)
+    review_event(staff, second, decision=EventReview.Decision.APPROVED)
+
+    for date in (first, second):
+        date.refresh_from_db()
+        assert date.status == Event.Status.PUBLISHED
+    assert EventReview.objects.filter(event__series=waiting_series).count() == 2
+    assert _fanout_jobs() == 1
