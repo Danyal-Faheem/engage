@@ -424,6 +424,19 @@ def _past(
     return event
 
 
+def _evening(now: datetime, days: int) -> datetime:
+    """Return 18:00 UTC on the day ``days`` from now, so the demo's upcoming dates read as evenings.
+
+    Args:
+        now: The current time, timezone aware.
+        days: Whole days from today.
+
+    Returns:
+        The evening start, timezone aware.
+    """
+    return (now + timedelta(days=days)).replace(hour=18, minute=0, second=0, microsecond=0)
+
+
 def _events(cast: Cast, clubs: Clubs) -> None:
     """Create the upcoming, live, cancelled and past events for both clubs.
 
@@ -459,7 +472,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         robotics,
         officer,
         title="Intro to ROS 2 Build Night",
-        starts_at=now + timedelta(days=3, hours=2),
+        starts_at=_evening(now, 3),
         hours=2,
         category=Event.Category.WORKSHOP,
         location="Room 204",
@@ -488,7 +501,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         robotics,
         officer,
         title="Future of AI in Space Robotics",
-        starts_at=now + timedelta(days=6, hours=2),
+        starts_at=_evening(now, 6),
         hours=2,
         category=Event.Category.SPEAKER,
         location="Auditorium B",
@@ -519,7 +532,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         culinary,
         cast.culinary_officer,
         title="Sourdough Starter Clinic",
-        starts_at=now + timedelta(days=4, hours=2),
+        starts_at=_evening(now, 4),
         hours=2,
         category=Event.Category.WORKSHOP,
         location="Kitchen 2, Student Union",
@@ -537,8 +550,8 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         defaults={
             "category": Event.Category.SOCIAL,
             "status": Event.Status.CANCELLED,
-            "starts_at": now + timedelta(days=7),
-            "ends_at": now + timedelta(days=7, hours=2),
+            "starts_at": _evening(now, 7),
+            "ends_at": _evening(now, 7) + timedelta(hours=2),
             "timezone": "UTC",
             "location": "Campus Quad Lawn",
             "description": "Cancelled because the quad lawn is being resurfaced.",
