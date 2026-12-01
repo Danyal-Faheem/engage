@@ -6,6 +6,7 @@ import type { StatusKind } from "../components/common/StatusBadge";
 import type { CampusEvent } from "../types";
 import { checkInOpensAt, isCheckInOpen } from "./checkin";
 import { eventDayKey, formatEventDayHeading } from "./eventTime";
+import { isViewerRegistered, isViewerWaitlisted, showsWaitlistStatus } from "./waitlist";
 
 /** Events that fall on one calendar day (in each event's own zone). */
 export interface EventDayGroup {
@@ -54,7 +55,10 @@ export interface EventRowState {
   secondary: "check_in" | "cancel_rsvp" | null;
   /** When set, a disabled Check in is shown with "Check-in opens <time>"; this is that instant. */
   checkInDisabledUntil: Date | null;
-  /** The event is at capacity and the student is not registered: explain instead of RSVP. */
+  /**
+   * The event is at capacity and the student is not registered: explain instead of RSVP. Never
+   * set for a waitlisted event; the event page carries the waitlist action.
+   */
   full: boolean;
 }
 
@@ -72,8 +76,9 @@ export function deriveEventRowState(
   checkedIn: boolean,
   now: Date = new Date(),
 ): EventRowState {
-  const registered = Boolean(event.is_registered);
+  const registered = isViewerRegistered(event);
   const ended = new Date(event.ends_at) < now;
+  const waitlisted = isViewerWaitlisted(event);
   const atCapacity = event.capacity !== null && event.spots_left === 0 && !registered;
 
   let status: StatusKind | null = null;
@@ -82,6 +87,7 @@ export function deriveEventRowState(
   else if (checkedIn) status = "checked_in";
   else if (ended) status = "ended";
   else if (registered) status = "going";
+  else if (showsWaitlistStatus(event)) status = "waitlist";
   else if (atCapacity) status = "full";
 
   let goingLabel: string | null = null;
@@ -112,6 +118,9 @@ export function deriveEventRowState(
     } else {
       state.checkInDisabledUntil = checkInOpensAt(event.starts_at);
     }
+  } else if (waitlisted || (atCapacity && event.waitlist_enabled)) {
+    // Waiting, holding an offer, or full with a waitlist: the event page has the actions, so the
+    // row only shows the status.
   } else if (atCapacity) {
     state.full = true;
   } else {

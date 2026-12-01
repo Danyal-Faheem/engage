@@ -21,6 +21,7 @@ import type {
   EventWrite,
   PaginatedResponse,
   Registration,
+  RegistrationStatus,
 } from "../types";
 
 /**
@@ -94,14 +95,16 @@ export function useEvent(id?: string | null, context?: string) {
 }
 
 /**
- * Hook for retrieving registered attendees for an event (officers/admins only).
+ * Hook for retrieving registrations for an event (officers/admins only). Without a status it
+ * returns every registration; with one it returns only that status, in queue order for waitlisted.
  *
  * @param eventId - Event UUID.
+ * @param status - Optional registration status to filter by.
  */
-export function useEventRegistrations(eventId?: string | null) {
+export function useEventRegistrations(eventId?: string | null, status?: RegistrationStatus) {
   return useQuery<Registration[]>({
-    queryKey: ["events", "registrations", eventId],
-    queryFn: () => (eventId ? api.events.getRegistrations(eventId) : Promise.resolve([])),
+    queryKey: ["events", "registrations", eventId, status ?? null],
+    queryFn: () => (eventId ? api.events.getRegistrations(eventId, status) : Promise.resolve([])),
     enabled: Boolean(eventId),
   });
 }
@@ -120,19 +123,38 @@ export function useEventAttendances(eventId?: string | null) {
 }
 
 /**
- * Mutation hook for event RSVP registration.
+ * Refreshes everything a seat change touches: the inbox bell (RSVP, cancel and claim write inbox
+ * rows), the event lists and detail, the involvement portfolio and the audit log.
+ *
+ * @param queryClient - The client to invalidate queries on.
+ */
+function invalidateSeatQueries(queryClient: ReturnType<typeof useQueryClient>): void {
+  queryClient.invalidateQueries({ queryKey: ["notifications"] });
+  queryClient.invalidateQueries({ queryKey: ["events"] });
+  queryClient.invalidateQueries({ queryKey: ["involvement"] });
+  queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+}
+
+/**
+ * Mutation hook for event RSVP registration. On a full event with a waitlist, the result is a
+ * waitlisted registration rather than a seat.
  */
 export function useRsvpEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.rsvp(eventId),
-    onSuccess: () => {
-      // RSVP and cancel write inbox rows, so the header bell count is refreshed now.
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["involvement"] });
-      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
-    },
+    onSuccess: () => invalidateSeatQueries(queryClient),
+  });
+}
+
+/**
+ * Mutation hook for claiming a spot offered from the waitlist. Fails when the offer has lapsed.
+ */
+export function useClaimOffer() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (eventId: string) => api.events.claimOffer(eventId),
+    onSuccess: () => invalidateSeatQueries(queryClient),
   });
 }
 
@@ -142,19 +164,14 @@ export function useRsvpEvent() {
 export const useRsvpMutation = useRsvpEvent;
 
 /**
- * Mutation hook for canceling event RSVP registration.
+ * Mutation hook that ends the caller's registration: cancels an RSVP, leaves the waitlist, or gives
+ * up an offered spot.
  */
 export function useCancelRsvpEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.cancelRsvp(eventId),
-    onSuccess: () => {
-      // RSVP and cancel write inbox rows, so the header bell count is refreshed now.
-      queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      queryClient.invalidateQueries({ queryKey: ["events"] });
-      queryClient.invalidateQueries({ queryKey: ["involvement"] });
-      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
-    },
+    onSuccess: () => invalidateSeatQueries(queryClient),
   });
 }
 
@@ -210,6 +227,22 @@ export function useManagerCheckIn() {
         registration_id: registrationId,
         user_id: userId,
       }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for an officer removing someone from the registrations or the waitlist.
+ */
+export function useRemoveRegistration() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ eventId, registrationId }: { eventId: string; registrationId: string }) =>
+      api.events.removeRegistration(eventId, registrationId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });

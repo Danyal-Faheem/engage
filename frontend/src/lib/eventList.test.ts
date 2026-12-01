@@ -203,3 +203,66 @@ describe("pickNextUp", () => {
     expect(pickNextUp([], NOW)).toBeNull();
   });
 });
+
+describe("deriveEventRowState for waitlists", () => {
+  const full = {
+    capacity: 2,
+    active_registrations_count: 2,
+    spots_left: 0,
+    waitlist_enabled: true,
+  };
+
+  it("shows a Waitlist status and no RSVP on a full event with a waitlist", () => {
+    const state = deriveEventRowState(makeEvent({ ...full, waitlist_count: 1 }), false, NOW);
+    expect(state.status).toBe("waitlist");
+    expect(state.primary).toBeNull();
+    expect(state.secondary).toBeNull();
+    expect(state.full).toBe(false);
+  });
+
+  it("keeps the Full status and text for a full event without a waitlist", () => {
+    const state = deriveEventRowState(makeEvent({ ...full, waitlist_enabled: false }), false, NOW);
+    expect(state.status).toBe("full");
+    expect(state.full).toBe(true);
+  });
+
+  it("shows Waitlist for a viewer waiting for a seat, even when a spot has opened", () => {
+    const state = deriveEventRowState(
+      makeEvent({ ...full, spots_left: 1, registration_status: "waitlisted" }),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("waitlist");
+    expect(state.primary).toBeNull();
+    expect(state.full).toBe(false);
+  });
+
+  it("shows Waitlist for a viewer holding an offer, and offers no RSVP", () => {
+    const state = deriveEventRowState(
+      makeEvent({ ...full, registration_status: "offered" }),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("waitlist");
+    expect(state.primary).toBeNull();
+  });
+
+  it("lets a seated viewer keep their going status on a full event", () => {
+    const state = deriveEventRowState(
+      makeEvent({ ...full, is_registered: true, registration_status: "registered" }),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("going");
+    expect(state.secondary).toBe("cancel_rsvp");
+  });
+
+  it("reports an ended event as ended, not Waitlist", () => {
+    const state = deriveEventRowState(
+      makeEvent({ ...full, registration_status: "waitlisted" }, -180, 60),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("ended");
+  });
+});

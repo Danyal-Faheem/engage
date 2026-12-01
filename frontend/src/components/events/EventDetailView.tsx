@@ -13,14 +13,21 @@ import { Link, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useCancelRsvpEvent, useEvent, useRsvpEvent } from "../../hooks/useEvents";
+import { useCancelRsvpEvent, useClaimOffer, useEvent, useRsvpEvent } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
-import { fetchEventCalendarIcs } from "../../lib/api";
+import { fetchEventCalendarIcs, requestErrorMessage } from "../../lib/api";
 import { saveBlob } from "../../lib/download";
 import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
+import { pluralize } from "../../lib/utils";
+import {
+  offerDeadlineText,
+  type WaitlistAction,
+  waitlistAction,
+  waitlistPositionText,
+} from "../../lib/waitlist";
 import type { CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
@@ -48,6 +55,98 @@ function hasEventActions(state: EventRowState): boolean {
     state.full
   );
 }
+
+/** Props for {@link WaitlistActions}. */
+interface WaitlistActionsProps {
+  event: CampusEvent;
+  action: WaitlistAction;
+  now: Date;
+  onClaim: () => void;
+  onGiveUp: () => void;
+  onJoin: () => void;
+  onLeave: () => void;
+  isClaimPending: boolean;
+  isCancelPending: boolean;
+  isJoinPending: boolean;
+  /** The message for the last failed waitlist action, or null. */
+  errorMessage: string | null;
+}
+
+/**
+ * The waitlist block for a viewer who is waiting, holds an offer, or can join a full event's
+ * waitlist. It replaces the default RSVP and check-in actions for that viewer. One primary button
+ * at most; the give-up and leave actions are quiet. Rendered twice (sticky bar and desktop card),
+ * so it carries no ids.
+ *
+ * @param props - The waitlist action, the handlers and the pending flags.
+ * @returns The status text and buttons for the action.
+ */
+const WaitlistActions: React.FC<WaitlistActionsProps> = ({
+  event,
+  action,
+  now,
+  onClaim,
+  onGiveUp,
+  onJoin,
+  onLeave,
+  isClaimPending,
+  isCancelPending,
+  isJoinPending,
+  errorMessage,
+}) => {
+  const hours = event.offer_hours ?? null;
+  return (
+    <div className="flex flex-col gap-2">
+      {action.kind === "claim" && (
+        <>
+          <p className="text-body text-text">
+            {action.expiresAt
+              ? `A spot opened. Claim it by ${offerDeadlineText(action.expiresAt, event.timezone, now)}`
+              : "A spot opened. Claim it now."}
+          </p>
+          <Button size="lg" isLoading={isClaimPending} onClick={onClaim} className="w-full">
+            Claim spot
+          </Button>
+          <Button size="lg" variant="tertiary" isLoading={isCancelPending} onClick={onGiveUp}>
+            Give up this spot
+          </Button>
+        </>
+      )}
+      {action.kind === "leave" && (
+        <>
+          <p className="text-body text-text">{waitlistPositionText(action.position)}</p>
+          <Button
+            size="lg"
+            variant="outline"
+            isLoading={isCancelPending}
+            onClick={onLeave}
+            className="w-full"
+          >
+            Leave waitlist
+          </Button>
+        </>
+      )}
+      {action.kind === "join" && (
+        <>
+          <p className="text-body text-text">This event is full.</p>
+          <p className="text-small text-muted">
+            {event.waitlist_mode === "offer" && hours !== null
+              ? `If a spot opens, you will have ${hours} ${pluralize(hours, "hour")} to claim it.`
+              : "If a spot opens, you will be seated as soon as it is free."}
+          </p>
+          <Button size="lg" isLoading={isJoinPending} onClick={onJoin} className="w-full">
+            Join waitlist
+          </Button>
+        </>
+      )}
+      {errorMessage && (
+        <p role="alert" className="text-small text-danger-text">
+          {errorMessage}
+        </p>
+      )}
+    </div>
+  );
+};
 
 /** Props for {@link EventActions}. */
 interface EventActionsProps {
@@ -157,6 +256,7 @@ export const EventDetailView: React.FC = () => {
 
   const rsvpMutation = useRsvpEvent();
   const cancelRsvpMutation = useCancelRsvpEvent();
+  const claimMutation = useClaimOffer();
 
   const backPath = contextId ? `/c/${contextId}/events` : "/events";
 
@@ -214,6 +314,7 @@ export const EventDetailView: React.FC = () => {
     (attendance) => !attendance.is_voided && attendance.registration.event.id === event.id,
   );
   const state = deriveEventRowState(event, checkedIn, now);
+  const waitlist = waitlistAction(event, now);
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
   const canShowPass =
     Boolean(event.is_registered) && event.status === "published" && now < new Date(event.ends_at);
@@ -225,7 +326,27 @@ export const EventDetailView: React.FC = () => {
       ? `${event.active_registrations_count} of ${event.capacity} going`
       : `${event.active_registrations_count} going`;
 
-  const actions = (
+  const waitlistMutation =
+    waitlist?.kind === "claim"
+      ? claimMutation
+      : waitlist?.kind === "join"
+        ? rsvpMutation
+        : cancelRsvpMutation;
+  const actions = waitlist ? (
+    <WaitlistActions
+      event={event}
+      action={waitlist}
+      now={now}
+      onClaim={() => claimMutation.mutate(event.id)}
+      onGiveUp={() => cancelRsvpMutation.mutate(event.id)}
+      onJoin={() => rsvpMutation.mutate(event.id)}
+      onLeave={() => cancelRsvpMutation.mutate(event.id)}
+      isClaimPending={claimMutation.isPending}
+      isCancelPending={cancelRsvpMutation.isPending}
+      isJoinPending={rsvpMutation.isPending}
+      errorMessage={waitlistMutation.isError ? requestErrorMessage(waitlistMutation.error) : null}
+    />
+  ) : (
     <EventActions
       event={event}
       state={state}
@@ -239,7 +360,7 @@ export const EventDetailView: React.FC = () => {
       onShowPass={() => setIsPassOpen(true)}
     />
   );
-  const hasActions = hasEventActions(state);
+  const hasActions = waitlist !== null || hasEventActions(state);
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">

@@ -5,6 +5,7 @@ import {
   CircleX,
   Clock,
   Hourglass,
+  ListOrdered,
   Pencil,
   Users,
 } from "lucide-react";
@@ -18,6 +19,7 @@ import type { CampusEvent, Organization } from "../../types";
  *
  * - `request_pending`, `member`: `Membership.State` pending and active.
  * - `going`: `Registration.Status` registered.
+ * - `waitlist`: `Registration.Status` waitlisted or offered, or a full event with a waitlist.
  * - `checked_in`: an `Attendance` record exists (`checked_in_at`).
  * - `full`: derived from `capacity` and `spots_left`.
  * - `cancelled`, `draft`: `Event.Status`.
@@ -28,6 +30,7 @@ export type StatusKind =
   | "request_pending"
   | "member"
   | "going"
+  | "waitlist"
   | "checked_in"
   | "full"
   | "cancelled"
@@ -49,6 +52,7 @@ const STATUSES: Record<StatusKind, { label: string; tone: Tone; Icon: typeof Che
   request_pending: { label: "Request pending", tone: "warning", Icon: Clock },
   member: { label: "Member", tone: "neutral", Icon: Check },
   going: { label: "You're going", tone: "info", Icon: CalendarCheck },
+  waitlist: { label: "Waitlist", tone: "neutral", Icon: ListOrdered },
   checked_in: { label: "Checked in", tone: "success", Icon: Check },
   full: { label: "Full", tone: "neutral", Icon: Users },
   cancelled: { label: "Cancelled", tone: "danger", Icon: CircleX },

@@ -216,6 +216,16 @@ export type EventStatus = components["schemas"]["EventStatusEnum"];
 export type EventAudience = components["schemas"]["AudienceEnum"];
 
 /**
+ * Waitlist promotion mode: `auto` seats the next person, `offer` holds the spot for them to claim.
+ */
+export type WaitlistMode = components["schemas"]["WaitlistModeEnum"];
+
+/**
+ * A viewer's registration status: `registered`, `cancelled`, `waitlisted` or `offered`.
+ */
+export type RegistrationStatus = components["schemas"]["RegistrationStatusEnum"];
+
+/**
  * Campus event matching EventDetailSerializer and EventListSerializer.
  */
 export interface CampusEvent {
@@ -245,9 +255,32 @@ export interface CampusEvent {
   capacity: number | null;
   /** Number of active RSVP registrations. */
   active_registrations_count: number;
-  /** Remaining spots for capped events or null for unlimited. */
+  /** Whether people can join a waitlist when the event is full (list and detail). */
+  waitlist_enabled: boolean;
+  /** Number of people waiting on the waitlist (list and detail). */
+  waitlist_count: number;
+  /**
+   * What happens when a spot opens: `auto` seats the next person, `offer` holds it for them to
+   * claim. Detail only.
+   */
+  waitlist_mode?: WaitlistMode;
+  /** Hours an offered spot stays claimable, 1 to 168. Detail only. */
+  offer_hours?: number;
+  /**
+   * The viewer's 1-based place on the waitlist, or null when they are not waiting. Detail only.
+   */
+  waitlist_position?: number | null;
+  /**
+   * When the viewer's offered spot lapses, as an ISO 8601 instant, or null when they hold no
+   * offer. Detail only.
+   */
+  offer_expires_at?: string | null;
+  /** Remaining spots for capped events or null for unlimited. A full event has 0. */
   spots_left?: number | null;
-  /** Registration status of current authenticated user. */
+  /**
+   * Registration status of current authenticated user: `registered`, `cancelled`, `waitlisted`,
+   * `offered`, or null when the viewer has no registration.
+   */
   registration_status?: string | null;
   /** Whether the current authenticated user has an active RSVP. */
   is_registered?: boolean;
@@ -266,8 +299,14 @@ export interface Registration {
   id: string;
   event: CampusEvent;
   user: UserMe;
-  status: components["schemas"]["RegistrationStatusEnum"];
+  /** Seat or queue state; `waitlisted` and `offered` are not seats. */
+  status: RegistrationStatus;
+  /** ISO 8601 creation time of the registration, which is when a waitlisted person joined. */
   registered_at: string;
+  /** The 1-based place of a waitlisted registration in queue order, or null otherwise. */
+  waitlist_position: number | null;
+  /** ISO 8601 deadline for claiming an offered spot, or null when there is no open offer. */
+  offer_expires_at: string | null;
 }
 
 /**

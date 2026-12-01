@@ -31,6 +31,7 @@ import type {
   PublicMember,
   Recommendation,
   Registration,
+  RegistrationStatus,
   Theme,
   UserAccountDeleteResponse,
   UserMe,
@@ -63,6 +64,21 @@ export class ApiError extends Error {
     super(message || `API Error ${status}`);
     this.name = "ApiError";
   }
+}
+
+/**
+ * The text to show for a failed request: the server's own message when it sent one, so a rule such
+ * as "This event is full." reaches the user as written, otherwise a plain fallback.
+ *
+ * @param error - The error a mutation or query threw.
+ * @param fallback - Text to show when the error carries no message.
+ * @returns The message to show.
+ */
+export function requestErrorMessage(
+  error: unknown,
+  fallback = "That did not go through. Try again.",
+): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 /**
@@ -518,8 +534,12 @@ export const api = {
       });
     },
 
-    getRegistrations: async (id: string): Promise<Registration[]> => {
-      return request<Registration[]>(`/api/v1/events/${id}/registrations/`);
+    /**
+     * Registrations for the event in queue order, optionally filtered to one status. Managers only.
+     */
+    getRegistrations: async (id: string, status?: RegistrationStatus): Promise<Registration[]> => {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+      return request<Registration[]>(`/api/v1/events/${id}/registrations/${qs}`);
     },
 
     getAttendances: async (id: string): Promise<Attendance[]> => {
@@ -532,6 +552,14 @@ export const api = {
 
     cancelRsvp: async (id: string): Promise<Registration> => {
       return request<Registration>(`/api/v1/events/${id}/cancel-rsvp/`, { method: "POST" });
+    },
+
+    /**
+     * Claim the spot offered from the waitlist. Fails with a 400 when there is no open offer or it
+     * has expired.
+     */
+    claimOffer: async (id: string): Promise<Registration> => {
+      return request<Registration>(`/api/v1/events/${id}/claim-offer/`, { method: "POST" });
     },
 
     /**
@@ -564,6 +592,16 @@ export const api = {
       return request<Attendance>(`/api/v1/events/${id}/check-in/`, {
         method: "POST",
         body: JSON.stringify(payload),
+      });
+    },
+
+    /**
+     * Removes another person's registration, waitlist place or open offer. Managers only.
+     */
+    removeRegistration: async (id: string, registrationId: string): Promise<Registration> => {
+      return request<Registration>(`/api/v1/events/${id}/remove-registration/`, {
+        method: "POST",
+        body: JSON.stringify({ registration_id: registrationId }),
       });
     },
 
