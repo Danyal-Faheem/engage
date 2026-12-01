@@ -56,8 +56,6 @@
       border-radius: 9999px;
       font-size: 12px;
       font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
       background: var(--danger-bg);
       color: var(--danger);
       margin-bottom: 16px;
@@ -107,7 +105,7 @@
 </head>
 <body>
   <main class="card" role="alert">
-    <div class="badge">Authentication Refused</div>
+    <div class="badge">Authentication refused</div>
     <h1>{{ title|default:"Sign-In Could Not Complete" }}</h1>
     <p>{{ detail|default:"An error occurred while verifying your identity with the external platform." }}</p>
     <div class="code-box">Error code: <strong>{{ code|default:"unknown_error" }}</strong></div>
