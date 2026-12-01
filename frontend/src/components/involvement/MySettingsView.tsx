@@ -18,6 +18,7 @@ import { Button } from "../common/Button";
 import { FormField } from "../common/FormField";
 import { Input } from "../common/Input";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
+import { NotificationPreferences } from "./NotificationPreferences";
 
 /**
  * Self-service privacy and account management page.
@@ -90,6 +91,8 @@ export const MySettingsView: React.FC = () => {
           details.
         </p>
       </div>
+
+      <NotificationPreferences />
 
       <section
         aria-labelledby="export-data-heading"
