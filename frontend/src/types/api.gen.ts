@@ -2733,6 +2733,8 @@ export interface components {
       readonly role: components["schemas"]["RoleEnum"];
       readonly state: components["schemas"]["StateEnum"];
       readonly officer_title: string;
+      /** Format: date */
+      readonly term_ends_on: string | null;
       /** Format: date-time */
       readonly created_at: string;
     };

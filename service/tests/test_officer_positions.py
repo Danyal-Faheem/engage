@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from functools import partial
 from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
-from engage.organizations.models import Membership, OfficerPosition, Organization
+from engage.organizations.models import Membership, OfficerPosition, Organization, Term
 from engage.organizations.services import (
+    admin_update_membership,
+    appoint_officer,
     archive_organization,
     create_membership_for_staff,
     create_officer_position,
@@ -341,3 +345,155 @@ def test_concurrent_primary_contact_writes_leave_exactly_one_primary(
     assert all(outcome is None for outcome in outcomes), outcomes
     primaries = OfficerPosition.objects.filter(organization=club, is_primary_contact=True)
     assert primaries.count() == 1
+
+
+@pytest.fixture
+def running_term(db: None) -> Term:
+    """A term that is running today, with about two months left."""
+    today = timezone.localdate()
+    return Term.objects.create(
+        name="Running term",
+        starts_on=today - timedelta(days=10),
+        ends_on=today + timedelta(days=60),
+    )
+
+
+@pytest.mark.django_db
+def test_appointing_into_a_position_uses_its_title_and_the_term_end(
+    api: APIClient,
+    staff: User,
+    club: Organization,
+    member: User,
+    president: OfficerPosition,
+    running_term: Term,
+) -> None:
+    response = api.post(
+        f"/api/v1/organizations/{club.pk}/appoint-officer/",
+        {"user_id": str(member.pk), "position": str(president.pk), "term": str(running_term.pk)},
+        format="json",
+        **auth_header_for_user(staff),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["role"] == "officer"
+    assert body["officer_title"] == "President"
+    assert body["term_ends_on"] == running_term.ends_on.isoformat()
+    membership = Membership.objects.get(organization=club, user=member)
+    assert membership.position == president
+    assert membership.term == running_term
+    assert membership.starts_on == timezone.localdate()
+
+    roster = api.get(f"/api/v1/organizations/{club.pk}/members/", **auth_header_for_user(staff))
+    row = next(r for r in roster.json() if r["user"]["id"] == str(member.pk))
+    assert row["term_ends_on"] == running_term.ends_on.isoformat()
+
+
+@pytest.mark.django_db
+def test_a_seat_ends_on_its_own_date_or_else_the_terms_last_day(
+    staff: User, club: Organization, member: User, running_term: Term
+) -> None:
+    membership = appoint_officer(
+        staff, Membership.objects.get(organization=club, user=member), term=running_term
+    )
+    assert membership.term_ends_on == running_term.ends_on
+
+    own_end = timezone.localdate() + timedelta(days=5)
+    membership = appoint_officer(
+        staff, membership, title="Stand-in", term=running_term, ends_on=own_end
+    )
+    assert membership.term_ends_on == own_end
+    assert membership.officer_title == "Stand-in"
+
+
+@pytest.mark.django_db
+def test_a_seat_cannot_be_given_an_end_that_has_already_passed(
+    staff: User, club: Organization, member: User
+) -> None:
+    membership = Membership.objects.get(organization=club, user=member)
+    yesterday = timezone.localdate() - timedelta(days=1)
+
+    with pytest.raises(ValidationError, match="cannot be in the past"):
+        appoint_officer(staff, membership, ends_on=yesterday)
+
+    ended = Term.objects.create(
+        name="Ended term",
+        starts_on=yesterday - timedelta(days=30),
+        ends_on=yesterday,
+    )
+    with pytest.raises(ValidationError, match="cannot be in the past"):
+        appoint_officer(staff, membership, term=ended)
+    membership.refresh_from_db()
+    assert membership.role == Membership.Role.MEMBER
+
+
+@pytest.mark.django_db
+def test_a_position_and_a_free_text_title_cannot_be_given_together(
+    staff: User, club: Organization, member: User, president: OfficerPosition
+) -> None:
+    membership = Membership.objects.get(organization=club, user=member)
+
+    with pytest.raises(ValidationError, match="not both"):
+        appoint_officer(staff, membership, title="Captain", position=president)
+
+
+@pytest.mark.django_db
+def test_a_position_from_another_club_is_refused_at_appointment(
+    api: APIClient, staff: User, club: Organization, member: User
+) -> None:
+    other = create_organization(staff, slug="d3-away", name="Away club")
+    foreign = create_officer_position(staff, other, title="Captain")
+
+    response = api.post(
+        f"/api/v1/organizations/{club.pk}/appoint-officer/",
+        {"user_id": str(member.pk), "position": str(foreign.pk)},
+        format="json",
+        **auth_header_for_user(staff),
+    )
+
+    assert response.status_code == 400
+    assert Membership.objects.get(organization=club, user=member).role == Membership.Role.MEMBER
+    with pytest.raises(ValidationError, match="does not belong to this club"):
+        appoint_officer(
+            staff, Membership.objects.get(organization=club, user=member), position=foreign
+        )
+
+
+@pytest.mark.django_db
+def test_only_campus_staff_appoint_officers(
+    api: APIClient, club: Organization, officer: User, member: User, president: OfficerPosition
+) -> None:
+    response = api.post(
+        f"/api/v1/organizations/{club.pk}/appoint-officer/",
+        {"user_id": str(member.pk), "position": str(president.pk)},
+        format="json",
+        **auth_header_for_user(officer),
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.django_db
+def test_admin_cannot_retitle_a_seated_officer_away_from_its_position(
+    staff: User, club: Organization, officer: User, president: OfficerPosition
+) -> None:
+    membership = _hold(officer, club, president)
+
+    with pytest.raises(ValidationError, match="position sets the title"):
+        admin_update_membership(
+            staff,
+            membership,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+            officer_title="Something else",
+        )
+
+    # Saving the form with the title it already shows is not a change, so it still works.
+    unchanged = admin_update_membership(
+        staff,
+        membership,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        officer_title="President",
+    )
+    assert unchanged.position == president

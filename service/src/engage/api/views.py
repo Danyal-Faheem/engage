@@ -211,6 +211,7 @@ from .serializers import (
     NotificationPreferenceUpdateSerializer,
     NotificationReadSerializer,
     NotificationSerializer,
+    OfficerAppointSerializer,
     OfficerPositionEditSerializer,
     OfficerPositionSerializer,
     OfficerPositionWriteSerializer,
@@ -1355,6 +1356,32 @@ class UserAccountDeleteView(APIView):
         return response
 
 
+def _appointment_fields(request: Request) -> dict[str, Any]:
+    """Read the officer seat fields from an appointment request.
+
+    Args:
+        request: The appointment request. Its body may name a free-text title, a position of
+            the club, a term and an end date.
+
+    Returns:
+        Keyword arguments for ``appoint_officer``.
+
+    Raises:
+        ValidationError: If the body is not a JSON object or a field is not valid.
+    """
+    if not isinstance(request.data, dict):
+        raise ValidationError("Expected a JSON object in request body.")
+    serializer = OfficerAppointSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    return {
+        "title": data["officer_title"],
+        "position": data["position"],
+        "term": data["term"],
+        "ends_on": data["ends_on"],
+    }
+
+
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -1701,7 +1728,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         self.check_object_permissions(self.request, org)
         if not roster_is_visible_to(user, org):
             raise PermissionDenied("Only managers can see this course space's roster.")
-        memberships = Membership.objects.filter(organization=org).select_related("user")
+        memberships = Membership.objects.filter(organization=org).select_related("user", "term")
         if can_manage_organization(user, org):
             state = request.query_params.get("status", Membership.State.ACTIVE)
             queue = memberships.filter(state=state).order_by("user__display_name")
@@ -1797,8 +1824,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         org = self.get_object()
         membership = self._target_membership(request, org)
-        title = request.data.get("officer_title", "")
-        updated = appoint_officer(user, membership, title=title)
+        updated = appoint_officer(user, membership, **_appointment_fields(request))
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="remove-officer")
@@ -2238,7 +2264,7 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         user = cast(User, self.request.user)
         if getattr(user, "is_staff", False):
             return Membership.objects.all().select_related(
-                "organization__logo", "organization__cover", "user"
+                "organization__logo", "organization__cover", "user", "term"
             )
         return (
             Membership.objects.filter(user=user)
@@ -2277,8 +2303,7 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         if not isinstance(request.data, dict):
             raise ValidationError("Expected a JSON object in request body.")
         membership = self.get_object()
-        title = request.data.get("officer_title", "")
-        updated = appoint_officer(user, membership, title=title)
+        updated = appoint_officer(user, membership, **_appointment_fields(request))
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="remove-officer")

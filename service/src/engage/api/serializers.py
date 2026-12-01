@@ -368,6 +368,7 @@ class MembershipSerializer(serializers.ModelSerializer):
 
     organization = OrganizationShortSerializer(read_only=True)
     user = UserMeSerializer(read_only=True)
+    term_ends_on = serializers.DateField(read_only=True, allow_null=True)
 
     class Meta:
         model = Membership
@@ -378,6 +379,7 @@ class MembershipSerializer(serializers.ModelSerializer):
             "role",
             "state",
             "officer_title",
+            "term_ends_on",
             "created_at",
         )
         read_only_fields = fields
@@ -388,6 +390,7 @@ class PublicMemberSerializer(serializers.ModelSerializer):
 
     user_id = serializers.UUIDField(source="user.id", read_only=True)
     display_name = serializers.SerializerMethodField()
+    term_ends_on = serializers.DateField(read_only=True, allow_null=True)
 
     class Meta:
         model = Membership
@@ -397,6 +400,7 @@ class PublicMemberSerializer(serializers.ModelSerializer):
             "display_name",
             "role",
             "officer_title",
+            "term_ends_on",
             "created_at",
         )
         read_only_fields = fields
@@ -1452,6 +1456,21 @@ class TermSerializer(serializers.ModelSerializer):
         """
         today = timezone.localdate()
         return obj.starts_on <= today <= obj.ends_on
+
+
+class OfficerAppointSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for making a member an officer. A position and a free-text title do not combine."""
+
+    officer_title = serializers.CharField(
+        max_length=OFFICER_POSITION_TITLE_MAX_LENGTH, required=False, allow_blank=True, default=""
+    )
+    position = serializers.PrimaryKeyRelatedField(
+        queryset=OfficerPosition.objects.all(), required=False, allow_null=True, default=None
+    )
+    term = serializers.PrimaryKeyRelatedField(
+        queryset=Term.objects.all(), required=False, allow_null=True, default=None
+    )
+    ends_on = serializers.DateField(required=False, allow_null=True, default=None)
 
 
 class OfficerPositionSerializer(serializers.ModelSerializer):

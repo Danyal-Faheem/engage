@@ -1063,20 +1063,66 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
 
 
 @transaction.atomic
-def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> Membership:
-    """Promote an active member to an officer role.
+def _seat_position(
+    locked: Membership, position: OfficerPosition | None, title: str
+) -> OfficerPosition | None:
+    """Re-read a chosen position under the club lock and check that it belongs to this club.
 
     Args:
-        actor: Managing user appointing the officer.
+        locked: Locked membership. Its club lock is held, so the position cannot be deleted now.
+        position: The position chosen for the seat, or None for a free-text title.
+        title: The free-text title. It must be blank when a position is chosen.
+
+    Returns:
+        The position as it is now, or None when the seat uses a free-text title.
+
+    Raises:
+        ValidationError: If both a position and a title are given, or the position belongs to
+            another club or no longer exists.
+    """
+    if position is None:
+        return None
+    if title.strip():
+        raise ValidationError("Give an officer a position or a free-text title, not both.")
+    current = OfficerPosition.objects.filter(
+        pk=position.pk, organization_id=locked.organization_id
+    ).first()
+    if current is None:
+        raise ValidationError("That position does not belong to this club.")
+    return current
+
+
+@transaction.atomic
+def appoint_officer(
+    actor: User,
+    membership: Membership,
+    *,
+    title: str = "",
+    position: OfficerPosition | None = None,
+    term: Term | None = None,
+    ends_on: date | None = None,
+) -> Membership:
+    """Make an active member an officer, seated in a position, a term and an end date.
+
+    The seat's title is the position's title when a position is given, so the two never disagree.
+    The seat ends on ``ends_on`` when it is given, otherwise on the term's last day, otherwise it
+    has no end. The seat's start is today.
+
+    Args:
+        actor: Managing user appointing the officer. Must be campus staff.
         membership: Target active Membership.
-        title: Optional functional officer title (e.g. President).
+        title: Free-text officer title, used when no position is given.
+        position: The club's position to seat the officer in.
+        term: The academic term the seat belongs to.
+        ends_on: The last day of the seat. Overrides the term's last day.
 
     Returns:
         Updated Membership instance with officer role.
 
     Raises:
         PermissionDenied: If actor is not campus staff, or the member account is inactive or erased.
-        ValidationError: If member is not active or organization is archived.
+        ValidationError: If member is not active, the organization is archived, the position is
+            not this club's, a position and a title are both given, or the seat has already ended.
     """
     lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
@@ -1086,10 +1132,20 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
         raise ValidationError("Only active members can become officers.")
     if locked.organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations cannot appoint officers.")
+    seated = _seat_position(locked, position, title)
+    today = timezone.localdate()
+    seat_ends = ends_on if ends_on is not None else (term.ends_on if term is not None else None)
+    if seat_ends is not None and seat_ends < today:
+        raise ValidationError("The end of an officer's seat cannot be in the past.")
     old_role = locked.role
     old_title = locked.officer_title
+    old_term_ends = locked.term_ends_on
     locked.role = Membership.Role.OFFICER
-    locked.officer_title = title
+    locked.officer_title = seated.title if seated is not None else title
+    locked.position = seated
+    locked.term = term
+    locked.starts_on = today
+    locked.ends_on = ends_on
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
@@ -1104,6 +1160,7 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
             "display_name": locked.user.display_name,
             "role": [old_role, locked.role],
             "officer_title": [old_title, locked.officer_title],
+            "term_ends_on": [old_term_ends, seat_ends],
         },
     )
     organization = locked.organization
@@ -1538,6 +1595,11 @@ def admin_update_membership(
     if state == locked.state and role == locked.role:
         title = officer_title if role == Membership.Role.OFFICER else ""
         if title != locked.officer_title:
+            if locked.position_id is not None:
+                raise ValidationError(
+                    "This officer holds a position, so the position sets the title. "
+                    "Change the position instead."
+                )
             old_title = locked.officer_title
             locked.officer_title = title
             locked.full_clean()
