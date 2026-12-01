@@ -423,6 +423,54 @@ def test_left_club_keeps_its_join_date_and_is_marked_left(
     assert club["joined_on"] == date(2026, 9, 10)
 
 
+def _all_clubs(record: Any) -> list[Any]:
+    """Return every club row on a record, across all term groups.
+
+    Args:
+        record: An InvolvementRecord.
+
+    Returns:
+        The club rows, in record order.
+    """
+    return [club for group in record["terms"] for club in group["clubs"]]
+
+
+@pytest.mark.django_db
+def test_open_club_join_then_leave_stays_on_the_record(staff: User, learner: User) -> None:
+    """An open club joined, then left, still shows as left, dated from the day it was joined."""
+    chess = _club(staff, "chess")
+    membership = request_membership(chess, learner)
+    assert membership.state == Membership.State.ACTIVE
+    leave_membership(learner, membership)
+    membership.refresh_from_db()
+
+    clubs = _all_clubs(build_involvement_record(learner))
+
+    assert [(club["organization_slug"], club["status"]) for club in clubs] == [("chess", "left")]
+    assert clubs[0]["joined_on"] == timezone.localdate(membership.decision_at)
+
+
+@pytest.mark.django_db
+def test_open_club_rejoin_moves_the_join_date_to_the_rejoin(staff: User, learner: User) -> None:
+    """Rejoining an open club after leaving dates the record from the rejoin, not the first join."""
+    chess = _club(staff, "chess")
+    membership = request_membership(chess, learner)
+    _dated_membership(
+        membership,
+        created_at=datetime(2026, 9, 1, 12, tzinfo=UTC),
+        decision_at=datetime(2026, 9, 10, 12, tzinfo=UTC),
+    )
+    leave_membership(learner, Membership.objects.get(pk=membership.pk))
+    rejoined = request_membership(chess, learner)
+    rejoined.refresh_from_db()
+    assert rejoined.decision_at is not None
+
+    clubs = _all_clubs(build_involvement_record(learner))
+
+    assert [club["status"] for club in clubs] == ["active"]
+    assert clubs[0]["joined_on"] == timezone.localdate(rejoined.decision_at)
+
+
 @pytest.mark.django_db
 def test_archived_club_stays_on_the_record(staff: User, learner: User, fall: Term) -> None:
     """An archived club is history, so the membership and its events still appear."""

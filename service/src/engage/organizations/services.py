@@ -815,8 +815,9 @@ def request_membership(organization: Organization, user: User) -> Membership:
     membership.role = Membership.Role.MEMBER
     membership.state = state
     clear_officer_seat(membership)
+    # An open join is the join itself, so it is dated now. A request waiting for approval is not.
     membership.decision_by = None
-    membership.decision_at = None
+    membership.decision_at = timezone.now() if state == Membership.State.ACTIVE else None
     membership.removed_by = None
     membership.removed_at = None
     membership.restored_by = None
@@ -4091,10 +4092,11 @@ def _shared_display_name(user: User) -> str:
 def build_involvement_record(user: User) -> InvolvementRecord:
     """Build a student's involvement record, grouped by academic term.
 
-    Clubs: active memberships, and memberships that were approved and later left. A withdrawn
-    request never counts, because leaving a pending request also sets the state to left and that
-    row has no approval date. Removed memberships are left out, since a removal is a staff action
-    and the record is shown to others. Course spaces are left out, since they are LMS enrolments
+    Clubs: active memberships, and memberships that were joined and later left. A join is dated by
+    its approval, or by the day it happened for an open club. A withdrawn request never counts,
+    because leaving a pending request also sets the state to left and that row has no join date.
+    Removed memberships are left out, since a removal is a staff action and the record is shown to
+    others. Course spaces are left out, since they are LMS enrolments
     and not co-curricular. Archived and inactive clubs stay in: that is history.
 
     Events: checked-in, non-voided attendance at club events, so a voided check-in never shows.
