@@ -188,6 +188,20 @@ describe("service worker: what may be answered from the cache", () => {
     }
   });
 
+  it("stores only a 200 shell, and a later 404 page never evicts the saved shell", async () => {
+    let status = 404;
+    const worker = loadWorker(async () => basicResponse(status, "shell"));
+    await worker.dispatchFetch(request("/events/missing", { mode: "navigate" }));
+    expect(worker.stores.get("engage-shell-v2")?.has(`${ORIGIN}/`) ?? false).toBe(false);
+    status = 200;
+    await worker.dispatchFetch(request("/events/12", { mode: "navigate" }));
+    status = 404;
+    const page = await worker.dispatchFetch(request("/events/gone", { mode: "navigate" }));
+    expect(page?.status).toBe(404);
+    const saved = worker.stores.get("engage-shell-v2")?.get(`${ORIGIN}/`);
+    expect(await saved?.text()).toBe("shell");
+  });
+
   it("precaches the shell and every bundle it names when the worker installs", async () => {
     const shell =
       '<script type="module" src="/static/assets/index-a1.js"></script>' +

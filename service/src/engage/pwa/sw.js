@@ -24,13 +24,14 @@ const ASSET_REFERENCE = /(?:src|href)="(\/static\/assets\/[^"]+)"/g;
 const SERVER_PATH =
   /^\/(?:api|admin|lti|auth|media|unsubscribe|static|fake_oauth|fake_lms|fake_canvas|fake_sso|healthz|metrics|sw\.js|manifest\.webmanifest)(?:\/|$)/;
 
+/** Only a complete, same-origin 200 may be stored. Errors and redirects are never saved. */
 function isCacheable(response) {
-  return response.ok && response.type === "basic" && !response.redirected;
+  return response.status === 200 && response.type === "basic" && !response.redirected;
 }
 
 /**
- * Network first. The cache answers only when the request itself fails (offline). A 401, 403 or
- * 404 evicts the entry, so a signed-out or revoked learner never gets old data back.
+ * Network first. The cache answers only when the request itself fails (offline). A response that
+ * is not a 200 never replaces the saved copy, so an error page cannot wipe the offline shell.
  */
 async function networkFirst(request, cacheName, key) {
   const cache = await caches.open(cacheName);
@@ -50,8 +51,6 @@ async function networkFirst(request, cacheName, key) {
     } catch (error) {
       // Storage full or blocked: serve the live response anyway.
     }
-  } else if ([401, 403, 404].includes(response.status)) {
-    await cache.delete(key);
   }
   return response;
 }
