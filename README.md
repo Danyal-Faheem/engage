@@ -18,7 +18,7 @@ Engage is at pre-release 0.1.0-rc.2. The container image and the Python packages
 - **Club officers** approve members, run waitlists and event questions, run check-in on a shared screen, post updates and read their club's reports.
 - **Staff and advisers** approve new clubs and renewals, review events when approval is on, work the content-report queue, and read campus-wide reports.
 - **LMS and IT administrators** install Engage beside the LMS, connect the roster sync, set up sign-in providers, and issue API tokens and webhooks to other systems.
-- **Product managers and developers** evaluating Engage can use the feature list below as the statement of what ships. The guides in [`docs/`](docs/) cover setup and internals.
+- **Product managers and developers** evaluating Engage can use the feature list below as the statement of what ships. The [documentation table](#documentation) lists the guides for setup and internals.
 
 ## Features
 
@@ -48,7 +48,7 @@ Each entry describes what the code does today. The linked guides have the detail
 | Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Tested on Moodle 4.5 and 5.3 in moodle-docker. Plugin CI runs on 4.5, 5.2 and 5.3. |
 | Canvas | LTI 1.3 tool by Dynamic Registration or by hand; Canvas sign-in and roster connector set up by hand | Not yet run against a live Canvas instance. |
 
-Sign-in can also use an institutional OIDC or SAML 2.0 identity provider, tested so far only against a built-in test IdP. Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. Core sign-in receives no name or email, so new accounts are named "Campus Member". See [Moodle](docs/lms/moodle.md#sign-in-options).
+Sign-in can also use an institutional OIDC or SAML 2.0 identity provider, tested so far only against a built-in test IdP. Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. A direct core sign-in receives no name or email, so the new account is named "Campus Member". See [Moodle](docs/lms/moodle.md#sign-in-options).
 
 ![Moodle Connect to Engage page on a 1280-pixel screen in the light theme, where an administrator pastes an invite and connects Engage](docs/images/moodle-connect-1280-light.png)
 

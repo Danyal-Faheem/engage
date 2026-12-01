@@ -43,7 +43,8 @@ def encrypt_checkin_values(apps: Apps, schema_editor: object) -> None:
     if needs_encryption and problem is not None:
         raise RuntimeError(
             f"Upgrade stopped: {len(needs_encryption)} event check-in PIN(s) must be encrypted, "
-            f"but {problem.detail} Set ENGAGE_SECRETS_KEY (see the README), then run migrate again."
+            f"but {problem.detail} Set ENGAGE_SECRETS_KEY (see docs/configuration.md), "
+            "then run migrate again."
         )
     for event in events:
         changed: list[str] = []

@@ -912,7 +912,7 @@ def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
         assert env_vars["ENGAGE_INSECURE_LOCAL"] == "${ENGAGE_INSECURE_LOCAL:-0}"
         assert (
             env_vars["ENGAGE_SECRETS_KEY"]
-            == "${ENGAGE_SECRETS_KEY:?set ENGAGE_SECRETS_KEY, see README}"
+            == "${ENGAGE_SECRETS_KEY:?set ENGAGE_SECRETS_KEY, see docs/install/docker-compose.md}"
         )
         assert env_vars["ENGAGE_CACHE_DIR"] == "${ENGAGE_CACHE_DIR:-}"
         assert env_vars["ENGAGE_CACHE_URL"] == "${ENGAGE_CACHE_URL:-}"
@@ -931,7 +931,7 @@ def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> N
     for service_name in ("engage-init", "engage", "engage-worker"):
         env_vars = compose["services"][service_name]["environment"]
         assert env_vars["ENGAGE_SECRETS_KEY"] == (
-            "${ENGAGE_SECRETS_KEY:?set ENGAGE_SECRETS_KEY, see README}"
+            "${ENGAGE_SECRETS_KEY:?set ENGAGE_SECRETS_KEY, see docs/install/docker-compose.md}"
         ), service_name
 
 

@@ -35,7 +35,7 @@ All settings are driven via environment variables.
 | `ENGAGE_BRAND_PRIMARY_COLOR` | Hex color | `""` | Optional `#RRGGBB` primary brand color override (checked for contrast at startup/resolve). |
 | `ENGAGE_BRAND_LOGO_URL` | URL/Path | `""` | Optional `https://` URL or `/static/...` path to an institution logo displayed in the header. |
 | `ENGAGE_LTI_VALIDATOR` | String | `pyjwt` | Inbound LTI 1.3 `id_token` validator mode: `pyjwt` (native PyJWT validator, default), `dual` (validates with PyJWT and shadow-logs any PyLTI1p3 discrepancies), or `pylti1p3` (legacy rollback). |
-| `LTI_FRAME_ANCESTORS` | Comma-list | empty | Extra origins that may frame LTI launch responses, added to the origins of the registered LMS. Empty means only the registered LMS origins. |
+| `LTI_FRAME_ANCESTORS` | Comma-list | empty | Extra origins allowed to frame LTI launch responses, added to the registered LMS origins. Empty by default. |
 
 ## Web Server & Concurrency
 

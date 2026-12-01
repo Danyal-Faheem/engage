@@ -104,7 +104,7 @@ The HTTP client (`service/src/engage/connectors/http.py`) refuses any request wh
 
 Why this credential, and the risk in plain terms:
 
-- The adapter's notes say the learner enrolment endpoint requires global staff, and that the staff roster needs course instructor or global staff rights. The implementation plan also says Open edX has no course-scoped roster permission. That statement concerns LMS code that is not in this repository, so it could not be checked here.
+- The adapter's notes say the learner enrolment endpoint requires global staff, and that the staff roster needs course instructor or global staff rights. The LMS code behind those notes is not in this repository, so they could not be checked here.
 - The risk is that this account can read the rosters of any course on the LMS, including courses Engage does not track. The responses include emails and names. Engage keeps only what Section 2 lists, but the exposure on the LMS side is wider than what is copied.
 - Controls in Engage: the account has an unusable password, the secret is held only in the environment, the allowlist limits requests to the list above, and `engage_doctor` warns when the connector shares a client ID with the login application.
 - If your LMS provides a narrower read role later, the adapter would need a change to use it.
@@ -137,11 +137,11 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | Catalogue rows that were never tracked | No rule. | None |
 | Analytics rollups (`CampusDailyStats`, `OrgDailyStats`) | Daily counts per campus and per organization. They hold no user reference, and no rule deletes them. Operators who need a purge must add one. | None |
 
-Differences from the implementation plan (section 6.12):
+Notes on these rules:
 
-- The plan says an external user with a linked account stays "until the user is deleted". The code keeps the row until 30 days after `last_seen_at` once the link is gone, because `ExternalUser.user` is set to null when a user is deleted.
-- The plan has no rule for untracked courses, disabled connectors, or catalogue rows. The code has none either, so these rows are kept until a purge command runs.
-- The plan says `engage_purge_expired` is run by a daily cron. The example in [operations](operations.md#periodic-maintenance-engage_purge_expired) is hourly. Either meets the rules, which are measured in days.
+- An external user with a linked account is kept until 30 days after `last_seen_at` once the link is gone. `ExternalUser.user` is set to null when a user is deleted, so the row is not removed with the account.
+- No retention rule covers untracked courses, disabled connectors or catalogue rows. These rows stay until a purge command removes them (see [Deleting Mirror Data](operations.md#deleting-mirror-data)).
+- `engage_purge_expired` runs hourly under the worker, and the cron example in [operations](operations.md#periodic-maintenance-engage_purge_expired) is also hourly. Either an hourly or a daily run meets these rules, which are measured in days.
 
 Other facts: deletions run in batches of 500 rows, each in its own transaction. `ExternalUser.last_seen_at` is refreshed at most once a day, which is harmless against a 30-day window.
 
@@ -219,7 +219,7 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Who sees what.** A person who never signed in has no linked account, so this endpoint shows them nothing. Other people cannot read their rows through it.
 - **Who sees a course space's roster.** `GET /api/v1/organizations/{id}/members/` lists a course, group or program space's members only for managers: campus staff, and active officers of that space. Teaching staff are officers when `course_staff_manage_spaces` is on, so the course's teaching team sees the roster. Every other caller gets 403, including enrolled learners and members of the space. The space page hides the roster from them, and only the member count is shown. Managers see each member's display name, Engage user ID, role and officer title, and the full membership record, which includes the member's email address. Club rosters are unchanged: any member of a club can read its active roster.
 - **My Involvement** has a "Your courses" section. Its "Course data Engage holds" disclosure says Engage keeps the LMS username, the enrolment role and the group memberships, and does not keep email, name, grades or progress. It shows the last sync date. It does not mention the numeric LMS account ID or the link to the Engage account, which Engage also stores. Put both in your own user notice.
-- **The recommendation opt-out** is the switch "Count me in course recommendations" in the same section. It sets `share_course_signals`, which defaults to on. Turning it off removes the user from other people's peer counts from the next request. It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's recommendation rail is shown whenever the API returns clubs, so the switch does not hide it either. It does not change course-space membership or the course data the user sees. The implementation plan's e2e flow 4 expected the rail to disappear after opt-out. The code does not do that, and the e2e suite does not test it.
+- **The recommendation opt-out** is the switch "Count me in course recommendations" in the same section. It sets `share_course_signals`, which defaults to on. Turning it off removes the user from other people's peer counts from the next request. It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's recommendation rail is shown whenever the API returns clubs, so the switch does not hide it either. It does not change course-space membership or the course data the user sees. The code does not hide the rail after opt-out, and the e2e suite does not test that.
 
 ## 8. Recommendations and minimum group size
 

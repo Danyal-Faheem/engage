@@ -453,10 +453,10 @@ def _readme_section() -> str:
 
 
 def _readme_verifier() -> Callable[[str, str, bytes], bool]:
-    """Load ``verify_engage_signature`` exactly as the README gives it.
+    """Load ``verify_engage_signature`` exactly as the guide gives it.
 
     Returns:
-        The verification function from the README's Python block.
+        The verification function from the guide's Python block.
     """
     block = re.search(r"```python\n(.*?)```", _readme_section(), re.DOTALL)
     assert block is not None
@@ -472,7 +472,7 @@ def test_readme_snippet_verifies_a_real_delivery_and_rejects_forgeries(
     monkeypatch: pytest.MonkeyPatch,
     django_capture_on_commit_callbacks: Any,
 ) -> None:
-    """The README's verifier accepts the signed delivery, and refuses tampering and stale stamps."""
+    """The guide's verifier accepts the signed delivery, and refuses tampering and stale stamps."""
     verify = _readme_verifier()
     _, secret = _endpoint(staff)
     calls = _capture_guarded(monkeypatch)
@@ -532,7 +532,7 @@ def test_readme_tells_receivers_to_deduplicate_on_the_signed_body_id() -> None:
 
 
 def test_readme_documents_every_event_type() -> None:
-    """Each subscribable event type appears by name in the README section."""
+    """Each subscribable event type appears by name in the guide."""
     section = _readme_section()
 
     for event_type in WebhookEventType.values:
