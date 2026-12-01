@@ -158,6 +158,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_BRAND_PRIMARY_COLOR` | `""` | Institution colour as `#RRGGBB`; empty keeps the preset colour. Tip: Open edX operators can set this to their `INDIGO_PRIMARY_COLOR`. It is not defaulted to it, because Indigo may not be installed. Invalid values are ignored by the service with a logged warning. |
 | `ENGAGE_BRAND_LOGO_URL` | `""` | Header logo: an `https://` URL or a same-origin path. Empty shows `ENGAGE_BRAND_NAME` as text. The service sends no `img-src` policy, so any https host works. |
 | `ENGAGE_BRAND_NAME` | `Engage` | Header text and the logo's alt text. |
+| `ENGAGE_PUBLIC_CALENDAR` | `false` | Serves the campus-wide and per-club calendar feeds without a sign-in when `true`. Rendered as `ENGAGE_PUBLIC_CALENDAR=1` on `engage` in `local`. Only published, listed, campus-audience events that have not ended appear. See the Calendar feeds section of the main README. |
 | `ENGAGE_TRUSTED_PROXY_COUNT` | `1` | `X-Forwarded-For` entries between clients and Engage, Tutor's Caddy included. Rendered on `engage` and `engage-worker` in `local`. `1` is right for the default Caddy edge; with `ENABLE_WEB_PROXY=false`, add one per proxy in front of Caddy. See [Reverse proxies](#reverse-proxies-and-engage_trusted_proxy_count). |
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |

@@ -44,6 +44,8 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_BRAND_LOGO_URL", ""),
         ("ENGAGE_BRAND_NAME", "Engage"),
         ("ENGAGE_INSECURE_LOCAL", False),
+        # Campus and club .ics feeds that need no sign-in. Off by default: an institution choice.
+        ("ENGAGE_PUBLIC_CALENDAR", False),
         # X-Forwarded-For entries between the client and Engage, Tutor's Caddy included. 1 is right
         # for the default Caddy edge (ENABLE_WEB_PROXY=true). With ENABLE_WEB_PROXY=false, add one
         # for each proxy in front of Caddy. Rendered only where ENGAGE_TRUST_PROXY is set.
