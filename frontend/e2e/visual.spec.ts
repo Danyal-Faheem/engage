@@ -98,6 +98,18 @@ const SCREENS: Screen[] = [
     },
   },
   {
+    // The officer's Updates section with its Post update action. The feed is empty after a
+    // reseed, so the baseline does not depend on updates that other specs post.
+    name: "club-updates-officer",
+    persona: "Officer",
+    open: async (page) => {
+      await page.goto("/clubs/robotics-society");
+      await expect(page.getByRole("heading", { name: "Updates", exact: true })).toBeVisible();
+      await expect(page.getByText("No updates yet.", { exact: true })).toBeVisible();
+      await settle(page);
+    },
+  },
+  {
     name: "events",
     persona: "Learner",
     open: async (page) => {
