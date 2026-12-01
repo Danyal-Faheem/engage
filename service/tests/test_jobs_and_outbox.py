@@ -1204,3 +1204,36 @@ def test_event_registration_email_links_outbound_email_user() -> None:
     queued = OutboundEmail.objects.get(to=learner.email)
     assert queued.kind == "registration_confirmed"
     assert queued.user_id == learner.pk
+
+
+@pytest.mark.django_db
+def test_final_failure_hook_runs_once_and_its_own_errors_stay_inside() -> None:
+    """The hook sees a payload only when its job fails for good, and a hook error is logged."""
+    kind = "test.final_hook"
+    hooked: list[dict[str, Any]] = []
+
+    def failing(payload: dict[str, Any]) -> None:
+        raise RuntimeError("delivery refused")
+
+    def hook(payload: dict[str, Any]) -> None:
+        hooked.append(payload)
+        raise RuntimeError("hook broke")
+
+    register_handler(kind, failing, on_final_failure=hook)
+    try:
+        t0 = timezone.now()
+        job = enqueue(kind, {"n": 1}, not_before=t0, max_attempts=2)
+
+        process_next_job("w1", now=t0)
+        assert hooked == []
+        assert Job.objects.get(pk=job.pk).status == Job.Status.QUEUED
+
+        failed = process_next_job("w1", now=t0 + timedelta(hours=1))
+
+        assert failed is not None
+        assert failed.status == Job.Status.FAILED
+        assert hooked == [{"n": 1}]
+        assert process_next_job("w1", now=t0 + timedelta(hours=2)) is None
+        assert hooked == [{"n": 1}]
+    finally:
+        unregister_handler(kind)

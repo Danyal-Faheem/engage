@@ -19,14 +19,23 @@ JobHandler = Callable[[dict[str, Any]], None]
 HUNG_JOB_TIMEOUT = timedelta(minutes=30)
 
 _HANDLERS: dict[str, JobHandler] = {}
+_FINAL_FAILURE_HOOKS: dict[str, JobHandler] = {}
 
 
-def register_handler(kind: str, fn: JobHandler) -> None:
+def register_handler(
+    kind: str,
+    fn: JobHandler,
+    *,
+    on_final_failure: JobHandler | None = None,
+) -> None:
     """Register a callable handler for a background job kind.
 
     Args:
         kind: Non-empty job kind identifier (up to 64 characters).
         fn: Callable accepting a payload dictionary and returning None.
+        on_final_failure: Optional callable given the payload once a job of this kind has failed
+            for the last time. It runs after the failure is recorded, and an exception it raises
+            is logged, never propagated.
 
     Raises:
         ValueError: If ``kind`` is empty or exceeds 64 characters.
@@ -34,6 +43,10 @@ def register_handler(kind: str, fn: JobHandler) -> None:
     if not kind or len(kind) > 64:
         raise ValueError("Job kind must be a non-empty string of at most 64 characters.")
     _HANDLERS[kind] = fn
+    if on_final_failure is None:
+        _FINAL_FAILURE_HOOKS.pop(kind, None)
+    else:
+        _FINAL_FAILURE_HOOKS[kind] = on_final_failure
 
 
 def get_handler(kind: str) -> JobHandler | None:
@@ -55,6 +68,7 @@ def unregister_handler(kind: str) -> None:
         kind: Job kind identifier.
     """
     _HANDLERS.pop(kind, None)
+    _FINAL_FAILURE_HOOKS.pop(kind, None)
 
 
 def enqueue(
@@ -237,18 +251,22 @@ def _finalize_job_failure(
     finish_now: datetime,
     *,
     force_fail: bool = False,
-) -> Job | None:
-    """Increment attempts and either fail terminally or requeue with exponential backoff."""
+) -> tuple[Job | None, bool]:
+    """Increment attempts and either fail terminally or requeue with exponential backoff.
+
+    Returns:
+        The row, and True only when this call moved the job to ``FAILED``.
+    """
     with transaction.atomic():
         locked = Job.objects.select_for_update().filter(pk=job.pk).first()
         if locked is None:
-            return None
+            return None, False
         if (
             locked.status != Job.Status.RUNNING
             or locked.claimed_at != job.claimed_at
             or locked.claimed_by != job.claimed_by
         ):
-            return locked
+            return locked, False
         locked.attempts += 1
         locked.last_error_code = error_code[:64]
         locked.claimed_at = None
@@ -267,7 +285,7 @@ def _finalize_job_failure(
                     "updated_at",
                 ]
             )
-            return locked
+            return locked, True
         backoff = timedelta(seconds=min(30 * (2 ** (locked.attempts - 1)), 3600))
         locked.status = Job.Status.QUEUED
         locked.not_before = finish_now + backoff
@@ -282,7 +300,7 @@ def _finalize_job_failure(
                 "updated_at",
             ]
         )
-        return locked
+        return locked, False
 
 
 def run_pending_jobs(worker_id: str = "engage-cli", *, max_jobs: int = 1000) -> int:
@@ -321,17 +339,37 @@ def process_next_job(worker_id: str, *, now: datetime | None = None) -> Job | No
     handler = get_handler(job.kind)
     if handler is None:
         logger.error("No handler registered for job %s (kind=%s)", job.pk, job.kind)
-        return _finalize_job_failure(
+        failed, _ = _finalize_job_failure(
             job,
             "unknown_kind",
             now or timezone.now(),
             force_fail=True,
         )
+        return failed
 
     try:
         handler(dict(job.payload))
     except Exception as exc:
         logger.warning("Job %s (kind=%s) failed (%s)", job.pk, job.kind, type(exc).__name__)
-        return _finalize_job_failure(job, type(exc).__name__, now or timezone.now())
+        failed, became_final = _finalize_job_failure(job, type(exc).__name__, now or timezone.now())
+        if became_final:
+            _run_final_failure_hook(job.kind, dict(job.payload))
+        return failed
 
     return _finalize_job_success(job, worker_id, now or timezone.now())
+
+
+def _run_final_failure_hook(kind: str, payload: dict[str, Any]) -> None:
+    """Run the kind's final-failure hook, logging rather than raising any error it has.
+
+    Args:
+        kind: Job kind that has just failed for the last time.
+        payload: The payload the failed job was run with.
+    """
+    hook = _FINAL_FAILURE_HOOKS.get(kind)
+    if hook is None:
+        return
+    try:
+        hook(payload)
+    except Exception as exc:
+        logger.warning("Final-failure hook for job kind %s failed (%s)", kind, type(exc).__name__)
