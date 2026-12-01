@@ -371,6 +371,26 @@ def test_check_says_yes_only_for_the_callers_own_device(
     }
 
 
+def test_a_learner_keeps_at_most_ten_devices_and_the_oldest_is_evicted(
+    learner: User, other_learner: User, vapid: None
+) -> None:
+    """The eleventh device evicts the oldest one, and another learner's devices are not counted.
+
+    Args:
+        learner: The learner who adds devices.
+        other_learner: Owns devices that must not be touched.
+        vapid: Turns the configuration on.
+    """
+    for index in range(3):
+        _subscribe(other_learner, f"https://fcm.googleapis.com/fcm/send/other-{index}")
+    endpoints = [f"https://fcm.googleapis.com/fcm/send/mine-{index}" for index in range(11)]
+    for endpoint in endpoints:
+        _subscribe(learner, endpoint)
+    kept = set(PushSubscription.objects.filter(user=learner).values_list("endpoint", flat=True))
+    assert kept == set(endpoints[1:])
+    assert PushSubscription.objects.filter(user=other_learner).count() == 3
+
+
 def test_a_device_that_signs_in_as_someone_else_moves_to_that_learner(
     learner: User, other_learner: User, vapid: None
 ) -> None:

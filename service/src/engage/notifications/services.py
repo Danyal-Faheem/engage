@@ -531,6 +531,10 @@ def unsubscribe_with_token(token: str) -> str:
     return kind
 
 
+# A learner's device list is bounded: the oldest device is dropped once a new one would exceed it.
+MAX_PUSH_DEVICES_PER_USER = 10
+
+
 def subscribe_device(
     user: User,
     *,
@@ -542,7 +546,8 @@ def subscribe_device(
     """Store or refresh one device's push subscription for the signed-in learner.
 
     The endpoint is unique, so subscribing again from the same device updates its row. A device
-    that signs in as a different learner moves to that learner.
+    that signs in as a different learner moves to that learner. A learner keeps at most
+    ``MAX_PUSH_DEVICES_PER_USER`` devices; the oldest are removed.
 
     Args:
         user: The learner who allowed push on this device.
@@ -572,6 +577,12 @@ def subscribe_device(
                 "user_agent": user_agent[:255],
             },
         )
+        newest = list(
+            PushSubscription.objects.filter(user=user)
+            .order_by("-created_at", "-pk")
+            .values_list("pk", flat=True)[:MAX_PUSH_DEVICES_PER_USER]
+        )
+        PushSubscription.objects.filter(user=user).exclude(pk__in=newest).delete()
     return subscription
 
 
