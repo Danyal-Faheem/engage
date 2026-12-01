@@ -54,36 +54,34 @@ export const CoHostEditor: React.FC<CoHostEditorProps> = ({ event, canEdit }) =>
       <p id={headingId} className="text-small text-muted">
         Co-hosts
       </p>
-      {coHosts.length === 0 ? (
+      {coHosts.length === 0 && (
         <p className="text-body text-text">No other clubs co-host this event.</p>
-      ) : (
-        <>
-          <p className="text-body text-text">With {joinNames(coHosts.map((club) => club.name))}.</p>
-          {canEdit && (
-            <ul className="space-y-1">
-              {coHosts.map((club) => (
-                <li key={club.id} className="flex items-center justify-between gap-2">
-                  <span className="text-body text-text">{club.name}</span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    aria-label={`Remove ${club.name} as co-host`}
-                    isLoading={
-                      removeMutation.isPending &&
-                      removeMutation.variables?.organizationId === club.id
-                    }
-                    onClick={() =>
-                      removeMutation.mutate({ eventId: event.id, organizationId: club.id })
-                    }
-                  >
-                    Remove
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
+      )}
+      {coHosts.length > 0 && !canEdit && (
+        <p className="text-body text-text">With {joinNames(coHosts.map((club) => club.name))}.</p>
+      )}
+      {coHosts.length > 0 && canEdit && (
+        <ul className="space-y-1">
+          {coHosts.map((club) => (
+            <li key={club.id} className="flex items-center justify-between gap-2">
+              <span className="text-body text-text">{club.name}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                aria-label={`Remove ${club.name} as co-host`}
+                isLoading={
+                  removeMutation.isPending && removeMutation.variables?.organizationId === club.id
+                }
+                onClick={() =>
+                  removeMutation.mutate({ eventId: event.id, organizationId: club.id })
+                }
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
       )}
 
       {canEdit && (
@@ -103,7 +101,7 @@ export const CoHostEditor: React.FC<CoHostEditorProps> = ({ event, canEdit }) =>
           {directory.isPending && <p className="text-small text-muted">Loading clubs…</p>}
           {!directory.isPending && candidates.length === 0 && (
             <p className="text-small text-muted">
-              {searchText ? "No clubs match that name." : "No other clubs to add."}
+              {searchText ? "No other clubs match that name." : "No other clubs to add."}
             </p>
           )}
           {candidates.length > 0 && (
