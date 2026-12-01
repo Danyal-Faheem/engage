@@ -1,4 +1,4 @@
-"""Database models for durable outbound email delivery."""
+"""Database models for durable outbound email delivery and in-app notifications."""
 
 from __future__ import annotations
 
@@ -7,6 +7,27 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+
+
+class NotificationKind(models.TextChoices):
+    """Notification kinds shared by the in-app inbox, email and preferences."""
+
+    MEMBERSHIP_UPDATE = "membership_update", "Club membership changes"
+    OFFICER_APPOINTED = "officer_appointed", "Officer appointments"
+    EVENT_UPDATED = "event_updated", "Time or place changes to events you are going to"
+    EVENT_CANCELLED = "event_cancelled", "Event cancellations"
+    REGISTRATION_CONFIRMED = "registration_confirmed", "Event registration confirmations"
+    REGISTRATION_CANCELLED = "registration_cancelled", "Event registration cancellations"
+    REMINDER_24H = "reminder_24h", "Reminders one day before an event"
+    REMINDER_1H = "reminder_1h", "Reminders one hour before an event"
+    NEW_EVENT = "new_event", "New events from clubs you belong to"
+
+
+class ReminderOffset(models.TextChoices):
+    """How long before an event start a reminder is sent."""
+
+    H24 = "24h", "24 hours"
+    H1 = "1h", "1 hour"
 
 
 class OutboundEmail(models.Model):
@@ -25,6 +46,9 @@ class OutboundEmail(models.Model):
     subject = models.CharField(max_length=255)
     text = models.TextField()
     html = models.TextField(blank=True, default="")
+    # Extra message headers, e.g. List-Unsubscribe. The unsubscribe token is a capability, so
+    # the admin excludes this field.
+    headers = models.JSONField(default=dict, blank=True)
     kind = models.CharField(max_length=64, blank=True, default="", db_index=True)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -72,3 +96,99 @@ class OutboundEmail(models.Model):
     def __str__(self) -> str:
         """Return a safe summary string without recipient PII or message body."""
         return f"{self.kind or 'email'} ({self.status}) [{self.id}]"
+
+
+class Notification(models.Model):
+    """One in-app inbox item for a user. Title and body are plain text."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    kind = models.CharField(max_length=64, choices=NotificationKind.choices)
+    title = models.CharField(max_length=255)
+    body = models.TextField(blank=True, default="")
+    url = models.CharField(max_length=255, blank=True, default="")
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    event = models.ForeignKey(
+        "events.Event",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ("-created_at", "id")
+        indexes = [
+            models.Index(
+                fields=("user", "read_at", "created_at"),
+                name="notif_inbox_user_read_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the kind and id without the title or body."""
+        return f"{self.kind} [{self.id}]"
+
+
+class NotificationPreference(models.Model):
+    """A user's channel choice for one kind. Rows exist only where the user changed a default."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notification_preferences",
+    )
+    kind = models.CharField(max_length=64, choices=NotificationKind.choices)
+    email = models.BooleanField(default=True)
+    in_app = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "kind"),
+                name="notif_pref_user_kind_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the kind and user id without any address."""
+        return f"{self.kind} preference for user {self.user_id}"
+
+
+class ReminderDispatch(models.Model):
+    """Record that a reminder was sent for one registration and offset. Unique per pair."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    registration = models.ForeignKey(
+        "events.Registration",
+        on_delete=models.CASCADE,
+        related_name="reminder_dispatches",
+    )
+    offset = models.CharField(max_length=8, choices=ReminderOffset.choices)
+    sent_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("registration", "offset"),
+                name="notif_reminder_reg_offset_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the offset and registration id."""
+        return f"reminder {self.offset} for registration {self.registration_id}"

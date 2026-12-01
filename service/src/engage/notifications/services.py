@@ -3,22 +3,486 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core import signing
+from django.core.exceptions import ValidationError
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
-from .models import OutboundEmail
+from engage.events.models import Event, Registration
+
+from .models import (
+    Notification,
+    NotificationKind,
+    NotificationPreference,
+    OutboundEmail,
+    ReminderDispatch,
+    ReminderOffset,
+)
 
 if TYPE_CHECKING:
     from engage.accounts.models import User
+    from engage.organizations.models import Organization
 
 logger = logging.getLogger("engage.notifications")
 
 HUNG_EMAIL_TIMEOUT = timedelta(minutes=30)
+
+# Kinds that are part of a transaction the learner made or was part of (a registration, or an
+# event they are registered for being cancelled). They always email and cannot be turned off.
+TRANSACTIONAL_KINDS: frozenset[str] = frozenset(
+    {
+        NotificationKind.REGISTRATION_CONFIRMED,
+        NotificationKind.REGISTRATION_CANCELLED,
+        NotificationKind.EVENT_CANCELLED,
+    }
+)
+NOTIFICATION_RETENTION_DAYS = 180
+UNSUBSCRIBE_SALT = "engage.notifications.unsubscribe"
+# Mounted at the project root in engage.project.urls. Built as a literal so that tests which swap
+# ROOT_URLCONF, and email rendering, do not depend on URL reversing.
+UNSUBSCRIBE_PATH = "/unsubscribe/"
+REMINDER_BATCH_SIZE = 200
+# Reminder windows as (earliest, latest) offsets from now. A reminder is due when an event starts
+# in (now + earliest, now + latest]. The worker runs every loop, so each window is covered.
+REMINDER_WINDOWS: dict[str, tuple[timedelta, timedelta]] = {
+    ReminderOffset.H24: (timedelta(hours=23, minutes=55), timedelta(hours=24)),
+    ReminderOffset.H1: (timedelta(minutes=55), timedelta(minutes=60)),
+}
+_REMINDER_KIND: dict[str, str] = {
+    ReminderOffset.H24: NotificationKind.REMINDER_24H,
+    ReminderOffset.H1: NotificationKind.REMINDER_1H,
+}
+_REMINDER_LEAD: dict[str, str] = {
+    ReminderOffset.H24: "in 24 hours",
+    ReminderOffset.H1: "in 1 hour",
+}
+
+
+@dataclass(frozen=True)
+class ChannelPreference:
+    """Whether a kind is sent by email and shown in the in-app inbox for one user.
+
+    Attributes:
+        email: True when an email should be queued.
+        in_app: True when an inbox row should be written.
+    """
+
+    email: bool
+    in_app: bool
+
+
+DEFAULT_PREFERENCE = ChannelPreference(email=True, in_app=True)
+
+
+class InvalidUnsubscribeTokenError(Exception):
+    """Raised when an unsubscribe token is forged, expired, or names no opt-out-able kind."""
+
+
+def channel_preferences_for(user_ids: Iterable[UUID], kind: str) -> dict[UUID, ChannelPreference]:
+    """Return the effective channel preference of one kind for many users in one query.
+
+    Transactional kinds always report ``email=True``, whatever a stored row says.
+
+    Args:
+        user_ids: User primary keys to resolve.
+        kind: A ``NotificationKind`` value.
+
+    Returns:
+        Mapping of user primary key to its effective ``ChannelPreference``.
+    """
+    ids = list(user_ids)
+    stored: dict[UUID, ChannelPreference] = {
+        row.user_id: ChannelPreference(email=row.email, in_app=row.in_app)
+        for row in NotificationPreference.objects.filter(user_id__in=ids, kind=kind)
+    }
+    transactional = kind in TRANSACTIONAL_KINDS
+    resolved: dict[UUID, ChannelPreference] = {}
+    for user_id in ids:
+        pref = stored.get(user_id, DEFAULT_PREFERENCE)
+        resolved[user_id] = ChannelPreference(
+            email=True if transactional else pref.email, in_app=pref.in_app
+        )
+    return resolved
+
+
+def _unsubscribe_url(user: User, kind: str) -> str | None:
+    """Build the absolute one-click unsubscribe URL for a user and kind.
+
+    Args:
+        user: Recipient user.
+        kind: A non-transactional ``NotificationKind`` value.
+
+    Returns:
+        The URL, or None when ``ENGAGE_PUBLIC_BASE_URL`` is not configured.
+    """
+    base = str(getattr(settings, "ENGAGE_PUBLIC_BASE_URL", "") or "").rstrip("/")
+    if not base:
+        return None
+    token = signing.dumps({"u": str(user.pk), "k": kind}, salt=UNSUBSCRIBE_SALT)
+    return f"{base}{UNSUBSCRIBE_PATH}{token}/"
+
+
+def _email_headers(user: User, kind: str) -> dict[str, str]:
+    """Return RFC 8058 one-click unsubscribe headers, or none for transactional kinds.
+
+    Args:
+        user: Recipient user.
+        kind: ``NotificationKind`` value of the email.
+
+    Returns:
+        Header mapping to store on the ``OutboundEmail``.
+    """
+    if kind in TRANSACTIONAL_KINDS:
+        return {}
+    url = _unsubscribe_url(user, kind)
+    if url is None:
+        return {}
+    return {
+        "List-Unsubscribe": f"<{url}>",
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }
+
+
+def notify_many(
+    users: Iterable[User],
+    kind: str,
+    *,
+    title: str,
+    body: str,
+    url: str,
+    organization: Organization | None = None,
+    event: Event | None = None,
+    email_subject: str | None = None,
+    email_body: str | None = None,
+) -> None:
+    """Write in-app rows and queue emails for many recipients, honouring their preferences.
+
+    Runs inside the caller's transaction. Preferences are read in one query for all recipients.
+
+    Args:
+        users: Recipients. The same title, body and URL go to each.
+        kind: A ``NotificationKind`` value.
+        title: Inbox title (plain text, truncated to 255 characters).
+        body: Inbox body (plain text).
+        url: In-app path, such as ``/events/<id>``.
+        organization: Optional related Organization.
+        event: Optional related Event.
+        email_subject: Email subject. Defaults to ``title``.
+        email_body: Email text. Defaults to ``body``.
+
+    Raises:
+        ValueError: If ``kind`` is not a known ``NotificationKind``.
+    """
+    if kind not in NotificationKind.values:
+        raise ValueError(f"Unknown notification kind: {kind}")
+    recipients = list(users)
+    if not recipients:
+        return
+    prefs = channel_preferences_for([u.pk for u in recipients], kind)
+    for user in recipients:
+        pref = prefs[user.pk]
+        if pref.in_app:
+            Notification.objects.create(
+                user=user,
+                kind=kind,
+                title=title[:255],
+                body=body,
+                url=url[:255],
+                organization=organization,
+                event=event,
+            )
+        if pref.email:
+            queue_email(
+                recipient=user.email,
+                subject=email_subject or title,
+                body=email_body or body,
+                kind=kind,
+                user=user,
+                headers=_email_headers(user, kind),
+            )
+
+
+def notify(
+    user: User,
+    kind: str,
+    *,
+    title: str,
+    body: str,
+    url: str,
+    organization: Organization | None = None,
+    event: Event | None = None,
+    email_subject: str | None = None,
+    email_body: str | None = None,
+) -> None:
+    """Notify one user through the channels they chose for ``kind``.
+
+    Args:
+        user: Recipient user.
+        kind: A ``NotificationKind`` value.
+        title: Inbox title.
+        body: Inbox body and default email text.
+        url: In-app path.
+        organization: Optional related Organization.
+        event: Optional related Event.
+        email_subject: Email subject. Defaults to ``title``.
+        email_body: Email text. Defaults to ``body``.
+    """
+    notify_many(
+        [user],
+        kind,
+        title=title,
+        body=body,
+        url=url,
+        organization=organization,
+        event=event,
+        email_subject=email_subject,
+        email_body=email_body,
+    )
+
+
+def set_channel_preference(
+    user: User, kind: str, *, email: bool | None = None, in_app: bool | None = None
+) -> ChannelPreference:
+    """Change one or both channels for a kind and store a row only when it differs from default.
+
+    Args:
+        user: The learner changing their own preference.
+        kind: A ``NotificationKind`` value.
+        email: New email setting, or None to keep the current one.
+        in_app: New in-app setting, or None to keep the current one.
+
+    Returns:
+        The effective preference after the change.
+
+    Raises:
+        ValidationError: If ``kind`` is unknown, or email is turned off for a transactional kind.
+    """
+    if kind not in NotificationKind.values:
+        raise ValidationError({"kind": "Unknown notification kind."})
+    if kind in TRANSACTIONAL_KINDS and email is False:
+        raise ValidationError({"email": "This email is required and cannot be turned off."})
+    with transaction.atomic():
+        current = channel_preferences_for([user.pk], kind)[user.pk]
+        new_email = current.email if email is None else email
+        new_in_app = current.in_app if in_app is None else in_app
+        if kind in TRANSACTIONAL_KINDS:
+            new_email = True
+        if new_email == DEFAULT_PREFERENCE.email and new_in_app == DEFAULT_PREFERENCE.in_app:
+            NotificationPreference.objects.filter(user=user, kind=kind).delete()
+        else:
+            NotificationPreference.objects.update_or_create(
+                user=user,
+                kind=kind,
+                defaults={"email": new_email, "in_app": new_in_app},
+            )
+    return ChannelPreference(email=new_email, in_app=new_in_app)
+
+
+def list_channel_preferences(user: User) -> list[dict[str, object]]:
+    """Return every kind with its effective channels, for the settings table.
+
+    Args:
+        user: The learner whose preferences are listed.
+
+    Returns:
+        One dict per ``NotificationKind`` with ``kind``, ``title``, ``transactional``, ``email``
+        and ``in_app`` keys, in enum order.
+    """
+    stored = {row.kind: row for row in NotificationPreference.objects.filter(user=user)}
+    rows: list[dict[str, object]] = []
+    for kind in NotificationKind:
+        transactional = kind.value in TRANSACTIONAL_KINDS
+        row = stored.get(kind.value)
+        email = row.email if row is not None else DEFAULT_PREFERENCE.email
+        in_app = row.in_app if row is not None else DEFAULT_PREFERENCE.in_app
+        rows.append(
+            {
+                "kind": kind.value,
+                "title": kind.label,
+                "transactional": transactional,
+                "email": True if transactional else email,
+                "in_app": in_app,
+            }
+        )
+    return rows
+
+
+def unsubscribe_token(user: User, kind: str) -> str:
+    """Sign a token that can only turn off email for this user and this kind.
+
+    Args:
+        user: Recipient user.
+        kind: A non-transactional ``NotificationKind`` value.
+
+    Returns:
+        URL-safe signed token.
+    """
+    return signing.dumps({"u": str(user.pk), "k": kind}, salt=UNSUBSCRIBE_SALT)
+
+
+def unsubscribe_kind_for_token(token: str) -> tuple[User, str]:
+    """Verify an unsubscribe token and return the user and kind it names.
+
+    Nothing is written. The GET confirmation page uses this, so a link scanner that fetches the
+    page cannot unsubscribe anyone.
+
+    Args:
+        token: Token from the ``List-Unsubscribe`` header or the email link.
+
+    Returns:
+        ``(user, kind)`` for a live account and a non-transactional kind.
+
+    Raises:
+        InvalidUnsubscribeTokenError: If the signature is bad, the kind is transactional or unknown,
+            or the account is erased or missing.
+    """
+    try:
+        payload = signing.loads(token, salt=UNSUBSCRIBE_SALT)
+    except signing.BadSignature as exc:
+        raise InvalidUnsubscribeTokenError from exc
+    if not isinstance(payload, dict):
+        raise InvalidUnsubscribeTokenError
+    user_pk, kind = payload.get("u"), payload.get("k")
+    if not isinstance(user_pk, str) or not isinstance(kind, str):
+        raise InvalidUnsubscribeTokenError
+    if kind not in NotificationKind.values or kind in TRANSACTIONAL_KINDS:
+        raise InvalidUnsubscribeTokenError
+    user = get_user_model().objects.filter(pk=user_pk, deleted_at__isnull=True).first()
+    if user is None:
+        raise InvalidUnsubscribeTokenError
+    return user, kind
+
+
+def unsubscribe_with_token(token: str) -> str:
+    """Turn off email for the one kind a signed token names. In-app is not changed.
+
+    Args:
+        token: Signed unsubscribe token.
+
+    Returns:
+        The ``NotificationKind`` value that was turned off.
+
+    Raises:
+        InvalidUnsubscribeTokenError: If the token is not valid for an opt-out-able kind.
+    """
+    user, kind = unsubscribe_kind_for_token(token)
+    set_channel_preference(user, kind, email=False)
+    return kind
+
+
+def mark_notifications_read(user: User, *, ids: list[UUID] | None) -> int:
+    """Mark the user's unread notifications as read, optionally only the given ids.
+
+    Args:
+        user: Owner of the notifications. Other users' ids are ignored.
+        ids: Notification ids to mark, or None to mark every unread notification.
+
+    Returns:
+        Number of rows updated.
+    """
+    qs = Notification.objects.filter(user=user, read_at__isnull=True)
+    if ids is not None:
+        qs = qs.filter(pk__in=ids)
+    return qs.update(read_at=timezone.now())
+
+
+def _local_start(event: Event) -> str:
+    """Format an event start in the event's own timezone for a reminder body.
+
+    Args:
+        event: Event whose ``starts_at`` and ``timezone`` are set.
+
+    Returns:
+        Text such as ``Tue 3 Mar 2026, 18:30 America/New_York``, or UTC if the zone is invalid.
+    """
+    try:
+        zone = ZoneInfo(event.timezone)
+    except (ValueError, KeyError, OSError):
+        zone = ZoneInfo("UTC")
+    local = event.starts_at.astimezone(zone)
+    return f"{local:%a %d %b %Y, %H:%M} {zone.key}"
+
+
+def _send_reminder(registration: Registration, offset: str, now: datetime) -> bool:
+    """Record a reminder dispatch and notify the attendee, unless another worker already did.
+
+    The ``ReminderDispatch`` insert is the claim. Its unique constraint makes a second worker's
+    insert fail after the first commits, so only one of them writes the inbox row and email.
+
+    Args:
+        registration: Registration with ``user`` and ``event`` loaded.
+        offset: A ``ReminderOffset`` value.
+        now: Dispatch timestamp.
+
+    Returns:
+        True if this call sent the reminder, False if it was already sent.
+    """
+    event = registration.event
+    title = f"{event.title} starts {_REMINDER_LEAD[offset]}"
+    body = f"{event.title} starts {_REMINDER_LEAD[offset]}, on {_local_start(event)}."
+    with transaction.atomic():
+        try:
+            with transaction.atomic():
+                ReminderDispatch.objects.create(
+                    registration=registration, offset=offset, sent_at=now
+                )
+        except IntegrityError:
+            return False
+        notify(
+            registration.user,
+            _REMINDER_KIND[offset],
+            title=title,
+            body=body,
+            url=f"/events/{event.pk}",
+            organization=event.organization,
+            event=event,
+            email_subject=f"Reminder: {title}",
+            email_body=body,
+        )
+    return True
+
+
+def dispatch_due_reminders(*, now: datetime | None = None) -> int:
+    """Send 24-hour and 1-hour reminders to registrations whose event start is in the window.
+
+    Registrations are only picked if they are REGISTERED, the event is PUBLISHED, and the user is
+    active. A registration that already has a dispatch for the offset is skipped.
+
+    Args:
+        now: Optional reference time (UTC-aware). Defaults to the current time.
+
+    Returns:
+        Number of reminders sent by this call.
+    """
+    current = now or timezone.now()
+    sent = 0
+    for offset, (earliest, latest) in REMINDER_WINDOWS.items():
+        due = (
+            Registration.objects.select_related("user", "event", "event__organization")
+            .filter(
+                status=Registration.Status.REGISTERED,
+                event__status=Event.Status.PUBLISHED,
+                event__starts_at__gt=current + earliest,
+                event__starts_at__lte=current + latest,
+                user__is_active=True,
+            )
+            .exclude(reminder_dispatches__offset=offset)
+            .order_by("event__starts_at", "pk")[:REMINDER_BATCH_SIZE]
+        )
+        for registration in list(due):
+            if _send_reminder(registration, offset, current):
+                sent += 1
+    return sent
 
 
 def queue_email(
@@ -32,6 +496,7 @@ def queue_email(
     dedupe_key: str | None = None,
     not_before: datetime | None = None,
     max_attempts: int = 5,
+    headers: Mapping[str, str] | None = None,
 ) -> OutboundEmail | None:
     """Persist an outbound email inside the caller's database transaction.
 
@@ -48,6 +513,7 @@ def queue_email(
         dedupe_key: Optional global deduplication key.
         not_before: Earliest delivery timestamp (defaults to now).
         max_attempts: Maximum delivery attempts before terminal failure (>= 1).
+        headers: Extra message headers, such as ``List-Unsubscribe``.
 
     Returns:
         The queued or deduplicated ``OutboundEmail``, or None when ``recipient`` is blank.
@@ -70,6 +536,7 @@ def queue_email(
                 subject=subject[:255],
                 text=body,
                 html=html,
+                headers=dict(headers or {}),
                 kind=kind[:64],
                 user=user,
                 not_before=effective_not_before,
@@ -201,6 +668,7 @@ def process_next_outbound_email(
             body=email.text,
             to=[email.to],
             connection=mail_connection,
+            headers=dict(email.headers) or None,
         )
         if email.html:
             message.attach_alternative(email.html, "text/html")

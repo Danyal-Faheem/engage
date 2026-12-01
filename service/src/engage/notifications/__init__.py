@@ -10,16 +10,28 @@ logger = logging.getLogger("engage.notifications")
 if TYPE_CHECKING:
     from .services import (
         claim_next_outbound_email,
+        dispatch_due_reminders,
+        mark_notifications_read,
+        notify,
+        notify_many,
         process_next_outbound_email,
         queue_email,
         recover_hung_outbound_emails,
+        set_channel_preference,
+        unsubscribe_with_token,
     )
 
 _EXPORTED = {
     "claim_next_outbound_email",
+    "dispatch_due_reminders",
+    "mark_notifications_read",
+    "notify",
+    "notify_many",
     "process_next_outbound_email",
     "queue_email",
     "recover_hung_outbound_emails",
+    "set_channel_preference",
+    "unsubscribe_with_token",
 }
 
 
@@ -34,8 +46,14 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "claim_next_outbound_email",
+    "dispatch_due_reminders",
     "logger",
+    "mark_notifications_read",
+    "notify",
+    "notify_many",
     "process_next_outbound_email",
     "queue_email",
     "recover_hung_outbound_emails",
+    "set_channel_preference",
+    "unsubscribe_with_token",
 ]
