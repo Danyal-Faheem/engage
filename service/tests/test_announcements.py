@@ -22,7 +22,7 @@ from engage.identity.models import LoginProvider
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
-from engage.notifications.services import set_channel_preference
+from engage.notifications.services import process_next_outbound_email, set_channel_preference
 from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     ANNOUNCEMENT_DAILY_LIMIT,
@@ -472,6 +472,21 @@ def test_rerunning_the_fanout_writes_one_inbox_row_and_one_email_per_member(
     assert (
         OutboundEmail.objects.filter(user=member, kind=NotificationKind.ANNOUNCEMENT).count() == 1
     )
+
+
+@pytest.mark.django_db
+def test_a_line_break_in_the_title_is_collapsed_and_the_email_still_sends(
+    officer: User, member: User, club: Organization
+) -> None:
+    announcement = _post(officer, club, title="Room\r\nchanged")
+    assert announcement.title == "Room changed"
+    run_pending_jobs()
+
+    email = process_next_outbound_email("test-worker")
+
+    assert email is not None
+    assert email.subject == "C6 Club: Room changed"
+    assert email.status == OutboundEmail.Status.SENT
 
 
 @pytest.mark.django_db

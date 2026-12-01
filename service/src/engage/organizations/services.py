@@ -24,7 +24,7 @@ from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind
-from engage.notifications.services import notify, notify_queryset
+from engage.notifications.services import notify, notify_queryset, single_line
 
 from .models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
@@ -1615,7 +1615,8 @@ def _clean_announcement_text(title: str, body: str) -> tuple[str, str]:
     Raises:
         ValidationError: If the title or body is empty or too long.
     """
-    clean_title = title.strip()
+    # A line break in a title would end the email header that carries it.
+    clean_title = single_line(title)
     clean_body = body.strip()
     if not clean_title:
         raise ValidationError("Add a title for the update.")

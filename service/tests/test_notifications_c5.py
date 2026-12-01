@@ -48,6 +48,7 @@ from engage.notifications.services import (
     list_channel_preferences,
     notify,
     process_next_outbound_email,
+    queue_email,
     set_channel_preference,
     unsubscribe_kind_for_token,
     unsubscribe_token,
@@ -371,6 +372,16 @@ def test_rerunning_the_new_event_handler_writes_one_inbox_row_and_one_email(
 
     assert len(_inbox(member, NotificationKind.NEW_EVENT)) == 1
     assert len(_mail_for(member, NotificationKind.NEW_EVENT)) == 1
+
+
+@pytest.mark.django_db
+def test_queue_email_collapses_line_breaks_in_the_subject() -> None:
+    queued = queue_email(
+        recipient="header@example.edu", subject="Hello\r\nBcc: other@example.edu\n", body="B"
+    )
+
+    assert queued is not None
+    assert queued.subject == "Hello Bcc: other@example.edu"
 
 
 @pytest.mark.django_db

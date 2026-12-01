@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -87,6 +88,21 @@ class ChannelPreference:
 
 
 DEFAULT_PREFERENCE = ChannelPreference(email=True, in_app=True)
+
+_LINE_BREAKS = re.compile(r"\s*[\r\n]+\s*")
+
+
+def single_line(text: str) -> str:
+    """Collapse line breaks in a title or subject to one space, so it cannot start a header.
+
+    Args:
+        text: Text that may contain carriage returns or newlines.
+
+    Returns:
+        The text, stripped, with each run of line breaks and the spaces around it replaced by one
+        space.
+    """
+    return _LINE_BREAKS.sub(" ", text).strip()
 
 
 class InvalidUnsubscribeTokenError(Exception):
@@ -612,7 +628,7 @@ def queue_email(
 
     Args:
         recipient: Destination email address, or None/blank to skip queuing.
-        subject: Subject line (truncated to 255 characters).
+        subject: Subject line. Line breaks become spaces, and it is truncated to 255 characters.
         body: Plain text message content.
         html: Optional HTML alternative body.
         kind: Optional notification category label.
@@ -640,7 +656,7 @@ def queue_email(
         with transaction.atomic():
             return OutboundEmail.objects.create(
                 to=recipient.strip(),
-                subject=subject[:255],
+                subject=single_line(subject)[:255],
                 text=body,
                 html=html,
                 headers=dict(headers or {}),
