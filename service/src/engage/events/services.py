@@ -1023,14 +1023,20 @@ def add_co_host(actor: User, event: Event, organization: Organization) -> EventH
 
     Raises:
         PermissionDenied: If the actor does not run the hosting club.
-        ValidationError: If the club is the host, inactive, or already a co-host.
+        ValidationError: If the club is the host, not a visible active club, or already a
+            co-host. Course spaces are never co-hosts.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     _require_hosting_club(actor, locked)
     if organization.pk == locked.organization_id:
         raise ValidationError({"organization": "The hosting club is already on this event."})
-    if organization.status != Organization.Status.ACTIVE:
-        raise ValidationError({"organization": "Choose an active club."})
+    if (
+        organization.kind != Organization.Kind.CLUB
+        or organization.status != Organization.Status.ACTIVE
+        or not organization_is_visible_to(actor, organization)
+    ):
+        # One message for all three: the actor may not see the club, or it is not a live club.
+        raise ValidationError({"organization": "Choose an active club you can see."})
     if EventHost.objects.filter(event=locked, organization=organization).exists():
         raise ValidationError({"organization": "This club already co-hosts the event."})
     host = EventHost.objects.create(event=locked, organization=organization)

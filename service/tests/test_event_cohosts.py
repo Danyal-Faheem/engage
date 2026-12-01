@@ -427,3 +427,27 @@ def test_the_event_itself_still_cannot_be_deleted(
 
     assert response.status_code == 405
     assert Event.objects.filter(pk=event.pk).exists()
+
+
+def test_course_spaces_and_unlisted_clubs_cannot_be_co_hosts(
+    staff: User,
+    host_officer: User,
+    host_club: Organization,
+) -> None:
+    """Only a club the hosting officer can see may co-host. Course spaces never may."""
+    event = _live_event(host_officer, host_club)
+    client = _client(host_officer)
+    course_space = Organization.objects.create(
+        slug="cs101",
+        name="CS101",
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.LISTED,
+    )
+    unlisted = create_organization(staff, slug="secret-club", name="Secret Club")
+    Organization.objects.filter(pk=unlisted.pk).update(visibility=Organization.Visibility.UNLISTED)
+
+    for refused in (course_space, unlisted):
+        response = _add(client, event, refused)
+        assert response.status_code == 400
+        assert "organization" in response.json()
+    assert not EventHost.objects.filter(event=event).exists()
