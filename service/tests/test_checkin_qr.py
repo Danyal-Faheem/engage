@@ -23,7 +23,9 @@ from engage.accounts.models import User
 from engage.events import checkin
 from engage.events.models import Attendance, CheckInAttempt, Event, Registration
 from engage.events.services import (
+    CHECKIN_CODE_EXPIRED,
     CHECKIN_CODE_REFUSED,
+    CHECKIN_MAX_FAILURES,
     CHECKIN_NOT_GENERATED,
     check_in_registration,
     check_in_with_pass,
@@ -242,7 +244,7 @@ def test_current_and_previous_window_codes_are_accepted_and_older_ones_refused(
     clock(window_start + timedelta(seconds=60))
     with pytest.raises(ValidationError) as expired:
         self_check_in(_user("expired@example.edu"), live_event, code=previous_window_code)
-    assert str(expired.value.messages[0]) == CHECKIN_CODE_REFUSED
+    assert str(expired.value.messages[0]) == CHECKIN_CODE_EXPIRED
 
 
 @pytest.mark.django_db
@@ -257,7 +259,7 @@ def test_a_code_for_the_next_window_is_not_accepted_early(
 
 
 @pytest.mark.django_db
-def test_wrong_and_expired_codes_get_the_same_generic_refusal(
+def test_wrong_and_long_expired_codes_get_the_same_generic_refusal(
     live_event: Event, clock: Callable[[datetime], None]
 ) -> None:
     clock(START)
@@ -268,6 +270,25 @@ def test_wrong_and_expired_codes_get_the_same_generic_refusal(
             self_check_in(_user(f"generic-{index}@example.edu"), live_event, code=submitted)
         refusals.append(str(refused.value.messages[0]))
     assert refusals == [CHECKIN_CODE_REFUSED, CHECKIN_CODE_REFUSED]
+
+
+@pytest.mark.django_db
+def test_codes_from_the_last_few_minutes_say_so_and_never_count_as_failures(
+    live_event: Event, clock: Callable[[datetime], None], staff: User
+) -> None:
+    clock(START)
+    stale_code = _code_at(live_event, START - timedelta(minutes=2))
+    # Photographed screens are scanned again and again. Far more stale scans than the event-wide
+    # cap allows must not lock out someone who scans the current code.
+    for index in range(11):
+        scanner = _user(f"stale-{index}@example.edu")
+        for _ in range(CHECKIN_MAX_FAILURES):
+            with pytest.raises(ValidationError) as expired:
+                self_check_in(scanner, live_event, code=stale_code)
+            assert str(expired.value.messages[0]) == CHECKIN_CODE_EXPIRED
+    assert not CheckInAttempt.objects.filter(event=live_event, failed_count__gt=0).exists()
+    good_code = current_checkin_display(staff, live_event).code
+    assert self_check_in(_user("on-time@example.edu"), live_event, code=good_code)
 
 
 @pytest.mark.django_db

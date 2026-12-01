@@ -21,6 +21,7 @@ from django.utils.crypto import salted_hmac
 
 CODE_LENGTH = 8
 CODE_WINDOW_SECONDS = 30
+RECENT_WINDOWS = 10
 SECRET_BYTES = 32
 
 _BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
@@ -103,6 +104,24 @@ def accepted_codes(secret: bytes, at: datetime) -> tuple[str, str]:
     """
     window = window_index(at)
     return code_for_window(secret, window), code_for_window(secret, window - 1)
+
+
+def recent_codes(secret: bytes, at: datetime, windows: int = RECENT_WINDOWS) -> tuple[str, ...]:
+    """Return the codes of the last few windows, the current one first.
+
+    A code from one of these windows was on the screen moments ago. The check-in answers it as
+    expired, and does not count it as a wrong guess.
+
+    Args:
+        secret: The event's decrypted room-code secret.
+        at: Aware instant of the submission.
+        windows: How many windows to include, counting the current one.
+
+    Returns:
+        ``windows`` codes, newest first.
+    """
+    window = window_index(at)
+    return tuple(code_for_window(secret, window - offset) for offset in range(windows))
 
 
 def normalise_code(value: object) -> str:

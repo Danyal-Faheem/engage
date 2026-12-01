@@ -1418,6 +1418,7 @@ def check_in_registration(
 
 CHECKIN_REFUSED = "Invalid check-in PIN."
 CHECKIN_CODE_REFUSED = "This code has expired or is not valid. Scan the screen again."
+CHECKIN_CODE_EXPIRED = "This code has expired. Scan the code again."
 CHECKIN_NOT_GENERATED = "Generate the check-in PIN and code for this event first."
 PASS_REFUSED = "This pass is not valid for this event. Ask the attendee to open their pass again."
 CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
@@ -1455,26 +1456,30 @@ def _pin_matches(expected: str, value: object) -> bool:
     return bool(expected and given) and secrets.compare_digest(expected.encode(), given.encode())
 
 
-def _code_matches(event: Event, code: object, now: datetime) -> bool:
-    """Compare a submitted room code with the codes of the current and previous window.
+def _code_matches(event: Event, code: object, now: datetime, *, recent: bool = False) -> bool:
+    """Compare a submitted room code with the accepted codes, or with the recent ones.
 
-    Both candidates are always compared, so the answer does not depend on which one matched.
+    Every candidate is always compared, so the answer does not depend on which one matched.
 
     Args:
         event: Target Event; its secret is decrypted here.
         code: Raw submitted code.
         now: Aware instant of the attempt.
+        recent: Compare with the codes of the last ``RECENT_WINDOWS`` windows instead of the
+            accepted current and previous windows.
 
     Returns:
-        True only when the code is well formed and equals an accepted code.
+        True only when the code is well formed and equals one of the candidate codes.
     """
     given = checkin.normalise_code(code)
     secret = _checkin_secret_bytes(event)
     if not given or not secret:
         return False
+    candidates = (
+        checkin.recent_codes(secret, now) if recent else checkin.accepted_codes(secret, now)
+    )
     matches = [
-        secrets.compare_digest(candidate.encode(), given.encode())
-        for candidate in checkin.accepted_codes(secret, now)
+        secrets.compare_digest(candidate.encode(), given.encode()) for candidate in candidates
     ]
     return any(matches)
 
@@ -1503,7 +1508,9 @@ def _attempt_self_check_in(
 
     Failed PINs and codes are counted per attendee and event and persisted by the caller before
     the refusal is raised, so repeated guesses cannot roll their own counter back. A per-event
-    cap across all attendees stops many accounts from jointly guessing the PIN or code.
+    cap across all attendees stops many accounts from jointly guessing the PIN or code. A code
+    from the last few minutes is answered as expired and is not counted, so old scans cannot use up
+    the cap.
 
     Args:
         user: Authenticated attendee User.
@@ -1515,7 +1522,8 @@ def _attempt_self_check_in(
         Attendance record on success, or None for any refusal the caller must report generically.
 
     Raises:
-        ValidationError: If the check-in window is closed (only after authorization).
+        ValidationError: If the check-in window is closed (only after authorization), or the room
+            code was on the screen in the last few minutes.
     """
     locked = (
         Event.objects.select_for_update(of=("self",))
@@ -1554,6 +1562,9 @@ def _attempt_self_check_in(
     if in_failure_window and attempt.failed_count >= CHECKIN_MAX_FAILURES:
         return None
     if not _credential_matches(locked, pin=pin, code=code, now=now):
+        if code is not None and _code_matches(locked, code, now, recent=True):
+            # The code was on the screen moments ago. That is not a guess, so it is not counted.
+            raise ValidationError(CHECKIN_CODE_EXPIRED)
         if not in_failure_window:
             attempt.window_start = now
             attempt.failed_count = 0
