@@ -2418,7 +2418,7 @@ class ContentReportSerializer(serializers.ModelSerializer):
         fields = ("id", "target_type", "target_id", "reason", "status", "created_at")
 
 
-class ContentReportQueueItemSerializer(serializers.Serializer[dict[str, Any]]):
+class ContentReportQueueItemSerializer(serializers.Serializer):
     """One reported item on the staff queue, with its open reports summarized."""
 
     target_type = serializers.ChoiceField(choices=ContentReport.TargetType.choices, read_only=True)

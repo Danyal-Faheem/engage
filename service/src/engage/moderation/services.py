@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from datetime import datetime
-from typing import Any, TypedDict
+from typing import NamedTuple, TypedDict
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
@@ -66,6 +66,17 @@ class ReportQueueItem(TypedDict):
     latest_details: str
     latest_reported_at: datetime
     latest_report_id: uuid.UUID
+
+
+class _QueueRow(NamedTuple):
+    """One open report, as the staff queue reads it."""
+
+    report_id: uuid.UUID
+    target_type: str
+    target_id: uuid.UUID
+    reason: str
+    details: str
+    created_at: datetime
 
 
 def _is_staff(user: User | object) -> bool:
@@ -521,21 +532,22 @@ def open_report_queue(actor: User) -> list[ReportQueueItem]:
     """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can review reports.")
-    rows: list[dict[str, Any]] = list(
-        ContentReport.objects.filter(status=ContentReport.Status.OPEN)
+    rows = [
+        _QueueRow(*values)
+        for values in ContentReport.objects.filter(status=ContentReport.Status.OPEN)
         .order_by("-created_at", "-id")
-        .values("id", "target_type", "target_id", "reason", "details", "created_at")
-    )
-    groups: dict[tuple[str, uuid.UUID], list[dict[str, Any]]] = {}
+        .values_list("id", "target_type", "target_id", "reason", "details", "created_at")
+    ]
+    groups: dict[tuple[str, uuid.UUID], list[_QueueRow]] = {}
     for row in rows:
-        groups.setdefault((row["target_type"], row["target_id"]), []).append(row)
+        groups.setdefault((row.target_type, row.target_id), []).append(row)
     ordered = list(groups.items())[:REPORT_QUEUE_LIMIT]
     targets = _load_queue_targets([key for key, _ in ordered])
     items: list[ReportQueueItem] = []
     for (target_type, target_id), group in ordered:
         latest = group[0]
         title, path, state = _describe_target(target_type, targets.get((target_type, target_id)))
-        counts = Counter(str(row["reason"]) for row in group)
+        counts = Counter(row.reason for row in group)
         items.append(
             ReportQueueItem(
                 target_type=target_type,
@@ -545,10 +557,10 @@ def open_report_queue(actor: User) -> list[ReportQueueItem]:
                 target_state=state,
                 open_count=len(group),
                 reason_counts=dict(counts),
-                latest_reason=str(latest["reason"]),
-                latest_details=str(latest["details"]),
-                latest_reported_at=latest["created_at"],
-                latest_report_id=latest["id"],
+                latest_reason=latest.reason,
+                latest_details=latest.details,
+                latest_reported_at=latest.created_at,
+                latest_report_id=latest.report_id,
             )
         )
     return items
