@@ -86,13 +86,17 @@ export function formatAuditEvent(event: AuditEvent): FormattedAuditEvent {
       summary = eventTitle ? `Repeating event created (${eventTitle})` : "Repeating event created";
       break;
     case "event_series.published":
-      summary = eventTitle ? `Repeating event published (${eventTitle})` : "Repeating event published";
+      summary = eventTitle
+        ? `Repeating event published (${eventTitle})`
+        : "Repeating event published";
       break;
     case "event_series.updated":
       summary = "Repeating event changed";
       break;
     case "event_series.cancelled":
-      summary = eventTitle ? `Repeating event cancelled (${eventTitle})` : "Repeating event cancelled";
+      summary = eventTitle
+        ? `Repeating event cancelled (${eventTitle})`
+        : "Repeating event cancelled";
       break;
     case "attendance.voided":
       summary = memberName
