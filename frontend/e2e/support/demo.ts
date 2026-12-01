@@ -48,6 +48,7 @@ export function djangoEnv(): NodeJS.ProcessEnv {
     FAKE_CANVAS_API_TOKEN: "fake-canvas-api-token",
     FAKE_SSO_OIDC_SECRET: "fake-sso-oidc-secret",
     ENGAGE_DEMO_CONNECTOR_SECRET: DEMO_CONNECTOR_SECRET,
+    ENGAGE_SECRETS_KEY: process.env.ENGAGE_E2E_SECRETS_KEY ?? "",
   };
 }
 
