@@ -19,7 +19,8 @@ from engage.audit.services import record
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
-from engage.notifications import queue_email
+from engage.notifications.models import NotificationKind
+from engage.notifications.services import notify_many
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     _is_staff,
@@ -52,6 +53,9 @@ CALENDAR_FIELDS = {
     "category",
 }
 
+# Changes attendees need to act on. Only these notify registrants. Other calendar fields do not.
+SCHEDULE_OR_PLACE_FIELDS = frozenset({"starts_at", "ends_at", "timezone", "location"})
+
 
 # Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
 CHECKIN_PIN_LENGTH = 6
@@ -66,27 +70,59 @@ def _new_checkin_pin() -> str:
     return f"{secrets.randbelow(10**CHECKIN_PIN_LENGTH):0{CHECKIN_PIN_LENGTH}d}"
 
 
-def _notify_event(
-    recipient: str | None,
-    event: Event,
-    message: str,
-    *,
-    user: User | None = None,
-) -> None:
-    """Queue an advisory email notification regarding an event status change.
+def _notify_new_event(actor: User, event: Event) -> None:
+    """Tell the active members of the hosting club that an event was published.
+
+    The actor is left out, because the person who published the event already knows.
 
     Args:
-        recipient: Email address of the recipient, or None.
-        event: Associated Event model instance.
-        message: Status update message text.
-        user: Optional Engage user associated with the notification.
+        actor: User who published the event.
+        event: The newly published Event, with its organization loaded.
     """
-    queue_email(
-        recipient=recipient,
-        subject=f"{event.title}: {message}",
-        body=f"{event.title} ({event.starts_at.isoformat()}) — {message}.",
-        kind="event_update",
-        user=user,
+    members = (
+        User.objects.filter(
+            is_active=True,
+            organization_memberships__organization=event.organization,
+            organization_memberships__state=Membership.State.ACTIVE,
+        )
+        .exclude(pk=actor.pk)
+        .distinct()
+    )
+    notify_many(
+        members,
+        NotificationKind.NEW_EVENT,
+        title=f"New event from {event.organization.name}: {event.title}",
+        body=f"{event.title} ({event.starts_at.isoformat()}).",
+        url=f"/events/{event.pk}",
+        organization=event.organization,
+        event=event,
+        email_subject=f"{event.organization.name}: new event",
+        email_body=f"{event.title} ({event.starts_at.isoformat()}).",
+    )
+
+
+def _notify_event_updated(event: Event) -> None:
+    """Tell active registrants that the time or place of a published event changed.
+
+    Args:
+        event: The published Event after the change, with its organization loaded.
+    """
+    users = [
+        registration.user
+        for registration in Registration.objects.select_related("user").filter(
+            event=event, status=Registration.Status.REGISTERED
+        )
+    ]
+    notify_many(
+        users,
+        NotificationKind.EVENT_UPDATED,
+        title=f"Time or place changed: {event.title}",
+        body=f"{event.title} has a new time or place. Check the event page for details.",
+        url=f"/events/{event.pk}",
+        organization=event.organization,
+        event=event,
+        email_subject=f"{event.title}: time or place changed",
+        email_body=f"{event.title} ({event.starts_at.isoformat()}) — time or place changed.",
     )
 
 
@@ -357,6 +393,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if requested_status == Event.Status.CANCELLED:
         _cancel_active_registrations(actor, locked)
     calendar_changed = requested_status != old_status
+    schedule_or_place_changed = False
     for field, value in changes.items():
         if field in CALENDAR_FIELDS - {"status"}:
             old_value = getattr(locked, field)
@@ -371,12 +408,22 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
             else:
                 setattr(locked, field, value)
             calendar_changed = calendar_changed or old_value != value
+            if field in SCHEDULE_OR_PLACE_FIELDS and old_value != value:
+                schedule_or_place_changed = True
     locked.full_clean()
     if locked.capacity is not None:
         _check_capacity(locked)
     if calendar_changed and requested_status != Event.Status.CANCELLED:
         locked.calendar_sequence += 1
     locked.save()
+    if old_status == Event.Status.DRAFT and locked.status == Event.Status.PUBLISHED:
+        _notify_new_event(actor, locked)
+    elif (
+        schedule_or_place_changed
+        and old_status == Event.Status.PUBLISHED
+        and locked.status == Event.Status.PUBLISHED
+    ):
+        _notify_event_updated(locked)
     if locked.status != old_status:
         record(
             "event.status_changed",
@@ -488,29 +535,24 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         .select_related("user")
         .filter(event=event, status=Registration.Status.REGISTERED)
     )
+    users: list[User] = []
     for registration in registrations:
         registration.status = Registration.Status.CANCELLED
         registration.cancelled_by = actor
         registration.cancelled_at = now
         registration.save()
-        _notify_event(
-            _registration_recipient(registration),
-            event,
-            "event cancelled",
-            user=registration.user,
-        )
-
-
-def _registration_recipient(registration: Registration) -> str | None:
-    """Extract email address for registration notifications.
-
-    Args:
-        registration: Target Registration instance.
-
-    Returns:
-        Email string or None.
-    """
-    return registration.user.email
+        users.append(registration.user)
+    notify_many(
+        users,
+        NotificationKind.EVENT_CANCELLED,
+        title=f"{event.title} has been cancelled",
+        body=f"{event.title} has been cancelled. Your registration was removed.",
+        url=f"/events/{event.pk}",
+        organization=event.organization,
+        event=event,
+        email_subject=f"{event.title}: event cancelled",
+        email_body=f"{event.title} ({event.starts_at.isoformat()}) — event cancelled.",
+    )
 
 
 @transaction.atomic
@@ -559,11 +601,17 @@ def register_for_event(event: Event, user: User) -> Registration:
     registration.cancelled_at = None
     registration.registered_at = timezone.now()
     registration.save()
-    _notify_event(
-        _registration_recipient(registration),
-        locked_event,
-        "registration confirmed",
-        user=registration.user,
+    notify_many(
+        [registration.user],
+        NotificationKind.REGISTRATION_CONFIRMED,
+        title=f"You are registered for {locked_event.title}",
+        body=f"Your place at {locked_event.title} is confirmed.",
+        url=f"/events/{locked_event.pk}",
+        organization=locked_event.organization,
+        event=locked_event,
+        email_subject=f"{locked_event.title}: registration confirmed",
+        email_body=f"{locked_event.title} ({locked_event.starts_at.isoformat()}) — "
+        "registration confirmed.",
     )
     return registration
 
@@ -601,11 +649,16 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
     locked.cancelled_by = actor
     locked.cancelled_at = timezone.now()
     locked.save()
-    _notify_event(
-        _registration_recipient(locked),
-        event,
-        "registration cancelled",
-        user=locked.user,
+    notify_many(
+        [locked.user],
+        NotificationKind.REGISTRATION_CANCELLED,
+        title=f"Registration cancelled: {event.title}",
+        body=f"Your registration for {event.title} was cancelled.",
+        url=f"/events/{event.pk}",
+        organization=event.organization,
+        event=event,
+        email_subject=f"{event.title}: registration cancelled",
+        email_body=f"{event.title} ({event.starts_at.isoformat()}) — registration cancelled.",
     )
     return locked
 

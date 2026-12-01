@@ -1202,5 +1202,5 @@ def test_event_registration_email_links_outbound_email_user() -> None:
     register_for_event(event, learner)
 
     queued = OutboundEmail.objects.get(to=learner.email)
-    assert queued.kind == "event_update"
+    assert queued.kind == "registration_confirmed"
     assert queued.user_id == learner.pk

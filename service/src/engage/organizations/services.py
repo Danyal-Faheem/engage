@@ -20,7 +20,8 @@ from engage.audit.services import record
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
-from engage.notifications import queue_email
+from engage.notifications.models import NotificationKind
+from engage.notifications.services import notify
 
 from .models import ContextOrganization, Membership, Organization
 
@@ -584,12 +585,17 @@ def _notify_membership(membership: Membership, state: str) -> None:
         membership: Affected Membership record.
         state: New state description string.
     """
-    queue_email(
-        recipient=membership.user.email,
-        subject=f"{membership.organization.name} membership update",
-        body=f"Your membership in {membership.organization.name} is now {state}.",
-        kind="membership_update",
-        user=membership.user,
+    organization = membership.organization
+    text = f"Your membership in {organization.name} is now {state}."
+    notify(
+        membership.user,
+        NotificationKind.MEMBERSHIP_UPDATE,
+        title=f"{organization.name} membership update",
+        body=text,
+        url=f"/clubs/{organization.slug}",
+        organization=organization,
+        email_subject=f"{organization.name} membership update",
+        email_body=text,
     )
 
 
@@ -995,6 +1001,19 @@ def appoint_officer(actor: User, membership: Membership, *, title: str = "") -> 
             "role": [old_role, locked.role],
             "officer_title": [old_title, locked.officer_title],
         },
+    )
+    organization = locked.organization
+    role_text = f" ({locked.officer_title})" if locked.officer_title else ""
+    text = f"You are now an officer of {organization.name}{role_text}."
+    notify(
+        locked.user,
+        NotificationKind.OFFICER_APPOINTED,
+        title=f"You are now an officer of {organization.name}",
+        body=text,
+        url=f"/clubs/{organization.slug}",
+        organization=organization,
+        email_subject=f"{organization.name}: you are now an officer",
+        email_body=text,
     )
     return locked
 

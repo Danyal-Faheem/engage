@@ -1548,7 +1548,9 @@ def test_cancelling_releases_registrations_and_notifies_registrants(
     register_for_event(event, learner_user)
     register_for_event(event, second_learner)
     sent: list[dict[str, Any]] = []
-    monkeypatch.setattr("engage.events.services.queue_email", lambda **kwargs: sent.append(kwargs))
+    monkeypatch.setattr(
+        "engage.notifications.services.queue_email", lambda **kwargs: sent.append(kwargs)
+    )
 
     res = api_client.post(f"/api/v1/events/{event.pk}/cancel/", **auth_header_for_user(staff_user))
 
