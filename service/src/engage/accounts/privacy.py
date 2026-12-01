@@ -27,6 +27,7 @@ from engage.events.models import (
     CheckInAttempt,
     ContextEvent,
     Event,
+    EventSeries,
     Registration,
 )
 from engage.events.services import _promote_waitlist
@@ -81,6 +82,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ): "acted_references.context_organizations_created",
     ("media.MediaAsset", "uploaded_by"): "acted_references.media_uploads",
     ("events.Event", "creator"): "acted_references.events_created",
+    ("events.EventSeries", "created_by"): "acted_references.event_series_created",
     ("events.Event", "cancelled_by"): "acted_references.events_cancelled",
     ("events.Registration", "user"): "registrations",
     ("events.Registration", "cancelled_by"): "acted_references.registrations_cancelled",
@@ -120,6 +122,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.ContextOrganization", "created_by"): "kept_anonymized_actor",
     ("media.MediaAsset", "uploaded_by"): "kept_asset_uploader_cleared",
     ("events.Event", "creator"): "kept_anonymized_actor",
+    ("events.EventSeries", "created_by"): "kept_anonymized_actor",
     ("events.Event", "cancelled_by"): "kept_anonymized_actor",
     ("events.Registration", "user"): "kept_anonymized_tombstone",
     ("events.Registration", "cancelled_by"): "kept_anonymized_actor",
@@ -565,6 +568,12 @@ def export_user_data(user: User) -> dict[str, Any]:
         "events_created": [
             str(pk)
             for pk in Event.objects.filter(creator=user).order_by("id").values_list("id", flat=True)
+        ],
+        "event_series_created": [
+            str(pk)
+            for pk in EventSeries.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
         ],
         "events_cancelled": [
             str(pk)
