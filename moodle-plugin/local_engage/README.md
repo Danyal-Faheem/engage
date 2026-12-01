@@ -247,7 +247,8 @@ Method: leave-one-out ablation on both versions, role assigned at system context
 - **Limits:** the client needs the scope `core_user:user:read:self`. Core exposes no name or email
   through it, so such a login has no profile claims. An administrator creates the client in Moodle
   (confidential, grant types `authorization_code` and `refresh_token`, PKCE required, redirect URI
-  set to the Engage callback). Core has no id_token and no userinfo endpoint.
+  `https://<engage host>/auth/callback/<provider id>/`, where the provider id is the Engage login
+  provider's UUID). Core has no id_token and no userinfo endpoint.
 - **Decision:** `local_oauth2` stays the login path for Moodle 4.5 and for sites that keep it. On
   Moodle 5.3+, `moodle_core` is an alternative that needs no plugin. The roster sync is unchanged and
   still reads through the web services.
