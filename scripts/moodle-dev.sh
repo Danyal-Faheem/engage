@@ -257,12 +257,19 @@ prepare_engage() {
   engage_manage engage_rotate_tool_key --if-missing > /dev/null
 }
 
-start_engage() {
-  if pid_alive "$ENGAGE_DIR/server.pid" && engage_healthy; then return; fi
-  stop_pidfile "$ENGAGE_DIR/server.pid"
+# Fail before any install work when another process holds the Engage port. A server this stack
+# started is left alone: start_engage restarts it when it is not healthy.
+check_engage_port() {
+  pid_alive "$ENGAGE_DIR/server.pid" && return 0
   if (exec 3<> "/dev/tcp/127.0.0.1/${ENGAGE_PORT}") 2> /dev/null; then
     die "port ${ENGAGE_PORT} is already in use (another Engage dev stack? run its 'down' first)"
   fi
+}
+
+start_engage() {
+  if pid_alive "$ENGAGE_DIR/server.pid" && engage_healthy; then return; fi
+  stop_pidfile "$ENGAGE_DIR/server.pid"
+  check_engage_port
   log "starting Engage on ${ENGAGE_URL}"
   nohup bash -c "$(declare -f engage_manage); engage_manage runserver ${ENGAGE_BIND}:${ENGAGE_PORT} --noreload" \
     > "$ENGAGE_DIR/server.log" 2>&1 < /dev/null &
@@ -433,6 +440,7 @@ EOF
 cmd_up() {
   need docker; need git; need uv; need node; need npm; need python3; need openssl; need perl; need curl
   docker info > /dev/null 2>&1 || die "the Docker daemon is not running"
+  check_engage_port
   local t0 t1; t0=$(date +%s)
   mkdir -p "$STATE" "$ENGAGE_DIR"
   chmod 700 "$DIR"
