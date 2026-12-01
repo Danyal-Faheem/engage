@@ -20,7 +20,7 @@ from typing import Any, TypedDict
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -313,7 +313,10 @@ def evaluate_badges(*, today: date | None = None) -> int:
     """
     day = today or timezone.localdate()
     awarded = 0
-    for badge in BadgeClass.objects.filter(active=True).select_related("issuer").order_by("pk"):
+    active_badges = BadgeClass.objects.filter(active=True).filter(
+        Q(issuer__isnull=True) | Q(issuer__status=Organization.Status.ACTIVE)
+    )
+    for badge in active_badges.select_related("issuer").order_by("pk"):
         evidence_by_user = qualifying_evidence(badge, today=day)
         if not evidence_by_user:
             continue

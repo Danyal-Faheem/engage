@@ -662,6 +662,25 @@ def test_revoked_award_is_never_given_again(
 
 
 @pytest.mark.django_db
+def test_club_badge_stops_awarding_once_its_club_is_archived(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A club's badge gives nothing once the club is archived. A campus badge still awards."""
+    club_badge = _badge(
+        rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1, issuer=robotics
+    )
+    campus_badge = _badge(
+        rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1, name="Campus"
+    )
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    Organization.objects.filter(pk=robotics.pk).update(status=Organization.Status.ARCHIVED)
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert _awards(club_badge, learner) == []
+    assert len(_awards(campus_badge, learner)) == 1
+
+
+@pytest.mark.django_db
 def test_inactive_badge_gives_no_new_awards(
     staff: User, learner: User, robotics: Organization
 ) -> None:
