@@ -185,6 +185,24 @@ export async function currentDeviceEndpoint(): Promise<string | null> {
 }
 
 /**
+ * Whether push is on for this device: the browser holds a subscription, and the server confirms it
+ * is one of the signed-in learner's own devices. Anything else, including a failed check, is off.
+ *
+ * @param isOwnDevice - Asks the server whether an endpoint is one of the caller's own devices.
+ * @returns True only when both hold.
+ */
+export async function thisDeviceIsOn(
+  isOwnDevice: (endpoint: string) => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    const endpoint = await currentDeviceEndpoint();
+    return endpoint !== null && (await isOwnDevice(endpoint));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Removes this device's subscription. The browser is always unsubscribed, even when the server
  * call fails: a device left subscribed would keep showing alerts to the next learner. A row the
  * server keeps is harmless, because the push service then answers 410 and the row is deleted.

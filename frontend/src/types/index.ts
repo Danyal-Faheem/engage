@@ -593,6 +593,9 @@ export type NotificationPreferencesResponse =
  */
 export type PushConfig = components["schemas"]["PushConfig"];
 
+/** Whether a push endpoint is one of the signed-in learner's own devices. */
+export type PushStatus = components["schemas"]["PushStatus"];
+
 /**
  * A browser push subscription as the server stores it: the endpoint and the two device keys.
  */

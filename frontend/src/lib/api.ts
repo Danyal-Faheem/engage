@@ -55,6 +55,7 @@ import type {
   PublicInvolvementRecord,
   PublicMember,
   PushConfig,
+  PushStatus,
   Recommendation,
   RecordShare,
   RecordShareCreated,
@@ -1199,6 +1200,17 @@ export const api = {
         method: "DELETE",
         body: JSON.stringify({ endpoint }),
       });
+    },
+    /**
+     * Whether an endpoint is one of this learner's own devices. POST keeps the endpoint out of the
+     * URL and the access logs.
+     */
+    isOwnDevice: async (endpoint: string): Promise<boolean> => {
+      const status = await request<PushStatus>("/api/v1/me/push-subscriptions/check/", {
+        method: "POST",
+        body: JSON.stringify({ endpoint }),
+      });
+      return status.subscribed;
     },
   },
 

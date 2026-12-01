@@ -5,6 +5,7 @@ import {
   PushPermissionDeniedError,
   pushSupportFor,
   removeThisDevice,
+  thisDeviceIsOn,
   urlBase64ToUint8Array,
 } from "./push";
 
@@ -183,5 +184,35 @@ describe("removeThisDevice", () => {
     const onServer = vi.fn(async () => undefined);
     await removeThisDevice(onServer);
     expect(onServer).not.toHaveBeenCalled();
+  });
+});
+
+describe("thisDeviceIsOn", () => {
+  const ENDPOINT = "https://fcm.googleapis.com/fcm/send/device";
+
+  it("is off without asking the server when this browser holds no subscription", async () => {
+    stubServiceWorker(null);
+    const isOwn = vi.fn(async () => true);
+    await expect(thisDeviceIsOn(isOwn)).resolves.toBe(false);
+    expect(isOwn).not.toHaveBeenCalled();
+  });
+
+  it("is on only when the server confirms the endpoint is the signed-in learner's own", async () => {
+    stubServiceWorker(subscription(ENDPOINT));
+    await expect(thisDeviceIsOn(async (endpoint) => endpoint === ENDPOINT)).resolves.toBe(true);
+  });
+
+  it("is off when the endpoint belongs to someone else or to nobody", async () => {
+    stubServiceWorker(subscription(ENDPOINT));
+    await expect(thisDeviceIsOn(async () => false)).resolves.toBe(false);
+  });
+
+  it("is off when the server cannot be asked", async () => {
+    stubServiceWorker(subscription(ENDPOINT));
+    await expect(
+      thisDeviceIsOn(async () => {
+        throw new Error("offline");
+      }),
+    ).resolves.toBe(false);
   });
 });

@@ -7,17 +7,27 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import {
-  currentDeviceEndpoint,
   enableDevicePush,
   getPushSupport,
   PushPermissionDeniedError,
   type PushSupport,
   removeThisDevice,
+  thisDeviceIsOn,
 } from "../lib/push";
 import type { PushConfig } from "../types";
 
 /** Query key for the server's push configuration. */
 const PUSH_CONFIG_KEY = ["push-config"] as const;
+
+/**
+ * Reads whether push is on for this device: a local subscription that the server confirms is this
+ * learner's own. A device that belongs to someone else, or to nobody, reads as off.
+ *
+ * @returns True when push is on for the signed-in learner on this device.
+ */
+function readSubscribed(): Promise<boolean> {
+  return thisDeviceIsOn((endpoint) => api.push.isOwnDevice(endpoint));
+}
 
 /** What the device-push controls show. */
 export interface DevicePush {
@@ -66,14 +76,9 @@ export function useDevicePush(): DevicePush {
       return;
     }
     let active = true;
-    currentDeviceEndpoint().then(
-      (endpoint) => {
-        if (active) setSubscribed(endpoint !== null);
-      },
-      () => {
-        if (active) setSubscribed(false);
-      },
-    );
+    readSubscribed().then((on) => {
+      if (active) setSubscribed(on);
+    });
     return () => {
       active = false;
     };
@@ -91,7 +96,10 @@ export function useDevicePush(): DevicePush {
 
   const disable = useMutation({
     mutationFn: () => removeThisDevice((endpoint) => api.push.unsubscribe(endpoint)),
-    onSuccess: () => setSubscribed(false),
+    // Re-read after success or failure: the browser is unsubscribed even when the server call fails.
+    onSettled: () => {
+      void readSubscribed().then(setSubscribed);
+    },
   });
 
   const failure = enable.error ?? disable.error;
