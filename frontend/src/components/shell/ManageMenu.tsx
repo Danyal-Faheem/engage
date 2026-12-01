@@ -9,6 +9,7 @@ import {
   ChartNoAxesColumn,
   ChevronDown,
   ClipboardCheck,
+  Flag,
   Settings2,
   Users,
 } from "lucide-react";
@@ -145,6 +146,15 @@ export const ManageMenu: React.FC = () => {
                 icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
                 title="Event review"
                 description="Approve events officers submit"
+                onSelect={menu.close}
+              />
+            )}
+            {isStaff && (
+              <ManageMenuItem
+                to="/manage/flagged-content"
+                icon={<Flag className="h-4 w-4" aria-hidden="true" />}
+                title="Flagged content"
+                description="Updates, events and clubs flagged by members"
                 onSelect={menu.close}
               />
             )}

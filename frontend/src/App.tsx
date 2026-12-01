@@ -31,6 +31,7 @@ import { StudentCheckIn } from "./components/events/StudentCheckIn";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
 import { MySettingsView } from "./components/involvement/MySettingsView";
 import { ClubReviewQueuePage } from "./components/manage/ClubReviewQueuePage";
+import { ContentReportQueuePage } from "./components/manage/ContentReportQueuePage";
 import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
 import { EventReviewPage } from "./components/manage/EventReviewPage";
@@ -167,6 +168,14 @@ export default function App() {
                   element={
                     <RequireStaff>
                       <ReportsPage />
+                    </RequireStaff>
+                  }
+                />
+                <Route
+                  path="/manage/flagged-content"
+                  element={
+                    <RequireStaff>
+                      <ContentReportQueuePage />
                     </RequireStaff>
                   }
                 />
