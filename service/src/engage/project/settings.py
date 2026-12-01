@@ -421,6 +421,8 @@ ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLB
 ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "60/min")
 ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
 ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
+# Campus-wide and per-club .ics feeds that need no sign-in. Off by default: an institution choice.
+ENGAGE_PUBLIC_CALENDAR: bool = _env_bool("ENGAGE_PUBLIC_CALENDAR", False)
 
 _DATABASE_CACHE_BACKEND = "django.core.cache.backends.db.DatabaseCache"
 

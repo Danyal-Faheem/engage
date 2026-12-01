@@ -584,6 +584,126 @@ class UserCalendarFeedView(APIView):
         return response
 
 
+def _require_public_calendar() -> None:
+    """Refuse public calendar feeds unless the institution has turned them on.
+
+    Raises:
+        NotFound: When ENGAGE_PUBLIC_CALENDAR is off.
+    """
+    if not getattr(settings, "ENGAGE_PUBLIC_CALENDAR", False):
+        raise NotFound()
+
+
+def _upcoming_public_events() -> QuerySet[Event]:
+    """Return the events an anonymous visitor may see that have not ended, soonest first.
+
+    Anonymous visibility already means published, campus audience, listed club, active organization.
+
+    Returns:
+        Events for a public calendar feed.
+    """
+    return (
+        visible_events_for(AnonymousUser())
+        .filter(ends_at__gte=timezone.now())
+        .order_by("starts_at")
+    )
+
+
+def _public_club(ref: str) -> Organization | None:
+    """Find a listed, active club by its slug or id, as an anonymous visitor sees it.
+
+    Args:
+        ref: The slug, or a UUID for the club's id.
+
+    Returns:
+        The club, or None when it is missing, unlisted, archived or a course space.
+    """
+    lookup = Q(slug=ref)
+    try:
+        lookup |= Q(pk=uuid.UUID(ref))
+    except ValueError:
+        pass
+    return (
+        visible_organizations_for(AnonymousUser())
+        .filter(lookup, kind=Organization.Kind.CLUB)
+        .first()
+    )
+
+
+def _public_calendar_response(events: QuerySet[Event], calendar_name: str) -> HttpResponse:
+    """Serialize public events as an iCalendar response with a short shared cache lifetime.
+
+    Args:
+        events: Events already limited to what the feed may show.
+        calendar_name: Calendar name that calendar apps display.
+
+    Returns:
+        HttpResponse with the .ics body.
+    """
+    response = HttpResponse(
+        events_calendar(events, calendar_name=calendar_name),
+        content_type="text/calendar; charset=utf-8",
+    )
+    response["Cache-Control"] = "public, max-age=300"
+    return response
+
+
+class CampusCalendarFeedView(APIView):
+    """Serve the campus-wide public events as an iCalendar feed, when public feeds are on."""
+
+    # No session and no token: anyone with the URL can subscribe, so only public events appear.
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [CalendarFeedTokenThrottle]
+    renderer_classes = [CalendarRenderer, JSONRenderer]
+
+    @extend_schema(responses={(200, "text/calendar"): bytes})
+    def get(self, request: Request) -> HttpResponse:
+        """Return upcoming campus events as iCalendar, or 404 when public feeds are off.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            HttpResponse with text/calendar content and a five-minute public cache lifetime.
+
+        Raises:
+            NotFound: When ENGAGE_PUBLIC_CALENDAR is off.
+        """
+        _require_public_calendar()
+        return _public_calendar_response(_upcoming_public_events(), "Engage campus events")
+
+
+class ClubCalendarFeedView(APIView):
+    """Serve one listed club's public events as an iCalendar feed, when public feeds are on."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [CalendarFeedTokenThrottle]
+    renderer_classes = [CalendarRenderer, JSONRenderer]
+
+    @extend_schema(responses={(200, "text/calendar"): bytes})
+    def get(self, request: Request, ref: str) -> HttpResponse:
+        """Return one club's upcoming public events as iCalendar.
+
+        Args:
+            request: The incoming HTTP request.
+            ref: The club's slug, or its id.
+
+        Returns:
+            HttpResponse with text/calendar content and a five-minute public cache lifetime.
+
+        Raises:
+            NotFound: When public feeds are off, or no listed club matches ``ref``.
+        """
+        _require_public_calendar()
+        organization = _public_club(ref)
+        if organization is None:
+            raise NotFound()
+        events = _upcoming_public_events().filter(organization=organization)
+        return _public_calendar_response(events, f"{organization.name} events")
+
+
 class _Echo:
     """An object that implements just the write method of the file-like interface."""
 
