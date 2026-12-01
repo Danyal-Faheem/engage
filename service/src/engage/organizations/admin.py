@@ -11,7 +11,7 @@ from django.http import HttpRequest
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 
-from .models import Announcement, ContextOrganization, Membership, Organization
+from .models import Announcement, ContextOrganization, Follow, Membership, Organization
 from .services import (
     admin_update_membership,
     archive_organization,
@@ -312,6 +312,38 @@ class AnnouncementAdmin(admin.ModelAdmin):
         Args:
             request: The admin request.
             obj: The announcement, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(Follow)
+class FollowAdmin(admin.ModelAdmin):
+    """Read-only view of club follows, for support. Students follow and unfollow in the app."""
+
+    list_display = ("organization", "user", "created_at")
+    search_fields = ("organization__name",)
+    readonly_fields = ("organization", "user", "created_at")
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding follows here; the follow API is the only writer.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: Follow | None = None) -> bool:
+        """Keep follow rows read-only in admin.
+
+        Args:
+            request: The admin request.
+            obj: The follow row, if any.
 
         Returns:
             Always False.

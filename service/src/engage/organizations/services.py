@@ -31,6 +31,7 @@ from .models import (
     ANNOUNCEMENT_TITLE_MAX_LENGTH,
     Announcement,
     ContextOrganization,
+    Follow,
     Membership,
     Organization,
 )
@@ -1524,6 +1525,53 @@ def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[st
             }
         )
     return results
+
+
+# Follows ---------------------------------------------------------------------------------------
+
+_FOLLOW_CLOSED_REFUSAL = "This account is closed. Erased or inactive users cannot follow clubs."
+
+
+@transaction.atomic
+def follow_organization(user: User, organization: Organization) -> Follow:
+    """Follow a visible club without joining it, so the student gets its new-event notices.
+
+    The User row is locked first, so an erasure cannot commit between the check and the insert.
+    The unique constraint plus ``get_or_create`` make a repeat call a no-op.
+
+    Args:
+        user: The signed-in student.
+        organization: The club to follow. Its visibility is checked again under the lock.
+
+    Returns:
+        The Follow row, new or existing.
+
+    Raises:
+        PermissionDenied: If the account is closed or the club is not visible to the student.
+        ValidationError: If the organization is a course space, which has no follow.
+    """
+    lock_user_for_write(user, _FOLLOW_CLOSED_REFUSAL)
+    locked = Organization.objects.select_for_update().get(pk=organization.pk)
+    if not organization_is_visible_to(user, locked):
+        raise PermissionDenied("You cannot follow this organization.")
+    if locked.kind != Organization.Kind.CLUB:
+        raise ValidationError("Only clubs can be followed.")
+    follow, _ = Follow.objects.get_or_create(user=user, organization=locked)
+    return follow
+
+
+@transaction.atomic
+def unfollow_organization(user: User, organization: Organization) -> None:
+    """Stop following a club. Deleting a row that is not there is a no-op.
+
+    Visibility is not checked, so a student can still stop following a club that has since
+    become unlisted or archived.
+
+    Args:
+        user: The signed-in student.
+        organization: The club to stop following.
+    """
+    Follow.objects.filter(user=user, organization=organization).delete()
 
 
 # Announcements ---------------------------------------------------------------------------------

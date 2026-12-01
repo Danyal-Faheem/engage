@@ -241,6 +241,7 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
     cover_image_url = serializers.CharField(source="resolved_cover_image_url", read_only=True)
     logo_alt_text = serializers.CharField(read_only=True)
     cover_alt_text = serializers.CharField(read_only=True)
+    is_following = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Organization
@@ -268,6 +269,7 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "is_officer",
             "can_manage",
             "membership_status",
+            "is_following",
             "course",
             "site_group",
         )
@@ -895,6 +897,12 @@ class AttendeePassSerializer(serializers.Serializer):
 
     token = serializers.CharField(read_only=True)
     expires_at = serializers.DateTimeField(read_only=True)
+
+
+class FollowStateSerializer(serializers.Serializer):
+    """Whether the signed-in student follows a club, after a follow or unfollow request."""
+
+    is_following = serializers.BooleanField()
 
 
 class CalendarTokenResponseSerializer(serializers.Serializer):

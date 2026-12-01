@@ -48,7 +48,13 @@ from engage.notifications.models import (
     OutboundEmail,
     ReminderDispatch,
 )
-from engage.organizations.models import Announcement, ContextOrganization, Membership, Organization
+from engage.organizations.models import (
+    Announcement,
+    ContextOrganization,
+    Follow,
+    Membership,
+    Organization,
+)
 from engage.organizations.services import ensure_can_erase_account
 
 logger = logging.getLogger(__name__)
@@ -72,6 +78,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("lti.AgsScoreJob", "user"): "ags_score_jobs",
     ("organizations.Organization", "created_by"): "acted_references.organizations_created",
     ("organizations.Membership", "user"): "memberships",
+    ("organizations.Follow", "user"): "follows",
     ("organizations.Membership", "decision_by"): "acted_references.membership_decisions",
     ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
     ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
@@ -117,6 +124,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("lti.AgsScoreJob", "user"): "deleted",
     ("organizations.Organization", "created_by"): "kept_anonymized_actor",
     ("organizations.Membership", "user"): "kept_anonymized_tombstone",
+    ("organizations.Follow", "user"): "deleted",
     ("organizations.Membership", "decision_by"): "kept_anonymized_actor",
     ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
@@ -221,6 +229,18 @@ def export_user_data(user: User) -> dict[str, Any]:
         }
         for identity in LTIIdentity.objects.filter(user=user)
         .select_related("registration")
+        .order_by("created_at", "id")
+    ]
+
+    follows = [
+        {
+            "id": str(follow.id),
+            "organization_slug": follow.organization.slug,
+            "organization_name": follow.organization.name,
+            "created_at": _iso(follow.created_at),
+        }
+        for follow in Follow.objects.filter(user=user)
+        .select_related("organization")
         .order_by("created_at", "id")
     ]
 
@@ -700,6 +720,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "provider_accounts": provider_accounts,
         "lti_identities": lti_identities,
         "memberships": memberships,
+        "follows": follows,
         "registrations": registrations,
         "attendances": attendances,
         "outbound_emails": outbound_emails,
@@ -965,6 +986,7 @@ def _tombstone_locked_user(
     ProviderAccount.objects.filter(user=locked).delete()
     CalendarFeedToken.objects.filter(user=locked).delete()
     CheckInAttempt.objects.filter(user=locked).delete()
+    Follow.objects.filter(user=locked).delete()
     OutboundEmail.objects.filter(user=locked).delete()
     Notification.objects.filter(user=locked).delete()
     NotificationPreference.objects.filter(user=locked).delete()

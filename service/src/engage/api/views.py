@@ -18,7 +18,7 @@ from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, transaction
-from django.db.models import Count, F, OuterRef, Q, QuerySet, Subquery, Window
+from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Subquery, Window
 from django.db.models.functions import RowNumber
 from django.http import Http404, HttpResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
@@ -98,7 +98,7 @@ from engage.notifications.services import (
     mark_notifications_read,
     set_channel_preference,
 )
-from engage.organizations.models import Announcement, Membership, Organization
+from engage.organizations.models import Announcement, Follow, Membership, Organization
 from engage.organizations.services import (
     ANNOUNCEMENT_FEED_LIMIT,
     appoint_officer,
@@ -109,6 +109,7 @@ from engage.organizations.services import (
     create_organization,
     decline_membership,
     edit_announcement,
+    follow_organization,
     leave_membership,
     managed_organizations_for,
     post_announcement,
@@ -119,6 +120,7 @@ from engage.organizations.services import (
     request_membership,
     restore_membership,
     roster_is_visible_to,
+    unfollow_organization,
     update_organization,
     visible_announcements_for,
     visible_organizations_for,
@@ -152,6 +154,7 @@ from .serializers import (
     EventSeriesTemplateSerializer,
     EventSeriesWriteSerializer,
     EventWriteSerializer,
+    FollowStateSerializer,
     MediaAssetSerializer,
     MediaUploadRequestSerializer,
     MembershipSerializer,
@@ -1350,7 +1353,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             queryset: Organization queryset to annotate.
 
         Returns:
-            Queryset annotated with active_member_count, my_state and my_role.
+            Queryset annotated with active_member_count, my_state, my_role and is_following.
         """
         user = getattr(self.request, "user", None)
         if not user or not user.is_authenticated or not isinstance(user, User):
@@ -1360,14 +1363,17 @@ class OrganizationViewSet(viewsets.ModelViewSet):
                 ),
                 my_state=models.Value(None, output_field=models.CharField(null=True)),
                 my_role=models.Value(None, output_field=models.CharField(null=True)),
+                is_following=models.Value(False, output_field=models.BooleanField()),
             )
         mine = Membership.objects.filter(organization=OuterRef("pk"), user_id=user.pk)
+        following = Follow.objects.filter(organization=OuterRef("pk"), user_id=user.pk)
         return queryset.annotate(
             active_member_count=Count(
                 "memberships", filter=Q(memberships__state=Membership.State.ACTIVE)
             ),
             my_state=Subquery(mine.values("state")),
             my_role=Subquery(mine.values("role")),
+            is_following=Exists(following),
         )
 
     def _detail_response(
@@ -1511,6 +1517,37 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             raise NotFound("No active or pending membership found in this organization.")
         left = leave_membership(user, membership)
         return Response(MembershipSerializer(left, context={"request": request}).data)
+
+    @extend_schema(
+        request=None,
+        responses={status.HTTP_200_OK: FollowStateSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["post", "delete"],
+        http_method_names=["post", "delete", "options"],
+    )
+    def follow(self, request: Request, pk: str | None = None) -> Response:
+        """Follow a visible club, or stop following it, without joining.
+
+        A repeated POST or DELETE changes nothing. DELETE works even when the club is no longer
+        visible, so a student can always stop following it.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response with ``is_following`` for the caller.
+        """
+        user = cast(User, request.user)
+        if request.method == "DELETE":
+            target = Organization.objects.filter(self._lookup_filter(pk)).first()
+            if target is not None:
+                unfollow_organization(user, target)
+            return Response({"is_following": False})
+        follow_organization(user, self.get_object())
+        return Response({"is_following": True})
 
     @action(detail=True, methods=["get"])
     def members(self, request: Request, pk: str | None = None) -> Response:

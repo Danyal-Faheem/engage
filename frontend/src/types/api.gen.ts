@@ -1609,6 +1609,48 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/organizations/{id}/follow/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Follow a visible club, or stop following it, without joining.
+     *
+     *     A repeated POST or DELETE changes nothing. DELETE works even when the club is no longer
+     *     visible, so a student can always stop following it.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response with ``is_following`` for the caller.
+     */
+    post: operations["organizations_follow_create"];
+    /**
+     * @description Follow a visible club, or stop following it, without joining.
+     *
+     *     A repeated POST or DELETE changes nothing. DELETE works even when the club is no longer
+     *     visible, so a student can always stop following it.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response with ``is_following`` for the caller.
+     */
+    delete: operations["organizations_follow_destroy"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/organizations/{id}/join/": {
     parameters: {
       query?: never;
@@ -2326,6 +2368,10 @@ export interface components {
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
     };
+    /** @description Whether the signed-in student follows a club, after a follow or unfollow request. */
+    FollowState: {
+      is_following: boolean;
+    };
     /**
      * @description * `org_logo` - Organization logo
      *     * `org_cover` - Organization cover
@@ -2534,6 +2580,7 @@ export interface components {
        *         Membership state such as "active" or "pending", or None without a membership.
        */
       readonly membership_status: string | null;
+      readonly is_following: boolean;
       readonly course: components["schemas"]["CourseSummary"] | null;
       readonly site_group: components["schemas"]["SiteGroupSummary"] | null;
     };
@@ -4805,6 +4852,50 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OrganizationDetail"];
+        };
+      };
+    };
+  };
+  organizations_follow_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FollowState"];
+        };
+      };
+    };
+  };
+  organizations_follow_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FollowState"];
         };
       };
     };

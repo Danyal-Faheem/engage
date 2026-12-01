@@ -392,3 +392,32 @@ class Announcement(models.Model):
     def __str__(self) -> str:
         """Return the title and organization name, without the body."""
         return f"{self.title} ({self.organization})"
+
+
+class Follow(models.Model):
+    """A signed-in user's follow of a club, which brings new-event notices without a membership."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="organization_follows",
+    )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="follows",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "organization"),
+                name="organizations_follow_user_org_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the user and the club they follow."""
+        return f"{self.user} follows {self.organization}"
