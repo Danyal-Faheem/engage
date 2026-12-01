@@ -219,6 +219,14 @@ class ApiTokenReadMixin(viewsets.GenericViewSet):
 
     api_token_scopes: ClassVar[Mapping[str, str]] = {}
 
+    def is_token_request(self) -> bool:
+        """Say whether this request authenticated with a public API token.
+
+        Returns:
+            True for a token request. Views use it to serve the public fields only.
+        """
+        return isinstance(getattr(getattr(self, "request", None), "auth", None), ApiToken)
+
     def get_permissions(self) -> Sequence[Any]:
         """Return the scope check for token requests, otherwise the viewset's permissions.
 

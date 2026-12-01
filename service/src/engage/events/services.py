@@ -2080,7 +2080,7 @@ def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
     return seated + len(candidates)
 
 
-def _event_link(event: Event) -> str:
+def event_link(event: Event) -> str:
     """Return the event's absolute page URL when a public base URL is configured.
 
     Args:
@@ -2118,7 +2118,7 @@ def _notify_waitlist_promoted(user: User, event: Event) -> None:
         user: The promoted attendee.
         event: The Event, with its organization loaded.
     """
-    link = _event_link(event)
+    link = event_link(event)
     body = f"A place opened up and you are now registered for {event.title}."
     notify(
         user,
@@ -2143,7 +2143,7 @@ def _notify_waitlist_offer(user: User, event: Event, expires_at: datetime) -> No
     """
     zone = _event_zone(event)
     deadline = f"{expires_at.astimezone(zone):%a %d %b, %H:%M} {zone.key}"
-    link = _event_link(event)
+    link = event_link(event)
     body = (
         f"A spot opened at {event.title}. Claim it by {deadline}, or it goes to the next "
         "person on the waitlist."

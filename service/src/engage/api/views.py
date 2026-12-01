@@ -278,8 +278,10 @@ from .serializers import (
     OrganizationReportSerializer,
     OrganizationUpdateSerializer,
     OrganizationWriteSerializer,
+    PublicEventSerializer,
     PublicInvolvementRecordSerializer,
     PublicMemberSerializer,
+    PublicOrganizationSerializer,
     RecommendationSerializer,
     RecordShareCreatedSerializer,
     RecordShareCreateSerializer,
@@ -1942,6 +1944,9 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             include_former_course_spaces=self.action == "retrieve",
             include_managed_inactive=self.action in {"retrieve", "renewal", "reactivate"},
         )
+        if self.is_token_request():
+            # A token reads clubs only. Course spaces are never public, whatever their visibility.
+            qs = qs.filter(kind=Organization.Kind.CLUB)
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -2023,6 +2028,8 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         Returns:
             Serializer class appropriate for the action.
         """
+        if self.is_token_request():
+            return PublicOrganizationSerializer
         if self.action == "list":
             return OrganizationListSerializer
         if self.action in ("update", "partial_update"):
@@ -3329,6 +3336,9 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         qs = visible_events_for(user).select_related(
             "organization__logo", "organization__cover", "series"
         )
+        if self.is_token_request():
+            # A token reads events of clubs only, the same events the webhooks announce.
+            qs = qs.filter(organization__kind=Organization.Kind.CLUB)
         qs = qs.annotate(
             has_questions=Exists(EventQuestion.objects.filter(event_id=OuterRef("pk")))
         )
@@ -3506,6 +3516,8 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         Returns:
             Serializer class appropriate for the action.
         """
+        if self.is_token_request():
+            return PublicEventSerializer
         if self.action == "list":
             return EventListSerializer
         if self.action == "create":

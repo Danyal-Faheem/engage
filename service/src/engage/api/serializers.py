@@ -30,6 +30,7 @@ from engage.events.recurrence import RecurrenceError, parse_rule
 from engage.events.services import (
     REVIEW_COMMENT_MAX,
     can_manage_event,
+    event_link,
     revealed_checkin_pin,
     viewer_waitlist_position,
     waitlist_position,
@@ -460,6 +461,74 @@ EVENT_SUMMARY_FIELDS: tuple[str, ...] = (
     "location",
     "capacity",
 )
+
+
+class PublicOrganizationSerializer(serializers.ModelSerializer):
+    """The public fields of a listed club, the only organization data an API token receives."""
+
+    logo_url = serializers.CharField(source="resolved_logo_url", read_only=True)
+    cover_image_url = serializers.CharField(source="resolved_cover_image_url", read_only=True)
+
+    class Meta:
+        model = Organization
+        fields = (
+            "id",
+            "name",
+            "slug",
+            "tagline",
+            "description",
+            "category",
+            "logo_url",
+            "cover_image_url",
+        )
+        read_only_fields = fields
+
+
+class PublicEventOrganizationSerializer(serializers.ModelSerializer):
+    """The identity of the club that hosts a public event."""
+
+    class Meta:
+        model = Organization
+        fields = ("id", "name", "slug")
+        read_only_fields = fields
+
+
+class PublicEventSerializer(serializers.ModelSerializer):
+    """The public fields of a campus event, the only event data an API token receives.
+
+    ``url`` is the event's page on the site, or an empty string when the public site URL is not
+    configured.
+    """
+
+    organization = PublicEventOrganizationSerializer(read_only=True)
+    url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Event
+        fields = (
+            "id",
+            "organization",
+            "title",
+            "description",
+            "category",
+            "starts_at",
+            "ends_at",
+            "timezone",
+            "location",
+            "url",
+        )
+        read_only_fields = fields
+
+    def get_url(self, obj: Event) -> str:
+        """Return the event's page on the site.
+
+        Args:
+            obj: The event.
+
+        Returns:
+            The absolute URL, or an empty string when the public site URL is not configured.
+        """
+        return event_link(obj)
 
 
 class EventSummarySerializer(serializers.ModelSerializer):

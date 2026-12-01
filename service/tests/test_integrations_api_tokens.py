@@ -336,3 +336,96 @@ def test_token_lookup_ignores_expired_revoked_and_unknown_values(staff: User) ->
     token.expires_at = timezone.now() - timedelta(hours=1)
     token.save(update_fields=["expires_at"])
     assert find_api_token(raw) is None
+
+
+PUBLIC_EVENT_FIELDS = {
+    "id",
+    "organization",
+    "title",
+    "description",
+    "category",
+    "starts_at",
+    "ends_at",
+    "timezone",
+    "location",
+    "url",
+}
+PUBLIC_ORGANIZATION_FIELDS = {
+    "id",
+    "name",
+    "slug",
+    "tagline",
+    "description",
+    "category",
+    "logo_url",
+    "cover_image_url",
+}
+
+
+@pytest.mark.django_db
+def test_token_responses_carry_only_the_public_fields(
+    staff: User, read_all: tuple[ApiToken, str]
+) -> None:
+    """A token sees a short public shape. Contacts, counts, RSVP details and PINs are left out."""
+    private_club = create_organization(
+        staff, slug="contact-club", name="Contact Club", contact_email="officer.private@example.edu"
+    )
+    event = publish_event(staff, _event(staff, private_club, "Open evening", capacity=40))
+    client = _client(read_all[1])
+
+    listing = client.get(EVENTS).json()["results"]
+    detail = client.get(f"{EVENTS}{event.pk}/").json()
+    organizations = client.get(ORGANIZATIONS).json()["results"]
+    club_detail = client.get(f"{ORGANIZATIONS}{private_club.pk}/").json()
+
+    assert {frozenset(row) for row in listing} == {frozenset(PUBLIC_EVENT_FIELDS)}
+    assert set(detail) == PUBLIC_EVENT_FIELDS
+    assert set(detail["organization"]) == {"id", "name", "slug"}
+    assert {frozenset(row) for row in organizations} == {frozenset(PUBLIC_ORGANIZATION_FIELDS)}
+    assert set(club_detail) == PUBLIC_ORGANIZATION_FIELDS
+    body = client.get(f"{ORGANIZATIONS}{private_club.pk}/").content.decode()
+    assert "officer.private@example.edu" not in body
+    assert "capacity" not in detail
+
+
+@pytest.mark.django_db
+def test_session_requests_keep_the_full_fields(staff: User, read_all: tuple[ApiToken, str]) -> None:
+    """The public shape is for tokens only. A signed-in staff member still gets the full records."""
+    club = create_organization(
+        staff, slug="full-club", name="Full Club", contact_email="officer.full@example.edu"
+    )
+    event = publish_event(staff, _event(staff, club, "Full record", capacity=40))
+    session = APIClient()
+    session.force_authenticate(user=staff)
+
+    organization = session.get(f"{ORGANIZATIONS}{club.pk}/").json()
+    event_detail = session.get(f"{EVENTS}{event.pk}/").json()
+
+    assert organization["contact_email"] == "officer.full@example.edu"
+    assert "member_count" in organization
+    assert "capacity" in event_detail
+    assert "questions" in event_detail
+
+
+@pytest.mark.django_db
+def test_token_lists_only_clubs_and_never_a_course_space(
+    staff: User, read_all: tuple[ApiToken, str]
+) -> None:
+    """A listed, active course space is not a club, so a token reaches neither it nor its events."""
+    club = create_organization(staff, slug="club-only", name="Club Only")
+    space = create_organization(
+        staff,
+        slug="space-only",
+        name="Course Space Only",
+        kind=Organization.Kind.COURSE_SPACE,
+    )
+    publish_event(staff, _event(staff, club, "Club talk"))
+    publish_event(staff, _event(staff, space, "Space session", audience=Event.Audience.CAMPUS))
+    client = _client(read_all[1])
+
+    organizations = client.get(ORGANIZATIONS).json()["results"]
+    events = _titles(client.get(EVENTS))
+
+    assert {row["name"] for row in organizations} == {"Club Only"}
+    assert events == {"Club talk"}
+    assert client.get(f"{ORGANIZATIONS}{space.pk}/").status_code == 404
