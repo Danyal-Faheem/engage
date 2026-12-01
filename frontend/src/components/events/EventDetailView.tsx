@@ -6,14 +6,29 @@
  * and an action card plus the officer tools on the right.
  */
 
-import { Calendar, CalendarClock, Link2, MapPin, Repeat, Users } from "lucide-react";
+import {
+  Bookmark,
+  BookmarkCheck,
+  Calendar,
+  CalendarClock,
+  Link2,
+  MapPin,
+  Repeat,
+  Users,
+} from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useCancelRsvpEvent, useClaimOffer, useEvent, useRsvpEvent } from "../../hooks/useEvents";
+import {
+  useCancelRsvpEvent,
+  useClaimOffer,
+  useEvent,
+  useRsvpEvent,
+  useSetEventInterest,
+} from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { fetchEventCalendarIcs, requestErrorMessage } from "../../lib/api";
@@ -256,6 +271,7 @@ export const EventDetailView: React.FC = () => {
 
   const rsvpMutation = useRsvpEvent();
   const cancelRsvpMutation = useCancelRsvpEvent();
+  const interestMutation = useSetEventInterest();
   const claimMutation = useClaimOffer();
 
   const backPath = contextId ? `/c/${contextId}/events` : "/events";
@@ -419,6 +435,23 @@ export const EventDetailView: React.FC = () => {
           </h2>
           <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
           <div className="flex flex-wrap items-center gap-3">
+            {event.status === "published" && (
+              <Button
+                variant={event.is_interested ? "secondary" : "outline"}
+                aria-pressed={Boolean(event.is_interested)}
+                isLoading={interestMutation.isPending}
+                onClick={() =>
+                  interestMutation.mutate({ eventId: event.id, interested: !event.is_interested })
+                }
+              >
+                {event.is_interested ? (
+                  <BookmarkCheck className="size-4" aria-hidden="true" />
+                ) : (
+                  <Bookmark className="size-4" aria-hidden="true" />
+                )}
+                <span>Interested</span>
+              </Button>
+            )}
             <Button variant="tertiary" onClick={() => void handleCopyShare()}>
               <Link2 className="size-4" aria-hidden="true" />
               <span>{copiedShare ? "Link copied" : "Copy link"}</span>
@@ -435,6 +468,11 @@ export const EventDetailView: React.FC = () => {
           {copyFailed && (
             <p role="alert" className="text-small text-danger-text">
               Could not copy to clipboard.
+            </p>
+          )}
+          {interestMutation.isError && (
+            <p role="alert" className="text-small text-danger-text">
+              That did not go through. Try again.
             </p>
           )}
           {calendarError && (
