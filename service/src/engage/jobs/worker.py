@@ -37,6 +37,7 @@ from engage.organizations.services import (
     lapse_clubs_without_renewal,
     open_renewal_window_if_due,
 )
+from engage.reports.services import roll_up_recent_days
 
 from .services import process_next_job, recover_hung_jobs
 
@@ -233,6 +234,7 @@ def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
     _run_step("end_expired_officer_terms", end_expired_officer_terms, counts)
     _run_step("open_renewal_window_if_due", open_renewal_window_if_due, counts)
     _run_step("lapse_clubs_without_renewal", lapse_clubs_without_renewal, counts)
+    _run_step("roll_up_recent_days", roll_up_recent_days, counts)
     return enqueued if enqueued is not None else []
 
 
