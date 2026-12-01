@@ -4687,6 +4687,9 @@ class ContentReportViewSet(viewsets.GenericViewSet):
 
     queryset = ContentReport.objects.none()
     permission_classes = [IsAuthenticated]
+    # The queue is one capped list, so it is neither paginated nor filtered by query string.
+    pagination_class = None
+    filter_backends: list[Any] = []
     http_method_names = ["get", "post", "head", "options"]
     lookup_value_regex = r"[0-9a-fA-F-]{36}"
     # ``ContentReportThrottle`` reads this attribute, so the staff queue is not counted against it.
