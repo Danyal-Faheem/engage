@@ -8,6 +8,8 @@ import json
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from pywebpush import WebPushException
@@ -39,7 +41,18 @@ from test_api import auth_header_for_user
 FCM_ENDPOINT = "https://fcm.googleapis.com/fcm/send/device-one"
 MOZILLA_ENDPOINT = "https://updates.push.services.mozilla.com/wpush/v2/device-two"
 SUBJECT = "mailto:engage-ops@example.edu"
-P256DH = base64.urlsafe_b64encode(b"\x04" + b"\x01" * 64).decode().rstrip("=")
+# A real P-256 point, so the keys pass the curve check. A fixed scalar keeps the tests repeatable.
+P256DH = (
+    base64.urlsafe_b64encode(
+        ec.derive_private_key(7, ec.SECP256R1())
+        .public_key()
+        .public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    )
+    .decode()
+    .rstrip("=")
+)
+# Right length and prefix, but the bytes are not a point on P-256.
+OFF_CURVE_P256DH = base64.urlsafe_b64encode(b"\x04" + b"\x01" * 64).decode().rstrip("=")
 AUTH = base64.urlsafe_b64encode(b"\x02" * 16).decode().rstrip("=")
 KIND = NotificationKind.EVENT_UPDATED
 
@@ -230,6 +243,49 @@ def test_arbitrary_hosts_are_refused_so_the_worker_cannot_be_aimed_inside(endpoi
     """
     with pytest.raises(ValueError):
         validate_push_endpoint(endpoint)
+
+
+def test_subscription_keys_must_be_points_on_the_p256_curve() -> None:
+    """An uncompressed point that is not on the curve is refused before any encryption is tried."""
+    with pytest.raises(ValueError):
+        validate_subscription_keys(OFF_CURVE_P256DH, AUTH)
+
+
+def test_subscribe_refuses_an_off_curve_key(
+    api_client: APIClient, learner: User, vapid: None
+) -> None:
+    """The API answers 400 for an off-curve key and stores no device."""
+    body = {"endpoint": FCM_ENDPOINT, "keys": {"p256dh": OFF_CURVE_P256DH, "auth": AUTH}}
+    response = api_client.post(
+        "/api/v1/me/push-subscriptions/", body, format="json", **auth_header_for_user(learner)
+    )
+    assert response.status_code == 400
+    assert PushSubscription.objects.count() == 0
+
+
+def test_a_stored_off_curve_key_is_removed_without_attempting_a_push(
+    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None
+) -> None:
+    """A row that somehow holds an off-curve key is deleted by its job, and nothing is sent.
+
+    Args:
+        monkeypatch: Replaces the pywebpush call with one that fails if it is reached.
+        learner: The device owner.
+        vapid: Turns the configuration on.
+    """
+
+    def must_not_send(**_kwargs: Any) -> None:
+        raise AssertionError("no push may be attempted with an off-curve key")
+
+    monkeypatch.setattr(push_module, "webpush", must_not_send)
+    PushSubscription.objects.create(
+        user=learner, endpoint=FCM_ENDPOINT, p256dh=OFF_CURVE_P256DH, auth=AUTH
+    )
+    notify(learner, KIND, title="Mixer moved", body="", url="/events/1")
+    run_pending_jobs()
+    assert PushSubscription.objects.count() == 0
+    (job,) = Job.objects.filter(kind=PUSH_SEND_JOB)
+    assert job.status == Job.Status.SUCCEEDED
 
 
 def test_subscription_keys_must_have_the_right_shape() -> None:

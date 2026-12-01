@@ -193,11 +193,15 @@ def validate_subscription_keys(p256dh: str, auth: str) -> None:
         auth: The 16-byte authentication secret, unpadded base64url.
 
     Raises:
-        ValueError: If either key is not base64url of the expected length.
+        ValueError: If either key is malformed, or p256dh is not a point on the P-256 curve.
     """
     point = _b64url_decode(p256dh)
     if point is None or len(point) != _P256_UNCOMPRESSED_POINT_BYTES or point[0] != 0x04:
         raise ValueError("p256dh must be an uncompressed P-256 public key.")
+    try:
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+    except ValueError as exc:
+        raise ValueError("p256dh must be a point on the P-256 curve.") from exc
     secret = _b64url_decode(auth)
     if secret is None or len(secret) != _AUTH_SECRET_BYTES:
         raise ValueError("auth must be a 16-byte secret.")

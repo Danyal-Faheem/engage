@@ -635,6 +635,13 @@ def deliver_push(payload: dict[str, Any]) -> None:
     if subscription is None:
         return
     try:
+        validate_subscription_keys(subscription.p256dh, subscription.auth)
+    except ValueError:
+        # Stored before the curve check, or corrupted: no push can ever be encrypted for it.
+        PushSubscription.objects.filter(pk=subscription.pk).delete()
+        logger.info("Removed a push subscription whose keys are not valid")
+        return
+    try:
         send_web_push(
             subscription.endpoint,
             subscription.p256dh,
