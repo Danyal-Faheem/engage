@@ -1564,6 +1564,77 @@ export interface paths {
     patch: operations["me_preferences_partial_update"];
     trace?: never;
   };
+  "/api/v1/me/push-subscriptions/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Say whether push is set up, and return the public key to subscribe with.
+     *
+     *     Args:
+     *         request: The incoming request.
+     *
+     *     Returns:
+     *         Response with ``enabled`` and ``public_key`` (null when push is off).
+     */
+    get: operations["me_push_subscriptions_retrieve"];
+    put?: never;
+    /**
+     * @description Store this device's push subscription. Posting the same device again is harmless.
+     *
+     *     Args:
+     *         request: The incoming request with the browser's ``endpoint`` and ``keys``.
+     *
+     *     Returns:
+     *         Empty 204 response, or 409 when push is not set up on this server.
+     *
+     *     Raises:
+     *         ValidationError: If the endpoint or keys are not acceptable.
+     */
+    post: operations["me_push_subscriptions_create"];
+    /**
+     * @description Remove one of the learner's device subscriptions. Unknown endpoints are ignored.
+     *
+     *     Args:
+     *         request: The incoming request with the device's ``endpoint``.
+     *
+     *     Returns:
+     *         Empty 204 response.
+     */
+    delete: operations["me_push_subscriptions_destroy"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/push-subscriptions/check/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Check one endpoint. POST keeps the endpoint out of the URL and the access logs.
+     *
+     *     Args:
+     *         request: The incoming request with the browser's ``endpoint``.
+     *
+     *     Returns:
+     *         Response with ``subscribed``: True only for this learner's own device.
+     */
+    post: operations["me_push_subscriptions_check_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me/recommendations/": {
     parameters: {
       query?: never;
@@ -3873,12 +3944,14 @@ export interface components {
       readonly transactional: boolean;
       readonly email: boolean;
       readonly in_app: boolean;
+      readonly push: boolean;
     };
-    /** @description One requested channel change. At least one of email or in_app must be given. */
+    /** @description One requested channel change. At least one of email, in_app or push must be given. */
     NotificationPreferenceChange: {
       kind: components["schemas"]["NotificationKindEnum"];
       email?: boolean;
       in_app?: boolean;
+      push?: boolean;
     };
     /** @description Full preference table returned by GET and PATCH. */
     NotificationPreferencesResponse: {
@@ -4460,6 +4533,29 @@ export interface components {
       clubs: components["schemas"]["PublicInvolvementClub"][];
       events: components["schemas"]["PublicInvolvementEvent"][];
       officer_roles: components["schemas"]["PublicInvolvementOfficerRole"][];
+    };
+    /** @description Body of a check call: the push endpoint this browser reports for itself. */
+    PushCheck: {
+      endpoint: string;
+    };
+    /** @description Whether web push is set up, and the public key a browser needs to subscribe. */
+    PushConfig: {
+      readonly enabled: boolean;
+      readonly public_key: string | null;
+    };
+    /** @description The ``keys`` object of a browser push subscription. */
+    PushKeys: {
+      p256dh: string;
+      auth: string;
+    };
+    /** @description Whether a push endpoint is one of the signed-in learner's own devices. */
+    PushStatus: {
+      readonly subscribed: boolean;
+    };
+    /** @description Body of a subscribe call: the endpoint and keys a browser reports for this device. */
+    PushSubscription: {
+      endpoint: string;
+      keys: components["schemas"]["PushKeys"];
     };
     /** @description Serializer for recommended organizations with peer count bucket and reason. */
     Recommendation: {
@@ -6386,6 +6482,92 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["UserPreferences"];
+        };
+      };
+    };
+  };
+  me_push_subscriptions_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PushConfig"];
+        };
+      };
+    };
+  };
+  me_push_subscriptions_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PushSubscription"];
+        "application/x-www-form-urlencoded": components["schemas"]["PushSubscription"];
+        "multipart/form-data": components["schemas"]["PushSubscription"];
+      };
+    };
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  me_push_subscriptions_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  me_push_subscriptions_check_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PushCheck"];
+        "application/x-www-form-urlencoded": components["schemas"]["PushCheck"];
+        "multipart/form-data": components["schemas"]["PushCheck"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PushStatus"];
         };
       };
     };
