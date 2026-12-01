@@ -1258,6 +1258,99 @@ export interface paths {
     patch: operations["organizations_partial_update"];
     trace?: never;
   };
+  "/api/v1/organizations/{id}/announcements/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List the updates the caller may read, newest first, up to the feed limit.
+     *
+     *     Members see all-members updates. Officers and campus staff also see officer-only ones.
+     *     Everyone else gets an empty list. Removed updates never appear.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response containing announcement records.
+     */
+    get: operations["organizations_announcements_list"];
+    put?: never;
+    /**
+     * @description Post an update for the club's members, or for its officers only.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response containing the new announcement, with status 201.
+     */
+    post: operations["organizations_announcements_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/organizations/{id}/announcements/{announcement_id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * @description Change an update's title or body. Only its author may, within 24 hours of posting.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *         announcement_id: Announcement primary key.
+     *
+     *     Returns:
+     *         Response containing the updated announcement.
+     */
+    patch: operations["organizations_announcements_partial_update"];
+    trace?: never;
+  };
+  "/api/v1/organizations/{id}/announcements/{announcement_id}/remove/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Remove an update for everyone, and delete the inbox items it produced.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *         announcement_id: Announcement primary key.
+     *
+     *     Returns:
+     *         Response containing the removed announcement.
+     */
+    post: operations["organizations_announcements_remove_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/organizations/{id}/appoint-officer/": {
     parameters: {
       query?: never;
@@ -1633,6 +1726,65 @@ export interface components {
      * @enum {string}
      */
     ActorKindEnum: "user" | "system" | "lms_sync" | "platform_push";
+    /**
+     * @description Read shape of an announcement, with what the caller may do to it.
+     *
+     *     The view passes ``manages`` in the context, so the permission flags cost no extra queries.
+     */
+    Announcement: {
+      /** Format: uuid */
+      readonly id: string;
+      title: string;
+      body: string;
+      audience?: components["schemas"]["AnnouncementAudienceEnum"];
+      /** Format: date-time */
+      published_at?: string;
+      /** Format: date-time */
+      edited_at?: string | null;
+      /**
+       * @description Return the author's display name, or None once the author account was erased.
+       *
+       *     Args:
+       *         obj: The announcement.
+       *
+       *     Returns:
+       *         The display name, or None.
+       */
+      readonly author_name: string | null;
+      /**
+       * @description Report whether the caller may edit this announcement.
+       *
+       *     Args:
+       *         obj: The announcement.
+       *
+       *     Returns:
+       *         True for the author, within the edit window, while still managing the club.
+       */
+      readonly can_edit: boolean;
+      /**
+       * @description Report whether the caller may remove this announcement.
+       *
+       *     Args:
+       *         obj: The announcement.
+       *
+       *     Returns:
+       *         True when the announcement is live and the caller may remove it.
+       */
+      readonly can_remove: boolean;
+    };
+    /**
+     * @description * `all_members` - All members
+     *     * `officers` - Officers only
+     * @enum {string}
+     */
+    AnnouncementAudienceEnum: "all_members" | "officers";
+    /** @description Input for posting an announcement. */
+    AnnouncementWrite: {
+      title: string;
+      body: string;
+      /** @default all_members */
+      audience: components["schemas"]["AnnouncementAudienceEnum"];
+    };
     /** @description Serializer for event check-in and attendance records. */
     Attendance: {
       /** Format: uuid */
@@ -2163,6 +2315,7 @@ export interface components {
      *     * `new_event` - New events from clubs you belong to
      *     * `waitlist_promoted` - A place opened for you from a waitlist
      *     * `waitlist_offer` - A spot is offered to you from a waitlist
+     *     * `announcement` - Updates from clubs and course spaces you belong to
      * @enum {string}
      */
     NotificationKindEnum:
@@ -2176,7 +2329,8 @@ export interface components {
       | "reminder_1h"
       | "new_event"
       | "waitlist_promoted"
-      | "waitlist_offer";
+      | "waitlist_offer"
+      | "announcement";
     /** @description One kind's channel settings as shown in the preferences table. */
     NotificationPreference: {
       readonly kind: components["schemas"]["NotificationKindEnum"];
@@ -2399,6 +2553,21 @@ export interface components {
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
     };
+    PaginatedAnnouncementList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["Announcement"][];
+    };
     PaginatedAuditEventList: {
       /** @example 123 */
       count: number;
@@ -2488,6 +2657,11 @@ export interface components {
        */
       previous?: string | null;
       results: components["schemas"]["OrganizationList"][];
+    };
+    /** @description Input for editing an announcement. The audience cannot change after posting. */
+    PatchedAnnouncementEdit: {
+      title?: string;
+      body?: string;
     };
     /** @description Shared details, under the "all events" scope. */
     PatchedEventSeriesTemplate: {
@@ -4173,6 +4347,117 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OrganizationUpdate"];
+        };
+      };
+    };
+  };
+  organizations_announcements_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedAnnouncementList"];
+        };
+      };
+    };
+  };
+  organizations_announcements_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AnnouncementWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["AnnouncementWrite"];
+        "multipart/form-data": components["schemas"]["AnnouncementWrite"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Announcement"];
+        };
+      };
+    };
+  };
+  organizations_announcements_partial_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        announcement_id: string;
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedAnnouncementEdit"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedAnnouncementEdit"];
+        "multipart/form-data": components["schemas"]["PatchedAnnouncementEdit"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Announcement"];
+        };
+      };
+    };
+  };
+  organizations_announcements_remove_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        announcement_id: string;
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["OrganizationDetail"];
+        "application/x-www-form-urlencoded": components["schemas"]["OrganizationDetail"];
+        "multipart/form-data": components["schemas"]["OrganizationDetail"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Announcement"];
         };
       };
     };

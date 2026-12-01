@@ -95,8 +95,9 @@ from engage.notifications.services import (
     mark_notifications_read,
     set_channel_preference,
 )
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
+    ANNOUNCEMENT_FEED_LIMIT,
     appoint_officer,
     approve_membership,
     archive_organization,
@@ -104,15 +105,19 @@ from engage.organizations.services import (
     can_manage_organization,
     create_organization,
     decline_membership,
+    edit_announcement,
     leave_membership,
     managed_organizations_for,
+    post_announcement,
     recommended_organizations_for,
+    remove_announcement,
     remove_member,
     remove_officer_role,
     request_membership,
     restore_membership,
     roster_is_visible_to,
     update_organization,
+    visible_announcements_for,
     visible_organizations_for,
 )
 
@@ -121,6 +126,9 @@ from .serializers import (
     SERIES_OCCURRENCE_FIELDS,
     SERIES_SCHEDULE_FIELDS,
     SERIES_TEMPLATE_API_FIELDS,
+    AnnouncementEditSerializer,
+    AnnouncementSerializer,
+    AnnouncementWriteSerializer,
     AttendanceSerializer,
     AttendeePassSerializer,
     AuditEventSerializer,
@@ -1578,6 +1586,128 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         if page is not None:
             return self.get_paginated_response(serializer.data)
         return Response(serializer.data)
+
+    @extend_schema(responses=AnnouncementSerializer(many=True))
+    @action(detail=True, methods=["get"], url_path="announcements", filter_backends=[])
+    def announcements(self, request: Request, pk: str | None = None) -> Response:
+        """List the updates the caller may read, newest first, up to the feed limit.
+
+        Members see all-members updates. Officers and campus staff also see officer-only ones.
+        Everyone else gets an empty list. Removed updates never appear.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response containing announcement records.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        feed = list(visible_announcements_for(user, org)[:ANNOUNCEMENT_FEED_LIMIT])
+        context = {"request": request, "manages": can_manage_organization(user, org)}
+        return Response(AnnouncementSerializer(feed, many=True, context=context).data)
+
+    @announcements.mapping.post
+    @extend_schema(
+        request=AnnouncementWriteSerializer,
+        responses={201: AnnouncementSerializer},
+    )
+    def create_announcement(self, request: Request, pk: str | None = None) -> Response:
+        """Post an update for the club's members, or for its officers only.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response containing the new announcement, with status 201.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        serializer = AnnouncementWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        post = post_announcement(
+            user, org, title=data["title"], body=data["body"], audience=data["audience"]
+        )
+        context = {"request": request, "manages": True}
+        return Response(
+            AnnouncementSerializer(post, context=context).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(
+        request=AnnouncementEditSerializer,
+        responses={200: AnnouncementSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["patch"],
+        url_path=r"announcements/(?P<announcement_id>[0-9a-fA-F-]{36})",
+        filter_backends=[],
+    )
+    def update_announcement(
+        self, request: Request, pk: str | None = None, announcement_id: str | None = None
+    ) -> Response:
+        """Change an update's title or body. Only its author may, within 24 hours of posting.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+            announcement_id: Announcement primary key.
+
+        Returns:
+            Response containing the updated announcement.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        post = get_object_or_404(
+            Announcement.objects.select_related("organization", "author"),
+            pk=announcement_id,
+            organization=org,
+        )
+        serializer = AnnouncementEditSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = edit_announcement(
+            user,
+            post,
+            title=serializer.validated_data.get("title"),
+            body=serializer.validated_data.get("body"),
+        )
+        context = {"request": request, "manages": can_manage_organization(user, org)}
+        return Response(AnnouncementSerializer(updated, context=context).data)
+
+    @extend_schema(responses={200: AnnouncementSerializer})
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"announcements/(?P<announcement_id>[0-9a-fA-F-]{36})/remove",
+        filter_backends=[],
+    )
+    def remove_update(
+        self, request: Request, pk: str | None = None, announcement_id: str | None = None
+    ) -> Response:
+        """Remove an update for everyone, and delete the inbox items it produced.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+            announcement_id: Announcement primary key.
+
+        Returns:
+            Response containing the removed announcement.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        post = get_object_or_404(
+            Announcement.objects.select_related("organization", "author"),
+            pk=announcement_id,
+            organization=org,
+        )
+        removed = remove_announcement(user, post)
+        context = {"request": request, "manages": can_manage_organization(user, org)}
+        return Response(AnnouncementSerializer(removed, context=context).data)
 
     def _target_membership(self, request: Request, org: Organization) -> Membership:
         """Resolve the membership named by `membership_id` or `user_id` in the request body.

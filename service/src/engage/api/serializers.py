@@ -18,8 +18,18 @@ from engage.events.services import revealed_checkin_pin, viewer_waitlist_positio
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind
 from engage.notifications.services import TRANSACTIONAL_KINDS
-from engage.organizations.models import Membership, Organization
-from engage.organizations.services import _is_staff
+from engage.organizations.models import (
+    ANNOUNCEMENT_BODY_MAX_LENGTH,
+    ANNOUNCEMENT_TITLE_MAX_LENGTH,
+    Announcement,
+    Membership,
+    Organization,
+)
+from engage.organizations.services import (
+    _is_staff,
+    announcement_can_edit,
+    announcement_can_remove,
+)
 
 
 class UserMeSerializer(serializers.ModelSerializer):
@@ -1191,3 +1201,83 @@ class UserAccountDeleteResponseSerializer(serializers.Serializer[dict[str, Any]]
     """Response payload returned after self-service account erasure."""
 
     status = serializers.CharField()
+
+
+class AnnouncementSerializer(serializers.ModelSerializer):
+    """Read shape of an announcement, with what the caller may do to it.
+
+    The view passes ``manages`` in the context, so the permission flags cost no extra queries.
+    """
+
+    author_name = serializers.SerializerMethodField()
+    can_edit = serializers.SerializerMethodField()
+    can_remove = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Announcement
+        fields = (
+            "id",
+            "title",
+            "body",
+            "audience",
+            "published_at",
+            "edited_at",
+            "author_name",
+            "can_edit",
+            "can_remove",
+        )
+
+    def get_author_name(self, obj: Announcement) -> str | None:
+        """Return the author's display name, or None once the author account was erased.
+
+        Args:
+            obj: The announcement.
+
+        Returns:
+            The display name, or None.
+        """
+        return obj.author.display_name if obj.author is not None else None
+
+    def get_can_edit(self, obj: Announcement) -> bool:
+        """Report whether the caller may edit this announcement.
+
+        Args:
+            obj: The announcement.
+
+        Returns:
+            True for the author, within the edit window, while still managing the club.
+        """
+        return announcement_can_edit(
+            self.context["request"].user, obj, manages=self.context.get("manages")
+        )
+
+    def get_can_remove(self, obj: Announcement) -> bool:
+        """Report whether the caller may remove this announcement.
+
+        Args:
+            obj: The announcement.
+
+        Returns:
+            True when the announcement is live and the caller may remove it.
+        """
+        return announcement_can_remove(
+            self.context["request"].user, obj, manages=self.context.get("manages")
+        )
+
+
+class AnnouncementWriteSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for posting an announcement."""
+
+    title = serializers.CharField(max_length=ANNOUNCEMENT_TITLE_MAX_LENGTH)
+    body = serializers.CharField(max_length=ANNOUNCEMENT_BODY_MAX_LENGTH)
+    audience = serializers.ChoiceField(
+        choices=Announcement.Audience.choices,
+        default=Announcement.Audience.ALL_MEMBERS,
+    )
+
+
+class AnnouncementEditSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for editing an announcement. The audience cannot change after posting."""
+
+    title = serializers.CharField(max_length=ANNOUNCEMENT_TITLE_MAX_LENGTH, required=False)
+    body = serializers.CharField(max_length=ANNOUNCEMENT_BODY_MAX_LENGTH, required=False)

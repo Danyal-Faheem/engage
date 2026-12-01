@@ -1601,7 +1601,12 @@ def _is_author(user: User | AnonymousUser | object, announcement: Announcement) 
     )
 
 
-def announcement_can_edit(user: User | AnonymousUser | object, announcement: Announcement) -> bool:
+def announcement_can_edit(
+    user: User | AnonymousUser | object,
+    announcement: Announcement,
+    *,
+    manages: bool | None = None,
+) -> bool:
     """Decide whether a user may edit an announcement right now.
 
     Only the author may edit, within the edit window, while still able to manage the club.
@@ -1609,6 +1614,8 @@ def announcement_can_edit(user: User | AnonymousUser | object, announcement: Ann
     Args:
         user: The requesting user.
         announcement: The announcement, with its organization loaded.
+        manages: Whether the user manages the organization, when already known. Passing it
+            avoids one query per row when a feed is serialized.
 
     Returns:
         True if the edit is allowed.
@@ -1619,37 +1626,51 @@ def announcement_can_edit(user: User | AnonymousUser | object, announcement: Ann
         return False
     if timezone.now() - announcement.published_at > ANNOUNCEMENT_EDIT_WINDOW:
         return False
+    if manages is not None:
+        return manages
     return can_manage_organization(user, announcement.organization)
 
 
-def _may_moderate(user: User | AnonymousUser | object, announcement: Announcement) -> bool:
+def _may_moderate(
+    user: User | AnonymousUser | object,
+    announcement: Announcement,
+    *,
+    manages: bool | None = None,
+) -> bool:
     """Check whether a user may remove an announcement, ignoring whether it is already removed.
 
     Args:
         user: The requesting user.
         announcement: The announcement, with its organization loaded.
+        manages: Whether the user manages the organization, when already known.
 
     Returns:
         True for campus staff, the club's officers and the author.
     """
-    return _is_author(user, announcement) or can_manage_organization(
-        user, announcement.organization
-    )
+    if _is_author(user, announcement):
+        return True
+    if manages is not None:
+        return manages
+    return can_manage_organization(user, announcement.organization)
 
 
 def announcement_can_remove(
-    user: User | AnonymousUser | object, announcement: Announcement
+    user: User | AnonymousUser | object,
+    announcement: Announcement,
+    *,
+    manages: bool | None = None,
 ) -> bool:
     """Decide whether a user may remove an announcement that is still live.
 
     Args:
         user: The requesting user.
         announcement: The announcement, with its organization loaded.
+        manages: Whether the user manages the organization, when already known.
 
     Returns:
         True if the announcement is live and the user may remove it.
     """
-    return announcement.removed_at is None and _may_moderate(user, announcement)
+    return announcement.removed_at is None and _may_moderate(user, announcement, manages=manages)
 
 
 def visible_announcements_for(
@@ -1669,7 +1690,7 @@ def visible_announcements_for(
     """
     live = Announcement.objects.filter(
         organization=organization, removed_at__isnull=True
-    ).select_related("author")
+    ).select_related("author", "organization")
     if can_manage_organization(user, organization):
         return live
     if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
