@@ -936,6 +936,41 @@ def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> N
         ), service_name
 
 
+def test_demo_database_admin_url_stays_with_the_setup_steps() -> None:
+    """The demo's database admin URL must not reach Engage or its worker.
+
+    It lives in its own volume. Only the key writer, postgres (its password file) and engage-init
+    may mount that volume. engage-init sources the URL for ensure_db_role.py and unsets it before
+    any Django command runs.
+    """
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "compose.demo.yml").read_text("utf-8"))
+    services = compose["services"]
+
+    mounting = {
+        name
+        for name, service in services.items()
+        if any(str(volume).startswith("demo-admin:") for volume in service.get("volumes", []))
+    }
+    assert mounting == {"demo-keys", "postgres", "engage-init"}
+    for name in ("engage", "engage-worker"):
+        assert "DATABASE_ADMIN_URL" not in str(services[name])
+        assert "demo-admin" not in str(services[name])
+
+    keys_script = services["demo-keys"]["command"][-1]
+    app_env_file = keys_script.split("/demo-state/engage.env.tmp <<EOF", 1)[1].split("EOF", 1)[0]
+    assert "DATABASE_ADMIN_URL" not in app_env_file
+
+    init_script = services["engage-init"]["command"][-1]
+    assert (
+        init_script.index("/demo-admin/db-admin.env")
+        < init_script.index("ensure_db_role.py")
+        < init_script.index("unset DATABASE_ADMIN_URL")
+        < init_script.index("python service/manage.py migrate")
+    )
+
+
 _COMPOSE_PROXY_AND_THROTTLE_VARS = (
     "ENGAGE_TRUSTED_PROXY_COUNT",
     "ENGAGE_THROTTLE_USER",

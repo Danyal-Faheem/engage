@@ -45,8 +45,10 @@ database, the uploaded images, and the generated keys. The next `make demo` star
   client sets its own Host header. The real boundary is the `127.0.0.1` port binding, so never
   expose the demo port to another machine.
 - **Secrets.** Nothing secret is stored in the repository. On first start, a small container
-  writes a Django secret key, an encryption key and the database passwords into a Docker volume.
-  Restarts reuse them. `down -v` deletes them.
+  writes a Django secret key, an encryption key and the database passwords into Docker volumes.
+  The database admin URL sits in a separate volume, which only PostgreSQL and the setup step
+  mount. Engage and the background worker never see it. Restarts reuse all of them. `down -v`
+  deletes them.
 - **Network.** Engage listens on `127.0.0.1:8000` only. PostgreSQL has no published port.
 - **Data.** The seed runs once, when the first staff account is missing. It creates fictional
   people with `example.edu` addresses, two clubs with bundled images, upcoming and past events,

@@ -12,8 +12,9 @@
 #     or private peer. The Host check defends against DNS rebinding only, because a client sets
 #     its own Host header. The real boundary is the 127.0.0.1 port binding below.
 #   - No secret is written in this file or in the repository. The demo-keys service generates the
-#     Django key, the Fernet key and the database passwords once, into the demo-state volume.
-#     down -v deletes them with the data.
+#     Django key, the Fernet key and the database passwords once, into the demo-state and
+#     demo-admin volumes. down -v deletes them with the data. Only the database admin URL is in
+#     demo-admin, and only postgres and the setup step mount it. Engage and the worker never do.
 #   - Engage is published on 127.0.0.1 only. Never expose this port to another machine, and do not
 #     change the binding. PostgreSQL publishes no port at all.
 #   - Mail is printed to the container log instead of sent.
@@ -34,39 +35,47 @@ x-engage-env: &engage-env
   ENGAGE_WORKER_INTERVAL: "30"
 
 services:
-  # Runs once, before anything else. It writes the generated secrets into demo-state, and leaves
-  # them alone on later starts, so a restart keeps the same keys and the same data.
+  # Runs once, before anything else. It writes the generated secrets, and leaves them alone on
+  # later starts, so a restart keeps the same keys and the same data. The database admin URL goes
+  # to demo-admin, a volume that only postgres and engage-init mount.
   demo-keys:
     image: alpine:3.21
     restart: "no"
     volumes:
       - demo-state:/demo-state
+      - demo-admin:/demo-admin
     command:
       - sh
       - -c
       - |
         set -eu
-        cd /demo-state
-        if [ -f engage.env ]; then
-          exit 0
+        if [ -f /demo-state/engage.env ]; then
+          if [ -f /demo-admin/db-admin.env ]; then
+            exit 0
+          fi
+          echo "demo-state has keys but no database admin file. Reset with make demo-down." >&2
+          exit 1
         fi
         hex() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
         urlsafe() { head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_'; }
         umask 077
         db_admin=$$(hex)
         db_app=$$(hex)
-        printf '%s' "$$db_admin" > db-admin-password
-        cat > engage.env.tmp <<EOF
+        printf '%s' "$$db_admin" > /demo-admin/db-admin-password
+        cat > /demo-admin/db-admin.env.tmp <<EOF
+        export DATABASE_ADMIN_URL=postgresql://engage_admin:$$db_admin@postgres:5432/engage
+        EOF
+        mv /demo-admin/db-admin.env.tmp /demo-admin/db-admin.env
+        cat > /demo-state/engage.env.tmp <<EOF
         export DJANGO_SECRET_KEY=$$(hex)
         export ENGAGE_SECRETS_KEY=$$(urlsafe)
         export ENGAGE_DB_PASSWORD=$$db_app
         export DATABASE_URL=postgresql://engage_app:$$db_app@postgres:5432/engage
-        export DATABASE_ADMIN_URL=postgresql://engage_admin:$$db_admin@postgres:5432/engage
         EOF
-        mv engage.env.tmp engage.env
+        mv /demo-state/engage.env.tmp /demo-state/engage.env
         # UID 999 is the engage user in the image, and the postgres user in its image.
-        chown 999:999 db-admin-password engage.env
-        chmod 0400 db-admin-password engage.env
+        chown 999:999 /demo-admin/db-admin-password /demo-admin/db-admin.env /demo-state/engage.env
+        chmod 0400 /demo-admin/db-admin-password /demo-admin/db-admin.env /demo-state/engage.env
 
   postgres:
     image: postgres:16.4-bookworm
@@ -74,10 +83,10 @@ services:
     environment:
       POSTGRES_DB: engage
       POSTGRES_USER: engage_admin
-      POSTGRES_PASSWORD_FILE: /demo-state/db-admin-password
+      POSTGRES_PASSWORD_FILE: /demo-admin/db-admin-password
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - demo-state:/demo-state:ro
+      - demo-admin:/demo-admin:ro
     depends_on:
       demo-keys:
         condition: service_completed_successfully
@@ -94,6 +103,7 @@ services:
     environment: *engage-env
     volumes:
       - demo-state:/demo-state:ro
+      - demo-admin:/demo-admin:ro
       - engage-media:/app/media
     depends_on:
       postgres:
@@ -103,7 +113,7 @@ services:
     command:
       - sh
       - -c
-      - ". /demo-state/engage.env && python service/scripts/ensure_db_role.py && python service/manage.py migrate --noinput && python service/manage.py createcachetable && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_seed_showcase && python service/manage.py engage_doctor"
+      - ". /demo-state/engage.env && . /demo-admin/db-admin.env && python service/scripts/ensure_db_role.py && unset DATABASE_ADMIN_URL && python service/manage.py migrate --noinput && python service/manage.py createcachetable && python service/manage.py engage_purge_expired && python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_seed_showcase && python service/manage.py engage_doctor"
 
   engage:
     build: *engage-build
@@ -152,5 +162,6 @@ services:
 
 volumes:
   demo-state:
+  demo-admin:
   postgres-data:
   engage-media:
