@@ -17,6 +17,8 @@ export default defineConfig(({ mode }) => ({
   },
   server: {
     port: 5173,
+    // Fail instead of moving to 5174: Playwright waits on 5173 and would test whatever holds it.
+    strictPort: true,
     proxy: {
       "/api": {
         target: backendTarget,
