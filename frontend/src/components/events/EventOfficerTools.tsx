@@ -19,9 +19,15 @@ import { useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useCancelEvent, usePublishEvent, useRotatePin } from "../../hooks/useEvents";
+import {
+  useCancelEvent,
+  useCancelEventSeries,
+  usePublishEvent,
+  usePublishEventSeries,
+  useRotatePin,
+} from "../../hooks/useEvents";
 import { cn } from "../../lib/utils";
-import type { CampusEvent } from "../../types";
+import type { CampusEvent, EventSeriesScope } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
@@ -32,6 +38,24 @@ import { PassScannerSheet } from "./PassScannerSheet";
 export interface EventOfficerToolsProps {
   event: CampusEvent;
 }
+
+/** The three cancel scopes for a repeating event, with the line that explains each. */
+const SERIES_CANCEL_OPTIONS: { value: EventSeriesScope; label: string; hint: string }[] = [
+  { value: "this", label: "This event", hint: "Only this date." },
+  {
+    value: "following",
+    label: "This and following events",
+    hint: "This date and every date after it.",
+  },
+  { value: "all", label: "All events", hint: "Every upcoming date in the series." },
+];
+
+/** The confirm button for each cancel scope, so the primary action says what it will do. */
+const SERIES_CANCEL_ACTION: Record<EventSeriesScope, string> = {
+  this: "Cancel this event",
+  following: "Cancel this and following events",
+  all: "Cancel all events",
+};
 
 /**
  * The "Officer tools" section. It starts open for a draft, because publishing is the next step
@@ -47,12 +71,18 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [cancelScope, setCancelScope] = useState<EventSeriesScope>("this");
   const navigate = useNavigate();
   const contextId = useCourseContext();
 
   const rotatePinMutation = useRotatePin();
   const publishMutation = usePublishEvent();
+  const publishSeriesMutation = usePublishEventSeries();
   const cancelMutation = useCancelEvent();
+  const cancelSeriesMutation = useCancelEventSeries();
+
+  // The repeating series this date belongs to, if any. Series dates publish and cancel as a set.
+  const seriesId = event.series?.id ?? null;
 
   const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
@@ -61,7 +91,24 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
 
   const closeCancel = () => {
     cancelMutation.reset();
+    cancelSeriesMutation.reset();
+    setCancelScope("this");
     setIsCancelOpen(false);
+  };
+
+  const confirmCancel = () => {
+    if (seriesId) {
+      cancelSeriesMutation.mutate(
+        {
+          seriesId,
+          scope: cancelScope,
+          occurrenceId: cancelScope === "all" ? undefined : event.id,
+        },
+        { onSuccess: closeCancel },
+      );
+      return;
+    }
+    cancelMutation.mutate(event.id, { onSuccess: closeCancel });
   };
 
   return (
@@ -129,7 +176,17 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {event.status === "draft" && (
+            {event.status === "draft" && seriesId && (
+              <Button
+                variant="primary"
+                isLoading={publishSeriesMutation.isPending}
+                onClick={() => publishSeriesMutation.mutate(seriesId)}
+              >
+                <Radio className="size-4" aria-hidden="true" />
+                <span>Publish all dates</span>
+              </Button>
+            )}
+            {event.status === "draft" && !seriesId && (
               <Button
                 variant="primary"
                 isLoading={publishMutation.isPending}
@@ -172,6 +229,9 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           {publishMutation.isError && (
             <Alert variant="danger">{publishMutation.error.message}</Alert>
           )}
+          {publishSeriesMutation.isError && (
+            <Alert variant="danger">{publishSeriesMutation.error.message}</Alert>
+          )}
         </div>
       )}
 
@@ -196,19 +256,50 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
       >
         <div className="space-y-4">
           {cancelMutation.isError && <Alert variant="danger">{cancelMutation.error.message}</Alert>}
-          <p className="text-body text-text">
-            Everyone who registered will see <strong>{event.title}</strong> marked as cancelled.
-          </p>
+          {cancelSeriesMutation.isError && (
+            <Alert variant="danger">{cancelSeriesMutation.error.message}</Alert>
+          )}
+          {event.series ? (
+            <fieldset className="min-w-0 space-y-2 border-0 p-0">
+              <legend className="mb-2 text-body text-text">
+                Which events does this cancel? Everyone who registered will see them marked as
+                cancelled.
+              </legend>
+              {SERIES_CANCEL_OPTIONS.map((option) => (
+                <label
+                  key={option.value}
+                  className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control px-1 py-2"
+                >
+                  <input
+                    type="radio"
+                    name="cancel-scope"
+                    value={option.value}
+                    checked={cancelScope === option.value}
+                    onChange={() => setCancelScope(option.value)}
+                    className="mt-1 size-4 shrink-0 accent-primary"
+                  />
+                  <span className="min-w-0 space-y-0.5">
+                    <span className="block text-body text-text">{option.label}</span>
+                    <span className="block text-small text-muted">{option.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          ) : (
+            <p className="text-body text-text">
+              Everyone who registered will see <strong>{event.title}</strong> marked as cancelled.
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
             <Button variant="outline" onClick={closeCancel}>
               Keep event
             </Button>
             <Button
               variant="danger"
-              isLoading={cancelMutation.isPending}
-              onClick={() => cancelMutation.mutate(event.id, { onSuccess: closeCancel })}
+              isLoading={cancelMutation.isPending || cancelSeriesMutation.isPending}
+              onClick={confirmCancel}
             >
-              Cancel this event
+              {event.series ? SERIES_CANCEL_ACTION[cancelScope] : "Cancel this event"}
             </Button>
           </div>
         </div>
