@@ -32,6 +32,7 @@ import type {
   DeepLinkRespondRequest,
   DeepLinkRespondResponse,
   DeepLinkSession,
+  DemoPersona,
   DeviceSubscription,
   EventAudience,
   EventCategory,
@@ -470,6 +471,23 @@ export const api = {
     },
     logout: async (): Promise<{ detail: string }> => {
       return request<{ detail: string }>("/auth/logout/", { method: "POST" });
+    },
+  },
+
+  /**
+   * Demo mode only: the fictional people on offer, and a password-free sign-in as one of them.
+   * Both answer 404 when the server is not in demo mode.
+   */
+  demo: {
+    getPersonas: async (): Promise<DemoPersona[]> => {
+      const body = await request<{ personas: DemoPersona[] }>("/auth/demo/personas/");
+      return body.personas;
+    },
+    signIn: async (persona: string): Promise<{ name: string }> => {
+      return request<{ name: string }>("/auth/demo/sign-in/", {
+        method: "POST",
+        body: JSON.stringify({ persona }),
+      });
     },
   },
 

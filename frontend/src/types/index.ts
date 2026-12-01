@@ -80,6 +80,16 @@ export interface LoginProvider {
 }
 
 /**
+ * A fictional demo person the sign-in page can become. Only served in demo mode.
+ */
+export interface DemoPersona {
+  /** Key the sign-in request names, such as "student". */
+  key: string;
+  /** Display name of the seeded account. */
+  name: string;
+}
+
+/**
  * Organization category classifications (backend Organization.Category).
  */
 export type OrganizationCategory = components["schemas"]["OrganizationCategoryEnum"];

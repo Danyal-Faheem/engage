@@ -21,6 +21,7 @@ import { ClubReportsPage } from "./components/clubs/ClubReportsPage";
 import { CourseContextHome } from "./components/clubs/CourseContextHome";
 import { StartClubPage } from "./components/clubs/StartClubPage";
 import { AccessibilityPage } from "./components/common/AccessibilityPage";
+import { DemoBanner } from "./components/common/DemoBanner";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
 import { DeepLinkPicker, FramedDeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
@@ -110,6 +111,7 @@ export default function App() {
       <MotionConfig reducedMotion="user">
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
+            <DemoBanner />
             <Routes>
               {/* Standalone Login Screen */}
               <Route path="/login" element={<LoginPage />} />
