@@ -501,6 +501,7 @@ SPECTACULAR_SETTINGS = {
         "OrganizationStatusEnum": "engage.organizations.models.Organization.Status",
         "OrganizationKindEnum": "engage.organizations.models.Organization.Kind",
         "EventStatusEnum": "engage.events.models.Event.Status",
+        "EventReviewDecisionEnum": "engage.events.models.EventReview.Decision",
         "NotificationKindEnum": "engage.notifications.models.NotificationKind",
         # Two models have an "audience" choice field. Name both, so neither is renamed by a hash.
         "AudienceEnum": "engage.events.models.Event.Audience",

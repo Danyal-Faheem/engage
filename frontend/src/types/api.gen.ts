@@ -2869,12 +2869,6 @@ export interface components {
       readonly title: string;
       readonly code: string;
     };
-    /**
-     * @description * `approved` - Approved
-     *     * `changes_requested` - Changes requested
-     * @enum {string}
-     */
-    DecisionEnum: "approved" | "changes_requested";
     /** @description Candidate organization or event item available for deep link selection. */
     DeepLinkCandidate: {
       /** Format: uuid */
@@ -3153,6 +3147,12 @@ export interface components {
       required?: boolean;
       sort?: number;
     };
+    /**
+     * @description * `approved` - Approved
+     *     * `changes_requested` - Changes requested
+     * @enum {string}
+     */
+    EventReviewDecisionEnum: "approved" | "changes_requested";
     /** @description An event waiting for review, as the staff queue shows it, with what the reviewer needs. */
     EventReviewQueue: {
       /** Format: uuid */
@@ -3174,13 +3174,13 @@ export interface components {
     };
     /** @description Body of a review decision: approve, or request changes with a comment. */
     EventReviewRequest: {
-      decision: components["schemas"]["DecisionEnum"];
+      decision: components["schemas"]["EventReviewDecisionEnum"];
       /** @default  */
       comment: string;
     };
     /** @description A reviewer's decision as the officers who run the event see it. The reviewer is not named. */
     EventReviewSummary: {
-      readonly decision: components["schemas"]["DecisionEnum"];
+      readonly decision: components["schemas"]["EventReviewDecisionEnum"];
       readonly comment: string;
       /** Format: date-time */
       readonly created_at: string;
