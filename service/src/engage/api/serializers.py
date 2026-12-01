@@ -55,6 +55,7 @@ from engage.organizations.services import (
     _is_staff,
     announcement_can_edit,
     announcement_can_remove,
+    can_manage_organization,
     can_start_club_application,
 )
 
@@ -696,6 +697,12 @@ class EventReviewQueueSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class EventCoHostRequestSerializer(serializers.Serializer[dict[str, Any]]):
+    """Body that names the club to add to, or remove from, an event's co-hosts."""
+
+    organization = serializers.PrimaryKeyRelatedField(queryset=Organization.objects.all())
+
+
 class EventReviewRequestSerializer(serializers.Serializer[dict[str, Any]]):
     """Body of a review decision: approve, or request changes with a comment."""
 
@@ -711,6 +718,37 @@ class EventDetailSerializer(EventViewerSerializer):
     series = EventSeriesRefSerializer(read_only=True)
     questions = EventQuestionSerializer(many=True, read_only=True)
     latest_review = serializers.SerializerMethodField()
+    co_hosts = serializers.SerializerMethodField()
+    is_host_manager = serializers.SerializerMethodField()
+
+    @extend_schema_field(OrganizationShortSerializer(many=True))
+    def get_co_hosts(self, obj: Event) -> list[dict[str, Any]]:
+        """Return the clubs that co-host the event, in the order they were added.
+
+        Args:
+            obj: The Event instance, with ``hosts`` prefetched.
+
+        Returns:
+            One short organization payload per co-host.
+        """
+        return [
+            OrganizationShortSerializer(host.organization, context=self.context).data
+            for host in obj.hosts.all()
+        ]
+
+    def get_is_host_manager(self, obj: Event) -> bool:
+        """Say whether the viewer runs the hosting club: only they may cancel or change co-hosts.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            True for staff and officers of the hosting club.
+        """
+        request = self.context.get("request")
+        if request is None:
+            return False
+        return can_manage_organization(request.user, obj.organization)
 
     @extend_schema_field(EventReviewSummarySerializer(allow_null=True))
     def get_latest_review(self, obj: Event) -> dict[str, Any] | None:
@@ -761,6 +799,8 @@ class EventDetailSerializer(EventViewerSerializer):
             "series",
             "questions",
             "latest_review",
+            "co_hosts",
+            "is_host_manager",
         )
         read_only_fields = fields
 

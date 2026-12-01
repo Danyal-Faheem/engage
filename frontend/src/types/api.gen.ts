@@ -779,6 +779,42 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/co-hosts/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Add a co-hosting club to an event, or remove one (the hosting club's officers only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request, with the club as ``organization``.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response containing the event with its updated co-hosts.
+     */
+    post: operations["events_co_hosts_create"];
+    /**
+     * @description Add a co-hosting club to an event, or remove one (the hosting club's officers only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request, with the club as ``organization``.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response containing the event with its updated co-hosts.
+     */
+    delete: operations["events_co_hosts_destroy"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/{id}/interest/": {
     parameters: {
       query?: never;
@@ -2894,6 +2930,11 @@ export interface components {
      * @enum {string}
      */
     EventCategoryEnum: "workshop" | "social" | "speaker" | "competition" | "meeting";
+    /** @description Body that names the club to add to, or remove from, an event's co-hosts. */
+    EventCoHostRequest: {
+      /** Format: uuid */
+      organization: string;
+    };
     /** @description Create body: the event fields, plus RSVP questions saved in the same transaction. */
     EventCreate: {
       /** Format: uuid */
@@ -3006,6 +3047,17 @@ export interface components {
       readonly series: components["schemas"]["EventSeriesRef"];
       readonly questions: components["schemas"]["EventQuestion"][];
       readonly latest_review: components["schemas"]["EventReviewSummary"] | null;
+      readonly co_hosts: components["schemas"]["OrganizationShort"][];
+      /**
+       * @description Say whether the viewer runs the hosting club: only they may cancel or change co-hosts.
+       *
+       *     Args:
+       *         obj: The Event instance.
+       *
+       *     Returns:
+       *         True for staff and officers of the hosting club.
+       */
+      readonly is_host_manager: boolean;
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
@@ -4924,6 +4976,55 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["EventDetail"];
         };
+      };
+    };
+  };
+  events_co_hosts_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EventCoHostRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventCoHostRequest"];
+        "multipart/form-data": components["schemas"]["EventCoHostRequest"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
+  events_co_hosts_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

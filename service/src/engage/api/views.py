@@ -70,6 +70,7 @@ from engage.events.models import (
     Attendance,
     CalendarFeedToken,
     Event,
+    EventHost,
     EventQuestion,
     EventSeries,
     Registration,
@@ -82,6 +83,7 @@ from engage.events.services import (
     SERIES_SCOPES,
     _require_event_manager,
     active_calendar_feed_token,
+    add_co_host,
     add_event_question,
     associate_event,
     can_manage_event,
@@ -102,6 +104,7 @@ from engage.events.services import (
     publish_event,
     publish_event_series,
     register_for_event,
+    remove_co_host,
     restore_attendance,
     revealed_calendar_feed_token,
     review_event,
@@ -214,6 +217,7 @@ from .serializers import (
     DeepLinkRespondRequestSerializer,
     DeepLinkRespondResponseSerializer,
     DeepLinkSessionSerializer,
+    EventCoHostRequestSerializer,
     EventCreateSerializer,
     EventDetailSerializer,
     EventListSerializer,
@@ -2884,12 +2888,17 @@ class EventViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(context_associations__context_id=grant.context_id)
         org_param = self.request.query_params.get("organization")
         if org_param:
-            # A subquery keeps the visibility filter intact; an unknown value matches nothing.
+            # A subquery keeps the visibility filter intact; an unknown value matches nothing. A
+            # club's list also holds the events it co-hosts.
+            club_ids = Organization.objects.filter(
+                OrganizationViewSet._lookup_filter(org_param)
+            ).values("pk")
             qs = qs.filter(
-                organization__in=Organization.objects.filter(
-                    OrganizationViewSet._lookup_filter(org_param)
-                ).values("pk")
+                Q(organization__in=club_ids)
+                | Q(pk__in=EventHost.objects.filter(organization__in=club_ids).values("event_id"))
             )
+        if self.action != "list":
+            qs = qs.prefetch_related(self._hosts_prefetch())
         now = timezone.now()
         tab = self.request.query_params.get("tab")
         if tab == "upcoming":
@@ -3011,6 +3020,15 @@ class EventViewSet(viewsets.ModelViewSet):
             contains_fields=("location",),
         )
 
+    @staticmethod
+    def _hosts_prefetch() -> Prefetch:
+        """Prefetch the co-hosting clubs of an event, for the detail payload.
+
+        Returns:
+            A prefetch of ``hosts`` with each club loaded.
+        """
+        return Prefetch("hosts", queryset=EventHost.objects.select_related("organization"))
+
     def _reloaded(self, event: Event) -> Event:
         """Reload an event with the list annotations after a write.
 
@@ -3023,7 +3041,7 @@ class EventViewSet(viewsets.ModelViewSet):
         return with_viewer_state(
             with_active_registration_count(
                 Event.objects.select_related("organization__logo", "organization__cover", "series")
-            ),
+            ).prefetch_related(self._hosts_prefetch()),
             cast(User, self.request.user),
         ).get(pk=event.pk)
 
@@ -3194,6 +3212,36 @@ class EventViewSet(viewsets.ModelViewSet):
             decision=body.validated_data["decision"],
             comment=body.validated_data["comment"],
         )
+        return Response(
+            EventDetailSerializer(self._reloaded(event), context={"request": request}).data
+        )
+
+    @extend_schema(request=EventCoHostRequestSerializer, responses=EventDetailSerializer)
+    @action(
+        detail=True,
+        methods=["post", "delete"],
+        url_path="co-hosts",
+        http_method_names=["post", "delete", "options"],
+    )
+    def co_hosts(self, request: Request, pk: str | None = None) -> Response:
+        """Add a co-hosting club to an event, or remove one (the hosting club's officers only).
+
+        Args:
+            request: The incoming HTTP request, with the club as ``organization``.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the event with its updated co-hosts.
+        """
+        user = cast(User, request.user)
+        event = self.get_object()
+        body = EventCoHostRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        organization = body.validated_data["organization"]
+        if request.method == "DELETE":
+            remove_co_host(user, event, organization)
+        else:
+            add_co_host(user, event, organization)
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data
         )

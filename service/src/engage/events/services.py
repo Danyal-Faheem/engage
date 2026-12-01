@@ -892,11 +892,16 @@ def _managing_officers(event: Event) -> QuerySet[User]:
         event: The event under review.
 
     Returns:
-        Active, not erased officers of the hosting club.
+        Active, not erased officers of the hosting club and of its active co-hosts.
     """
+    clubs = Q(organization=event.organization) | Q(
+        organization__in=EventHost.objects.filter(
+            event=event, organization__status=Organization.Status.ACTIVE
+        ).values("organization_id")
+    )
     return User.objects.filter(
         pk__in=Membership.objects.filter(
-            organization=event.organization,
+            clubs,
             role=Membership.Role.OFFICER,
             state=Membership.State.ACTIVE,
         ).values("user_id"),
@@ -980,6 +985,91 @@ def review_event(actor: User, event: Event, *, decision: str, comment: str = "")
         email_body=body,
     )
     return review
+
+
+def _require_hosting_club(actor: User, event: Event) -> None:
+    """Check that a co-host change may be made: the hosting club runs it, and the event is live.
+
+    Args:
+        actor: The user asking for the change.
+        event: The locked event.
+
+    Raises:
+        PermissionDenied: If the actor does not run the hosting club.
+        ValidationError: If the event is cancelled or the hosting club is archived.
+    """
+    if not can_manage_organization(actor, event.organization):
+        raise PermissionDenied("Only the hosting club can change co-hosts.")
+    if event.status == Event.Status.CANCELLED:
+        raise ValidationError("Cancelled events cannot change co-hosts.")
+    if event.organization.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived organizations cannot change events.")
+
+
+@transaction.atomic
+def add_co_host(actor: User, event: Event, organization: Organization) -> EventHost:
+    """Add an active club as co-host of an event, so its officers can run the event too.
+
+    The co-host's officers can edit the event, check people in and see the roster. They cannot
+    cancel the event or change its co-hosts, which stay with the hosting club.
+
+    Args:
+        actor: The hosting club's officer, or campus staff.
+        event: The event to co-host.
+        organization: The club to add.
+
+    Returns:
+        The new EventHost row.
+
+    Raises:
+        PermissionDenied: If the actor does not run the hosting club.
+        ValidationError: If the club is the host, inactive, or already a co-host.
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    _require_hosting_club(actor, locked)
+    if organization.pk == locked.organization_id:
+        raise ValidationError({"organization": "The hosting club is already on this event."})
+    if organization.status != Organization.Status.ACTIVE:
+        raise ValidationError({"organization": "Choose an active club."})
+    if EventHost.objects.filter(event=locked, organization=organization).exists():
+        raise ValidationError({"organization": "This club already co-hosts the event."})
+    host = EventHost.objects.create(event=locked, organization=organization)
+    record(
+        "event.co_host_added",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={"title": locked.title, "co_host": organization.name},
+    )
+    return host
+
+
+@transaction.atomic
+def remove_co_host(actor: User, event: Event, organization: Organization) -> None:
+    """Take a co-host off an event. The co-host's officers lose their access to it.
+
+    Args:
+        actor: The hosting club's officer, or campus staff.
+        event: The event.
+        organization: The co-host club to remove.
+
+    Raises:
+        PermissionDenied: If the actor does not run the hosting club.
+        ValidationError: If the club does not co-host the event.
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    _require_hosting_club(actor, locked)
+    host = EventHost.objects.filter(event=locked, organization=organization).first()
+    if host is None:
+        raise ValidationError({"organization": "This club is not a co-host of the event."})
+    host.delete()
+    record(
+        "event.co_host_removed",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={"title": locked.title, "co_host": organization.name},
+    )
 
 
 @transaction.atomic
