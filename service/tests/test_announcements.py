@@ -22,7 +22,11 @@ from engage.identity.models import LoginProvider
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
-from engage.notifications.services import process_next_outbound_email, set_channel_preference
+from engage.notifications.services import (
+    claim_next_outbound_email,
+    process_next_outbound_email,
+    set_channel_preference,
+)
 from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     ANNOUNCEMENT_DAILY_LIMIT,
@@ -600,6 +604,33 @@ def test_removal_racing_the_fanout_leaves_no_inbox_rows(
 
     assert all(outcome is None for outcome in outcomes), outcomes
     assert not Notification.objects.filter(announcement=announcement).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_removal_racing_a_worker_claim_leaves_no_queued_email(
+    officer: User, staff: User, member: User, club: Organization, race: Any
+) -> None:
+    """A worker claim racing the removal either gets an email, which then stays, or finds none."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    second = User.objects.create_user(email="c6-race-second@example.edu")
+    create_membership_for_staff(staff, club, second)
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    claimed: list[OutboundEmail | None] = []
+
+    outcomes = race(
+        partial(remove_announcement, staff, announcement),
+        lambda: claimed.append(claim_next_outbound_email("race-worker")),
+    )
+
+    assert all(outcome is None for outcome in outcomes), outcomes
+    assert not OutboundEmail.objects.filter(
+        kind=NotificationKind.ANNOUNCEMENT, status=OutboundEmail.Status.QUEUED
+    ).exists()
+    for email in claimed:
+        if email is not None:
+            assert OutboundEmail.objects.filter(pk=email.pk).exists()
 
 
 # ---------------------------------------------------------------------------
