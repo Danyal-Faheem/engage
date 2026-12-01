@@ -12,6 +12,8 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from .recurrence import parse_rule, summarise, to_local
+
 
 class Event(models.Model):
     """Campus event hosted by an organization."""
@@ -81,6 +83,17 @@ class Event(models.Model):
     checkin_pin = models.CharField(max_length=255, blank=True)
     checkin_secret = models.CharField(max_length=255, blank=True)
     calendar_sequence = models.PositiveIntegerField(default=0)
+    # Repeating events. series_original_start is the instant the rule produced for this date and
+    # never changes, so it identifies the occurrence. series_detached keeps series edits off it.
+    series = models.ForeignKey(
+        "EventSeries",
+        on_delete=models.PROTECT,
+        related_name="occurrences",
+        null=True,
+        blank=True,
+    )
+    series_original_start = models.DateTimeField(null=True, blank=True)
+    series_detached = models.BooleanField(default=False)
     creator = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -103,7 +116,11 @@ class Event(models.Model):
             models.CheckConstraint(
                 condition=models.Q(ends_at__gt=models.F("starts_at")),
                 name="events_event_ends_after_start",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=("series", "series_original_start"),
+                name="events_event_series_start_uniq",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -135,6 +152,88 @@ class Event(models.Model):
             errors["timezone"] = "Use a valid IANA timezone name."
         if errors:
             raise ValidationError(errors)
+
+
+class EventSeries(models.Model):
+    """Rule and template behind a repeating event. Every date is a normal Event row."""
+
+    class Status(models.TextChoices):
+        """Series lifecycle status choices."""
+
+        ACTIVE = "active", "Active"
+        CANCELLED = "cancelled", "Cancelled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.PROTECT,
+        related_name="event_series",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_event_series",
+    )
+    # Canonical RFC 5545 subset, written by recurrence.SeriesRule.
+    rrule = models.CharField(max_length=255)
+    timezone = models.CharField(max_length=64, default="UTC")
+    # The first occurrence's start instant. Its wall-clock time is read in ``timezone``.
+    dtstart_local = models.DateTimeField()
+    duration = models.DurationField()
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+    category = models.CharField(
+        max_length=32,
+        choices=Event.Category.choices,
+        default=Event.Category.WORKSHOP,
+        blank=True,
+    )
+    audience = models.CharField(
+        max_length=16, choices=Event.Audience.choices, default=Event.Audience.CAMPUS
+    )
+    location = models.CharField(max_length=255, blank=True)
+    capacity = models.PositiveIntegerField(null=True, blank=True)
+    waitlist_enabled = models.BooleanField(default=False)
+    waitlist_mode = models.CharField(
+        max_length=8,
+        choices=Event.WaitlistMode.choices,
+        default=Event.WaitlistMode.AUTO,
+    )
+    offer_hours = models.PositiveSmallIntegerField(
+        default=24,
+        validators=[MinValueValidator(1), MaxValueValidator(168)],
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    # Occurrences created after this moment start published. Null while the series is a draft.
+    published_at = models.DateTimeField(null=True, blank=True)
+    # Every occurrence that starts at or before this instant has been created. Null when the rule
+    # has no occurrences left to create, or when the series is cancelled.
+    generated_until = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "id")
+        indexes = [
+            models.Index(
+                fields=("status", "generated_until"),
+                name="events_series_horizon_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the series title."""
+        return self.title
+
+    @property
+    def summary(self) -> str:
+        """Describe the pattern and time of day in plain words, such as "Every Tuesday, 6–7 pm".
+
+        Returns:
+            The server-side summary shown to people, in the series' own zone.
+        """
+        local_start = to_local(self.dtstart_local, ZoneInfo(self.timezone))
+        return summarise(parse_rule(self.rrule), local_start, self.duration)
 
 
 class Registration(models.Model):
