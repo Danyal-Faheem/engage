@@ -11,6 +11,7 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.events.models import Event
 from engage.events.services import (
+    cancel_event,
     check_in_registration,
     create_event,
     publish_event,
@@ -321,6 +322,26 @@ def test_only_checked_in_attendance_is_listed(staff: User, learner: User, fall: 
     events = _group(build_involvement_record(learner), "Fall 2026")["events"]
 
     assert [event["title"] for event in events] == ["Attended"]
+
+
+@pytest.mark.django_db
+def test_attendance_at_a_cancelled_event_is_not_listed(staff: User, learner: User) -> None:
+    """A check-in at an event that was later cancelled does not show on the record."""
+    robotics = _club(staff, "robotics")
+    event = _attend(
+        staff,
+        robotics,
+        learner,
+        title="Cancelled build",
+        starts=datetime(2026, 9, 10, 12, tzinfo=UTC),
+    )
+    cancel_event(staff, event)
+
+    events = [
+        event for group in build_involvement_record(learner)["terms"] for event in group["events"]
+    ]
+
+    assert events == []
 
 
 @pytest.mark.django_db

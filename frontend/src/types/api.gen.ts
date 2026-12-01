@@ -4403,7 +4403,32 @@ export interface components {
      * @enum {string}
      */
     PresetEnum: "neutral" | "openedx" | "moodle" | "canvas";
-    /** @description A shared record, with the day its link stops working. */
+    /** @description One club row on a shared record. The club's address (its slug) is left out. */
+    PublicInvolvementClub: {
+      organization_name: string;
+      role: string;
+      position_title: string;
+      status: string;
+      /** Format: date */
+      joined_on: string;
+    };
+    /** @description One checked-in club event on a shared record. The club's address (its slug) is left out. */
+    PublicInvolvementEvent: {
+      title: string;
+      club_name: string;
+      /** Format: date */
+      starts_on: string;
+    };
+    /** @description One past officer seat on a shared record. The club's address (its slug) is left out. */
+    PublicInvolvementOfficerRole: {
+      organization_name: string;
+      position_title: string;
+      /** Format: date */
+      started_on: string;
+      /** Format: date */
+      ended_on: string;
+    };
+    /** @description A shared record, with the day its link stops working. It names clubs but not their slugs. */
     PublicInvolvementRecord: {
       display_name: string;
       /**
@@ -4417,9 +4442,22 @@ export interface components {
        */
       readonly campus_name: string;
       badges: components["schemas"]["InvolvementBadge"][];
-      terms: components["schemas"]["InvolvementTerm"][];
+      terms: components["schemas"]["PublicInvolvementTerm"][];
       /** Format: date */
       expires_on: string;
+    };
+    /** @description One term group on a shared record. ``id`` and the dates are null for "Other". */
+    PublicInvolvementTerm: {
+      /** Format: uuid */
+      id: string | null;
+      name: string;
+      /** Format: date */
+      starts_on: string | null;
+      /** Format: date */
+      ends_on: string | null;
+      clubs: components["schemas"]["PublicInvolvementClub"][];
+      events: components["schemas"]["PublicInvolvementEvent"][];
+      officer_roles: components["schemas"]["PublicInvolvementOfficerRole"][];
     };
     /** @description Serializer for recommended organizations with peer count bucket and reason. */
     Recommendation: {

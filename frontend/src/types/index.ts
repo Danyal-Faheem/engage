@@ -464,6 +464,18 @@ export type InvolvementRecord = components["schemas"]["InvolvementRecord"];
 /** A shared record, with the day its link stops working. */
 export type PublicInvolvementRecord = components["schemas"]["PublicInvolvementRecord"];
 
+/** One club row on a shared record. A shared record has no club slug. */
+export type PublicInvolvementClub = components["schemas"]["PublicInvolvementClub"];
+
+/** One checked-in club event on a shared record. A shared record has no club slug. */
+export type PublicInvolvementEvent = components["schemas"]["PublicInvolvementEvent"];
+
+/** One past officer seat on a shared record. A shared record has no club slug. */
+export type PublicInvolvementOfficerRole = components["schemas"]["PublicInvolvementOfficerRole"];
+
+/** One term group on a shared record. Its rows match the student's own record, without slugs. */
+export type PublicInvolvementTerm = components["schemas"]["PublicInvolvementTerm"];
+
 /** A live record link. Its token is never listed. */
 export type RecordShare = components["schemas"]["RecordShare"];
 

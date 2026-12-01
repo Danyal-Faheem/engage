@@ -22,7 +22,7 @@ from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
 from engage.badges.services import BadgeRecordItem, badge_record_items
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
-from engage.events.models import Attendance
+from engage.events.models import Attendance, Event
 from engage.jobs.services import enqueue
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
@@ -4136,7 +4136,8 @@ def build_involvement_record(user: User) -> InvolvementRecord:
     others. Course spaces are left out, since they are LMS enrolments
     and not co-curricular. Archived and inactive clubs stay in: that is history.
 
-    Events: checked-in, non-voided attendance at club events, so a voided check-in never shows.
+    Events: checked-in, non-voided attendance at published club events, so a voided check-in and
+    an event that was cancelled never show.
 
     Each item goes under the term that holds its date. An active officer goes under the term of
     its seat when the seat has one, and a past seat under the term it was held for. Items outside
@@ -4206,6 +4207,7 @@ def build_involvement_record(user: User) -> InvolvementRecord:
             checked_in_at__isnull=False,
             voided_at__isnull=True,
             registration__event__organization__kind=Organization.Kind.CLUB,
+            registration__event__status=Event.Status.PUBLISHED,
         )
         .select_related("registration__event__organization")
         .order_by("registration__event__starts_at", "registration__event__title", "id")

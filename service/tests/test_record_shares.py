@@ -13,8 +13,19 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
-from engage.organizations.models import RecordShare
-from engage.organizations.services import MAX_ACTIVE_RECORD_SHARES, create_record_share
+from engage.events.services import (
+    check_in_registration,
+    create_event,
+    publish_event,
+    register_for_event,
+)
+from engage.organizations.models import Membership, Organization, RecordShare
+from engage.organizations.services import (
+    MAX_ACTIVE_RECORD_SHARES,
+    create_organization,
+    create_record_share,
+    request_membership,
+)
 
 SHARES_PATH = "/api/v1/me/record/shares/"
 MY_RECORD_PATH = "/api/v1/me/record/"
@@ -224,6 +235,41 @@ def test_public_view_opens_only_while_the_link_is_live(
         assert refused.status_code == 404
         assert refused.json() == {"detail": "Not found."}
         assert refused.content == not_found.content
+
+
+@pytest.mark.django_db
+def test_public_record_names_clubs_and_events_but_not_their_slugs(
+    signed_in: APIClient, anonymous: APIClient, learner: User
+) -> None:
+    """A shared record names each club and event, but never gives a club's address (its slug)."""
+    staff = User.objects.create_user(
+        email="share-staff@example.edu", display_name="Staff", is_staff=True
+    )
+    club = create_organization(
+        staff,
+        slug="secret-club-slug",
+        name="Robotics Club",
+        membership_policy=Organization.MembershipPolicy.OPEN,
+    )
+    assert request_membership(club, learner).state == Membership.State.ACTIVE
+    soon = timezone.now() + timedelta(days=3)
+    event = create_event(
+        staff, club, title="Build night", starts_at=soon, ends_at=soon + timedelta(hours=1)
+    )
+    publish_event(staff, event)
+    check_in_registration(staff, register_for_event(event, learner), checked_in_at=soon)
+
+    response = anonymous.get(_public_path(_token(_create(signed_in))))
+
+    assert response.status_code == 200
+    body = response.json()
+    clubs = [club_row for term in body["terms"] for club_row in term["clubs"]]
+    events = [event_row for term in body["terms"] for event_row in term["events"]]
+    assert [row["organization_name"] for row in clubs] == ["Robotics Club"]
+    assert [row["club_name"] for row in events] == ["Robotics Club"]
+    assert "organization_slug" not in clubs[0]
+    assert "club_slug" not in events[0]
+    assert "secret-club-slug" not in response.content.decode()
 
 
 @pytest.mark.django_db

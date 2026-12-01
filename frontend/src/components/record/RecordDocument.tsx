@@ -16,13 +16,13 @@ import {
   termSummaryLabel,
 } from "../../lib/record";
 import { safeAssetUrl } from "../../lib/url";
-import type { InvolvementBadge, InvolvementRecord, InvolvementTerm } from "../../types";
+import type { InvolvementBadge, PublicInvolvementRecord, PublicInvolvementTerm } from "../../types";
 import { EmptyState } from "../common/EmptyState";
 
 /** Props for {@link RecordDocument}. */
 export interface RecordDocumentProps {
-  /** The record to show: its badges, then its terms. */
-  record: Pick<InvolvementRecord, "badges" | "terms">;
+  /** The record to show: its badges, then its terms. A shared record has no club slugs. */
+  record: Pick<PublicInvolvementRecord, "badges" | "terms">;
 }
 
 /**
@@ -101,7 +101,7 @@ const RecordBadgesSection: React.FC<RecordBadgesSectionProps> = ({ badges }) => 
 
 /** Props for {@link RecordTermSection}. */
 interface RecordTermSectionProps {
-  term: InvolvementTerm;
+  term: PublicInvolvementTerm;
 }
 
 /**
@@ -131,7 +131,7 @@ const RecordTermSection: React.FC<RecordTermSectionProps> = ({ term }) => {
           <h3 className="text-small font-semibold text-text">Clubs</h3>
           <ul className="divide-y divide-border border-y border-border">
             {term.clubs.map((club) => (
-              <li key={club.organization_slug} className="py-2.5">
+              <li key={`${club.organization_name}-${club.joined_on}`} className="py-2.5">
                 <p className="text-body font-semibold text-text">{club.organization_name}</p>
                 <p className="text-small text-muted">
                   {clubRoleLabel(club)} · {clubSpanLabel(club)}
@@ -148,7 +148,7 @@ const RecordTermSection: React.FC<RecordTermSectionProps> = ({ term }) => {
           <ul className="divide-y divide-border border-y border-border">
             {term.officer_roles.map((role) => (
               <li
-                key={`${role.organization_slug}-${role.started_on}-${role.position_title}`}
+                key={`${role.organization_name}-${role.started_on}-${role.position_title}`}
                 className="py-2.5"
               >
                 <p className="text-body font-semibold text-text">{role.organization_name}</p>
@@ -166,7 +166,7 @@ const RecordTermSection: React.FC<RecordTermSectionProps> = ({ term }) => {
           <h3 className="text-small font-semibold text-text">Events attended</h3>
           <ul className="divide-y divide-border border-y border-border">
             {term.events.map((event) => (
-              <li key={`${event.club_slug}-${event.starts_on}-${event.title}`} className="py-2.5">
+              <li key={`${event.club_name}-${event.starts_on}-${event.title}`} className="py-2.5">
                 <p className="text-body font-semibold text-text">{event.title}</p>
                 <p className="text-small text-muted">
                   {event.club_name} · {formatRecordDay(event.starts_on)}

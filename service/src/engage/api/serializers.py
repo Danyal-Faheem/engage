@@ -1316,9 +1316,49 @@ class InvolvementRecordSerializer(serializers.Serializer):
         return str(settings.ENGAGE_BRAND_NAME)
 
 
-class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
-    """A shared record, with the day its link stops working."""
+class PublicInvolvementClubSerializer(serializers.Serializer):
+    """One club row on a shared record. The club's address (its slug) is left out."""
 
+    organization_name = serializers.CharField()
+    role = serializers.CharField()
+    position_title = serializers.CharField()
+    status = serializers.CharField()
+    joined_on = serializers.DateField()
+
+
+class PublicInvolvementEventSerializer(serializers.Serializer):
+    """One checked-in club event on a shared record. The club's address (its slug) is left out."""
+
+    title = serializers.CharField()
+    club_name = serializers.CharField()
+    starts_on = serializers.DateField()
+
+
+class PublicInvolvementOfficerRoleSerializer(serializers.Serializer):
+    """One past officer seat on a shared record. The club's address (its slug) is left out."""
+
+    organization_name = serializers.CharField()
+    position_title = serializers.CharField()
+    started_on = serializers.DateField()
+    ended_on = serializers.DateField()
+
+
+class PublicInvolvementTermSerializer(serializers.Serializer):
+    """One term group on a shared record. ``id`` and the dates are null for "Other"."""
+
+    id = serializers.UUIDField(allow_null=True)
+    name = serializers.CharField()
+    starts_on = serializers.DateField(allow_null=True)
+    ends_on = serializers.DateField(allow_null=True)
+    clubs = PublicInvolvementClubSerializer(many=True)
+    events = PublicInvolvementEventSerializer(many=True)
+    officer_roles = PublicInvolvementOfficerRoleSerializer(many=True)
+
+
+class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
+    """A shared record, with the day its link stops working. It names clubs but not their slugs."""
+
+    terms = PublicInvolvementTermSerializer(many=True)
     expires_on = serializers.DateField()
 
 

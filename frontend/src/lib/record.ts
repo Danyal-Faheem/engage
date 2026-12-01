@@ -6,9 +6,9 @@
 
 import type {
   InvolvementBadge,
-  InvolvementClub,
-  InvolvementOfficerRole,
-  InvolvementTerm,
+  PublicInvolvementClub,
+  PublicInvolvementOfficerRole,
+  PublicInvolvementTerm,
   RecordShareExpiry,
 } from "../types";
 import { pluralize } from "./utils";
@@ -68,7 +68,7 @@ export function badgeIssuedLabel(
  * @returns The date range, or null when the group has no dates.
  */
 export function formatTermRange(
-  term: Pick<InvolvementTerm, "starts_on" | "ends_on">,
+  term: Pick<PublicInvolvementTerm, "starts_on" | "ends_on">,
   locale?: string,
 ): string | null {
   if (!term.starts_on || !term.ends_on) return null;
@@ -81,7 +81,9 @@ export function formatTermRange(
  * @param club - The club row. `position_title` is set for an active officer only.
  * @returns The role label. An officer whose seat has no title reads "Officer".
  */
-export function clubRoleLabel(club: Pick<InvolvementClub, "role" | "position_title">): string {
+export function clubRoleLabel(
+  club: Pick<PublicInvolvementClub, "role" | "position_title">,
+): string {
   if (club.role !== "officer") return "Member";
   const title = club.position_title.trim();
   return title ? `Officer · ${title}` : "Officer";
@@ -95,7 +97,7 @@ export function clubRoleLabel(club: Pick<InvolvementClub, "role" | "position_tit
  * @returns A label such as "Joined 10 Sep 2026" or "Joined 10 Sep 2026 · Left".
  */
 export function clubSpanLabel(
-  club: Pick<InvolvementClub, "status" | "joined_on">,
+  club: Pick<PublicInvolvementClub, "status" | "joined_on">,
   locale?: string,
 ): string {
   const joined = `Joined ${formatRecordDay(club.joined_on, locale)}`;
@@ -110,7 +112,7 @@ export function clubSpanLabel(
  * @returns The summary line.
  */
 export function termSummaryLabel(
-  term: Pick<InvolvementTerm, "clubs" | "events" | "officer_roles">,
+  term: Pick<PublicInvolvementTerm, "clubs" | "events" | "officer_roles">,
 ): string {
   const parts: string[] = [];
   const clubs = term.clubs.length;
@@ -162,7 +164,9 @@ export function shareUrlFor(path: string, origin: string): string {
  * @param role - The past seat. Its title may be blank.
  * @returns The role label. A seat with no title reads "Officer".
  */
-export function officerRoleLabel(role: Pick<InvolvementOfficerRole, "position_title">): string {
+export function officerRoleLabel(
+  role: Pick<PublicInvolvementOfficerRole, "position_title">,
+): string {
   const title = role.position_title.trim();
   return title ? `Officer · ${title}` : "Officer";
 }
@@ -175,7 +179,7 @@ export function officerRoleLabel(role: Pick<InvolvementOfficerRole, "position_ti
  * @returns The span label.
  */
 export function officerRoleSpanLabel(
-  role: Pick<InvolvementOfficerRole, "started_on" | "ended_on">,
+  role: Pick<PublicInvolvementOfficerRole, "started_on" | "ended_on">,
   locale?: string,
 ): string {
   return `Served ${formatRecordDay(role.started_on, locale)} to ${formatRecordDay(role.ended_on, locale)}`;
