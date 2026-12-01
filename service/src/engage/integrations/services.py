@@ -1,22 +1,48 @@
-"""Issue, verify and revoke public API tokens. Webhook delivery is added alongside them."""
+"""Public API tokens, and signed webhook deliveries that run as background jobs.
+
+A webhook delivery is a job of kind ``WEBHOOK_DELIVER_JOB``. Its payload carries the endpoint id,
+the event type, a delivery id that stays the same across retries, and the exact JSON body that
+was signed. The secret never goes into a job row: it is opened when the delivery is sent.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
+import logging
 import secrets
+import time
+import uuid
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
+from engage import secret_store
 from engage.audit.services import record
+from engage.http_guard import (
+    REASON_HOST_REFUSED,
+    REASON_UNRESOLVABLE,
+    GuardedResponse,
+    GuardError,
+    guarded_request,
+    parse_target,
+    resolve_pinned,
+)
+from engage.jobs.services import enqueue
+from engage.secret_store import SecretStoreError
 
-from .models import ApiScope, ApiToken
+from .models import ApiScope, ApiToken, WebhookEndpoint, WebhookEventType
 
 if TYPE_CHECKING:
     from engage.accounts.models import User
+
+logger = logging.getLogger(__name__)
 
 API_TOKEN_PREFIX = "eng_"
 # A token is "eng_" plus 43 URL-safe characters. The cap refuses longer input before any hashing.
@@ -146,3 +172,301 @@ def revoke_api_token(actor: User, token: ApiToken) -> ApiToken:
     token.save(update_fields=["revoked_at"])
     record("api_token.revoked", token, actor=actor, changes={"name": token.name})
     return token
+
+
+WEBHOOK_DELIVER_JOB = "webhook.deliver"
+WEBHOOK_FAILURES_TO_DISABLE = 10
+WEBHOOK_TIMEOUT_SECONDS = 10.0
+WEBHOOK_MAX_RESPONSE_BYTES = 1_048_576
+WEBHOOK_SECRET_BYTES = 32
+WEBHOOK_NAME_MAX = 120
+WEBHOOK_SIGNATURE_HEADER = "Engage-Signature"
+WEBHOOK_EVENT_HEADER = "Engage-Event"
+WEBHOOK_DELIVERY_HEADER = "Engage-Delivery"
+_URL_REFUSAL_MESSAGES = {
+    REASON_HOST_REFUSED: "The URL must point to a public address, not a private or local one.",
+    REASON_UNRESOLVABLE: "The host name of the URL does not resolve.",
+}
+_URL_REFUSAL_DEFAULT = (
+    "Use an https URL with a host name or public address, without credentials or a fragment."
+)
+
+
+def _allow_http() -> bool:
+    """Say whether plain http URLs are acceptable. They are a development convenience.
+
+    Returns:
+        True only under DEBUG.
+    """
+    return bool(settings.DEBUG)
+
+
+def _allow_private() -> bool:
+    """Say whether loopback and private addresses are acceptable.
+
+    It needs DEBUG, and settings refuse ``ENGAGE_DR_ALLOW_PRIVATE_HOSTS`` without DEBUG, so a
+    production process never has it. Connectors and Dynamic Registration use the same switch.
+
+    Returns:
+        True only under DEBUG with ``ENGAGE_DR_ALLOW_PRIVATE_HOSTS`` set.
+    """
+    return bool(settings.DEBUG) and bool(getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False))
+
+
+def validate_webhook_url(url: str) -> str:
+    """Vet a webhook URL with the outbound HTTP guard before it is saved.
+
+    The URL must be https (http only under DEBUG), must name no credentials or fragment, and
+    every address its host resolves to must be public.
+
+    Args:
+        url: The URL the staff member entered.
+
+    Returns:
+        The URL, stripped of surrounding whitespace.
+
+    Raises:
+        ValidationError: If the URL is refused, with a message that does not repeat the URL.
+    """
+    clean = url.strip()
+    try:
+        target = parse_target(clean, allow_http=_allow_http())
+        resolve_pinned(target.host, target.port, allow_private=_allow_private())
+    except GuardError as err:
+        raise ValidationError(_URL_REFUSAL_MESSAGES.get(err.reason, _URL_REFUSAL_DEFAULT)) from None
+    return clean
+
+
+def sign_webhook_body(secret: str, body: bytes, timestamp: int) -> str:
+    """Compute the HMAC-SHA256 signature over ``"<timestamp>.<body>"``.
+
+    Args:
+        secret: The endpoint's signing secret.
+        body: The exact request body bytes.
+        timestamp: Unix time in seconds, as sent in the ``t=`` part of the header.
+
+    Returns:
+        64 lower-case hexadecimal characters.
+    """
+    message = f"{timestamp}.".encode() + body
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def create_webhook_endpoint(
+    actor: User,
+    *,
+    name: str,
+    url: str,
+    events: list[str],
+    active: bool = True,
+) -> tuple[WebhookEndpoint, str]:
+    """Create a webhook endpoint with a new signing secret, returned once.
+
+    Args:
+        actor: Staff user creating the endpoint.
+        name: Label for the endpoint.
+        url: Delivery URL, vetted by ``validate_webhook_url``.
+        events: Event types to subscribe to. Each must be a ``WebhookEventType`` value.
+        active: Whether deliveries start at once.
+
+    Returns:
+        The stored endpoint and the plaintext secret. Only the encrypted copy is stored.
+
+    Raises:
+        ValidationError: If the name, events or URL are invalid, or no secret key is configured.
+    """
+    clean_name = name.strip()
+    if not clean_name or len(clean_name) > WEBHOOK_NAME_MAX:
+        raise ValidationError("Give the endpoint a name of up to 120 characters.")
+    clean_events = sorted(set(events))
+    if not clean_events or not set(clean_events) <= set(WebhookEventType.values):
+        raise ValidationError("Choose at least one valid event type.")
+    clean_url = validate_webhook_url(url)
+    secret = secrets.token_urlsafe(WEBHOOK_SECRET_BYTES)
+    try:
+        sealed = secret_store.encrypt(secret)
+    except SecretStoreError as err:
+        raise ValidationError(err.detail) from None
+    endpoint = WebhookEndpoint.objects.create(
+        name=clean_name,
+        url=clean_url,
+        secret_encrypted=sealed,
+        events=clean_events,
+        active=active,
+        created_by=actor,
+    )
+    record(
+        "webhook.created",
+        endpoint,
+        actor=actor,
+        changes={"name": clean_name, "events": clean_events, "active": active},
+    )
+    return endpoint, secret
+
+
+def set_webhook_active(actor: User | None, endpoint: WebhookEndpoint, *, active: bool) -> None:
+    """Enable or disable an endpoint. Enabling clears the failure count and the disable time.
+
+    Args:
+        actor: Staff user making the change.
+        endpoint: The endpoint to change.
+        active: The new state.
+    """
+    if active:
+        if endpoint.active:
+            return
+        endpoint.active = True
+        endpoint.disabled_at = None
+        endpoint.failure_count = 0
+        endpoint.save(update_fields=["active", "disabled_at", "failure_count"])
+        record("webhook.enabled", endpoint, actor=actor, changes={"name": endpoint.name})
+        return
+    if not endpoint.active:
+        return
+    endpoint.active = False
+    endpoint.disabled_at = timezone.now()
+    endpoint.save(update_fields=["active", "disabled_at"])
+    record(
+        "webhook.disabled",
+        endpoint,
+        actor=actor,
+        changes={"name": endpoint.name, "reason": "staff"},
+    )
+
+
+def emit_webhook_event(
+    event_type: WebhookEventType | str,
+    *,
+    object_id: str,
+    data: dict[str, Any],
+) -> None:
+    """Queue one signed delivery per active endpoint subscribed to an event, once it commits.
+
+    The body is built now, from the values the caller passes, so a later change to the row does
+    not alter what was announced. A rolled-back transaction queues nothing.
+
+    Args:
+        event_type: The event that happened, a ``WebhookEventType`` value.
+        object_id: Identifier of the changed object, used in the dedupe key.
+        data: Minimal, JSON-serializable public fields and ids for the event.
+    """
+    occurred_at = timezone.now()
+    version = occurred_at.isoformat()
+    event_id = str(uuid.uuid4())
+    body = json.dumps(
+        {
+            "id": event_id,
+            "type": str(event_type),
+            "created_at": version,
+            "data": data,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    kind = str(event_type)
+
+    def queue_deliveries() -> None:
+        for endpoint in WebhookEndpoint.objects.filter(active=True):
+            if kind not in endpoint.events:
+                continue
+            try:
+                enqueue(
+                    WEBHOOK_DELIVER_JOB,
+                    {
+                        "endpoint_id": str(endpoint.pk),
+                        "event_type": kind,
+                        "delivery_id": str(uuid.uuid4()),
+                        "body": body,
+                    },
+                    dedupe_key=f"webhook:{endpoint.pk}:{kind}:{object_id}:{version}"[:255],
+                )
+            except Exception as exc:
+                logger.warning("Webhook delivery not queued (%s)", type(exc).__name__)
+
+    transaction.on_commit(queue_deliveries)
+
+
+class WebhookDeliveryError(Exception):
+    """A receiver answered with a status other than 2xx. The job queue retries the delivery."""
+
+
+def deliver_webhook(payload: dict[str, Any]) -> None:
+    """Background handler: POST one signed event to one endpoint.
+
+    The endpoint is read again, so a disabled, deleted or unsubscribed endpoint gets nothing. The
+    signature is made fresh for each attempt, and the delivery id stays the same across retries.
+
+    Args:
+        payload: ``endpoint_id``, ``event_type``, ``delivery_id`` and ``body`` from the queue.
+
+    Raises:
+        WebhookDeliveryError: If the receiver answers with a status other than 2xx.
+        GuardError: If the URL is refused now, or the response is redirected or too large.
+        SecretStoreError: If the stored secret cannot be opened with the configured keys.
+    """
+    endpoint_id = payload.get("endpoint_id")
+    event_type = payload.get("event_type")
+    delivery_id = payload.get("delivery_id")
+    body = payload.get("body")
+    if not (
+        isinstance(endpoint_id, str)
+        and isinstance(event_type, str)
+        and isinstance(delivery_id, str)
+        and isinstance(body, str)
+    ):
+        return
+    endpoint = WebhookEndpoint.objects.filter(pk=endpoint_id).first()
+    if endpoint is None or not endpoint.active or event_type not in endpoint.events:
+        return
+    secret = secret_store.decrypt(endpoint.secret_encrypted)
+    raw_body = body.encode("utf-8")
+    timestamp = int(time.time())
+    signature = sign_webhook_body(secret, raw_body, timestamp)
+    response: GuardedResponse = guarded_request(
+        "POST",
+        endpoint.url,
+        max_bytes=WEBHOOK_MAX_RESPONSE_BYTES,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "Engage-Webhooks",
+            WEBHOOK_EVENT_HEADER: event_type,
+            WEBHOOK_DELIVERY_HEADER: delivery_id,
+            WEBHOOK_SIGNATURE_HEADER: f"t={timestamp},v1={signature}",
+        },
+        body=raw_body,
+        allow_http=_allow_http(),
+        allow_private=_allow_private(),
+        timeout=(WEBHOOK_TIMEOUT_SECONDS, WEBHOOK_TIMEOUT_SECONDS),
+        total_deadline=WEBHOOK_TIMEOUT_SECONDS,
+    )
+    if not 200 <= response.status_code < 300:
+        raise WebhookDeliveryError(f"Receiver answered {response.status_code}.")
+    WebhookEndpoint.objects.filter(pk=endpoint.pk).update(failure_count=0)
+
+
+def record_webhook_delivery_failure(payload: dict[str, Any]) -> None:
+    """Count a delivery that failed for its last time, and disable the endpoint at the limit.
+
+    The count is one atomic UPDATE. Disabling is a second conditional UPDATE, so when several
+    failures land together the endpoint is disabled, and audited, exactly once.
+
+    Args:
+        payload: The payload of the failed delivery job.
+    """
+    endpoint_id = payload.get("endpoint_id")
+    if not isinstance(endpoint_id, str):
+        return
+    WebhookEndpoint.objects.filter(pk=endpoint_id).update(failure_count=F("failure_count") + 1)
+    disabled = WebhookEndpoint.objects.filter(
+        pk=endpoint_id,
+        active=True,
+        failure_count__gte=WEBHOOK_FAILURES_TO_DISABLE,
+    ).update(active=False, disabled_at=timezone.now())
+    if not disabled:
+        return
+    endpoint = WebhookEndpoint.objects.get(pk=endpoint_id)
+    record(
+        "webhook.disabled",
+        endpoint,
+        changes={"name": endpoint.name, "reason": "consecutive_failures"},
+    )
