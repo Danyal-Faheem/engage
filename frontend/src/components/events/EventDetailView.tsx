@@ -6,7 +6,7 @@
  * and an action card plus the officer tools on the right.
  */
 
-import { Calendar, CalendarClock, Link2, MapPin, Users } from "lucide-react";
+import { Calendar, CalendarClock, Link2, MapPin, Repeat, Users } from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -377,6 +377,12 @@ export const EventDetailView: React.FC = () => {
               {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}
             </span>
           </li>
+          {event.series && (
+            <li className="flex items-start gap-2">
+              <Repeat className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
+              <span>Part of a series: {event.series.summary}</span>
+            </li>
+          )}
           {event.location && (
             <li className="flex items-start gap-2">
               <MapPin className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
