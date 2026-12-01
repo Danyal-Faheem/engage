@@ -479,6 +479,28 @@ def test_following_edit_to_another_weekday_moves_the_pivot_instead_of_duplicatin
 
 
 @pytest.mark.django_db
+def test_following_edit_keeps_a_cancelled_later_date_cancelled(
+    staff: User, club: Organization, clock: Callable[[datetime], None]
+) -> None:
+    series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=5")
+    _publish_all(staff, series)
+    _, second, third, fourth, fifth = _dates(series)
+    cancel_event_series(staff, series, scope="this", occurrence_id=fourth.pk)
+    new_start = second.starts_at + timedelta(hours=1)
+
+    new_series = split_event_series(
+        staff, series, second.pk, starts_at=new_start, ends_at=new_start + timedelta(hours=1)
+    )
+
+    # The cancelled date keeps its place in the new series, so no live date appears there.
+    assert Event.objects.get(pk=fourth.pk).status == Event.Status.CANCELLED
+    assert Event.objects.get(pk=fourth.pk).series_id == new_series.pk
+    assert [e.pk for e in _dates(new_series)] == [second.pk, third.pk, fourth.pk, fifth.pk]
+    live = Event.objects.filter(series=new_series).exclude(status=Event.Status.CANCELLED)
+    assert sorted(live.values_list("pk", flat=True)) == sorted([second.pk, third.pk, fifth.pk])
+
+
+@pytest.mark.django_db
 def test_following_edit_without_a_new_rule_keeps_the_remaining_count(
     staff: User, club: Organization, clock: Callable[[datetime], None]
 ) -> None:

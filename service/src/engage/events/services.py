@@ -2348,23 +2348,23 @@ def _series_rows(
     from_original: datetime | None = None,
     starts_after: datetime | None = None,
     pk: UUID | None = None,
+    include_cancelled: bool = False,
 ) -> list[Event]:
-    """Lock and list the live (not cancelled) dates of a series that match a filter.
+    """Lock and list the dates of a series that match a filter, cancelled ones excluded by default.
 
     Args:
         series: The locked series.
         from_original: Keep dates whose original start is at or after this instant.
         starts_after: Keep dates that start after this instant.
         pk: Keep only the date with this primary key.
+        include_cancelled: Keep cancelled dates too. They hold their place in a series.
 
     Returns:
         The locked rows, oldest original start first.
     """
-    rows = (
-        Event.objects.select_for_update(of=("self",))
-        .filter(series=series)
-        .exclude(status=Event.Status.CANCELLED)
-    )
+    rows = Event.objects.select_for_update(of=("self",)).filter(series=series)
+    if not include_cancelled:
+        rows = rows.exclude(status=Event.Status.CANCELLED)
     if from_original is not None:
         rows = rows.filter(series_original_start__gte=from_original)
     if starts_after is not None:
@@ -2733,9 +2733,11 @@ def split_event_series(
     The old series keeps the dates before this one. The new series starts at this date's new time
     and takes the dates of the new rule in order. The pivot takes the first new date. Each later
     date takes the new date in the same place of the old rule, so a date removed from the pattern
-    leaves its place empty instead of pulling the dates after it onto earlier days. A later date
+    leaves its place empty instead of pulling the dates after it onto earlier days. Cancelled dates
+    keep their status and their place, so they are never created again as live dates. A later date
     with no place left stays in the old series, detached, when it has registrations, and is
-    deleted otherwise. New dates that no old date fills are created as drafts or published.
+    deleted otherwise. Cancelled dates with no place are left as they are. New dates that no old
+    date fills are created as drafts or published.
 
     Args:
         actor: Acting manager of the organization.
@@ -2829,9 +2831,11 @@ def split_event_series(
     locked.generated_until = None
     locked.save(update_fields=["rrule", "generated_until", "updated_at"])
 
-    for row in _series_rows(locked, from_original=pivot):
+    for row in _series_rows(locked, from_original=pivot, include_cancelled=True):
         offset = place.get(_original_start(row), -1) - pivot_place
         if not 0 <= offset < len(new_instants):
+            if row.status == Event.Status.CANCELLED:
+                continue
             if _is_referenced(row):
                 Event.objects.filter(pk=row.pk).update(series_detached=True)
             else:
@@ -2839,7 +2843,10 @@ def split_event_series(
             continue
         target = new_instants[offset]
         target_end = target + new_duration
-        if row.starts_at != target or row.ends_at != target_end or row.timezone != new_zone_name:
+        # update_event refuses cancelled dates, which keep their status and only hold their place.
+        if row.status != Event.Status.CANCELLED and (
+            row.starts_at != target or row.ends_at != target_end or row.timezone != new_zone_name
+        ):
             update_event(actor, row, starts_at=target, ends_at=target_end, timezone=new_zone_name)
         Event.objects.filter(pk=row.pk).update(
             series=new_series,
