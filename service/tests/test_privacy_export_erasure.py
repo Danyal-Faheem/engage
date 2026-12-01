@@ -321,6 +321,7 @@ def test_personal_data_export_endpoint_returns_complete_secret_free_payload(
         "calendar_feed_tokens",
         "record_shares",
         "officer_term_records",
+        "badge_awards",
         "launch_grants",
         "deep_link_sessions",
         "ags_score_jobs",

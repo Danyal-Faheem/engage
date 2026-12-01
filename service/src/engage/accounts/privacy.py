@@ -13,6 +13,7 @@ from django.utils import timezone
 from engage.accounts.models import ErasureRequest, User
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
+from engage.badges.models import BadgeAward, BadgeClass
 from engage.connectors.models import (
     CourseGroupMembership,
     Enrollment,
@@ -97,6 +98,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     # Dates only: the link's token is a bearer credential and is never exported.
     ("organizations.RecordShare", "user"): "record_shares",
     ("organizations.OfficerTermRecord", "user"): "officer_term_records",
+    ("badges.BadgeAward", "user"): "badge_awards",
+    ("badges.BadgeClass", "created_by"): "acted_references.badge_classes_created",
     ("organizations.Membership", "decision_by"): "acted_references.membership_decisions",
     ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
     ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
@@ -154,6 +157,8 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.OrganizationRenewal", "reviewer"): "kept_anonymized_actor",
     ("organizations.RecordShare", "user"): "deleted",
     ("organizations.OfficerTermRecord", "user"): "deleted",
+    ("badges.BadgeAward", "user"): "deleted",
+    ("badges.BadgeClass", "created_by"): "kept_anonymized_actor",
     ("organizations.Membership", "decision_by"): "kept_anonymized_actor",
     ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
@@ -515,6 +520,24 @@ def export_user_data(user: User) -> dict[str, Any]:
         )
     ]
 
+    # Badges the student earned, revoked ones included. The evidence is the ids the rule counted.
+    badge_awards = [
+        {
+            "id": str(award.id),
+            "badge_id": str(award.badge_id),
+            "badge_name": award.badge.name,
+            "issuer_organization_id": (
+                str(award.badge.issuer_id) if award.badge.issuer_id is not None else None
+            ),
+            "awarded_at": _iso(award.awarded_at),
+            "revoked_at": _iso(award.revoked_at),
+            "evidence": award.evidence,
+        }
+        for award in BadgeAward.objects.filter(user=user)
+        .select_related("badge")
+        .order_by("awarded_at", "id")
+    ]
+
     launch_grants = [
         {
             "id": str(grant.id),
@@ -648,6 +671,12 @@ def export_user_data(user: User) -> dict[str, Any]:
     ]
 
     acted_references = {
+        "badge_classes_created": [
+            str(pk)
+            for pk in BadgeClass.objects.filter(created_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
         "organizations_created": [
             str(pk)
             for pk in Organization.objects.filter(created_by=user)
@@ -888,6 +917,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "calendar_feed_tokens": calendar_feed_tokens,
         "record_shares": record_shares,
         "officer_term_records": officer_term_records,
+        "badge_awards": badge_awards,
         "launch_grants": launch_grants,
         "deep_link_sessions": deep_link_sessions,
         "ags_score_jobs": ags_score_jobs,
@@ -1179,6 +1209,7 @@ def _tombstone_locked_user(
     CalendarFeedToken.objects.filter(user=locked).delete()
     RecordShare.objects.filter(user=locked).delete()
     OfficerTermRecord.objects.filter(user=locked).delete()
+    BadgeAward.objects.filter(user=locked).delete()
     CheckInAttempt.objects.filter(user=locked).delete()
     Follow.objects.filter(user=locked).delete()
     EventInterest.objects.filter(user=locked).delete()
