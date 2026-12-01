@@ -92,13 +92,23 @@ interface FakeRegistration {
 
 interface FakeSubscription {
   endpoint: string;
+  options: { applicationServerKey: ArrayBuffer | null };
   unsubscribe: () => Promise<boolean>;
   toJSON: () => { endpoint: string; keys: { p256dh: string; auth: string } };
 }
 
-function subscription(endpoint: string): FakeSubscription {
+/**
+ * A fake browser subscription. `serverKey` is the VAPID key bytes it was created with ([1, 2, 3]
+ * matches the "AQID" key the enable tests use).
+ *
+ * @param endpoint - Push service URL.
+ * @param serverKey - Bytes of the application server key it was subscribed with.
+ * @returns The fake subscription.
+ */
+function subscription(endpoint: string, serverKey: number[] = [1, 2, 3]): FakeSubscription {
   return {
     endpoint,
+    options: { applicationServerKey: new Uint8Array(serverKey).buffer },
     unsubscribe: vi.fn(async () => true),
     toJSON: () => ({ endpoint, keys: { p256dh: "p256dh-key", auth: "auth-secret" } }),
   };
@@ -142,6 +152,16 @@ describe("enableDevicePush", () => {
     vi.stubGlobal("Notification", { requestPermission: vi.fn(async () => "denied") });
     await expect(enableDevicePush("AQID")).rejects.toBeInstanceOf(PushPermissionDeniedError);
     expect(registration.pushManager.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("replaces a subscription made with an older server key, which can never be pushed to", async () => {
+    const stale = subscription("https://fcm.googleapis.com/fcm/send/stale", [9, 9, 9]);
+    const registration = stubServiceWorker(stale);
+    vi.stubGlobal("Notification", { requestPermission: vi.fn(async () => "granted") });
+    const result = await enableDevicePush("AQID");
+    expect(stale.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(registration.pushManager.subscribe).toHaveBeenCalledTimes(1);
+    expect(result.endpoint).toBe("https://fcm.googleapis.com/fcm/send/new");
   });
 
   it("reuses the device's existing subscription instead of creating a second one", async () => {

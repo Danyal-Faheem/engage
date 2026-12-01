@@ -133,8 +133,29 @@ async function activeRegistration(): Promise<ServiceWorkerRegistration> {
 }
 
 /**
+ * Whether a browser subscription was made with this VAPID public key. A subscription made with an
+ * older key (before the pair was rotated) can never receive pushes again.
+ *
+ * @param subscription - The browser's subscription.
+ * @param publicKey - The current VAPID public key, base64url.
+ * @returns True only when the subscription's application server key matches byte for byte.
+ */
+function usesServerKey(subscription: PushSubscription, publicKey: string): boolean {
+  const current = subscription.options?.applicationServerKey;
+  if (!current) {
+    return false;
+  }
+  const expected = urlBase64ToUint8Array(publicKey);
+  const actual = new Uint8Array(current);
+  return (
+    actual.length === expected.length && actual.every((byte, index) => byte === expected[index])
+  );
+}
+
+/**
  * Asks for permission, then subscribes this device with the server's public key. Reuses an
- * existing subscription on this device.
+ * existing subscription on this device when it was made with the same key; one made with another
+ * key is dropped and replaced.
  *
  * @param publicKey - The VAPID public key from GET /api/v1/me/push-subscriptions/.
  * @returns The endpoint and keys to store on the server.
@@ -147,12 +168,16 @@ export async function enableDevicePush(publicKey: string): Promise<DeviceSubscri
     throw new PushPermissionDeniedError();
   }
   const registration = await activeRegistration();
-  const subscription =
-    (await registration.pushManager.getSubscription()) ??
-    (await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey),
-    }));
+  const existing = await registration.pushManager.getSubscription();
+  let subscription: PushSubscription | null =
+    existing && usesServerKey(existing, publicKey) ? existing : null;
+  if (existing && !subscription) {
+    await existing.unsubscribe();
+  }
+  subscription ??= await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(publicKey),
+  });
   const json = subscription.toJSON();
   const p256dh = json.keys?.p256dh;
   const auth = json.keys?.auth;
