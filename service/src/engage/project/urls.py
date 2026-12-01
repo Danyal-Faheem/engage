@@ -18,6 +18,7 @@ from django.views.generic import TemplateView
 
 from engage.branding import resolve_theme
 from engage.jobs.health import get_queue_health
+from engage.media.views import serve_media
 from engage.notifications.views import NotificationUnsubscribeView
 from engage.project.cache_health import database_cache_status
 from engage.project.observability import render_metrics_text
@@ -150,6 +151,7 @@ urlpatterns = [
         name="notification-unsubscribe",
     ),
     path("admin/", admin.site.urls),
+    path("media/<str:name>", serve_media, name="media-file"),
     path("auth/", include("engage.identity.urls")),
     path("api/v1/", include("engage.api.urls")),
     path("lti/", include("engage.lti.urls")),
@@ -183,7 +185,7 @@ if getattr(settings, "ENABLE_FAKE_SSO", False):
 
 urlpatterns.append(
     re_path(
-        r"^(?!(api|admin|lti|auth|fake_oauth|fake_lms|fake_canvas|fake_sso|static|healthz|metrics)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
+        r"^(?!(api|admin|lti|auth|media|fake_oauth|fake_lms|fake_canvas|fake_sso|static|healthz|metrics)(/|$)|.*\.[a-zA-Z0-9]+(/|$)).*$",
         home_view,
         name="spa-catchall",
     )

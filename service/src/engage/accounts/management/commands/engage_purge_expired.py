@@ -25,6 +25,7 @@ from engage.lti.models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
+from engage.media.services import purge_unreferenced_media
 from engage.notifications.models import Notification, OutboundEmail
 from engage.notifications.services import NOTIFICATION_RETENTION_DAYS
 
@@ -35,7 +36,8 @@ class Command(BaseCommand):
     """Purge expired or consumed transient records from database."""
 
     help = (
-        "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors)."
+        "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors, "
+        "unreferenced media)."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -188,6 +190,13 @@ class Command(BaseCommand):
                     model_count += len(pks)
                 total_count += model_count
                 self.stdout.write(f"{name}: {model_count} row(s) purged.")
+
+        media_count = purge_unreferenced_media(now=now, dry_run=dry_run)
+        total_count += media_count
+        self.stdout.write(
+            f"{prefix}MediaAsset: {media_count} row(s) "
+            f"{'would be purged' if dry_run else 'purged'}."
+        )
 
         if dry_run:
             clear_count = ext_user_clear_qs.count()

@@ -62,6 +62,21 @@ class Organization(models.Model):
         blank=True,
     )
     tagline = models.CharField(max_length=255, blank=True)
+    # An uploaded image takes precedence; the URL fields stay as fallbacks for existing clubs.
+    logo = models.ForeignKey(
+        "media.MediaAsset",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    cover = models.ForeignKey(
+        "media.MediaAsset",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     logo_url = models.URLField(max_length=500, blank=True)
     cover_image_url = models.URLField(max_length=500, blank=True)
     contact_email = models.EmailField(max_length=254, blank=True)
@@ -102,6 +117,56 @@ class Organization(models.Model):
             True if status is archived, False otherwise.
         """
         return self.status == self.Status.ARCHIVED
+
+    @property
+    def resolved_logo_url(self) -> str:
+        """Return the logo the site should show: the uploaded file, else the logo URL.
+
+        Returns:
+            A ``/media/`` (or storage) URL, the external logo URL, or an empty string.
+        """
+        logo = self.logo
+        if logo is not None:
+            return logo.url
+        return self.logo_url
+
+    @property
+    def resolved_cover_image_url(self) -> str:
+        """Return the cover the site should show: the uploaded file, else the cover URL.
+
+        Returns:
+            A ``/media/`` (or storage) URL, the external cover URL, or an empty string.
+        """
+        cover = self.cover
+        if cover is not None:
+            return cover.url
+        return self.cover_image_url
+
+    @property
+    def logo_alt_text(self) -> str:
+        """Return the alt text for the logo; uploaded logos default to the club name.
+
+        Returns:
+            The uploaded alt text or the club name, or an empty string when there is no logo.
+        """
+        if not self.resolved_logo_url:
+            return ""
+        logo = self.logo
+        if logo is not None and logo.alt_text:
+            return str(logo.alt_text)
+        return self.name
+
+    @property
+    def cover_alt_text(self) -> str:
+        """Return the alt text for the cover image.
+
+        Returns:
+            The uploaded alt text, or an empty string for a cover without an upload.
+        """
+        cover = self.cover
+        if cover is not None:
+            return str(cover.alt_text)
+        return ""
 
     def clean(self) -> None:
         """Validate organization invariants before save.

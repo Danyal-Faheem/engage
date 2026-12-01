@@ -14,6 +14,7 @@ from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
 from engage.events.services import revealed_checkin_pin, viewer_waitlist_position, waitlist_position
+from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind
 from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import Membership, Organization
@@ -89,6 +90,8 @@ class AuthMeSerializer(UserMeSerializer):
 
 class OrganizationShortSerializer(serializers.ModelSerializer):
     """Compact summary serializer for nested organization references."""
+
+    logo_url = serializers.CharField(source="resolved_logo_url", read_only=True)
 
     class Meta:
         model = Organization
@@ -194,6 +197,8 @@ class OrganizationFlagsSerializer(serializers.ModelSerializer):
 class OrganizationListSerializer(OrganizationFlagsSerializer):
     """Serializer for organization catalog list items with member count and caller flags."""
 
+    logo_url = serializers.CharField(source="resolved_logo_url", read_only=True)
+
     class Meta:
         model = Organization
         fields = (
@@ -221,6 +226,10 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
 
     course = CourseSummarySerializer(read_only=True, allow_null=True)
     site_group = SiteGroupSummarySerializer(read_only=True, allow_null=True)
+    logo_url = serializers.CharField(source="resolved_logo_url", read_only=True)
+    cover_image_url = serializers.CharField(source="resolved_cover_image_url", read_only=True)
+    logo_alt_text = serializers.CharField(read_only=True)
+    cover_alt_text = serializers.CharField(read_only=True)
 
     class Meta:
         model = Organization
@@ -233,7 +242,9 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "kind",
             "tagline",
             "logo_url",
+            "logo_alt_text",
             "cover_image_url",
+            "cover_alt_text",
             "contact_email",
             "website_url",
             "visibility",
@@ -270,6 +281,61 @@ class OrganizationWriteSerializer(serializers.ModelSerializer):
             "visibility",
             "membership_policy",
         )
+
+
+class OrganizationUpdateSerializer(OrganizationWriteSerializer):
+    """Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images."""
+
+    logo_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+    cover_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+
+    class Meta:
+        model = Organization
+        fields = [
+            "slug",
+            "name",
+            "description",
+            "category",
+            "tagline",
+            "logo_url",
+            "cover_image_url",
+            "contact_email",
+            "website_url",
+            "visibility",
+            "membership_policy",
+            "logo_id",
+            "cover_id",
+        ]
+
+
+class MediaUploadRequestSerializer(serializers.Serializer[dict[str, Any]]):
+    """Multipart fields for uploading a club logo or cover image."""
+
+    organization = serializers.UUIDField()
+    kind = serializers.ChoiceField(choices=MediaAsset.Kind.choices)
+    file = serializers.FileField(allow_empty_file=False)
+    alt_text = serializers.CharField(required=False, allow_blank=True, max_length=500)
+
+
+class MediaAssetSerializer(serializers.ModelSerializer):
+    """An uploaded image as returned to the officer who uploaded it."""
+
+    url = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = MediaAsset
+        fields = (
+            "id",
+            "kind",
+            "url",
+            "content_type",
+            "width",
+            "height",
+            "bytes",
+            "alt_text",
+            "created_at",
+        )
+        read_only_fields = fields
 
 
 class MembershipSerializer(serializers.ModelSerializer):

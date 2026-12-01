@@ -40,6 +40,7 @@ from engage.lti.models import (
     PendingLaunch,
     RegistrationInvite,
 )
+from engage.media.models import MediaAsset
 from engage.notifications.models import (
     Notification,
     NotificationPreference,
@@ -78,6 +79,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
         "organizations.ContextOrganization",
         "created_by",
     ): "acted_references.context_organizations_created",
+    ("media.MediaAsset", "uploaded_by"): "acted_references.media_uploads",
     ("events.Event", "creator"): "acted_references.events_created",
     ("events.Event", "cancelled_by"): "acted_references.events_cancelled",
     ("events.Registration", "user"): "registrations",
@@ -116,6 +118,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "restored_by"): "kept_anonymized_actor",
     ("organizations.ContextOrganization", "created_by"): "kept_anonymized_actor",
+    ("media.MediaAsset", "uploaded_by"): "kept_asset_uploader_cleared",
     ("events.Event", "creator"): "kept_anonymized_actor",
     ("events.Event", "cancelled_by"): "kept_anonymized_actor",
     ("events.Registration", "user"): "kept_anonymized_tombstone",
@@ -545,6 +548,20 @@ def export_user_data(user: User) -> dict[str, Any]:
             .order_by("id")
             .values_list("id", flat=True)
         ],
+        "media_uploads": [
+            {
+                "id": str(asset.pk),
+                "kind": asset.kind,
+                "organization_id": str(asset.organization_id),
+                "content_type": asset.content_type,
+                "width": asset.width,
+                "height": asset.height,
+                "bytes": asset.bytes,
+                "alt_text": asset.alt_text,
+                "created_at": _iso(asset.created_at),
+            }
+            for asset in MediaAsset.objects.filter(uploaded_by=user).order_by("created_at", "id")
+        ],
         "events_created": [
             str(pk)
             for pk in Event.objects.filter(creator=user).order_by("id").values_list("id", flat=True)
@@ -919,6 +936,8 @@ def _tombstone_locked_user(
     NotificationPreference.objects.filter(user=locked).delete()
     ReminderDispatch.objects.filter(registration__user=locked).delete()
     ExternalUser.objects.filter(user=locked).update(user=None, username="")
+    # The image stays on the club's profile; only the link to the uploader is removed.
+    MediaAsset.objects.filter(uploaded_by=locked).update(uploaded_by=None)
     locked.groups.clear()
     locked.user_permissions.clear()
 

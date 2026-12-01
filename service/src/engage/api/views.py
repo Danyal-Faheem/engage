@@ -32,6 +32,7 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView, get_object_or_404
+from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.request import Request
@@ -77,6 +78,7 @@ from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linkin
 from engage.lti.models import DeepLinkSession, LaunchGrant
 from engage.lti.services import _digest, grant_for_context, has_elevated_role, lms_course_url
 from engage.lti.tool_keys import MissingToolKeyError
+from engage.media.services import MAX_UPLOAD_BYTES, upload_media
 from engage.notifications.models import Notification
 from engage.notifications.services import (
     list_channel_preferences,
@@ -121,6 +123,8 @@ from .serializers import (
     EventDetailSerializer,
     EventListSerializer,
     EventWriteSerializer,
+    MediaAssetSerializer,
+    MediaUploadRequestSerializer,
     MembershipSerializer,
     MyInvolvementSerializer,
     NotificationPreferencesResponseSerializer,
@@ -129,6 +133,7 @@ from .serializers import (
     NotificationSerializer,
     OrganizationDetailSerializer,
     OrganizationListSerializer,
+    OrganizationUpdateSerializer,
     OrganizationWriteSerializer,
     PublicMemberSerializer,
     RecommendationSerializer,
@@ -325,7 +330,7 @@ class MyInvolvementView(APIView):
                 user=user,
                 state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
             )
-            .select_related("organization")
+            .select_related("organization__logo", "organization__cover")
             .order_by("organization__name")
         )
         registrations = (
@@ -333,7 +338,7 @@ class MyInvolvementView(APIView):
                 user=user,
                 status=Registration.Status.REGISTERED,
             )
-            .select_related("event__organization", "user")
+            .select_related("event__organization__logo", "event__organization__cover", "user")
             .order_by("event__starts_at")
         )
         attendances = (
@@ -489,7 +494,7 @@ class UserCalendarFeedView(APIView):
         )
         events = (
             Event.objects.filter(confirmed_registered | cancelled_registered)
-            .select_related("organization")
+            .select_related("organization__logo", "organization__cover")
             .distinct()
             .order_by("starts_at")
         )
@@ -953,6 +958,58 @@ class MyNotificationPreferencesView(APIView):
         return Response({"preferences": list_channel_preferences(user)}, status=status.HTTP_200_OK)
 
 
+# Room for the multipart boundaries and field names on top of the image itself.
+_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+class MediaUploadView(APIView):
+    """Upload a logo or cover image for a club the caller manages."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser]
+    throttle_scope = "media_upload"
+
+    @extend_schema(
+        request=MediaUploadRequestSerializer,
+        responses={status.HTTP_201_CREATED: MediaAssetSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        """Validate and store an image; attach it afterwards with PATCH organizations/{id}.
+
+        Args:
+            request: Multipart request with ``organization``, ``kind``, ``file`` and ``alt_text``.
+
+        Returns:
+            The stored asset, with the URL it will be served from.
+
+        Raises:
+            NotFound: If the organization does not exist.
+        """
+        declared = request.META.get("CONTENT_LENGTH", "")
+        if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES:
+            return Response(
+                {"detail": "Images must be 5 MB or smaller."},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+        serializer = MediaUploadRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        organization = Organization.objects.filter(pk=data["organization"]).first()
+        if organization is None:
+            raise NotFound("Club not found.")
+        asset = upload_media(
+            cast(User, request.user),
+            organization,
+            kind=data["kind"],
+            upload=data["file"],
+            alt_text=data.get("alt_text", ""),
+        )
+        return Response(
+            MediaAssetSerializer(asset, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
 class UserDataExportView(APIView):
     """Download a JSON export of all personal data held for the signed-in user."""
 
@@ -1053,7 +1110,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             # course space or recommended club the viewer can see still opens under its context.
             if self.action == "list":
                 qs = qs.filter(context_associations__context_id=grant.context_id)
-        return self._annotate_for_caller(qs.select_related("course", "site_group"))
+        return self._annotate_for_caller(qs.select_related("course", "site_group", "logo", "cover"))
 
     def get_object(self) -> Organization:
         """Retrieve organization by primary key UUID or slug.
@@ -1124,7 +1181,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         if self.action == "list":
             return OrganizationListSerializer
-        if self.action in ("create", "update", "partial_update"):
+        if self.action in ("update", "partial_update"):
+            return OrganizationUpdateSerializer
+        if self.action == "create":
             return OrganizationWriteSerializer
         return OrganizationDetailSerializer
 
@@ -1548,10 +1607,12 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
             return Membership.objects.none()
         user = cast(User, self.request.user)
         if getattr(user, "is_staff", False):
-            return Membership.objects.all().select_related("organization", "user")
+            return Membership.objects.all().select_related(
+                "organization__logo", "organization__cover", "user"
+            )
         return (
             Membership.objects.filter(user=user)
-            .select_related("organization", "user")
+            .select_related("organization__logo", "organization__cover", "user")
             .order_by("organization__name")
         )
 
@@ -1667,7 +1728,7 @@ class EventViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Event.objects.none()
         user = cast(User, self.request.user)
-        qs = visible_events_for(user).select_related("organization")
+        qs = visible_events_for(user).select_related("organization__logo", "organization__cover")
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -1753,7 +1814,9 @@ class EventViewSet(viewsets.ModelViewSet):
             Event with active registration count annotated.
         """
         return with_viewer_state(
-            with_active_registration_count(Event.objects.select_related("organization")),
+            with_active_registration_count(
+                Event.objects.select_related("organization__logo", "organization__cover")
+            ),
             cast(User, self.request.user),
         ).get(pk=event.pk)
 
@@ -2165,7 +2228,10 @@ class EventViewSet(viewsets.ModelViewSet):
             PermissionDenied: If active elevated grant is missing or expired.
         """
         user = cast(User, request.user)
-        event = get_object_or_404(visible_events_for(user).select_related("organization"), pk=pk)
+        event = get_object_or_404(
+            visible_events_for(user).select_related("organization__logo", "organization__cover"),
+            pk=pk,
+        )
         self.check_object_permissions(request, event)
         if not isinstance(request.data, dict):
             raise ValidationError("Expected a JSON object in request body.")
@@ -2485,7 +2551,9 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
             return Response(candidates_list)
 
         if cand_type == "event":
-            events_qs = visible_events_for(user).select_related("organization")
+            events_qs = visible_events_for(user).select_related(
+                "organization__logo", "organization__cover"
+            )
             if search:
                 events_qs = events_qs.filter(
                     Q(title__icontains=search)
@@ -2580,7 +2648,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                 elif item_type == "event":
                     ev = (
                         visible_events_for(user)
-                        .select_related("organization")
+                        .select_related("organization__logo", "organization__cover")
                         .filter(pk=item_id)
                         .first()
                     )

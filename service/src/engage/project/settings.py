@@ -115,6 +115,7 @@ INSTALLED_APPS = [
     "engage.jobs",
     "engage.notifications",
     "engage.audit",
+    "engage.media",
     "engage.api",
 ]
 
@@ -336,18 +337,36 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS: list[Path] = list(_SPA_DIRS)
 STATIC_STORAGE_BACKEND = _env("STATIC_STORAGE_BACKEND", "whitenoise").lower()
-if STATIC_STORAGE_BACKEND == "s3":
-    staticfiles_backend = "storages.backends.s3.S3Storage"
+# Uploaded images (club logos and covers). Served by engage.media.views at MEDIA_URL.
+ENGAGE_MEDIA_BACKEND = _env("ENGAGE_MEDIA_BACKEND", "filesystem").lower()
+if ENGAGE_MEDIA_BACKEND not in {"filesystem", "s3"}:
+    raise ImproperlyConfigured("ENGAGE_MEDIA_BACKEND must be 'filesystem' or 's3'.")
+ENGAGE_MEDIA_ROOT = Path(_env("ENGAGE_MEDIA_ROOT") or (BASE_DIR / "media"))
+MEDIA_ROOT = str(ENGAGE_MEDIA_ROOT)
+MEDIA_URL = "/media/"
+if STATIC_STORAGE_BACKEND == "s3" or ENGAGE_MEDIA_BACKEND == "s3":
     AWS_STORAGE_BUCKET_NAME = _env("AWS_STORAGE_BUCKET_NAME")
     AWS_S3_REGION_NAME = _env("AWS_S3_REGION_NAME")
     AWS_S3_ENDPOINT_URL = _env("AWS_S3_ENDPOINT_URL") or None
+if STATIC_STORAGE_BACKEND == "s3":
+    staticfiles_backend = "storages.backends.s3.S3Storage"
 elif STATIC_STORAGE_BACKEND == "reverse_proxy":
     staticfiles_backend = "django.contrib.staticfiles.storage.ManifestStaticFilesStorage"
 else:
     staticfiles_backend = "whitenoise.storage.CompressedManifestStaticFilesStorage"
 
+if ENGAGE_MEDIA_BACKEND == "s3":
+    # Media objects live under media/ in the bucket. Their names are content hashes, so the URLs
+    # are plain public URLs; the bucket policy must allow public reads of that prefix.
+    media_storage: dict[str, object] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {"location": "media", "querystring_auth": False},
+    }
+else:
+    media_storage = {"BACKEND": "django.core.files.storage.FileSystemStorage"}
+
 STORAGES = {
-    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "default": media_storage,
     "staticfiles": {"BACKEND": staticfiles_backend},
 }
 
@@ -450,6 +469,8 @@ REST_FRAMEWORK = {
         "checkin": "10/minute",
         "calendar_feed": ENGAGE_THROTTLE_CALENDAR_FEED,
         "export": ENGAGE_THROTTLE_EXPORT,
+        # Image uploads are expensive to decode, so each client gets a small fixed budget.
+        "media_upload": "20/hour",
     },
 }
 

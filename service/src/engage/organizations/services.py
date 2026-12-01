@@ -20,6 +20,7 @@ from engage.audit.services import record
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
+from engage.media.models import MediaAsset
 from engage.notifications.models import NotificationKind
 from engage.notifications.services import notify
 
@@ -263,6 +264,51 @@ def create_organization(
     return organization
 
 
+def _set_organization_image(
+    actor: User, organization: Organization, field: str, asset_id: uuid.UUID | None
+) -> None:
+    """Attach an uploaded image as the logo or cover, or detach the current one.
+
+    The asset row is locked and must belong to this organization with the matching kind, so an
+    image uploaded for one club cannot be attached to another. The replaced asset is marked
+    orphaned; the purge command deletes it after the retention period.
+
+    Args:
+        actor: Acting user, recorded in the audit event.
+        organization: The locked organization being changed.
+        field: ``"logo"`` or ``"cover"``.
+        asset_id: The asset to attach, or None to remove the current image.
+
+    Raises:
+        ValidationError: If the asset is not an image of this club with the matching kind.
+    """
+    kind = MediaAsset.Kind.ORG_LOGO if field == "logo" else MediaAsset.Kind.ORG_COVER
+    old_id: uuid.UUID | None = getattr(organization, f"{field}_id")
+    if asset_id == old_id:
+        return
+    now = timezone.now()
+    new_asset: MediaAsset | None = None
+    if asset_id is not None:
+        new_asset = (
+            MediaAsset.objects.select_for_update()
+            .filter(pk=asset_id, organization=organization, kind=kind)
+            .first()
+        )
+        if new_asset is None:
+            raise ValidationError({f"{field}_id": "Choose an image uploaded for this club."})
+        new_asset.orphaned_at = None
+        new_asset.save(update_fields=["orphaned_at"])
+    if old_id is not None:
+        MediaAsset.objects.filter(pk=old_id).update(orphaned_at=now)
+    setattr(organization, field, new_asset)
+    record(
+        "organization.image_changed",
+        organization,
+        actor=actor,
+        changes={f"{field}_id": [old_id, asset_id]},
+    )
+
+
 @transaction.atomic
 def update_organization(actor: User, organization: Organization, **changes: Any) -> Organization:
     """Update editable fields on an organization with role-based restrictions.
@@ -270,15 +316,18 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
     Args:
         actor: Acting user (must be staff or active officer).
         organization: Target Organization to update.
-        **changes: Field name to new value keyword arguments.
+        **changes: Field name to new value keyword arguments. ``logo_id`` and ``cover_id`` attach
+            an uploaded image (None removes it).
 
     Returns:
         Updated Organization instance.
 
     Raises:
         PermissionDenied: If actor lacks permission to edit the organization or fields.
-        ValidationError: If modifying sync-managed fields on a course space.
+        ValidationError: If modifying sync-managed fields on a course space, or if an image is
+            not an upload of this club.
     """
+    image_ids = {key: changes.pop(key) for key in ("logo_id", "cover_id") if key in changes}
     locked = Organization.objects.select_for_update().get(pk=organization.pk)
     if locked.kind == Organization.Kind.COURSE_SPACE and (
         {"name", "slug", "visibility", "membership_policy", "kind"} & changes.keys()
@@ -311,6 +360,8 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
             "website_url",
         }:
             setattr(locked, field, value)
+    for key, asset_id in image_ids.items():
+        _set_organization_image(actor, locked, key.removesuffix("_id"), asset_id)
     locked.full_clean()
     locked.save()
     return locked
