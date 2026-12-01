@@ -12,6 +12,7 @@ import { useBrand } from "../../hooks/useBrand";
 import { api, requestErrorMessage } from "../../lib/api";
 import { readInlinedDemo } from "../../lib/demo";
 import { tapScale } from "../../lib/motion";
+import { sanitizeNextPath } from "../../lib/nextPath";
 import { Alert } from "../common/Alert";
 import { buttonClasses } from "../common/Button";
 import { Skeleton } from "../common/Skeleton";
@@ -22,26 +23,6 @@ const DEMO_LABELS: Record<string, string> = {
   officer: "Try as an officer",
   staff: "Try as staff",
 };
-
-/**
- * Sanitizes redirect destination path to prevent open redirect vulnerabilities.
- * Ensures path starts with single '/', does not start with '//', does not contain backslashes,
- * and does not start with '/login'.
- *
- * @param raw - Raw destination string from query parameter.
- * @returns Safe relative path starting with single forward slash, or "/" if invalid.
- */
-export function sanitizeNextPath(raw: string | null): string {
-  if (
-    !raw?.startsWith("/") ||
-    raw.startsWith("//") ||
-    raw.includes("\\") ||
-    raw.startsWith("/login")
-  ) {
-    return "/";
-  }
-  return raw;
-}
 
 export const LoginPage: React.FC = () => {
   const [searchParams] = useSearchParams();
