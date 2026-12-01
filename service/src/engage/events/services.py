@@ -2731,9 +2731,11 @@ def split_event_series(
     """Change this date and every date after it by starting a new series from this date.
 
     The old series keeps the dates before this one. The new series starts at this date's new time
-    and produces the dates after it. A later date that has registrations stays where it is when the
-    new rule does not produce a date on its day. Otherwise it moves into the new series with its
-    registrations, so no day has two events. Later dates with no registrations are deleted.
+    and takes the dates of the new rule in order. The pivot takes the first new date. Each later
+    date takes the new date in the same place of the old rule, so a date removed from the pattern
+    leaves its place empty instead of pulling the dates after it onto earlier days. A later date
+    with no place left stays in the old series, detached, when it has registrations, and is
+    deleted otherwise. New dates that no old date fills are created as drafts or published.
 
     Args:
         actor: Acting manager of the organization.
@@ -2749,7 +2751,8 @@ def split_event_series(
 
     Raises:
         PermissionDenied: If the actor cannot manage the organization.
-        ValidationError: If the date has started or is cancelled, or the new rule has no dates.
+        ValidationError: If the date has started or is cancelled, is not part of the series rule,
+            or the new rule has no dates.
     """
     locked = _lock_series(actor, series.pk, active=True)
     occurrence = _series_occurrence(locked, occurrence_id)
@@ -2762,6 +2765,10 @@ def split_event_series(
     old_rule = _parsed_rule(locked.rrule)
     old_instants = _series_instants(locked, old_rule)
     pivot = _original_start(occurrence)
+    place = {instant: index for index, instant in enumerate(old_instants)}
+    pivot_place = place.get(pivot)
+    if pivot_place is None:
+        raise ValidationError({"occurrence": "Choose a date that belongs to this series."})
 
     schedule: dict[str, Any] = {}
     if starts_at is not None:
@@ -2822,15 +2829,15 @@ def split_event_series(
     locked.generated_until = None
     locked.save(update_fields=["rrule", "generated_until", "updated_at"])
 
-    dates = {to_local(instant, new_zone).date(): instant for instant in new_instants}
     for row in _series_rows(locked, from_original=pivot):
-        target = dates.get(to_local(_original_start(row), old_zone).date())
-        if target is None:
-            if row.pk == occurrence.pk or _is_referenced(row):
+        offset = place.get(_original_start(row), -1) - pivot_place
+        if not 0 <= offset < len(new_instants):
+            if _is_referenced(row):
                 Event.objects.filter(pk=row.pk).update(series_detached=True)
             else:
                 row.delete()
             continue
+        target = new_instants[offset]
         target_end = target + new_duration
         if row.starts_at != target or row.ends_at != target_end or row.timezone != new_zone_name:
             update_event(actor, row, starts_at=target, ends_at=target_end, timezone=new_zone_name)

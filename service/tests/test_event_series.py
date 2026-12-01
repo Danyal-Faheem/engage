@@ -408,14 +408,15 @@ def test_all_edit_refuses_schedule_fields(
 
 
 @pytest.mark.django_db
-def test_following_edit_splits_and_keeps_registered_dates_out_of_the_way(
+def test_following_edit_moves_later_dates_onto_the_new_pattern_in_order(
     staff: User,
     club: Organization,
     learner: User,
     clock: Callable[[datetime], None],
 ) -> None:
-    # Five weekly dates. The change starts on the second and moves to every other week, so the
-    # third (registered) date is off the new pattern and is kept, while the fifth is deleted.
+    # Five weekly dates. The change starts on the second and moves to every other week. The
+    # registered third date takes the second place of the new pattern (the fourth date's day), and
+    # the fourth and fifth dates have no place left, so they are deleted.
     series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=5")
     _publish_all(staff, series)
     first, second, third, fourth, fifth = _dates(series)
@@ -426,13 +427,55 @@ def test_following_edit_splits_and_keeps_registered_dates_out_of_the_way(
     )
 
     series.refresh_from_db()
-    assert [e.pk for e in _dates(series)] == [first.pk, third.pk]
-    assert Event.objects.get(pk=third.pk).series_detached is True
+    assert [e.pk for e in _dates(series)] == [first.pk]
+    assert [e.pk for e in _dates(new_series)] == [second.pk, third.pk]
+    moved = Event.objects.get(pk=third.pk)
+    assert moved.starts_at == fourth.starts_at
+    assert moved.series_detached is False
     assert Registration.objects.filter(event_id=third.pk, user=learner).exists()
+    assert not Event.objects.filter(pk=fourth.pk).exists()
     assert not Event.objects.filter(pk=fifth.pk).exists()
-    assert [e.pk for e in _dates(new_series)] == [second.pk, fourth.pk]
-    assert Event.objects.get(pk=fourth.pk).series_detached is False
     assert len(_series_audit("event_series.updated")) == 1
+
+
+@pytest.mark.django_db
+def test_following_edit_to_another_weekday_moves_the_pivot_instead_of_duplicating_it(
+    staff: User,
+    club: Organization,
+    learner: User,
+    clock: Callable[[datetime], None],
+) -> None:
+    # Weekly on Tuesdays. The change starts on the second date and moves it to the Wednesday
+    # after. The pivot keeps its registrant and must be the only event on that Wednesday.
+    series = _create(staff, club)
+    _publish_all(staff, series)
+    first, second, third, fourth = _dates(series)
+    register_for_event(Event.objects.get(pk=second.pk), learner)
+    new_start = datetime(2027, 1, 13, 18, 0, tzinfo=NEW_YORK)
+
+    new_series = split_event_series(
+        staff,
+        series,
+        second.pk,
+        rrule="FREQ=WEEKLY;BYDAY=WE;COUNT=3",
+        starts_at=new_start,
+        ends_at=new_start + timedelta(hours=1),
+    )
+
+    live = Event.objects.exclude(status=Event.Status.CANCELLED)
+    assert list(live.filter(starts_at=new_start).values_list("pk", flat=True)) == [second.pk]
+    moved = Event.objects.get(pk=second.pk)
+    assert moved.series_id == new_series.pk
+    assert moved.series_detached is False
+    assert Registration.objects.filter(event_id=second.pk, user=learner).exists()
+    assert [e.pk for e in _dates(new_series)] == [second.pk, third.pk, fourth.pk]
+    assert [e.starts_at for e in _dates(new_series)] == [
+        new_start,
+        datetime(2027, 1, 20, 18, 0, tzinfo=NEW_YORK),
+        datetime(2027, 1, 27, 18, 0, tzinfo=NEW_YORK),
+    ]
+    series.refresh_from_db()
+    assert [e.pk for e in _dates(series)] == [first.pk]
 
 
 @pytest.mark.django_db
@@ -492,7 +535,9 @@ def test_split_series_is_never_recreated_for_removed_dates(
     series = _create(staff, club, rrule="FREQ=DAILY;COUNT=200")
     dates = _dates(series)
     third = dates[2]
-    split_event_series(staff, series, dates[5].pk, rrule="FREQ=WEEKLY;BYDAY=WE;COUNT=3")
+    new_series = split_event_series(
+        staff, series, dates[5].pk, rrule="FREQ=WEEKLY;BYDAY=WE;COUNT=3"
+    )
 
     clock(NOW + timedelta(days=39))
     extend_event_series()
@@ -500,9 +545,11 @@ def test_split_series_is_never_recreated_for_removed_dates(
     series.refresh_from_db()
     assert series.generated_until is None
     assert Event.objects.filter(pk=third.pk).exists()
-    # Five dates before the change, plus the changed date, which the new rule does not produce.
-    assert Event.objects.filter(series=series).count() == 6
-    assert Event.objects.get(pk=dates[5].pk).series_detached is True
+    # The five dates before the change stay. The changed date and the next two take the new
+    # pattern's first three Wednesdays. The rest of the old dates are removed and never return.
+    assert [e.pk for e in _dates(series)] == [d.pk for d in dates[:5]]
+    assert [e.pk for e in _dates(new_series)] == [d.pk for d in dates[5:8]]
+    assert not Event.objects.filter(pk=dates[8].pk).exists()
 
 
 # Cancel scopes
