@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
 import uuid
 
@@ -124,6 +125,44 @@ def test_engage_compose_patches_render_oauth_secret(tutor_config, template, serv
     document = yaml.safe_load(env.render_file(config, *template))
     env_vars = document["services"][service]["environment"]
     assert env_vars["ENGAGE_OAUTH_OPENEDX_SECRET"] == config["ENGAGE_OAUTH_CLIENT_SECRET"]
+
+
+def test_secrets_key_is_a_fernet_key_generated_per_render(tutor_config):
+    from tutor import config as tutor_config_module
+
+    def render() -> str:
+        config = tutor_config_module.load_defaults()
+        tutor_config_module.update_with_base(config)
+        tutor_config_module.render_full(config)
+        return config["ENGAGE_SECRETS_KEY"]
+
+    first, second = render(), render()
+    assert first != second
+    for key in (first, second):
+        # Fernet keys are 32 random bytes in url-safe base64, padding included.
+        raw = base64.urlsafe_b64decode(key.encode("ascii"))
+        assert len(raw) == 32
+        assert base64.urlsafe_b64encode(raw).decode("ascii") == key
+
+
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.yml"), "engage-worker"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.yml"), "engage-worker"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_secrets_key_reaches_every_service_that_stores_check_in_values(
+    tutor_config, template, service
+):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+    assert env_vars["ENGAGE_SECRETS_KEY"] == config["ENGAGE_SECRETS_KEY"]
 
 
 @pytest.mark.parametrize(

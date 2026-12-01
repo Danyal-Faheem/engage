@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.resources
 import os
+import secrets
 from pathlib import Path
 from typing import Literal
 
@@ -71,8 +73,26 @@ hooks.Filters.CONFIG_UNIQUE.add_items(
         ("ENGAGE_CONNECTOR_ID", "{{ 4|uuid }}"),
         ("ENGAGE_CONNECTOR_CLIENT_ID", "{{ 32|random_string }}"),
         ("ENGAGE_CONNECTOR_CLIENT_SECRET", "{{ 64|random_string }}"),
+        # Encrypts check-in PINs and stored connector secrets. Fernet needs 32 random bytes,
+        # which random_string cannot give, hence the fernet_key filter below.
+        ("ENGAGE_SECRETS_KEY", "{{ 32|fernet_key }}"),
     ]
 )
+
+
+def _fernet_key(byte_count: int) -> str:
+    """Create a random key in the URL-safe base64 form Fernet expects.
+
+    Args:
+        byte_count: Number of random bytes to encode. Fernet keys use 32.
+
+    Returns:
+        The key as text, with base64 padding.
+    """
+    return base64.urlsafe_b64encode(secrets.token_bytes(byte_count)).decode("ascii")
+
+
+hooks.Filters.ENV_TEMPLATE_FILTERS.add_item(("fernet_key", _fernet_key))
 
 
 @hooks.Filters.APP_PUBLIC_HOSTS.add()

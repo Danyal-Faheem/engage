@@ -40,6 +40,8 @@ tutor config save
 
 After upgrading the plugin, run `tutor config save` again: `tutor dev start` does not re-render `env/`, so a stale `env/` misses changes such as the `engage-worker` override.
 
+The first `tutor config save` after upgrading to a release with check-in codes also generates `ENGAGE_SECRETS_KEY` and writes it to `config.yml`. Back up `config.yml` with the database: the key decrypts the check-in PINs, and a database dump without it cannot be used for check-in.
+
 ### 3. Choose the Engage Image
 
 By default Tutor uses the published image, `ENGAGE_DOCKER_IMAGE`. To run your own checkout, set `ENGAGE_SOURCE_DIR` and build the image from it:
@@ -160,6 +162,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |
 | `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | LTI 1.3 deployment ID. Fixed: Open edX sends `1` for passport-based tools. |
+| `ENGAGE_SECRETS_KEY` | Random Fernet key per install (`{{ 32\|fernet_key }}`) | Encrypts event check-in PINs and room codes, and stored connector secrets. Rendered as `ENGAGE_SECRETS_KEY` on `engage`, `engage-worker` and `engage-job`. Engage refuses check-in without it. Keep it: stored values cannot be read without it. |
 | `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Image name for the Engage service. `tutor images build engage` tags the source build with it. |
 | `ENGAGE_POSTGRES_IMAGE` | `postgres:16.4-bookworm` | Docker image for Engage database. |
 | `ENGAGE_SOURCE_DIR` | empty | Path to an Engage checkout. Enables source mounts in `dev` and source builds with `tutor images build engage`. |

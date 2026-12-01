@@ -23,6 +23,7 @@ engage:
   restart: unless-stopped
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
+    ENGAGE_SECRETS_KEY: "{{ ENGAGE_SECRETS_KEY }}"
     DJANGO_DEBUG: "0"
     ENGAGE_TRUST_PROXY: "1"
     ENGAGE_TRUSTED_PROXY_COUNT: "{{ ENGAGE_TRUSTED_PROXY_COUNT }}"
@@ -56,6 +57,7 @@ engage-worker:
   stop_signal: SIGTERM
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
+    ENGAGE_SECRETS_KEY: "{{ ENGAGE_SECRETS_KEY }}"
     DJANGO_DEBUG: "0"
     ENGAGE_TRUST_PROXY: "1"
     ENGAGE_TRUSTED_PROXY_COUNT: "{{ ENGAGE_TRUSTED_PROXY_COUNT }}"

@@ -2,6 +2,7 @@ engage-job:
   image: {{ ENGAGE_DOCKER_IMAGE }}
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
+    ENGAGE_SECRETS_KEY: "{{ ENGAGE_SECRETS_KEY }}"
     DJANGO_DEBUG: "1"
     ENGAGE_ALLOW_INSECURE_DEV: "1"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
