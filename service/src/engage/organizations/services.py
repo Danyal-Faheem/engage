@@ -23,7 +23,7 @@ from engage.jobs.services import enqueue
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.media.models import MediaAsset
-from engage.notifications.models import Notification, NotificationKind
+from engage.notifications.models import Notification, NotificationKind, OutboundEmail
 from engage.notifications.services import notify, notify_queryset, single_line
 
 from .models import (
@@ -1602,6 +1602,53 @@ def _announcement_inbox_title(organization: Organization, title: str) -> str:
     return f"New update from {organization.name}: {title}"[:255]
 
 
+def _announcement_email_prefix(announcement: Announcement) -> str:
+    """Return the dedupe-key prefix shared by an announcement's fan-out emails.
+
+    Each recipient's key is this prefix followed by their primary key.
+
+    Args:
+        announcement: The announcement whose emails are meant.
+
+    Returns:
+        ``announcement:<pk>:``, with the trailing separator.
+    """
+    return f"announcement:{announcement.pk}:"
+
+
+def _announcement_email_subject(organization: Organization, title: str) -> str:
+    """Return the email subject of an announcement. The fan-out and edits both use it.
+
+    Args:
+        organization: The club or course space that posted it.
+        title: The announcement title.
+
+    Returns:
+        ``<club name>: <title>`` with line breaks collapsed, within the subject length limit.
+    """
+    return single_line(f"{organization.name}: {title}")[:255]
+
+
+def _discard_unsent_emails(announcement: Announcement) -> None:
+    """Delete the announcement's emails that are still queued, so a removed update is not sent.
+
+    The rows are locked before they are deleted, so the worker cannot claim one in between. An
+    email already running or sent cannot be recalled.
+
+    Args:
+        announcement: The removed announcement.
+    """
+    pending = list(
+        OutboundEmail.objects.select_for_update()
+        .filter(
+            dedupe_key__startswith=_announcement_email_prefix(announcement),
+            status=OutboundEmail.Status.QUEUED,
+        )
+        .values_list("pk", flat=True)
+    )
+    OutboundEmail.objects.filter(pk__in=pending).delete()
+
+
 def _clean_announcement_text(title: str, body: str) -> tuple[str, str]:
     """Strip and check announcement text against the stored limits.
 
@@ -1876,6 +1923,14 @@ def edit_announcement(
         title=_announcement_inbox_title(locked.organization, new_title),
         body=new_body,
     )
+    # Emails not yet sent take the new text. An email already sent cannot be changed.
+    OutboundEmail.objects.filter(
+        dedupe_key__startswith=_announcement_email_prefix(locked),
+        status=OutboundEmail.Status.QUEUED,
+    ).update(
+        subject=_announcement_email_subject(locked.organization, new_title),
+        text=new_body,
+    )
     record("announcement.edited", locked, actor=actor, changes={"title": new_title})
     return locked
 
@@ -1910,6 +1965,7 @@ def remove_announcement(actor: User, announcement: Announcement) -> Announcement
     locked.removed_by = actor
     locked.save(update_fields=["removed_at", "removed_by"])
     Notification.objects.filter(announcement=locked).delete()
+    _discard_unsent_emails(locked)
     record("announcement.removed", locked, actor=actor, changes={"title": locked.title})
     return locked
 
@@ -1980,7 +2036,7 @@ def deliver_announcement_fanout(payload: dict[str, Any]) -> None:
             url=f"/clubs/{organization.slug}",
             organization=organization,
             announcement=announcement,
-            email_subject=f"{organization.name}: {announcement.title}",
+            email_subject=_announcement_email_subject(organization, announcement.title),
             email_body=announcement.body,
-            email_dedupe_prefix=f"announcement:{announcement.pk}:",
+            email_dedupe_prefix=_announcement_email_prefix(announcement),
         )

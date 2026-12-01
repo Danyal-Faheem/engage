@@ -490,6 +490,49 @@ def test_a_line_break_in_the_title_is_collapsed_and_the_email_still_sends(
 
 
 @pytest.mark.django_db
+def test_removal_deletes_queued_emails_and_keeps_the_ones_already_sent(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    second = User.objects.create_user(email="c6-second@example.edu")
+    create_membership_for_staff(staff, club, second)
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    first = process_next_outbound_email("test-worker")
+    assert first is not None
+    assert first.status == OutboundEmail.Status.SENT
+
+    remove_announcement(staff, announcement)
+
+    statuses = list(
+        OutboundEmail.objects.filter(kind=NotificationKind.ANNOUNCEMENT).values_list(
+            "status", flat=True
+        )
+    )
+    assert statuses == [OutboundEmail.Status.SENT]
+
+
+@pytest.mark.django_db
+def test_edit_rewrites_queued_emails_and_leaves_sent_ones_alone(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    second = User.objects.create_user(email="c6-edit-second@example.edu")
+    create_membership_for_staff(staff, club, second)
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    process_next_outbound_email("test-worker")
+
+    edit_announcement(officer, announcement, title="Room changed", body="Meeting moved to Room 9.")
+
+    by_status = {
+        row.status: row for row in OutboundEmail.objects.filter(kind=NotificationKind.ANNOUNCEMENT)
+    }
+    assert by_status[OutboundEmail.Status.SENT].subject == "C6 Club: Welcome back"
+    assert by_status[OutboundEmail.Status.SENT].text == "Meeting moved to Room 4."
+    assert by_status[OutboundEmail.Status.QUEUED].subject == "C6 Club: Room changed"
+    assert by_status[OutboundEmail.Status.QUEUED].text == "Meeting moved to Room 9."
+
+
+@pytest.mark.django_db
 def test_fanout_covers_every_recipient_across_batches(
     monkeypatch: pytest.MonkeyPatch, officer: User, staff: User, club: Organization
 ) -> None:
