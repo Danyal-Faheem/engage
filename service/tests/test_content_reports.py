@@ -560,7 +560,7 @@ def test_only_campus_staff_read_the_queue_or_resolve(
 
 
 @pytest.mark.django_db
-def test_every_resolution_is_audited_with_its_action_count_and_note(
+def test_every_resolution_is_audited_with_its_action_count_and_target_but_not_the_note(
     officer: User, staff: User, club: Organization, members: list[User]
 ) -> None:
     announcement = _update(officer, club)
@@ -570,11 +570,12 @@ def test_every_resolution_is_audited_with_its_action_count_and_note(
 
     audit = AuditEvent.objects.get(action="content_report.resolved", object_id=str(announcement.pk))
     assert audit.actor_id == staff.pk
+    # The note stays in ContentReport.outcome_note. The club's officers can read this trail.
     assert audit.changes == {
         "action": "dismiss",
         "target_type": "announcement",
+        "target_id": str(announcement.pk),
         "reports": 2,
-        "note": "Checked it.",
     }
 
 

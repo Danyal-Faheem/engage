@@ -476,8 +476,8 @@ def resolve_content_reports(
         changes={
             "action": action,
             "target_type": target_type,
+            "target_id": str(target_id),
             "reports": len(open_reports),
-            "note": clean_note,
         },
     )
     _tell_reporters(open_reports, target, target_type, action, restored=restored)
