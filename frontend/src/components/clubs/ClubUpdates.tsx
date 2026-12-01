@@ -122,6 +122,9 @@ export const ClubUpdates: React.FC<ClubUpdatesProps> = ({ organization, canManag
                     {formatPostedDate(update.published_at)}
                     {update.edited_at ? " · Edited" : ""}
                     {update.audience === "officers" ? " · Officers only" : ""}
+                    {update.hidden_pending_review
+                      ? " · Hidden from members while staff review reports"
+                      : ""}
                   </p>
 
                   {confirmingId === update.id ? (
