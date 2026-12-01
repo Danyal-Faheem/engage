@@ -2367,7 +2367,7 @@ def publish_event_series(actor: User, series: EventSeries) -> EventSeries:
             .first()
         )
         if first is not None:
-            _notify_new_event(actor, first)
+            _enqueue_new_event_fanout(actor, first)
     _record_series(
         "event_series.published",
         locked,

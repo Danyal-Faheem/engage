@@ -28,6 +28,7 @@ from engage.events.services import (
     update_event_series_occurrence,
     update_event_series_template,
 )
+from engage.jobs.services import run_pending_jobs
 from engage.notifications.models import Notification, NotificationKind
 from engage.organizations.models import Membership, Organization
 
@@ -296,6 +297,7 @@ def test_publishing_makes_dates_visible_and_notifies_members_once(
     dates = _dates(series)
     assert all(event.status == Event.Status.PUBLISHED for event in dates)
     assert all(event.calendar_sequence == 1 for event in dates)
+    assert run_pending_jobs() == 1
     notices = Notification.objects.filter(user=learner, kind=NotificationKind.NEW_EVENT)
     assert notices.count() == 1
     assert len(_series_audit("event_series.published")) == 1
