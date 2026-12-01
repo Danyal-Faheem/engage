@@ -10,6 +10,7 @@ import logging
 import secrets
 import uuid
 from collections.abc import Iterator, Mapping
+from datetime import datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -74,6 +75,7 @@ from engage.events.services import (
     create_event,
     create_event_series,
     current_checkin_display,
+    discovery_events,
     mark_event_interest,
     pass_for_registration,
     publish_event,
@@ -133,6 +135,7 @@ from engage.organizations.services import (
     visible_announcements_for,
     visible_organizations_for,
 )
+from engage.search import SEARCH_RANK, text_search
 
 from .authentication import DeepLinkTokenAuthentication
 from .serializers import (
@@ -1286,6 +1289,13 @@ class UserAccountDeleteView(APIView):
                 required=False,
                 description="Filter organizations associated with LTI context",
             ),
+            OpenApiParameter(
+                name="q",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Search club names and descriptions; ranked on PostgreSQL",
+            ),
         ]
     )
 )
@@ -1317,6 +1327,32 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             return Q(pk=parsed) | Q(slug=lookup_val)
         except (ValueError, AttributeError, TypeError):
             return Q(slug=lookup_val)
+
+    def filter_queryset(self, queryset: QuerySet[Any]) -> QuerySet[Any]:
+        """Apply the DRF filters, and the ``q`` text search on the directory.
+
+        On PostgreSQL the search orders by relevance unless the caller asked for an ordering.
+
+        Args:
+            queryset: Organization queryset to filter.
+
+        Returns:
+            Filtered and ordered queryset.
+        """
+        if self.action != "list":
+            return super().filter_queryset(queryset)
+        searched = text_search(
+            queryset,
+            self.request.query_params.get("q", ""),
+            title_field="name",
+            body_field="description",
+        )
+        result = super().filter_queryset(searched)
+        if SEARCH_RANK in result.query.annotations and not self.request.query_params.get(
+            "ordering"
+        ):
+            return result.order_by(f"-{SEARCH_RANK}", "name", "id")
+        return result
 
     def get_queryset(self) -> QuerySet[Organization]:
         """Return organizations visible to the caller, annotated for serialization.
@@ -2051,6 +2087,46 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(MembershipSerializer(updated, context={"request": request}).data)
 
 
+def _flag_param(params: Mapping[str, str], name: str) -> bool:
+    """Read a yes or no query parameter such as ``following=1``.
+
+    Args:
+        params: The request's query parameters.
+        name: The parameter name.
+
+    Returns:
+        True for "1", "true" or "yes" in any case, otherwise False.
+    """
+    return params.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _instant_param(params: Mapping[str, str], name: str) -> datetime | None:
+    """Read a ``from`` or ``to`` bound: an ISO date, or a date and time with an optional offset.
+
+    A bound without an offset is read in the campus time zone, ``settings.TIME_ZONE``.
+
+    Args:
+        params: The request's query parameters.
+        name: The parameter name.
+
+    Returns:
+        An aware datetime, or None when the parameter is absent or blank.
+
+    Raises:
+        ValidationError: If the value is neither an ISO date nor an ISO date and time.
+    """
+    raw = params.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError({name: "Use a date such as 2026-12-01, or a date and time."}) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo(settings.TIME_ZONE))
+    return parsed
+
+
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -2075,6 +2151,41 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
                 location=OpenApiParameter.QUERY,
                 required=False,
                 description="Filter events of one organization, by its UUID or slug",
+            ),
+            OpenApiParameter(
+                name="from",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Start of the range: a date, or a date and time with an offset",
+            ),
+            OpenApiParameter(
+                name="to",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="End of the range, excluded: a date or a date and time",
+            ),
+            OpenApiParameter(
+                name="following",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only events of clubs the caller follows",
+            ),
+            OpenApiParameter(
+                name="interested",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only events the caller marked interested",
+            ),
+            OpenApiParameter(
+                name="q",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Search titles and descriptions; ranked on PostgreSQL",
             ),
         ]
     )
@@ -2167,6 +2278,9 @@ class EventViewSet(viewsets.ModelViewSet):
     def filter_queryset(self, queryset: QuerySet[Any]) -> QuerySet[Any]:
         """Filter queryset and preserve tab default ordering when ?ordering= is omitted.
 
+        The events list also narrows by date range, follows, interest and text. A text search
+        orders by relevance unless the caller asked for an ordering.
+
         Args:
             queryset: Input event queryset.
 
@@ -2176,9 +2290,33 @@ class EventViewSet(viewsets.ModelViewSet):
         if self.action == "registrations":
             # The roster's ?status= filters registration rows. It must not reach the event filter.
             return queryset
+        is_list = self.action == "list"
+        if is_list:
+            queryset = self._discovery_queryset(queryset)
+        result = self._ordered_filter(queryset)
+        if is_list and SEARCH_RANK in result.query.annotations and not self._has_ordering_param():
+            return result.order_by(f"-{SEARCH_RANK}", "starts_at", "id")
+        return result
+
+    def _has_ordering_param(self) -> bool:
+        """Return whether the caller passed ``?ordering=``.
+
+        Returns:
+            True when the query string names an ordering.
+        """
+        return bool(self.request.query_params.get("ordering"))
+
+    def _ordered_filter(self, queryset: QuerySet[Any]) -> QuerySet[Any]:
+        """Apply DRF's filters, with the tab's default ordering when no ordering was asked for.
+
+        Args:
+            queryset: Event queryset to filter.
+
+        Returns:
+            Filtered queryset.
+        """
         tab = self.request.query_params.get("tab")
-        has_ordering_param = bool(self.request.query_params.get("ordering"))
-        if not has_ordering_param and tab:
+        if not self._has_ordering_param() and tab:
             original_ordering = self.ordering
             if tab == "past":
                 self.ordering = ["-ends_at", "-id"]
@@ -2189,6 +2327,40 @@ class EventViewSet(viewsets.ModelViewSet):
             finally:
                 self.ordering = original_ordering
         return super().filter_queryset(queryset)
+
+    def _discovery_queryset(self, queryset: QuerySet[Any]) -> QuerySet[Any]:
+        """Narrow the events list by the query parameters the student set.
+
+        Supported: ``from`` and ``to`` (a half-open range of start instants), ``following=1``,
+        ``interested=1`` and ``q`` (text search of title and description). ``category`` is
+        handled by the DRF filter backend. A date without a time means midnight in the campus
+        time zone.
+
+        Args:
+            queryset: The visible-event queryset.
+
+        Returns:
+            The narrowed queryset.
+
+        Raises:
+            ValidationError: If ``from`` or ``to`` is not a date or a date and time.
+        """
+        user = cast(User, self.request.user)
+        params = self.request.query_params
+        queryset = discovery_events(
+            queryset,
+            user,
+            starts_from=_instant_param(params, "from"),
+            starts_before=_instant_param(params, "to"),
+            following=_flag_param(params, "following"),
+            interested=_flag_param(params, "interested"),
+        )
+        return text_search(
+            queryset,
+            params.get("q", ""),
+            title_field="title",
+            body_field="description",
+        )
 
     def _reloaded(self, event: Event) -> Event:
         """Reload an event with the list annotations after a write.

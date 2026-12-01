@@ -1813,6 +1813,50 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
     return locked
 
 
+def discovery_events(
+    queryset: QuerySet[Event],
+    user: User | AnonymousUser | object,
+    *,
+    starts_from: datetime | None = None,
+    starts_before: datetime | None = None,
+    following: bool = False,
+    interested: bool = False,
+) -> QuerySet[Event]:
+    """Narrow a visible-event queryset for the events list: date range, follows and interest.
+
+    The queryset must already be limited to what the user may see, so these filters only narrow it.
+    The date range is half-open: an event that starts at ``starts_from`` is in, one that starts at
+    ``starts_before`` is out.
+
+    Args:
+        queryset: Events the user may see, from ``visible_events_for``.
+        user: The requesting user.
+        starts_from: Keep events starting at or after this instant.
+        starts_before: Keep events starting before this instant.
+        following: Keep only events of clubs the user follows.
+        interested: Keep only events the user marked interested.
+
+    Returns:
+        The narrowed queryset. Anonymous users match nothing for ``following`` or ``interested``.
+    """
+    if starts_from is not None:
+        queryset = queryset.filter(starts_at__gte=starts_from)
+    if starts_before is not None:
+        queryset = queryset.filter(starts_at__lt=starts_before)
+    viewer = user if isinstance(user, User) else None
+    if viewer is None and (following or interested):
+        return queryset.none()
+    if following and viewer is not None:
+        queryset = queryset.filter(
+            organization__in=Follow.objects.filter(user=viewer).values("organization_id")
+        )
+    if interested and viewer is not None:
+        queryset = queryset.filter(
+            pk__in=EventInterest.objects.filter(user=viewer).values("event_id")
+        )
+    return queryset
+
+
 def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
     """Return events the user may see.
 

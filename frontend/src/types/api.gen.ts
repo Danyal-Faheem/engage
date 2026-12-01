@@ -3376,12 +3376,20 @@ export interface operations {
         category?: "competition" | "meeting" | "social" | "speaker" | "workshop";
         /** @description Filter events associated with LTI context */
         context?: string;
+        /** @description Only events of clubs the caller follows */
+        following?: boolean;
+        /** @description Start of the range: a date, or a date and time with an offset */
+        from?: string;
+        /** @description Only events the caller marked interested */
+        interested?: boolean;
         /** @description Which field to use when ordering the results. */
         ordering?: string;
         /** @description Filter events of one organization, by its UUID or slug */
         organization?: string;
         /** @description A page number within the paginated result set. */
         page?: number;
+        /** @description Search titles and descriptions; ranked on PostgreSQL */
+        q?: string;
         /** @description A search term. */
         search?: string;
         /**
@@ -3392,6 +3400,8 @@ export interface operations {
         status?: "cancelled" | "draft" | "published";
         /** @description Filter events by tab */
         tab?: "mine" | "past" | "upcoming";
+        /** @description End of the range, excluded: a date or a date and time */
+        to?: string;
       };
       header?: never;
       path?: never;
@@ -4536,6 +4546,8 @@ export interface operations {
         ordering?: string;
         /** @description A page number within the paginated result set. */
         page?: number;
+        /** @description Search club names and descriptions; ranked on PostgreSQL */
+        q?: string;
         /** @description A search term. */
         search?: string;
         slug?: string;
