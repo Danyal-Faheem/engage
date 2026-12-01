@@ -1054,6 +1054,9 @@ def _existing_erasure_record(
     )
 
 
+_ERASED_SUBMITTER_COMMENT = "The applicant closed their account, so this application was closed."
+
+
 def _tombstone_locked_user(
     locked: User,
     *,
@@ -1095,11 +1098,31 @@ def _tombstone_locked_user(
     if pending_ids:
         PendingLaunch.objects.filter(pk__in=pending_ids).delete()
 
-    # A draft goes with its founder rows. A submitted application or a renewal keeps its record,
-    # and only the link to the person who sent or decided it is cleared.
+    # A draft goes with its founder rows. An application still waiting for staff, or for changes,
+    # is declined, so its name and web address are not reserved for an account that is gone. A
+    # decided application or a renewal keeps its record, and only the link to the person who sent
+    # or decided it is cleared.
     OrganizationApplication.objects.filter(
         submitted_by=locked, status=OrganizationApplication.Status.DRAFT
     ).delete()
+    for application in list(
+        OrganizationApplication.objects.filter(
+            submitted_by=locked,
+            status__in=(
+                OrganizationApplication.Status.SUBMITTED,
+                OrganizationApplication.Status.CHANGES_REQUESTED,
+            ),
+        )
+    ):
+        previous = application.status
+        application.status = OrganizationApplication.Status.DECLINED
+        application.review_comment = _ERASED_SUBMITTER_COMMENT
+        application.save(update_fields=["status", "review_comment", "updated_at"])
+        record(
+            "club_application.reviewed",
+            application,
+            changes={"status": [previous, application.status], "reason": "submitter_erased"},
+        )
     ApplicationFounder.objects.filter(user=locked).delete()
     OrganizationApplication.objects.filter(submitted_by=locked).update(submitted_by=None)
     OrganizationApplication.objects.filter(reviewer=locked).update(reviewer=None)

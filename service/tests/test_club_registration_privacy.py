@@ -8,6 +8,7 @@ import pytest
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.audit.models import AuditEvent
 from engage.organizations.models import ApplicationFounder, OrganizationApplication
 from engage.organizations.services import (
     add_application_founder,
@@ -103,3 +104,36 @@ def test_erasure_clears_the_reviewer_of_an_application_the_staff_member_decided(
     sent.refresh_from_db()
     assert sent.reviewer is None
     assert sent.status == OrganizationApplication.Status.DECLINED
+
+
+@pytest.mark.django_db
+def test_erasure_declines_applications_awaiting_staff_and_frees_their_names(
+    staff: User, student: User, friend: User
+) -> None:
+    third = User.objects.create_user(email="d2p-third-two@example.edu")
+    waiting = _send(student, [friend, third], name="Waiting Club", slug="waiting-club")
+    changes = _send(student, [friend, third], name="Changes Club", slug="changes-club")
+    review_club_application(staff, changes, decision="request_changes", comment="Name the advisor.")
+    changes.refresh_from_db()
+    reviewed_at = changes.reviewed_at
+
+    erase_user(student, reason="gdpr_test")
+
+    for application in (waiting, changes):
+        application.refresh_from_db()
+        assert application.status == OrganizationApplication.Status.DECLINED
+        assert application.submitted_by is None
+        assert "closed their account" in application.review_comment
+    changes.refresh_from_db()
+    assert changes.reviewer == staff
+    assert changes.reviewed_at == reviewed_at
+    assert (
+        AuditEvent.objects.filter(
+            action="club_application.reviewed", changes__reason="submitter_erased"
+        ).count()
+        == 2
+    )
+
+    other = User.objects.create_user(email="d2p-other@example.edu")
+    again = create_club_application(other, name="Waiting Club", slug="waiting-club", purpose="Yes.")
+    assert again.status == OrganizationApplication.Status.DRAFT
