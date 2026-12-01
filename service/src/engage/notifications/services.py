@@ -16,6 +16,7 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import IntegrityError, connection, transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from engage.events.models import Event, Registration
@@ -55,6 +56,8 @@ UNSUBSCRIBE_SALT = "engage.notifications.unsubscribe"
 # ROOT_URLCONF, and email rendering, do not depend on URL reversing.
 UNSUBSCRIBE_PATH = "/unsubscribe/"
 REMINDER_BATCH_SIZE = 200
+# Recipients written per ``notify_many`` call when fanning out to a large audience.
+NOTIFY_BATCH_SIZE = 200
 # Reminder windows as (earliest, latest) offsets from now. A reminder is due when an event starts
 # in (now + earliest, now + latest]. The worker runs every loop, so each window is covered.
 REMINDER_WINDOWS: dict[str, tuple[timedelta, timedelta]] = {
@@ -213,6 +216,61 @@ def notify_many(
                 user=user,
                 headers=_email_headers(user, kind),
             )
+
+
+def notify_queryset(
+    users: QuerySet[User],
+    kind: str,
+    *,
+    title: str,
+    body: str,
+    url: str,
+    organization: Organization | None = None,
+    event: Event | None = None,
+    email_subject: str | None = None,
+    email_body: str | None = None,
+) -> int:
+    """Notify every user in a queryset in primary-key batches, honouring their preferences.
+
+    Each batch goes through ``notify_many``. The caller's transaction covers every batch, so a
+    failure part-way through rolls back the rows written for the earlier batches too.
+
+    Args:
+        users: Recipients, read at call time. Ordering is replaced by primary key.
+        kind: A ``NotificationKind`` value.
+        title: Inbox title.
+        body: Inbox body and default email text.
+        url: In-app path.
+        organization: Optional related Organization.
+        event: Optional related Event.
+        email_subject: Email subject. Defaults to ``title``.
+        email_body: Email text. Defaults to ``body``.
+
+    Returns:
+        Number of recipients processed.
+    """
+    sent = 0
+    last_pk: UUID | None = None
+    while True:
+        page = users.order_by("pk")
+        if last_pk is not None:
+            page = page.filter(pk__gt=last_pk)
+        batch = list(page[:NOTIFY_BATCH_SIZE])
+        if not batch:
+            return sent
+        notify_many(
+            batch,
+            kind,
+            title=title,
+            body=body,
+            url=url,
+            organization=organization,
+            event=event,
+            email_subject=email_subject,
+            email_body=email_body,
+        )
+        sent += len(batch)
+        last_pk = batch[-1].pk
 
 
 def notify(

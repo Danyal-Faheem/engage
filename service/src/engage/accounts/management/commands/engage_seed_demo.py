@@ -35,6 +35,7 @@ from engage.events.services import (
 )
 from engage.fake_lms.openedx import CONNECTOR_CLIENT_ID, reset_roster
 from engage.identity.models import LoginProvider, ProviderAccount
+from engage.jobs.services import run_pending_jobs
 from engage.lti.models import (
     DeepLinkSession,
     LaunchGrant,
@@ -439,6 +440,9 @@ class Command(BaseCommand):
             # A fresh run must not inherit members removed by an earlier end-to-end run.
             # Reset after the transaction, so a failed seed leaves the roster file alone.
             reset_roster()
+        # The seed publishes events through the service, which queues the new-event notices.
+        # Deliver them here, so a seeded database has the same inboxes as before.
+        run_pending_jobs("engage-seed")
         self.stdout.write(self.style.SUCCESS("Engage demo seed completed successfully."))
 
     def _flush_demo_records(self, issuers: set[str], connector_urls: set[str]) -> None:

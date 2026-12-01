@@ -285,6 +285,24 @@ def _finalize_job_failure(
         return locked
 
 
+def run_pending_jobs(worker_id: str = "engage-cli", *, max_jobs: int = 1000) -> int:
+    """Process due jobs until none are left, or until ``max_jobs`` have run.
+
+    The demo seed and tests use this to deliver queued fan-out without a running worker.
+
+    Args:
+        worker_id: Identifier recorded as the claiming worker.
+        max_jobs: Upper bound on jobs processed by this call.
+
+    Returns:
+        Number of jobs processed, whatever their final state.
+    """
+    processed = 0
+    while processed < max_jobs and process_next_job(worker_id) is not None:
+        processed += 1
+    return processed
+
+
 def process_next_job(worker_id: str, *, now: datetime | None = None) -> Job | None:
     """Claim and execute the next due ``Job`` outside row locks.
 

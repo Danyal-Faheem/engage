@@ -19,6 +19,7 @@ from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
 from engage.events.models import Event, Registration
 from engage.events.services import (
+    NEW_EVENT_FANOUT_JOB,
     cancel_event,
     cancel_registration,
     create_event,
@@ -28,6 +29,8 @@ from engage.events.services import (
     update_event,
 )
 from engage.jobs import worker as worker_module
+from engage.jobs.models import Job
+from engage.jobs.services import run_pending_jobs
 from engage.notifications.models import (
     Notification,
     NotificationKind,
@@ -53,6 +56,7 @@ from engage.organizations.services import (
     approve_membership,
     create_membership_for_staff,
     create_organization,
+    leave_membership,
 )
 from test_api import auth_header_for_user
 
@@ -90,7 +94,9 @@ def _published_event(
     event = create_event(
         staff, club, title=title, starts_at=start, ends_at=start + timedelta(hours=1)
     )
-    return publish_event(staff, event)
+    published = publish_event(staff, event)
+    run_pending_jobs()
+    return published
 
 
 def _member(staff: User, club: Organization, email: str, **kwargs: Any) -> User:
@@ -286,6 +292,7 @@ def test_publishing_notifies_active_members_except_the_actor(
     )
 
     publish_event(staff, draft)
+    run_pending_jobs()
 
     assert len(_inbox(active, NotificationKind.NEW_EVENT)) == 1
     assert _inbox(pending_user, NotificationKind.NEW_EVENT) == []
@@ -301,6 +308,48 @@ def test_new_event_email_respects_the_member_preference(staff: User, club: Organ
 
     assert len(_inbox(member, NotificationKind.NEW_EVENT)) == 1
     assert _mail_for(member, NotificationKind.NEW_EVENT) == []
+
+
+@pytest.mark.django_db
+def test_publish_queues_the_new_event_notice_until_the_job_runs(
+    staff: User, club: Organization
+) -> None:
+    member = _member(staff, club, "queued-c5@example.edu")
+    start = timezone.now() + timedelta(days=4)
+    draft = create_event(
+        staff, club, title="Queued", starts_at=start, ends_at=start + timedelta(hours=2)
+    )
+
+    publish_event(staff, draft)
+
+    assert _inbox(member, NotificationKind.NEW_EVENT) == []
+    assert (
+        Job.objects.filter(
+            kind=NEW_EVENT_FANOUT_JOB, dedupe_key=f"event-published:{draft.pk}"
+        ).count()
+        == 1
+    )
+    assert run_pending_jobs() == 1
+    assert len(_inbox(member, NotificationKind.NEW_EVENT)) == 1
+
+
+@pytest.mark.django_db
+def test_new_event_notice_skips_a_member_who_left_before_the_job_runs(
+    staff: User, club: Organization
+) -> None:
+    leaver = _member(staff, club, "leaver-c5@example.edu")
+    stayer = _member(staff, club, "stayer-c5@example.edu")
+    start = timezone.now() + timedelta(days=4)
+    draft = create_event(
+        staff, club, title="Left", starts_at=start, ends_at=start + timedelta(hours=2)
+    )
+    publish_event(staff, draft)
+    leave_membership(leaver, Membership.objects.get(organization=club, user=leaver))
+
+    run_pending_jobs()
+
+    assert _inbox(leaver, NotificationKind.NEW_EVENT) == []
+    assert len(_inbox(stayer, NotificationKind.NEW_EVENT)) == 1
 
 
 @pytest.mark.django_db

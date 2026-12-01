@@ -23,11 +23,12 @@ from engage import secret_store
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
+from engage.jobs.services import enqueue
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications.models import NotificationKind
-from engage.notifications.services import notify, notify_many
+from engage.notifications.services import notify, notify_many, notify_queryset
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     _is_staff,
@@ -75,6 +76,9 @@ CALENDAR_FIELDS = {
     "status",
     "category",
 }
+
+# Background job that tells a club's members about a newly published event.
+NEW_EVENT_FANOUT_JOB = "event.new_fanout"
 
 # Changes attendees need to act on. Only these notify registrants. Other calendar fields do not.
 SCHEDULE_OR_PLACE_FIELDS = frozenset({"starts_at", "ends_at", "timezone", "location"})
@@ -214,35 +218,57 @@ def _checkin_secret_bytes(event: Event) -> bytes:
         return b""
 
 
-def _notify_new_event(actor: User, event: Event) -> None:
-    """Tell the active members of the hosting club that an event was published.
+def _enqueue_new_event_fanout(actor: User, event: Event) -> None:
+    """Queue the new-event notice for the hosting club's members, for the background worker.
 
-    The actor is left out, because the person who published the event already knows.
+    The job row commits with the publish, so the notice exists exactly when the event does.
 
     Args:
-        actor: User who published the event.
-        event: The newly published Event, with its organization loaded.
+        actor: User who published the event. Left out of the notice.
+        event: The newly published Event.
     """
-    members = (
-        User.objects.filter(
-            is_active=True,
-            organization_memberships__organization=event.organization,
-            organization_memberships__state=Membership.State.ACTIVE,
+    enqueue(
+        NEW_EVENT_FANOUT_JOB,
+        {"event_id": str(event.pk), "actor_id": str(actor.pk)},
+        dedupe_key=f"event-published:{event.pk}",
+    )
+
+
+def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
+    """Background handler: tell the club's active members that an event was published.
+
+    Members are read when the job runs, so someone who left in the meantime gets nothing. The
+    notice is skipped when the event was cancelled, moved back to draft, or deleted first.
+
+    Args:
+        payload: ``event_id`` and ``actor_id`` strings written by ``_enqueue_new_event_fanout``.
+    """
+    event = Event.objects.select_related("organization").filter(pk=payload.get("event_id")).first()
+    if event is None or event.status != Event.Status.PUBLISHED:
+        return
+    organization = event.organization
+    members = User.objects.filter(
+        is_active=True,
+        deleted_at__isnull=True,
+        pk__in=Membership.objects.filter(
+            organization=organization, state=Membership.State.ACTIVE
+        ).values("user_id"),
+    )
+    actor_id = payload.get("actor_id")
+    if actor_id:
+        members = members.exclude(pk=actor_id)
+    with transaction.atomic():
+        notify_queryset(
+            members,
+            NotificationKind.NEW_EVENT,
+            title=f"New event from {organization.name}: {event.title}",
+            body=f"{event.title} ({event.starts_at.isoformat()}).",
+            url=f"/events/{event.pk}",
+            organization=organization,
+            event=event,
+            email_subject=f"{organization.name}: new event",
+            email_body=f"{event.title} ({event.starts_at.isoformat()}).",
         )
-        .exclude(pk=actor.pk)
-        .distinct()
-    )
-    notify_many(
-        members,
-        NotificationKind.NEW_EVENT,
-        title=f"New event from {event.organization.name}: {event.title}",
-        body=f"{event.title} ({event.starts_at.isoformat()}).",
-        url=f"/events/{event.pk}",
-        organization=event.organization,
-        event=event,
-        email_subject=f"{event.organization.name}: new event",
-        email_body=f"{event.title} ({event.starts_at.isoformat()}).",
-    )
 
 
 def _notify_event_updated(event: Event) -> None:
@@ -595,7 +621,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         # seat is free, so a capacity decrease never moves anyone off the waitlist.
         _promote_waitlist(locked)
     if old_status == Event.Status.DRAFT and locked.status == Event.Status.PUBLISHED:
-        _notify_new_event(actor, locked)
+        _enqueue_new_event_fanout(actor, locked)
     elif (
         schedule_or_place_changed
         and old_status == Event.Status.PUBLISHED
