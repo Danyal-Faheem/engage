@@ -1046,6 +1046,44 @@ def _seat_available(event: Event, *, exclude_pk: UUID | None = None) -> bool:
     return _seats_held(event, exclude_pk=exclude_pk) < event.capacity
 
 
+def _seat_offer_holders(event: Event, now: datetime) -> int:
+    """Seat everyone holding an offer once the event has no capacity limit.
+
+    With no limit an offer holds no seat back, so it is simply a registration. The caller holds
+    the Event row lock.
+
+    Args:
+        event: Locked Event, with ``organization`` loaded for the access check.
+        now: Reference time for the registration.
+
+    Returns:
+        Number of offer holders seated.
+    """
+    holders = (
+        Registration.objects.select_for_update(of=("self",))
+        .select_related("user", "event__organization")
+        .filter(
+            event=event,
+            status=Registration.Status.OFFERED,
+            user__is_active=True,
+            user__deleted_at__isnull=True,
+        )
+        .order_by("offer_expires_at", "pk")
+    )
+    seated = 0
+    for registration in holders:
+        if not can_view_event(registration.user, event):
+            continue
+        registration.status = Registration.Status.REGISTERED
+        registration.registered_at = now
+        registration.waitlisted_at = None
+        registration.offer_expires_at = None
+        registration.save()
+        _notify_waitlist_promoted(registration.user, event)
+        seated += 1
+    return seated
+
+
 def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
     """Give free seats to the oldest waitlisted people who can still see the event.
 
@@ -1067,11 +1105,21 @@ def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
     now = now or timezone.now()
     if event.status != Event.Status.PUBLISHED or event.ends_at <= now:
         return 0
+    # An open offer cannot outlast the event. Moving the start earlier must pull offers in with it,
+    # and this runs before the full-event check, because a full event is when offers are open.
+    Registration.objects.filter(
+        event=event,
+        status=Registration.Status.OFFERED,
+        offer_expires_at__gt=event.starts_at,
+    ).update(offer_expires_at=event.starts_at)
+    seated = 0
     free: int | None = None
     if event.capacity is not None:
         free = event.capacity - _seats_held(event)
         if free <= 0:
             return 0
+    else:
+        seated = _seat_offer_holders(event, now)
     queue = (
         Registration.objects.select_for_update(of=("self",))
         .select_related("user", "event__organization")
@@ -1109,7 +1157,7 @@ def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
             registration.offer_expires_at = None
             registration.save()
             _notify_waitlist_promoted(registration.user, event)
-    return len(candidates)
+    return seated + len(candidates)
 
 
 def _event_link(event: Event) -> str:

@@ -652,6 +652,50 @@ def test_removing_the_limit_seats_the_queue_directly_even_in_offer_mode(
 
 
 @pytest.mark.django_db
+def test_removing_the_limit_also_seats_someone_holding_an_offer(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(staff, organization, capacity=1, mode=Event.WaitlistMode.OFFER)
+    seated, offered = _learners(2)
+    seat = register_for_event(event, seated)
+    register_for_event(event, offered)
+    cancel_registration(seated, seat)
+    assert _status(event, offered) == OFFERED
+
+    update_event(staff, event, capacity=None)
+
+    assert _status(event, offered) == REGISTERED
+    assert Registration.objects.get(event=event, user=offered).offer_expires_at is None
+
+
+@pytest.mark.django_db
+def test_moving_the_start_earlier_clamps_open_offers_to_the_new_start(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(
+        staff,
+        organization,
+        capacity=1,
+        mode=Event.WaitlistMode.OFFER,
+        offer_hours=24,
+        starts_in=timedelta(days=3),
+    )
+    seated, waiting = _learners(2)
+    seat = register_for_event(event, seated)
+    register_for_event(event, waiting)
+    cancel_registration(seated, seat)
+    new_start = timezone.now() + timedelta(hours=2)
+
+    update_event(
+        staff, event, starts_at=new_start, ends_at=new_start + timedelta(hours=1)
+    )
+
+    offer = Registration.objects.get(event=event, user=waiting)
+    assert offer.status == OFFERED
+    assert offer.offer_expires_at == new_start
+
+
+@pytest.mark.django_db
 def test_claim_refused_once_a_capacity_cut_leaves_no_seat(
     staff: User, organization: Organization
 ) -> None:
