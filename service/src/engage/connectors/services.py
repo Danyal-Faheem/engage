@@ -1136,12 +1136,14 @@ def _has_queued_sibling(job: SyncJob) -> bool:
 def _supersede(job: SyncJob, now: datetime.datetime) -> None:
     """Mark a failing job as superseded by a newer queued job for the same target.
 
+    The job keeps its real error code, so the cause (for example auth_failed) is not hidden. The
+    SKIPPED status alone records that a newer job replaces it.
+
     Args:
         job: Job to mark SKIPPED. Its counters and error fields are already set.
         now: Timestamp recorded as the finish time.
     """
     job.status = SyncJob.Status.SKIPPED
-    job.error_code = "superseded_by_newer_job"
     job.finished_at = now
 
 

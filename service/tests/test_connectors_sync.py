@@ -1063,7 +1063,10 @@ def test_claim_next_job_hung_recovery_requeues(connector: Connector, course: Cou
 def test_handle_job_failure_collision_with_duplicate_queued(
     connector: Connector, course: Course
 ) -> None:
-    """Verify retryable failure is skipped instead of crashing when duplicate queued job exists."""
+    """Verify retryable failure is skipped instead of crashing when duplicate queued job exists.
+
+    The skipped job keeps the real failure code, so the cause is not hidden by the supersede.
+    """
     from engage.connectors.services import _handle_job_failure
 
     now = timezone.now()
@@ -1086,11 +1089,11 @@ def test_handle_job_failure_collision_with_duplicate_queued(
 
     result = _handle_job_failure(running_job, "upstream_error", now=now)
     assert result.status == "skipped"
-    assert result.error_code == "superseded_by_newer_job"
+    assert result.error_code == "upstream_error"
 
     running_job.refresh_from_db()
     assert running_job.status == SyncJob.Status.SKIPPED
-    assert running_job.error_code == "superseded_by_newer_job"
+    assert running_job.error_code == "upstream_error"
     assert running_job.finished_at == now
 
 
@@ -1164,7 +1167,7 @@ def test_failure_requeue_that_loses_a_race_to_a_queued_insert_is_superseded(
 
     assert raced
     assert result.status == "skipped"
-    assert result.error_code == "superseded_by_newer_job"
+    assert result.error_code == "upstream_error"
     running_job.refresh_from_db()
     assert running_job.status == SyncJob.Status.SKIPPED
     assert running_job.finished_at == now
@@ -2988,7 +2991,7 @@ DOCTOR_FAILING_DETAIL = (
         pytest.param("failed", 5, "too_large", True, id="latest-job-failed"),
         pytest.param("queued", 1, "auth_failed", False, id="first-retry-is-transient"),
         pytest.param("queued", 3, "", False, id="no-error-recorded"),
-        pytest.param("skipped", 3, "superseded_by_newer_job", False, id="superseded"),
+        pytest.param("skipped", 3, "upstream_error", False, id="superseded"),
     ],
 )
 @pytest.mark.usefixtures("doctor_ready")
