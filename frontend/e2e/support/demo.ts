@@ -78,10 +78,12 @@ export function runManage(args: string): string {
  * @property untrackedCourse - Seed the demo course discovered but not tracked, with no mirror rows
  *   and no course space. A spec then tracks it and runs the real sync.
  * @property multiContextCourse - Also seed a second mirrored course for multi-context LTI tests.
+ * @property badge - Also seed the campus badge class. A spec runs `engage_evaluate_badges` to award it.
  */
 export interface ReseedOptions {
   untrackedCourse?: boolean;
   multiContextCourse?: boolean;
+  badge?: boolean;
 }
 
 /**
@@ -102,5 +104,6 @@ export function reseedDemoData(options: ReseedOptions = {}): void {
   runManage("flush --noinput");
   const untracked = options.untrackedCourse ? " --untracked-course" : "";
   const multiContext = options.multiContextCourse ? " --multi-context-course" : "";
-  runManage(`engage_seed_demo --backend-url ${FRONTEND_URL}${untracked}${multiContext}`);
+  const badge = options.badge ? " --with-badge" : "";
+  runManage(`engage_seed_demo --backend-url ${FRONTEND_URL}${untracked}${multiContext}${badge}`);
 }

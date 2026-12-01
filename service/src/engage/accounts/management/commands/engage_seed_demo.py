@@ -15,6 +15,7 @@ from django.db.models import ProtectedError, Q
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.badges.models import BadgeClass
 from engage.connectors.models import (
     Connector,
     Course,
@@ -82,6 +83,8 @@ DEMO_PEERS = (
 DEMO_EMAILS = ["instructor@campus.edu", *(email for _, email, _, _ in DEMO_PEERS)]
 # Every seeded account. A flush deletes only these users, never other accounts.
 DEMO_USER_EMAILS = ["learner@campus.edu", "officer@campus.edu", "admin@campus.edu", *DEMO_EMAILS]
+# The campus badge that --with-badge seeds. The end-to-end spec looks it up by this name.
+DEMO_BADGE_NAME = "Checked in at a club event"
 # The seed owns these club slugs and rewrites them on every run, so a flush removes them too.
 DEMO_CLUB_SLUGS = ("robotics-society", "culinary-guild")
 
@@ -123,6 +126,14 @@ class Command(BaseCommand):
             action="store_true",
             help="Also seed a second mirrored course for multi-context E2E coverage.",
         )
+        parser.add_argument(
+            "--with-badge",
+            action="store_true",
+            help=(
+                "Also seed a campus-wide badge class that a club check-in earns. The learner "
+                "gets it when the badge evaluator runs (engage_evaluate_badges)."
+            ),
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Execute the seeding process.
@@ -139,6 +150,7 @@ class Command(BaseCommand):
         flush: bool = options["flush"]
         untracked: bool = options["untracked_course"]
         multi_context_course: bool = options["multi_context_course"]
+        with_badge: bool = options["with_badge"]
         if multi_context_course and untracked:
             raise CommandError("--multi-context-course cannot be combined with --untracked-course")
 
@@ -452,6 +464,20 @@ class Command(BaseCommand):
 
             self.stdout.write("6. Seeding Calendar Token...")
             rotate_calendar_feed_token(learner)
+
+            if with_badge:
+                self.stdout.write("7. Seeding a campus badge class...")
+                BadgeClass.objects.update_or_create(
+                    name=DEMO_BADGE_NAME,
+                    defaults={
+                        "description": "Checked in to a club event.",
+                        "rule_type": BadgeClass.RuleType.ATTENDED_EVENTS,
+                        "rule_count": 1,
+                        "issuer": None,
+                        "active": True,
+                        "created_by": admin,
+                    },
+                )
 
         if settings.ENABLE_FAKE_LMS:
             # A fresh run must not inherit members removed by an earlier end-to-end run.
