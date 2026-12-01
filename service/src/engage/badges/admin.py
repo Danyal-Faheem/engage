@@ -152,7 +152,7 @@ class BadgeAwardAdmin(admin.ModelAdmin):
         """
         return False
 
-    @admin.action(description="Revoke selected awards")
+    @admin.action(description="Revoke selected awards", permissions=["change"])
     def revoke_selected(self, request: HttpRequest, queryset: QuerySet[BadgeAward]) -> None:
         """Revoke each selected award that is not already revoked, and report the count.
 

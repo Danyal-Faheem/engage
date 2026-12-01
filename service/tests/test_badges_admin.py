@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from django.contrib.auth.models import Permission
 from django.test import Client
 from django.urls import reverse
 
@@ -60,6 +61,26 @@ def test_admin_revoke_action_sets_revoked_at_and_audits(
     audit = AuditEvent.objects.get(action="badge_award.revoked", object_id=str(award.pk))
     assert audit.actor == admin_user
     assert audit.changes == {"badge": "Admin revoke"}
+
+
+@pytest.mark.django_db
+def test_view_only_staff_cannot_revoke_awards(client: Client, learner: User) -> None:
+    """A staff user who may only view awards cannot run the revoke action on them."""
+    award = earn_badge(learner, name="View only")
+    viewer = User.objects.create_user(email="badge-viewer@example.edu", is_staff=True)
+    viewer.user_permissions.add(
+        Permission.objects.get(codename="view_badgeaward", content_type__app_label="badges")
+    )
+    client.force_login(viewer)
+
+    client.post(
+        reverse("admin:badges_badgeaward_changelist"),
+        {"action": "revoke_selected", "_selected_action": [str(award.pk)]},
+    )
+
+    award.refresh_from_db()
+    assert award.revoked_at is None
+    assert not AuditEvent.objects.filter(action="badge_award.revoked").exists()
 
 
 @pytest.mark.django_db
