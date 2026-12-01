@@ -59,6 +59,8 @@ services:
       EMAIL_USE_SSL: ${EMAIL_USE_SSL:-0}
       DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-engage@localhost}
       EMAIL_TIMEOUT: ${EMAIL_TIMEOUT:-5}
+    volumes:
+      - engage-media:/app/media
     depends_on:
       postgres:
         condition: service_healthy
@@ -98,6 +100,8 @@ services:
       EMAIL_USE_SSL: ${EMAIL_USE_SSL:-0}
       DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-engage@localhost}
       EMAIL_TIMEOUT: ${EMAIL_TIMEOUT:-5}
+    volumes:
+      - engage-media:/app/media
     depends_on:
       engage-init:
         condition: service_completed_successfully
@@ -139,6 +143,8 @@ services:
     depends_on:
       engage-init:
         condition: service_completed_successfully
+    volumes:
+      - engage-media:/app/media
     command: ["python", "service/manage.py", "engage_worker", "--loop", "--interval", "${ENGAGE_WORKER_INTERVAL:-30}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/engage-worker-heartbeat') < int(os.environ.get('ENGAGE_WORKER_INTERVAL', '30')) + 2100 else 1)"]
@@ -149,3 +155,5 @@ services:
 
 volumes:
   postgres-data:
+  # Uploaded club logos and covers. Back this up with the database; see README "Media & File Assets".
+  engage-media:

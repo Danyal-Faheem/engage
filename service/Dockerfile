@@ -47,13 +47,17 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 ENV PATH="/app/.venv/bin:$PATH" \
     ENGAGE_BASE_DIR="/app/service" \
     ENGAGE_SPA_DIR="/app/spa" \
+    ENGAGE_MEDIA_ROOT="/app/media" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-RUN groupadd --system engage \
-    && useradd --system --gid engage --home-dir /app --no-create-home engage
+# The UID is fixed so Tutor's permissions service can chown its bind-mounted media directory.
+RUN groupadd --system --gid 10001 engage \
+    && useradd --system --uid 10001 --gid engage --home-dir /app --no-create-home engage \
+    && mkdir -p /app/media \
+    && chown engage:engage /app/media
 
 COPY --from=builder --chown=engage:engage /app/.venv /app/.venv
 COPY --from=builder --chown=engage:engage /app/spa /app/spa
