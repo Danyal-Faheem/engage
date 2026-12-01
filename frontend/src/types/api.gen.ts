@@ -3657,6 +3657,8 @@ export interface components {
     };
     /** @description One earned badge on an involvement record. ``image_url`` is null when there is no image. */
     InvolvementBadge: {
+      /** Format: uuid */
+      id: string;
       name: string;
       description: string;
       image_url: string | null;

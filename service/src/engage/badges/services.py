@@ -55,6 +55,7 @@ _AUDITED_FIELDS: tuple[str, ...] = (
 class BadgeRecordItem(TypedDict):
     """One earned badge on an involvement record or a shared record."""
 
+    id: uuid.UUID
     name: str
     description: str
     image_url: str | None
@@ -462,6 +463,7 @@ def badge_record_items(user: User) -> list[BadgeRecordItem]:
         issuer_name = badge.issuer.name if badge.issuer is not None else settings.ENGAGE_BRAND_NAME
         items.append(
             BadgeRecordItem(
+                id=award.pk,
                 name=badge.name,
                 description=badge.description,
                 image_url=image.url if image is not None else None,

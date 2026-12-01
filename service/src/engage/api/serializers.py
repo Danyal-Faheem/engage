@@ -1288,6 +1288,7 @@ class InvolvementTermSerializer(serializers.Serializer):
 class InvolvementBadgeSerializer(serializers.Serializer):
     """One earned badge on an involvement record. ``image_url`` is null when there is no image."""
 
+    id = serializers.UUIDField()
     name = serializers.CharField()
     description = serializers.CharField()
     image_url = serializers.CharField(allow_null=True)

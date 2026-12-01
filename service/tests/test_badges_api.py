@@ -131,12 +131,27 @@ def test_private_record_shows_live_badges_and_not_revoked_ones(
 
     assert [badge["name"] for badge in body["badges"]] == ["First", "Second"]
     assert body["badges"][0] == {
+        "id": str(first.pk),
         "name": "First",
         "description": "About First",
         "image_url": None,
         "issuer_name": "Robotics",
         "awarded_on": "2026-09-01",
     }
+
+
+@pytest.mark.django_db
+def test_record_badges_carry_a_distinct_id_for_each_award(
+    signed_in: APIClient, learner: User, club: Organization
+) -> None:
+    """Two awards with the same name, issuer and day get different ids for a list key."""
+    first = earn_badge(learner, name="Twin", issuer=club)
+    second = earn_badge(learner, name="Twin", issuer=club)
+
+    body = signed_in.get(MY_RECORD_PATH).json()
+
+    ids = sorted(badge["id"] for badge in body["badges"])
+    assert ids == sorted([str(first.pk), str(second.pk)])
 
 
 @pytest.mark.django_db

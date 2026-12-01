@@ -72,10 +72,7 @@ const RecordBadgesSection: React.FC<RecordBadgesSectionProps> = ({ badges }) => 
         {badges.map((badge) => {
           const imageUrl = safeAssetUrl(badge.image_url);
           return (
-            <li
-              key={`${badge.issuer_name}-${badge.name}-${badge.awarded_on}`}
-              className="flex items-start gap-3 py-2.5"
-            >
+            <li key={badge.id} className="flex items-start gap-3 py-2.5">
               {imageUrl && (
                 <img
                   src={imageUrl}
