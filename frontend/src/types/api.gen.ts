@@ -505,6 +505,36 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/remove-registration/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Remove another person's registration, waitlist place or offer (event managers only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request; body carries registration_id.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response containing the cancelled registration.
+     *
+     *     Raises:
+     *         ValidationError: If registration_id is missing.
+     *         NotFound: If the registration does not belong to this event.
+     */
+    post: operations["events_remove_registration_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/{id}/restore-attendance/": {
     parameters: {
       query?: never;
@@ -2921,6 +2951,34 @@ export interface operations {
       cookie?: never;
     };
     requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
+  events_remove_registration_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["EventDetail"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventDetail"];
+        "multipart/form-data": components["schemas"]["EventDetail"];
+      };
+    };
     responses: {
       200: {
         headers: {
