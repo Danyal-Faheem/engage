@@ -319,6 +319,7 @@ def test_personal_data_export_endpoint_returns_complete_secret_free_payload(
         "outbound_emails",
         "course_data",
         "calendar_feed_tokens",
+        "record_shares",
         "launch_grants",
         "deep_link_sessions",
         "ags_score_jobs",
