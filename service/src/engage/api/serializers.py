@@ -1358,7 +1358,7 @@ class PublicInvolvementTermSerializer(serializers.Serializer):
 class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
     """A shared record, with the day its link stops working. It names clubs but not their slugs."""
 
-    terms = PublicInvolvementTermSerializer(many=True)
+    terms = PublicInvolvementTermSerializer(many=True)  # type: ignore[assignment]
     expires_on = serializers.DateField()
 
 
