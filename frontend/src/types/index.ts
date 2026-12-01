@@ -449,6 +449,9 @@ export type InvolvementClub = components["schemas"]["InvolvementClub"];
 /** One checked-in club event on an involvement record. */
 export type InvolvementEvent = components["schemas"]["InvolvementEvent"];
 
+/** One past officer seat on an involvement record, shown with the dates it was held. */
+export type InvolvementOfficerRole = components["schemas"]["InvolvementOfficerRole"];
+
 /** One term group on an involvement record. `id` and the dates are null for "Other". */
 export type InvolvementTerm = components["schemas"]["InvolvementTerm"];
 

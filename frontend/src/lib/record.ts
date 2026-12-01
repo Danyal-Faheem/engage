@@ -4,7 +4,12 @@
  * and shows the day before in time zones west of UTC.
  */
 
-import type { InvolvementClub, InvolvementTerm, RecordShareExpiry } from "../types";
+import type {
+  InvolvementClub,
+  InvolvementOfficerRole,
+  InvolvementTerm,
+  RecordShareExpiry,
+} from "../types";
 import { pluralize } from "./utils";
 
 /** The lengths offered for a new share link, shortest first. */
@@ -126,4 +131,29 @@ export function shareExpiryLabel(expiresOn: string, locale?: string): string {
  */
 export function shareUrlFor(path: string, origin: string): string {
   return `${origin}${path}`;
+}
+
+/**
+ * Describes a past officer role, such as "Officer · Treasurer".
+ *
+ * @param role - The past seat. Its title may be blank.
+ * @returns The role label. A seat with no title reads "Officer".
+ */
+export function officerRoleLabel(role: Pick<InvolvementOfficerRole, "position_title">): string {
+  const title = role.position_title.trim();
+  return title ? `Officer · ${title}` : "Officer";
+}
+
+/**
+ * Describes the span a past officer seat was held, such as "Served 1 Sep 2026 to 18 Dec 2026".
+ *
+ * @param role - The past seat.
+ * @param locale - Locale for the month name. Defaults to the browser's.
+ * @returns The span label.
+ */
+export function officerRoleSpanLabel(
+  role: Pick<InvolvementOfficerRole, "started_on" | "ended_on">,
+  locale?: string,
+): string {
+  return `Served ${formatRecordDay(role.started_on, locale)} to ${formatRecordDay(role.ended_on, locale)}`;
 }

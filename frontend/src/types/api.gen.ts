@@ -3648,6 +3648,16 @@ export interface components {
       /** Format: date */
       starts_on: string;
     };
+    /** @description One past officer seat on an involvement record, kept when the seat ended. */
+    InvolvementOfficerRole: {
+      organization_name: string;
+      organization_slug: string;
+      position_title: string;
+      /** Format: date */
+      started_on: string;
+      /** Format: date */
+      ended_on: string;
+    };
     /** @description A student's involvement record, grouped by term. */
     InvolvementRecord: {
       display_name: string;
@@ -3674,6 +3684,7 @@ export interface components {
       ends_on: string | null;
       clubs: components["schemas"]["InvolvementClub"][];
       events: components["schemas"]["InvolvementEvent"][];
+      officer_roles: components["schemas"]["InvolvementOfficerRole"][];
     };
     /**
      * @description * `short_text` - Short text

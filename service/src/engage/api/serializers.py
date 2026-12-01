@@ -1262,6 +1262,16 @@ class InvolvementEventSerializer(serializers.Serializer):
     starts_on = serializers.DateField()
 
 
+class InvolvementOfficerRoleSerializer(serializers.Serializer):
+    """One past officer seat on an involvement record, kept when the seat ended."""
+
+    organization_name = serializers.CharField()
+    organization_slug = serializers.CharField()
+    position_title = serializers.CharField()
+    started_on = serializers.DateField()
+    ended_on = serializers.DateField()
+
+
 class InvolvementTermSerializer(serializers.Serializer):
     """One term group on an involvement record. ``id`` and the dates are null for "Other"."""
 
@@ -1271,6 +1281,7 @@ class InvolvementTermSerializer(serializers.Serializer):
     ends_on = serializers.DateField(allow_null=True)
     clubs = InvolvementClubSerializer(many=True)
     events = InvolvementEventSerializer(many=True)
+    officer_roles = InvolvementOfficerRoleSerializer(many=True)
 
 
 class InvolvementRecordSerializer(serializers.Serializer):

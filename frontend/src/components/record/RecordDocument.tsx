@@ -10,6 +10,8 @@ import {
   clubSpanLabel,
   formatRecordDay,
   formatTermRange,
+  officerRoleLabel,
+  officerRoleSpanLabel,
   termSummaryLabel,
 } from "../../lib/record";
 import type { InvolvementRecord, InvolvementTerm } from "../../types";
@@ -81,6 +83,25 @@ const RecordTermSection: React.FC<RecordTermSectionProps> = ({ term }) => {
                 <p className="text-body font-semibold text-text">{club.organization_name}</p>
                 <p className="text-small text-muted">
                   {clubRoleLabel(club)} · {clubSpanLabel(club)}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {term.officer_roles.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-small font-semibold text-text">Past officer roles</h3>
+          <ul className="divide-y divide-border border-y border-border">
+            {term.officer_roles.map((role) => (
+              <li
+                key={`${role.organization_slug}-${role.started_on}-${role.position_title}`}
+                className="py-2.5"
+              >
+                <p className="text-body font-semibold text-text">{role.organization_name}</p>
+                <p className="text-small text-muted">
+                  {officerRoleLabel(role)} · {officerRoleSpanLabel(role)}
                 </p>
               </li>
             ))}

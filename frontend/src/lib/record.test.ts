@@ -5,6 +5,8 @@ import {
   clubSpanLabel,
   formatRecordDay,
   formatTermRange,
+  officerRoleLabel,
+  officerRoleSpanLabel,
   parseRecordDay,
   SHARE_EXPIRY_CHOICES,
   sharedByLabel,
@@ -118,5 +120,19 @@ describe("sharing labels", () => {
 
   it("offers 30 days, 90 days and a year", () => {
     expect(SHARE_EXPIRY_CHOICES.map((choice) => choice.days)).toEqual([30, 90, 365]);
+  });
+});
+
+describe("past officer roles", () => {
+  it("shows the seat title, or plain Officer when the seat had none", () => {
+    expect(officerRoleLabel({ position_title: "Treasurer" })).toBe("Officer · Treasurer");
+    expect(officerRoleLabel({ position_title: "  " })).toBe("Officer");
+  });
+
+  it("gives the span the seat was held", () => {
+    // ICU spells September "Sept" in some English locales, so both spellings are accepted.
+    expect(
+      officerRoleSpanLabel({ started_on: "2026-09-01", ended_on: "2026-12-18" }, "en-GB"),
+    ).toMatch(/^Served 1 Sept? 2026 to 18 Dec 2026$/);
   });
 });
