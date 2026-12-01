@@ -3413,27 +3413,58 @@ def renewal_grace_ends_on(term: Term) -> date | None:
     return max(term.starts_on, opened_on) + timedelta(days=settings.ENGAGE_CLUB_RENEWAL_GRACE_DAYS)
 
 
-def _clubs_due_for_renewal(term: Term) -> QuerySet[Organization]:
-    """Return the active clubs that must renew for a term.
+def _clubs_owing_renewal(term: Term) -> QuerySet[Organization]:
+    """Return the clubs that owe a renewal for a term, whatever their status.
 
     A club created on or after the term's first day counts as registered for that term when it
-    was created, so it is not asked to renew it. A club with a submitted or approved renewal for
-    the term is not due.
+    was created, so it is not asked to renew it. A later renewal supersedes the earlier terms: a
+    club with a submitted or approved renewal for this term or any later one does not owe it.
 
     Args:
         term: The term being renewed.
 
     Returns:
-        Active clubs, not course spaces, that existed before the term and have not renewed yet.
+        Clubs, not course spaces, that existed before the term and have no live renewal for it
+        or a later term.
     """
-    renewed = OrganizationRenewal.objects.filter(
-        term=term, status__in=_RENEWAL_LIVE_STATUSES
+    covered = OrganizationRenewal.objects.filter(
+        status__in=_RENEWAL_LIVE_STATUSES, term__starts_on__gte=term.starts_on
     ).values("organization")
     return Organization.objects.filter(
         kind=Organization.Kind.CLUB,
-        status=Organization.Status.ACTIVE,
         created_at__date__lt=term.starts_on,
-    ).exclude(pk__in=renewed)
+    ).exclude(pk__in=covered)
+
+
+def _clubs_due_for_renewal(term: Term) -> QuerySet[Organization]:
+    """Return the active clubs that must renew for a term.
+
+    Args:
+        term: The term being renewed.
+
+    Returns:
+        Active clubs that owe a renewal for the term. See ``_clubs_owing_renewal``.
+    """
+    return _clubs_owing_renewal(term).filter(status=Organization.Status.ACTIVE)
+
+
+def _newest_owed_lapsed_term(organization: Organization, *, day: date) -> Term | None:
+    """Return the newest term whose grace period has ended on a day and that a club still owes.
+
+    Args:
+        organization: The club to check.
+        day: The campus-local day the grace periods are measured against.
+
+    Returns:
+        The newest such term, or None when the club owes no lapsed term.
+    """
+    for term in Term.objects.filter(renewal_opened_at__isnull=False).order_by("-starts_on"):
+        ends_on = renewal_grace_ends_on(term)
+        if ends_on is None or day <= ends_on:
+            continue
+        if _clubs_owing_renewal(term).filter(pk=organization.pk).exists():
+            return term
+    return None
 
 
 def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
@@ -3660,8 +3691,9 @@ def review_club_renewal(
 ) -> OrganizationRenewal:
     """Approve or decline a submitted renewal. Staff only.
 
-    Approving a renewal for an inactive club makes it active again. Each decision tells the
-    club's officers. A decline needs a comment that says why.
+    Approving a renewal for an inactive club makes it active again, unless the club still owes a
+    newer term whose grace period has ended. Each decision tells the club's officers. A decline
+    needs a comment that says why.
 
     Lock order: the club, then the renewal row.
 
@@ -3696,7 +3728,18 @@ def review_club_renewal(
         if locked_org.status == Organization.Status.ARCHIVED:
             raise ValidationError("Archived clubs cannot renew.")
         locked.status = OrganizationRenewal.Status.APPROVED
-        if locked_org.status == Organization.Status.INACTIVE:
+    else:
+        locked.status = OrganizationRenewal.Status.DECLINED
+        locked.comment = note
+    locked.reviewer = actor
+    locked.reviewed_at = timezone.now()
+    locked.save()
+    # An approval reactivates an inactive club unless the club still owes a newer lapsed term.
+    # Without this check the next worker pass would make the club inactive again.
+    owed_term: Term | None = None
+    if decision == "approve" and previous_club_status == Organization.Status.INACTIVE:
+        owed_term = _newest_owed_lapsed_term(locked_org, day=timezone.localdate())
+        if owed_term is None:
             locked_org.status = Organization.Status.ACTIVE
             locked_org.save(update_fields=["status", "updated_at"])
             record(
@@ -3709,12 +3752,6 @@ def review_club_renewal(
                     "reason": "renewal_approved",
                 },
             )
-    else:
-        locked.status = OrganizationRenewal.Status.DECLINED
-        locked.comment = note
-    locked.reviewer = actor
-    locked.reviewed_at = timezone.now()
-    locked.save()
     record(
         "club.renewal_reviewed",
         locked,
@@ -3723,7 +3760,12 @@ def review_club_renewal(
         changes={"term": locked.term.name, "decision": decision},
     )
     if decision == "approve":
-        if previous_club_status == Organization.Status.INACTIVE:
+        if owed_term is not None:
+            text = (
+                f"{locked_org.name} is renewed for {locked.term.name}, but it stays inactive. "
+                f"Renew for {owed_term.name} to make it active again."
+            )
+        elif previous_club_status == Organization.Status.INACTIVE:
             text = f"{locked_org.name} is renewed for {locked.term.name} and active again."
         else:
             text = f"{locked_org.name} is renewed for {locked.term.name}."

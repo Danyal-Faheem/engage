@@ -340,3 +340,101 @@ def test_terms_whose_window_never_opened_never_lapse_clubs(staff: User, officer:
     assert lapse_clubs_without_renewal(today=timezone.localdate() + timedelta(days=90)) == 0
     club.refresh_from_db()
     assert club.status == Organization.Status.ACTIVE
+
+
+def _fall_then_spring(today: date) -> tuple[Term, Term]:
+    """Return a past term whose window opened long ago, and the current term after it.
+
+    Args:
+        today: The campus-local day the two terms are measured from.
+
+    Returns:
+        The past term and the current term, each with its window already opened.
+    """
+    fall = Term.objects.create(
+        name="Fall 2025", starts_on=today - timedelta(days=200), ends_on=today - timedelta(days=50)
+    )
+    spring = Term.objects.create(
+        name="Spring 2026", starts_on=today - timedelta(days=40), ends_on=today + timedelta(days=60)
+    )
+    Term.objects.filter(pk=fall.pk).update(renewal_opened_at=timezone.now() - timedelta(days=200))
+    Term.objects.filter(pk=spring.pk).update(renewal_opened_at=timezone.now() - timedelta(days=40))
+    return fall, spring
+
+
+@pytest.mark.django_db
+def test_a_late_renewal_for_a_later_term_keeps_the_club_active_across_worker_passes(
+    staff: User, officer: User
+) -> None:
+    today = timezone.localdate()
+    _fall, spring = _fall_then_spring(today)
+    club = _club(staff, officer, slug="d2r-late-later", days_old=400)
+
+    assert lapse_clubs_without_renewal() == 1
+    club.refresh_from_db()
+    assert club.status == Organization.Status.INACTIVE
+
+    renewal = submit_club_renewal(officer, club, officers_confirmed=True)
+    assert renewal.term == spring
+    review_club_renewal(staff, renewal, decision="approve")
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
+
+    assert lapse_clubs_without_renewal() == 0
+    assert lapse_clubs_without_renewal() == 0
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
+    assert Notification.objects.filter(user=officer, title=f"{club.name} is inactive").count() == 1
+
+
+@pytest.mark.django_db
+def test_an_older_renewal_approved_after_a_later_lapse_does_not_ping_pong(
+    staff: User, officer: User
+) -> None:
+    today = timezone.localdate()
+    fall = Term.objects.create(
+        name="Fall 2025", starts_on=today - timedelta(days=100), ends_on=today + timedelta(days=5)
+    )
+    Term.objects.filter(pk=fall.pk).update(renewal_opened_at=timezone.now() - timedelta(days=90))
+    club = _club(staff, officer, slug="d2r-ping-pong", days_old=400)
+    fall_renewal = submit_club_renewal(officer, club, officers_confirmed=True)
+    assert fall_renewal.term == fall
+
+    # Fall ends with the Fall renewal still awaiting review. Spring opens and its grace ends.
+    Term.objects.filter(pk=fall.pk).update(
+        starts_on=today - timedelta(days=200), ends_on=today - timedelta(days=50)
+    )
+    spring = Term.objects.create(
+        name="Spring 2026", starts_on=today - timedelta(days=40), ends_on=today + timedelta(days=60)
+    )
+    Term.objects.filter(pk=spring.pk).update(renewal_opened_at=timezone.now() - timedelta(days=40))
+    assert lapse_clubs_without_renewal() == 1
+    club.refresh_from_db()
+    assert club.status == Organization.Status.INACTIVE
+    inactive_notices = Notification.objects.filter(
+        user=officer, title=f"{club.name} is inactive"
+    ).count()
+    assert inactive_notices == 1
+
+    # Staff approve the Fall renewal. The club still owes Spring, so it stays inactive.
+    review_club_renewal(staff, fall_renewal, decision="approve")
+    club.refresh_from_db()
+    assert club.status == Organization.Status.INACTIVE
+    assert lapse_clubs_without_renewal() == 0
+    assert lapse_clubs_without_renewal() == 0
+    club.refresh_from_db()
+    assert club.status == Organization.Status.INACTIVE
+    assert (
+        Notification.objects.filter(user=officer, title=f"{club.name} is inactive").count()
+        == inactive_notices
+    )
+
+    # A Spring renewal makes the club active, and the worker leaves it alone.
+    spring_renewal = submit_club_renewal(officer, club, officers_confirmed=True)
+    assert spring_renewal.term == spring
+    review_club_renewal(staff, spring_renewal, decision="approve")
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
+    assert lapse_clubs_without_renewal() == 0
+    club.refresh_from_db()
+    assert club.status == Organization.Status.ACTIVE
