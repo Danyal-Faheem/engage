@@ -20,7 +20,7 @@ class NotificationKind(models.TextChoices):
     REGISTRATION_CANCELLED = "registration_cancelled", "Event registration cancellations"
     REMINDER_24H = "reminder_24h", "Reminders one day before an event"
     REMINDER_1H = "reminder_1h", "Reminders one hour before an event"
-    NEW_EVENT = "new_event", "New events from clubs you belong to"
+    NEW_EVENT = "new_event", "New events from clubs you belong to or follow"
     WAITLIST_PROMOTED = "waitlist_promoted", "A place opened for you from a waitlist"
     WAITLIST_OFFER = "waitlist_offer", "A spot is offered to you from a waitlist"
     ANNOUNCEMENT = "announcement", "Updates from clubs and course spaces you belong to"

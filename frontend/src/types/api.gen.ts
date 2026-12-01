@@ -2455,7 +2455,7 @@ export interface components {
      *     * `registration_cancelled` - Event registration cancellations
      *     * `reminder_24h` - Reminders one day before an event
      *     * `reminder_1h` - Reminders one hour before an event
-     *     * `new_event` - New events from clubs you belong to
+     *     * `new_event` - New events from clubs you belong to or follow
      *     * `waitlist_promoted` - A place opened for you from a waitlist
      *     * `waitlist_offer` - A spot is offered to you from a waitlist
      *     * `announcement` - Updates from clubs and course spaces you belong to

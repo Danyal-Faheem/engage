@@ -29,7 +29,7 @@ from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications.models import NotificationKind
 from engage.notifications.services import notify, notify_many, notify_queryset
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import Follow, Membership, Organization
 from engage.organizations.services import (
     _is_staff,
     can_manage_organization,
@@ -234,10 +234,31 @@ def _enqueue_new_event_fanout(actor: User, event: Event) -> None:
     )
 
 
-def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
-    """Background handler: tell the club's active members that an event was published.
+def _followers_hear_about(event: Event) -> bool:
+    """Decide whether a club's followers, who are not members, may hear about an event.
 
-    Members are read when the job runs, so someone who left in the meantime gets nothing. The
+    A follower can see the event only when it is open to campus and the club is listed and
+    active, so a members-only event or an unlisted or archived club reaches its members alone.
+
+    Args:
+        event: The published event, with its organization loaded.
+
+    Returns:
+        True when followers are among the recipients.
+    """
+    organization = event.organization
+    return (
+        event.audience == Event.Audience.CAMPUS
+        and organization.visibility == Organization.Visibility.LISTED
+        and organization.status == Organization.Status.ACTIVE
+    )
+
+
+def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
+    """Background handler: tell the club's members and followers that an event was published.
+
+    Members and followers are read when the job runs, so someone who left or unfollowed in the
+    meantime gets nothing. A user who both belongs to and follows the club is notified once. The
     notice is skipped when the event was cancelled, moved back to draft, or deleted first.
 
     Args:
@@ -250,12 +271,17 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
     if event is None or event.status != Event.Status.PUBLISHED:
         return
     organization = event.organization
-    members = User.objects.filter(
-        is_active=True,
-        deleted_at__isnull=True,
+    recipients = Q(
         pk__in=Membership.objects.filter(
             organization=organization, state=Membership.State.ACTIVE
-        ).values("user_id"),
+        ).values("user_id")
+    )
+    if _followers_hear_about(event):
+        recipients |= Q(pk__in=Follow.objects.filter(organization=organization).values("user_id"))
+    members = User.objects.filter(
+        recipients,
+        is_active=True,
+        deleted_at__isnull=True,
     )
     actor_id = payload.get("actor_id")
     if actor_id:

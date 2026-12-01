@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.db import connection
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.events.models import Event
+from engage.events.services import create_event, publish_event
+from engage.jobs.services import run_pending_jobs
+from engage.notifications.models import Notification, NotificationKind, OutboundEmail
+from engage.notifications.services import set_channel_preference
 from engage.organizations.models import Follow, Membership, Organization
 from engage.organizations.services import (
     archive_organization,
@@ -209,3 +216,93 @@ def test_follows_are_exported_and_erased_with_the_account(
 
     assert not Follow.objects.filter(user=learner).exists()
     assert export_user_data(learner)["follows"] == []
+
+
+def _new_event_inbox(user: User) -> list[Notification]:
+    """Return the user's inbox rows for a new event."""
+    return list(Notification.objects.filter(user=user, kind=NotificationKind.NEW_EVENT))
+
+
+def _publish(staff: User, club: Organization, title: str, **overrides: Any) -> Event:
+    """Create and publish one upcoming event for a club."""
+    start = timezone.now() + timedelta(days=4)
+    draft = create_event(
+        staff,
+        club,
+        title=title,
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+        **overrides,
+    )
+    publish_event(staff, draft)
+    return draft
+
+
+@pytest.mark.django_db
+def test_follower_hears_about_a_public_event_once_through_the_job(
+    staff: User, club: Organization, learner: User
+) -> None:
+    follow_organization(learner, club)
+    member = User.objects.create_user(email="c8-both@example.edu")
+    create_membership_for_staff(staff, club, member)
+    follow_organization(member, club)
+
+    _publish(staff, club, "Open to followers")
+    assert _new_event_inbox(learner) == []
+    assert run_pending_jobs() == 1
+
+    assert len(_new_event_inbox(learner)) == 1
+    assert len(_new_event_inbox(member)) == 1
+    assert len(OutboundEmail.objects.filter(user=member, kind=NotificationKind.NEW_EVENT)) == 1
+
+
+@pytest.mark.django_db
+def test_followers_do_not_hear_about_members_only_events(
+    staff: User, club: Organization, learner: User
+) -> None:
+    follow_organization(learner, club)
+
+    _publish(staff, club, "Members only", audience=Event.Audience.MEMBER)
+    run_pending_jobs()
+
+    assert _new_event_inbox(learner) == []
+
+
+@pytest.mark.django_db
+def test_followers_of_an_unlisted_club_hear_nothing_when_it_is_published(
+    staff: User, club: Organization, learner: User
+) -> None:
+    follow_organization(learner, club)
+    Organization.objects.filter(pk=club.pk).update(visibility=Organization.Visibility.UNLISTED)
+
+    _publish(staff, club, "Hidden club event")
+    run_pending_jobs()
+
+    assert _new_event_inbox(learner) == []
+
+
+@pytest.mark.django_db
+def test_follow_notice_respects_the_email_preference(
+    staff: User, club: Organization, learner: User
+) -> None:
+    follow_organization(learner, club)
+    set_channel_preference(learner, NotificationKind.NEW_EVENT, email=False)
+
+    _publish(staff, club, "Quiet follower event")
+    run_pending_jobs()
+
+    assert len(_new_event_inbox(learner)) == 1
+    assert OutboundEmail.objects.filter(user=learner, kind=NotificationKind.NEW_EVENT).count() == 0
+
+
+@pytest.mark.django_db
+def test_unfollowing_before_the_job_runs_cancels_the_notice(
+    staff: User, club: Organization, learner: User
+) -> None:
+    follow_organization(learner, club)
+    _publish(staff, club, "Unfollowed in time")
+    Follow.objects.filter(user=learner, organization=club).delete()
+
+    run_pending_jobs()
+
+    assert _new_event_inbox(learner) == []
