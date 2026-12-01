@@ -680,3 +680,20 @@ def test_postgres_extend_racing_cancel_all_leaves_no_live_dates_behind(
         Event.objects.filter(series=series).values_list("series_original_start", flat=True)
     )
     assert len(starts) == len(set(starts))
+
+
+@pytest.mark.django_db
+def test_event_admin_does_not_let_staff_edit_the_series_link(
+    staff: User, club: Organization, clock: Callable[[datetime], None], rf: Any
+) -> None:
+    from django.contrib import admin as django_admin
+
+    series = _create(staff, club)
+    date = _dates(series)[0]
+    event_admin = django_admin.site._registry[Event]
+    request = rf.get("/admin/")
+    request.user = staff
+
+    form_fields = event_admin.get_form(request, date).base_fields
+
+    assert {"series", "series_original_start", "series_detached"}.isdisjoint(form_fields)

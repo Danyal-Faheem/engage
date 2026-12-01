@@ -83,6 +83,10 @@ class EventAdmin(ServiceErrorAdminMixin):
         "cancelled_by",
         "cancelled_at",
         "calendar_sequence",
+        # The series link is changed only through the series service, never by hand.
+        "series",
+        "series_original_start",
+        "series_detached",
         "created_at",
         "updated_at",
     )
