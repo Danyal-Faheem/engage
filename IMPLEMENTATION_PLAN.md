@@ -3185,6 +3185,105 @@ Tests and tooling:
 
 ---
 
+## Phase E (post-implementation) — BUILT on local branch `phase-e` (2026-12-01)
+
+**Goal:** Ship the staff and officer reports, the involvement record with share links, and badges
+phase 1 on a local branch on top of phase D. Not pushed; no CI run and no tags. Code at `b113ca3`
+(49 feature and review commits on top of the phase D docs `5e96b74`, then 3 gate commits).
+
+### Features
+
+- **E1 Reports:** new `reports` app. Daily campus and organization rollups (`CampusDailyStats`,
+  `OrgDailyStats`) are built by the worker: 30 new days per pass, and the last 7 days are recomputed
+  hourly. `engage_rollup_stats` backfills. Staff use `/manage/reports` (`GET /api/v1/reports/campus/`);
+  officers use `/clubs/<slug>/reports`. Course-space reports are API only.
+- **E2 Involvement record:** `/me/record` shows clubs, attended events and officer seats by term, with
+  a print view. Learners share a read-only link (`/record/<token>`, data from
+  `GET /api/v1/record/<token>/`), up to five live at a time. Only a hash of the token is stored; the
+  public page is `noindex` and `no-store`. Past officer seats are kept in `OfficerTermRecord`.
+- **E3 Badges, phase 1:** new `badges` app. Staff manage badge classes and their rules in the admin. A
+  nightly pass awards badges and notifies each award (at most 500 per pass, resumed the next night).
+  Awards show on the record and in `GET /api/v1/me/badges/`, are included in personal exports and are
+  erased with the account. Revoking an award is a separate action.
+
+### Decisions (owner can veto)
+
+- `share_course_signals` is applied as a data filter in course-space rollups, so those counts differ
+  from the attendance summary for opted-out learners.
+- A co-hosted event counts for the host club only (the plan said both).
+- Breakdowns hide counts of 1 to 4, with no complementary suppression. Organization reports are not
+  suppressed, since managers already see the roster; campus breakdowns are.
+- `active_members` for past days is approximate, because there is no membership history.
+- Leaving a club records no date, and rejoining collapses to one row. The record excludes course
+  spaces, staff-removed memberships, and pending or declined requests. Open-club joins count only once
+  `decision_at` is set.
+- Badge evaluation stops once a club is archived or inactive.
+
+### Review fixes (before the gate)
+
+- E1/E2: open joins set `decision_at` (`organizations/0013` backfills it from the audit log); past
+  officer seats are snapshotted on re-appointment, leave and demotion; public records drop club slugs
+  and cancelled events; report CSV downloads have their own throttle scope (`report_export`); revoked
+  and expired record links are purged after 30 days.
+- E3: revoke needs change permission; future-term seats do not count; a member term counts only when
+  it covers the term midpoint; a voided check-in deletes its award; each badge is evaluated in
+  isolation; the nightly pass is capped and resumes; attendance evidence is given only when the full
+  count is read.
+- Visual baselines: the header bell is masked, and admin screens wait for the Manage menu
+  (`c1476e1`, `644c44c`).
+
+### Upgrade caveat
+
+- `organizations/0012` was amended in place while unreleased, so a dev database that ran the earlier
+  0012 needs a reset. The release candidate `2b6efcb` stops at `organizations/0003`, so its upgrade
+  applies 0004 to 0013 and `badges/0001` and `0002`.
+
+### Verification receipts (2026-12-01, at `b113ca3`)
+
+- Visual: 22 baselines at 375 px regenerated (`b113ca3`) and each reviewed. The 1280 baselines are
+  within the 1% tolerance and are unchanged. Clean Chromium visual runs: `59 passed` with one 5 s load
+  timeout (not a pixel diff), then `60 passed`. In the full shard run every screenshot passed; its one
+  axe failure is listed below. A later visual run that recorded the dev server's working directory
+  (`60 passed`) ran from this worktree. The earlier runs have no such record.
+- `make lint` exit 0. `make typecheck` exit 0 (270 files).
+- `make test` (SQLite) exit 0: `2758 passed, 54 skipped`.
+- `make test-postgres` on a fresh PostgreSQL 16 container exit 0: `2812 passed`.
+- `make frontend-qa` exit 0 (Biome, `tsc`, Vitest `452` tests in 32 files, `vite build`).
+  `make frontend-api-check` exit 0. `uv lock --check` exit 0. `makemigrations --check --dry-run` exit 0
+  (`No changes detected`). `make tutor-plugin` exit 0.
+- Upgrade from `2b6efcb` to HEAD on a fresh PostgreSQL 16 database, through the wrapper pointed at the
+  phase E worktree: every seeded count unchanged (users 8, organizations 4, memberships 17, events 7,
+  registrations 2, attendance 1) and `migrate --check` passed. `organizations/0013`, `badges/0001` and
+  `badges/0002` are recorded as applied.
+- Playwright Chromium, full run in three shards: `246 passed`, `2 skipped` (approval-only tests), and
+  one axe failure (check-in modal, light) that passed on both reruns. Approval spec with
+  `ENGAGE_E2E_EVENT_APPROVAL=all`: `3 passed`.
+- WebKit, full run in three shards (report only): `182 passed`, `0 failed`, `67 skipped` by design
+  (visual baselines 60, approval 3, waitlist 2, questions 1, series 1).
+
+### Follow-ups (not fixed)
+
+- Owner decisions still open: the `share_course_signals` filter, co-host counting, and the 1 to 4
+  suppression rule (see Decisions).
+- No course-space reports UI. `active_members` is approximate for past days.
+- Badges: the shared record shows the award id (a random UUID). Evidence still scans officer and
+  membership rows in Python, and can cite a voided check-in when the award still qualifies.
+- Flakes seen in this gate, not fixed:
+  - The `check-in-modal` axe check (light) once read the dialog mid-fade (foreground `#636568` on
+    `#cfd0d1`, contrast 3.78). It passed on both reruns. Fix: wait for the dialog's opacity to reach 1
+    before scanning.
+  - Two first-load timeouts on a 5 s heading wait: `my-record` (dark, 375) and `clubs` (canvas preset,
+    375). Both passed on rerun, and later runs passed them too.
+  - Event detail presets: the pre-mask visual run passed these screens against the old baseline, which
+    has no "Interested" button, while the current code renders that button for this seed. The
+    refreshed baselines include it, and later runs agree, including one monitored run whose dev server
+    on port 5173 ran from this worktree. The cause of the pre-mask result is not found, and that run's
+    dev-server port was not recorded. Playwright discards Vite's output, so the logs cannot show the
+    port.
+- `test_authenticated_pushes_are_rate_limited` did not fail in this gate (SQLite and PostgreSQL passed).
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
 **R1 — Course-aware layer.** DONE as **Stage 6** above.

@@ -16,7 +16,12 @@ and per-stage open items; this file records where work currently stands and how 
   waivers, event approval and co-hosting) is built on the local `phase-d` branch** (code at
   `da7e278`, not pushed; branched from `phase-c`). Its release gate ran on 2026-12-01 with one
   intermittent LTI rate-limit test failure (not reproduced; see follow-ups). Receipts and follow-ups
-  are in `IMPLEMENTATION_PLAN.md` under "Phase D". **Phase E is next.**
+  are in `IMPLEMENTATION_PLAN.md` under "Phase D".
+- **Phase E (staff and officer reports, involvement record sharing, badges phase 1) is built on the
+  local `phase-e` branch** (code at `b113ca3`, not pushed; branched from `phase-d`). Its release gate
+  passed on 2026-12-01 (Chromium, WebKit, both PostgreSQL and SQLite suites, upgrade check) with timing
+  flakes noted in follow-ups. Receipts and follow-ups are in `IMPLEMENTATION_PLAN.md` under "Phase E".
+  **Phase F is next.**
 - **Stages 0, 1, 2, 4, 6, 8, 9, and 10 are DONE. Stages 3, 5, and 7 remain PARTIAL** until
   live external staging tests, HTTPS remote install, and `v0.1.0` final release gates close.
 - **Preparing pre-release `v0.1.0-rc.2` (version bumped from `0.1.0-rc.1` to `0.1.0-rc.2`):**
