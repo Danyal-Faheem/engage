@@ -449,7 +449,7 @@ class MyInvolvementView(APIView):
                 user=user,
                 state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
             )
-            .select_related("organization__logo", "organization__cover")
+            .select_related("organization__logo", "organization__cover", "user", "term")
             .order_by("organization__name")
         )
         registrations = (
@@ -2379,7 +2379,7 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
             )
         return (
             Membership.objects.filter(user=user)
-            .select_related("organization__logo", "organization__cover", "user")
+            .select_related("organization__logo", "organization__cover", "user", "term")
             .order_by("organization__name")
         )
 

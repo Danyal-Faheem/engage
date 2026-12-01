@@ -32,7 +32,12 @@ from engage.events.services import (
 )
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
 from engage.lti.services import ROLE_PREFIX, _digest
-from engage.organizations.models import ContextOrganization, Membership, Organization
+from engage.organizations.models import (
+    ContextOrganization,
+    Membership,
+    Organization,
+    Term,
+)
 from engage.organizations.services import (
     create_membership_for_staff,
     create_organization,
@@ -2437,3 +2442,59 @@ def test_event_calendar_ics_download_and_visibility(
     # Non-UUID event primary key returns 404 (not 400)
     non_uuid_res = api_client.get("/api/v1/events/1234/calendar.ics", **member_headers)
     assert non_uuid_res.status_code == 404
+
+
+def _term_membership_for_query_count(
+    staff_user: User, learner_user: User, term: Term, index: int
+) -> None:
+    """Join the learner to a club whose membership is tied to a term, for query-count tests."""
+    org = create_organization(staff_user, slug=f"term-club-{index}", name=f"Term Club {index}")
+    membership = create_membership_for_staff(staff_user, org, learner_user)
+    Membership.objects.filter(pk=membership.pk).update(term=term)
+
+
+@pytest.mark.django_db
+def test_membership_list_query_count_does_not_grow_with_terms(
+    client: Any, django_assert_num_queries: Any, staff_user: User, learner_user: User
+) -> None:
+    """Each membership's term end is read from the term joined in the same query."""
+    today = timezone.localdate()
+    term = Term.objects.create(
+        name="Query Term", starts_on=today - timedelta(days=5), ends_on=today + timedelta(days=60)
+    )
+    headers = auth_header_for_user(learner_user)
+    for index in range(3):
+        _term_membership_for_query_count(staff_user, learner_user, term, index)
+    with CaptureQueriesContext(connection) as baseline:
+        assert client.get("/api/v1/memberships/", **headers).status_code == 200
+
+    for index in range(3, 10):
+        _term_membership_for_query_count(staff_user, learner_user, term, index)
+    with django_assert_num_queries(len(baseline.captured_queries)):
+        res = client.get("/api/v1/memberships/", **headers)
+    assert res.status_code == 200
+    assert res.json()["count"] == 10
+
+
+@pytest.mark.django_db
+def test_my_involvement_query_count_does_not_grow_with_terms(
+    client: Any, django_assert_num_queries: Any, staff_user: User, learner_user: User
+) -> None:
+    """The involvement page reads each membership's term end without a query per membership."""
+    today = timezone.localdate()
+    term = Term.objects.create(
+        name="Involvement Term",
+        starts_on=today - timedelta(days=5),
+        ends_on=today + timedelta(days=60),
+    )
+    headers = auth_header_for_user(learner_user)
+    for index in range(3):
+        _term_membership_for_query_count(staff_user, learner_user, term, index)
+    with CaptureQueriesContext(connection) as baseline:
+        assert client.get("/api/v1/me/involvement/", **headers).status_code == 200
+
+    for index in range(3, 10):
+        _term_membership_for_query_count(staff_user, learner_user, term, index)
+    with django_assert_num_queries(len(baseline.captured_queries)):
+        res = client.get("/api/v1/me/involvement/", **headers)
+    assert res.status_code == 200
