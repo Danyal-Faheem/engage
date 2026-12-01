@@ -7,6 +7,7 @@ import logging
 import uuid
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import islice
 from typing import Any, cast
 
@@ -2027,7 +2028,7 @@ def link_external_users_for(account: ProviderAccount) -> int:
             pass
 
     for course_id in relink_course_ids:
-        transaction.on_commit(lambda course_id=course_id: _reconcile_linked_course(course_id))
+        transaction.on_commit(partial(_reconcile_linked_course, course_id))
 
     return updated_count
 
