@@ -155,6 +155,17 @@ const SCREENS: Screen[] = [
     mask: (page) => [page.getByRole("region", { name: "Calendar" }).locator(".font-mono")],
   },
   {
+    name: "my-record",
+    persona: "Learner",
+    open: async (page) => {
+      await page.goto("/me/record");
+      await expect(
+        page.getByRole("heading", { name: "Your involvement record", exact: true }),
+      ).toBeVisible();
+      await settle(page);
+    },
+  },
+  {
     name: "new-club",
     persona: "Admin",
     open: async (page) => {
