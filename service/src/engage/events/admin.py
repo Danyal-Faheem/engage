@@ -547,7 +547,7 @@ class EventReviewAdmin(ReadOnlyEventAdmin):
 
 @admin.register(EventHost)
 class EventHostAdmin(ReadOnlyEventAdmin):
-    """Read-only list of co-hosting clubs, for support. Officers and staff change them in the app."""
+    """Read-only list of co-hosting clubs. Officers and staff change them in the app."""
 
     list_display = ("event", "organization", "role", "created_at")
     list_select_related = ("event", "organization")
