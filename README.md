@@ -284,6 +284,8 @@ All settings are driven via environment variables.
 | `ENGAGE_CACHE_URL` | String | `""` | Optional `redis://` or `rediss://` cache URL. When set, configures Django's `RedisCache` backend (takes precedence over `ENGAGE_CACHE_DIR`). |
 | `ENGAGE_CACHE_DIR` | Path | `""` | Optional directory path for Django's `FileBasedCache` (`MAX_ENTRIES=10000`). Must be an absolute path without `..` segments, not a symlink, owned by the running UID, and restricted to mode `0700` (no group/world permissions). When neither `ENGAGE_CACHE_URL` nor `ENGAGE_CACHE_DIR` is set and `DJANGO_DEBUG=0`, Engage defaults to `DatabaseCache` (`engage_cache`, created by `manage.py createcachetable`); under `DJANGO_DEBUG=1`, it uses `LocMemCache`. |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
+| `ENGAGE_MEDIA_BACKEND` | String | `filesystem` | Where uploaded club images are stored: `filesystem` (files under `ENGAGE_MEDIA_ROOT`, served at `/media/` by the app) or `s3` (django-storages, bucket from `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME` and `AWS_S3_ENDPOINT_URL`, objects under `media/`). The `s3` backend is not covered by the automated tests. |
+| `ENGAGE_MEDIA_ROOT` | Path | `<ENGAGE_BASE_DIR>/media` | Directory for uploaded images when `ENGAGE_MEDIA_BACKEND=filesystem`. The image sets `/app/media`, and Compose and Tutor mount a volume there. Must be writable by the app user. |
 | `ENGAGE_SPA_DIR` | Path | `""` | Optional path to a pre-built SPA directory (`index.html` + `assets/`) used as a fallback when `frontend/dist` is absent (for example, `/app/spa` inside the Docker image). |
 | `ENGAGE_THEME_PRESET` | String | `neutral` | Optional UI theme preset override (`neutral`, `openedx`, `moodle`, `canvas`). Defaults to auto-detection from enabled connectors or `neutral`. |
 | `ENGAGE_BRAND_NAME` | String | `Engage` | Institution brand name displayed in the header, login page, and accessibility statement. |
@@ -358,6 +360,8 @@ Login providers configured via Django admin, `engage_seed`, or the Moodle Connec
 | `ENGAGE_THROTTLE_SAML_ACS` | String | `60/min` | Per-client budget of **failed** `POST /auth/saml/acs/<provider_id>/` attempts, counted the same way as `ENGAGE_THROTTLE_AUTH_CALLBACK`, including the exception for a live sign-in attempt bound to this browser's flow cookie. |
 | `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. |
 | `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`) and personal data exports (`GET /api/v1/me/export/`). |
+
+Image uploads (`POST /api/v1/media/`) use a fixed scope, `media_upload`, of `20/hour` per client, set in `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`.
 
 - **Audit log:** `engage.audit.AuditEvent` is append-only (updates are refused, admin is read-only) and records membership decisions/role changes, event status transitions, check-in PIN rotations (never the PIN itself), attendance void/restore/CSV export, LTI identity link/unlink, login provider/registration/connector admin changes, and Moodle platform connect pushes. Officers and staff can read an organization's scoped activity via `GET /api/v1/organizations/<id>/audit-events/`.
 - **Observability:** `RequestObservabilityMiddleware` binds a correlation `X-Request-ID` (accepting incoming `X-Request-ID` only when `ENGAGE_TRUST_PROXY=1`), echoes `X-Request-ID` on responses, scrubs bearer tokens, cookies, OAuth codes/tokens, SAML responses, secrets, and PINs from logs, and exposes `/metrics` with queue depth/oldest-age gauges, sync failure counts, login failure counters, and HTTP request latency histograms. Note that DB-backed metrics (`engage_queue_depth`, `engage_queue_oldest_age_seconds`, `engage_sync_failures_total`) are cluster-wide across Gunicorn workers, whereas `engage_login_failures_total` and `engage_http_request_duration_seconds` are per-worker in-process counters/histograms unless running `GUNICORN_WORKERS=1`.
@@ -897,7 +901,13 @@ If restoring onto a brand-new empty Postgres volume (before `engage-init` has cr
 
 #### Media & File Assets
 
-Engage does not currently support user file uploads (such as uploaded club avatars or banners; planned for Phase C4). Organization images currently reference external URLs only, so no persistent media upload volume is required yet.
+Officers can upload a club logo and cover image. The uploads are re-encoded to WebP (PNG if the Pillow build cannot write WebP), so the files are not the originals and carry no EXIF or other metadata. They are referenced from the database, so **back them up with the database dump**; a restored database without its media files shows broken images.
+
+- **Compose:** the `engage-media` named volume, mounted at `/app/media`. Back it up with `docker run --rm -v engage_engage-media:/media -v "$PWD":/backup alpine tar -czf /backup/engage-media.tgz -C /media .`, or with whatever volume backup tool you use. The volume name has the Compose project prefix (`engage_` by default).
+- **Tutor:** the `data/engage-media` directory under the Tutor data root (`tutor config printroot`, then `data/`). Copy it with the `data/engage-postgres` directory.
+- **S3 (`ENGAGE_MEDIA_BACKEND=s3`):** back up the bucket's `media/` prefix. Files are public-read by URL, so the bucket policy must allow `s3:GetObject` on that prefix.
+
+Files are written by the web service and deleted by the purge job (`engage_purge_expired`, which runs in the worker). Both need write access to the directory. Images that no club uses are deleted 30 days after they were replaced or, if never used, 30 days after upload.
 
 ---
 
