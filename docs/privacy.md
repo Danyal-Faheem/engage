@@ -132,6 +132,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | Django session (`django.contrib.sessions`) | Expired rows deleted by `engage_purge_expired`. An erased user's sessions stop authenticating at once, before any purge. | `SESSION_COOKIE_AGE` (8 hours) |
 | Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
 | Catalogue rows that were never tracked | No rule. | None |
+| Analytics rollups (`CampusDailyStats`, `OrgDailyStats`) | Daily counts per campus and per organization. They hold no user reference, and no rule deletes them. Operators who need a purge must add one. | None |
 
 Differences from the implementation plan (section 6.12):
 
@@ -223,6 +224,16 @@ Engage supports both self-service personal data export/deletion and operator era
 - **What is shown:** the club, its bucket and a reason (`course` or `program`). No peer is named or identified.
 - **Who counts as a peer:** a learner with an active enrolment in a course that the viewer is actively enrolled in, or in any course of a program the viewer is actively enrolled in. The peer's account must be linked and must have sharing on. The My Involvement copy says "people in your courses". For program peers, that is not accurate, so record it as a gap in your notice.
 - **Limits of the threshold:** it is a minimum count, not an anonymity guarantee. A bucket still tells the viewer that at least that many people in their courses or programs joined the club. Decide whether that suits your institution, and raise the threshold if it does not.
+
+### 8.1 Analytics reports
+
+- **What is stored:** one row per campus-local day for the whole campus, and one per day for each organization (clubs and course spaces). Each row holds counts only: events held, RSVPs, check-ins, unique students, first-time students, new and active memberships, and no-shows. No row holds a user, and no export or erasure step is needed for it.
+- **Who reads them:** campus staff read the campus report. Officers, and course-space managers, read their own organization's report. Students and ordinary members get 403. Course spaces follow the same manager rule as the roster and the attendance summary.
+- **Small numbers:** a count from 1 to 4 about students is returned as null with `suppressed: true`, and the screens and CSV files show it as `<5`. This covers per-event RSVPs and check-ins, repeat attendees, clubs by check-ins, and events by category. Campus totals are not suppressed. A total minus the visible rows can still reveal a small hidden count, and the reports do not add complementary suppression to prevent that.
+- **Opt-out in course spaces:** learners who have turned off course signals (`share_course_signals`) are left out of course-space counts, both in the rollups and in the live queries. The existing course attendance summary and rosters do not apply this switch. Decide whether they should.
+- **Membership figures:** Engage keeps no membership history. Membership counts use the current active memberships and their join dates. A past day's figure can therefore differ from the figure at the time, and a membership that ended before the rollup is not counted on earlier days.
+- **Recent days move:** rollups for the last seven complete days are recomputed hourly, so a late check-in or a voided attendance reaches the reports. Older days are not recomputed except by `engage_rollup_stats`.
+- **CSV downloads** share the export budget of five per hour per user, and the JSON report does not use it.
 
 ## 9. Your obligations as the operator
 
