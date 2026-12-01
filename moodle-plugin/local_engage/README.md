@@ -10,6 +10,20 @@ described in INSTALL.md section 3a: `classes/connect_wizard.php` holds its logic
 `classes/pusher.php` signs the credential push with `mod_lti`'s platform key
 (`jwks_helper::get_private_key()`, audience = the Engage tool's `lti_types.clientid`).
 
+## Operating notes
+
+- **Connect and disconnect.** Finish setup and rotation push the credentials to Engage. Disconnect
+  revokes the token and deletes the OAuth client locally, then sends a signed notice to
+  `POST /lti/platform/disconnect/` on a best-effort basis. Engage turns off the paired Moodle
+  sign-in provider and connector when it answers 2xx with `disconnected`; the registration stays
+  enabled. If the notice fails, the page says so and Engage staff turn the sign-in provider and
+  connector off there.
+- **Sync timing.** A wizard-created connector syncs every 6 hours (`sync_interval`), and a user's
+  sign-in queues a sync of that user's tracked courses (at most once per course every 5 minutes).
+  **Sync now** on the Connector admin page and `engage_sync --once` run one immediately.
+- **Students.** A student appears in a course space after the first sign-in to Engage, because a
+  membership needs an Engage account.
+
 ## Spike findings (Stage 7.0)
 
 Run 2026-11-03 against moodle-docker with Moodle 4.5.15+ (PHP 8.3) and 5.3+ (PHP 8.3) on

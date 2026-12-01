@@ -32,7 +32,10 @@ Open *Site administration > Server > Connect to Engage* (needs `moodle/site:conf
    "waiting for approval": press **Check again**, or enable the scheduled task "Retry sending
    credentials to Engage" (disabled by default).
 4. **Rotate credentials** issues a new token (and OAuth secret) and pushes it. **Disconnect**
-   revokes the token; ask Engage staff to disable the registration in Engage.
+   revokes the token and tells Engage, which turns off this site's sign-in provider and connector;
+   the registration stays enabled. If Engage cannot be reached, ask Engage staff to turn off the
+   sign-in provider and connector there. After a successful notice, **Finish setup** turns them
+   back on.
 
 The web service token stays in Moodle's token table and the OAuth secret in `local_oauth2`; the
 plugin config keeps only the wizard state. Moodle's HTTP security settings apply to the push, so a
