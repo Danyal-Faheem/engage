@@ -1,0 +1,14 @@
+# Architecture & Product Scope
+
+Engage keeps these boundaries:
+
+- **Single Institution per Installation**: Engage is not a multi-tenant SaaS. Each college or university hosts its own isolated instance and database, so student records stay on infrastructure the institution runs.
+- **Unified Identity Lifecycle**: Standalone web logins authenticate directly against the institution's LMS or upstream identity provider via OAuth 2.0. When an instructor or student launches Engage from an LMS course over LTI 1.3, the platform binds the launch subject `(registration, sub)` to their authenticated account.
+- **Course-Aware Spaces & Residential Clubs**: Campus organizations can exist as independent student life clubs or bind dynamically to academic course contexts, cohorts, and learning spaces.
+- **Audited Membership & Capacity Locking**: Membership rosters maintain clear roles (`officer`, `member`), approval workflows, and append-only audit histories. Event capacity changes use strict pessimistic row locks (`SELECT FOR UPDATE`) inside atomic database transactions to prevent race conditions and overbooking.
+- **Hardware-Free Attendance & Check-In**: Supports walk-in attendance, roster RSVPs, rotating event PINs with constant-time verification (`secrets.compare_digest`), QR check-in with a room code that rotates every 30 seconds and signed attendee passes scanned by officers, rate-limited check-in attempts (10/min), and personalized iCalendar (`.ics`) subscription feeds.
+- **Involvement Record & Sharing**: Students see their clubs, attended events and officer seats by term at `/me/record`, with a print view. A learner can share a read-only link (up to five live at a time). Only a hash of the link token is stored, and the public page is not indexed or cached.
+- **Staff & Officer Reports**: Daily campus and organization rollups, built by the background worker, feed `/manage/reports` for staff and `/clubs/<slug>/reports` for officers. Campus breakdowns hide counts of 1 to 4.
+- **Badges**: Staff define badge classes and rules in the Django admin. A daily job in the worker evaluates them (`service/src/engage/jobs/worker.py`), awards badges and notifies each learner who receives one. Awards appear on the involvement record and in `GET /api/v1/me/badges/`.
+- **Installable, Offline App Shell Only**: The web app installs to a home screen and opens with no network, but only its app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device, so a shared computer shows nothing from the previous learner. Web push alerts need the VAPID settings below.
+- **Top-Level Window Execution**: Engage runs in top-level browser tabs rather than embedded LMS iframes, safeguarding user sessions against modern browser third-party cookie restrictions (Chrome Privacy Sandbox, Apple Safari ITP, Firefox ETP).

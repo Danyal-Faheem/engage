@@ -438,18 +438,18 @@ def test_signature_helper_is_hmac_sha256_over_timestamp_and_body() -> None:
     assert sign_webhook_body("s3cret", b'{"a":1}', 1700000000) == expected
 
 
-README_PATH = Path(__file__).resolve().parents[2] / "README.md"
+DOC_PATH = (
+    Path(__file__).resolve().parents[2] / "docs" / "integrations" / "api-tokens-and-webhooks.md"
+)
 
 
 def _readme_section() -> str:
-    """Return the README section that documents API tokens and webhooks.
+    """Return the API tokens and webhooks guide, which holds the webhook contract.
 
     Returns:
-        The Markdown of that section.
+        The Markdown of that guide.
     """
-    text = README_PATH.read_text(encoding="utf-8")
-    start = text.index("## API tokens and webhooks")
-    return text[start : text.index("## Operations & Maintenance Runbook", start)]
+    return DOC_PATH.read_text(encoding="utf-8")
 
 
 def _readme_verifier() -> Callable[[str, str, bytes], bool]:
@@ -461,7 +461,7 @@ def _readme_verifier() -> Callable[[str, str, bytes], bool]:
     block = re.search(r"```python\n(.*?)```", _readme_section(), re.DOTALL)
     assert block is not None
     namespace: dict[str, Any] = {}
-    exec(compile(block.group(1), str(README_PATH), "exec"), namespace)  # noqa: S102
+    exec(compile(block.group(1), str(DOC_PATH), "exec"), namespace)  # noqa: S102
     verifier: Callable[[str, str, bytes], bool] = namespace["verify_engage_signature"]
     return verifier
 

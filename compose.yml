@@ -166,5 +166,5 @@ services:
 
 volumes:
   postgres-data:
-  # Uploaded club logos and covers. Back this up with the database; see README "Media & File Assets".
+  # Uploaded club logos and covers. Back this up with the database; see docs/operations.md, "Media & File Assets".
   engage-media:

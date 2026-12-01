@@ -3,8 +3,7 @@
 Companion plugin for [Engage](../../README.md). Licence: **GPL-3.0-or-later** (the Engage service
 itself is AGPL-3.0; the two programs only talk over HTTP and LTI and share no code).
 
-Installation and operation are described in [INSTALL.md](INSTALL.md) and in the "Moodle" section
-of the [repository README](../../README.md). This file holds the **Stage 7.0 spike findings**
+Installation and operation are described in [INSTALL.md](INSTALL.md) and in the [Moodle guide](../../docs/lms/moodle.md). This file holds the **Stage 7.0 spike findings**
 that the design rests on. The browser setup wizard (*Server > Connect to Engage*, Stage 7.10) is
 described in INSTALL.md section 3a: `classes/connect_wizard.php` holds its logic and
 `classes/pusher.php` signs the credential push with `mod_lti`'s platform key

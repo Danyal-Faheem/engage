@@ -81,7 +81,7 @@ compose-config:
 tutor-plugin:
 	uv run --package tutor-contrib-engage python -c 'import tutorengage.plugin'
 
-# Local Moodle + Engage stack (see README "Local Moodle for development"). MOODLE_BRANCH picks 4.5 or 5.3.
+# Local Moodle + Engage stack (see docs/lms/moodle.md, "Local Moodle for development"). MOODLE_BRANCH picks 4.5 or 5.3.
 MOODLE_BRANCH ?= MOODLE_405_STABLE
 moodle-dev:
 	scripts/moodle-dev.sh up --branch $(MOODLE_BRANCH)

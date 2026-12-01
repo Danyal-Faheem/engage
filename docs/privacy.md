@@ -141,7 +141,7 @@ Differences from the implementation plan (section 6.12):
 
 - The plan says an external user with a linked account stays "until the user is deleted". The code keeps the row until 30 days after `last_seen_at` once the link is gone, because `ExternalUser.user` is set to null when a user is deleted.
 - The plan has no rule for untracked courses, disabled connectors, or catalogue rows. The code has none either, so these rows are kept until a purge command runs.
-- The plan says `engage_purge_expired` is run by a daily cron. The README's example is hourly. Either meets the rules, which are measured in days.
+- The plan says `engage_purge_expired` is run by a daily cron. The example in [operations](operations.md#periodic-maintenance-engage_purge_expired) is hourly. Either meets the rules, which are measured in days.
 
 Other facts: deletions run in batches of 500 rows, each in its own transaction. `ExternalUser.last_seen_at` is refreshed at most once a day, which is harmless against a 30-day window.
 
@@ -258,7 +258,7 @@ Engage supports both self-service personal data export/deletion and operator era
 6. Keep the connector secret out of shared configuration and shared logs. Rotate it if it has been shared.
 7. Run `engage_doctor` with network checks after setup and after each upgrade.
 8. Confirm a sync worker is running: `engage-worker` under Tutor, or your own process elsewhere.
-9. Run `engage_purge_expired` regularly. The README's hourly cron entry does this.
+9. Run `engage_purge_expired` regularly. The hourly cron entry in [operations](operations.md#periodic-maintenance-engage_purge_expired) does this.
 10. When someone leaves or asks for erasure, remove them in the LMS first, then run `engage_forget_lms_user` with `--dry-run`, then without it.
 11. When you decommission an LMS, run `engage_connector_purge` with `--dry-run`, then without it, then remove the LMS application and user.
 12. Review untracked courses and disabled connectors yourself. No retention rule removes their rows.

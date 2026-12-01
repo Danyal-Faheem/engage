@@ -8,7 +8,7 @@
 
 - **Automated Service Management**: Runs Engage and its dedicated PostgreSQL database within the Tutor environment (`dev` and `local`).
 - **Background Worker**: Runs `engage_worker --loop` as an `engage-worker` service in `dev` and `local`, processing course sync jobs, LTI AGS score passbacks, durable background jobs, outbound emails, and periodic expired-row purging.
-- **Zero-Touch LTI 1.3 Auto-Configuration**: Automatically generates Open edX RSA 2048 keys, configures `Lti1p3Passport` in LMS, and registers Open edX as a trusted platform in Engage during platform initialization.
+- **Automatic LTI 1.3 configuration**: Automatically generates Open edX RSA 2048 keys, configures `Lti1p3Passport` in LMS, and registers Open edX as a trusted platform in Engage during platform initialization.
 - **Demo Course Import CLI**: Provides a single CLI command (`tutor engage import-demo-course`) to bundle, upload, and import an Engage showcase course directly into Open edX Studio and LMS.
 
 ---
@@ -173,7 +173,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_VAPID_PUBLIC_KEY` | `""` | Web Push public key, rendered on `engage` and `engage-worker`. Empty keeps push off. See "Web push" below. |
 | `ENGAGE_VAPID_PRIVATE_KEY` | `""` | Web Push private key, rendered on `engage` and `engage-worker`. Secret, written into the compose files like `SMTP_PASSWORD`. |
 | `ENGAGE_VAPID_SUBJECT` | `mailto:{{ CONTACT_EMAIL }}` | Contact URL sent to the push services with each push. |
-| `ENGAGE_PUBLIC_CALENDAR` | `false` | Serves the campus-wide and per-club calendar feeds without a sign-in when `true`. Rendered as `ENGAGE_PUBLIC_CALENDAR=1` on `engage` in `local`. Only published, listed, campus-audience events that have not ended appear. See the Calendar feeds section of the main README. |
+| `ENGAGE_PUBLIC_CALENDAR` | `false` | Serves the campus-wide and per-club calendar feeds without a sign-in when `true`. Rendered as `ENGAGE_PUBLIC_CALENDAR=1` on `engage` in `local`. Only published, listed, campus-audience events that have not ended appear. See [`docs/features/calendar-feeds.md`](../docs/features/calendar-feeds.md). |
 | `ENGAGE_TRUSTED_PROXY_COUNT` | `1` | `X-Forwarded-For` entries between clients and Engage, Tutor's Caddy included. Rendered on `engage` and `engage-worker` in `local`. `1` is right for the default Caddy edge; with `ENABLE_WEB_PROXY=false`, add one per proxy in front of Caddy. See [Reverse proxies](#reverse-proxies-and-engage_trusted_proxy_count). |
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |
 | `ENGAGE_LTI_PASSPORT_ID` | Random UUID per install (`{{ 4\|uuid }}`) | UUID of the Open edX `Lti1p3Passport`. |

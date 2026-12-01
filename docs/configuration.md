@@ -1,0 +1,116 @@
+# Configuration Reference
+
+All settings are driven via environment variables.
+
+## Core & Security
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `DJANGO_SECRET_KEY` | String | *Required in Prod* | High-entropy cryptographic secret for signing cookies, CSRF tokens, and session data. Rejects default/insecure values when `DJANGO_DEBUG=0`. |
+| `DJANGO_DEBUG` | Boolean | `0` | Debug mode. Must be `0` or `False` in production. Enables detailed error traces and dev secret fallbacks when `1`. |
+| `DATABASE_URL` | String | *Required in Prod* | PostgreSQL connection string (`postgresql://user:pass@host:port/dbname`). Required when `DJANGO_DEBUG=0`. |
+| `DATABASE_ADMIN_URL`| String | `""` | Superuser connection string used by `ensure_db_role.py` during initialization to create the application database and role. |
+| `APP_PUBLIC_HOSTS` | Comma-list | `localhost,127.0.0.1` | Allowed HTTP Host headers (`ALLOWED_HOSTS`). Validates request authority against host poisoning. |
+| `CSRF_TRUSTED_ORIGINS` | Comma-list | Auto-derived | Origins permitted to perform POST/PUT requests (e.g. `https://engage.institution.edu`). Automatically derived from `APP_PUBLIC_HOSTS` if omitted. |
+| `ENGAGE_TRUST_PROXY`| Boolean | `0` | Set to `1` when deployed behind a TLS-terminating reverse proxy (Caddy, Nginx, ALB). Configures `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`. `compose.yml` defaults this to `${ENGAGE_TRUST_PROXY:-1}`; set `ENGAGE_TRUST_PROXY=0` when exposing Compose directly on plain HTTP without a reverse proxy. |
+| `ENGAGE_TRUSTED_PROXY_COUNT` | Integer | `1` | Number of reverse proxies that append to `X-Forwarded-For`; must be at least `1`, validated at startup. Used only when `ENGAGE_TRUST_PROXY=1`: the client address is the entry this many places from the right. If the header has fewer entries than this count, the connection address (`REMOTE_ADDR`) is used instead. API throttles and auth rate limits use the same client resolution, so both identify a client the same way. DRF `NUM_PROXIES` is not used for this. |
+| `ENGAGE_ALLOW_INSECURE_DEV` | Boolean | `0` | Dev-only safety latch. Allows built-in placeholder secrets only when paired with `DJANGO_DEBUG=1`. Strictly blocked in production. |
+| `ENGAGE_INSECURE_LOCAL` | Boolean | `0` | Development/local-only flag letting session, CSRF, and LTI correlation cookies omit `Secure` over plain `http://` when `DJANGO_DEBUG=0` (for example, plain-HTTP local Tutor). Also adds `http://` entries to auto-generated `CSRF_TRUSTED_ORIGINS` and drops LTI correlation cookies from `SameSite=None` to `SameSite=Lax` (requiring LMS and Engage to be same-site). Refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`; warned by `engage_doctor`. |
+| `ENGAGE_SECRETS_KEY` | Fernet key(s) | none; **required** | Encrypts event check-in PINs and room-code secrets, and the connector and login-provider secrets kept in the database (the Moodle connect wizard stores its web-service token and OAuth client secret this way). Personal calendar feed links are kept encrypted too, so My activity can show them again; without the key, a new link is shown once only. `engage_doctor` fails while it is unset or invalid, and check-in refuses until it is set. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Tutor generates it on `tutor config save`. A comma-separated list rotates keys: the first encrypts, all decrypt. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up with the database**: without it the stored secrets cannot be read. |
+| `ENGAGE_PUBLIC_CALENDAR` | Boolean | `0` | Serves campus-wide and per-club calendar feeds with no sign-in: `GET /api/v1/calendar/campus.ics` and `GET /api/v1/calendar/clubs/<slug or id>.ics`. They list only published, campus-audience events of listed clubs that have not ended, and cache for five minutes. Off returns `404`. Anyone with a URL can read these events, so enable it only when the institution wants them public. |
+| `ENGAGE_CLUB_APPLICATIONS` | String | `open` | Who may start a club application. `open` lets any active user start one; `staff_only` lets only campus staff apply, and the `Start a club` entry then shows only to staff. Any other value stops the app from starting. |
+| `ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS` | Integer | `3` | Confirmed founders a club application needs before it can be sent for review. The submitter counts as one, and each other founder confirms on their own account. |
+| `ENGAGE_CLUB_RENEWAL_GRACE_DAYS` | Integer | `30` | Days a club has to renew after its term's renewal window opens. The window opens once per term, and the grace period runs from the later of the term's first day and that opening. A club with no approved or submitted renewal after the grace period becomes inactive: hidden from the directory, with its data kept, and it can still renew late. Read by the worker, so set it on the worker as well. |
+| `ENGAGE_CACHE_URL` | String | `""` | Optional `redis://` or `rediss://` cache URL. When set, configures Django's `RedisCache` backend (takes precedence over `ENGAGE_CACHE_DIR`). |
+| `ENGAGE_CACHE_DIR` | Path | `""` | Optional directory path for Django's `FileBasedCache` (`MAX_ENTRIES=10000`). Must be an absolute path without `..` segments, not a symlink, owned by the running UID, and restricted to mode `0700` (no group/world permissions). When neither `ENGAGE_CACHE_URL` nor `ENGAGE_CACHE_DIR` is set and `DJANGO_DEBUG=0`, Engage defaults to `DatabaseCache` (`engage_cache`, created by `manage.py createcachetable`); under `DJANGO_DEBUG=1`, it uses `LocMemCache`. |
+| `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
+| `ENGAGE_MEDIA_BACKEND` | String | `filesystem` | Where uploaded club images are stored: `filesystem` (files under `ENGAGE_MEDIA_ROOT`, served at `/media/` by the app) or `s3` (django-storages, bucket from `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME` and `AWS_S3_ENDPOINT_URL`, objects under `media/`). The `s3` backend is not covered by the automated tests. |
+| `ENGAGE_MEDIA_ROOT` | Path | `<ENGAGE_BASE_DIR>/media` | Directory for uploaded images when `ENGAGE_MEDIA_BACKEND=filesystem`. The image sets `/app/media`, and Compose and Tutor mount a volume there. Must be writable by the app user, which is UID 999 in the image (the same UID as before the image pinned it). |
+| `ENGAGE_SPA_DIR` | Path | `""` | Optional path to a pre-built SPA directory (`index.html` + `assets/`) used as a fallback when `frontend/dist` is absent (for example, `/app/spa` inside the Docker image). |
+| `ENGAGE_THEME_PRESET` | String | `neutral` | Optional UI theme preset override (`neutral`, `openedx`, `moodle`, `canvas`). Defaults to auto-detection from enabled connectors or `neutral`. |
+| `ENGAGE_BRAND_NAME` | String | `Engage` | Institution brand name displayed in the header, login page, and accessibility statement. |
+| `ENGAGE_VAPID_PUBLIC_KEY` | String | `""` | Web Push public key (P-256, base64url). Set together with the private key and subject, or push stays off. Generate a pair with `manage.py engage_generate_vapid_keys`. Browsers subscribe with it; it is not secret. |
+| `ENGAGE_VAPID_PRIVATE_KEY` | String | `""` | Web Push private key (base64url scalar). **Secret.** Changing the pair makes every device allow push again on its next visit. |
+| `ENGAGE_VAPID_SUBJECT` | String | `""` | Contact for the push services, `mailto:` or `https:` URL, sent in each push. Required with the keys. |
+| `ENGAGE_BRAND_PRIMARY_COLOR` | Hex color | `""` | Optional `#RRGGBB` primary brand color override (checked for contrast at startup/resolve). |
+| `ENGAGE_BRAND_LOGO_URL` | URL/Path | `""` | Optional `https://` URL or `/static/...` path to an institution logo displayed in the header. |
+| `ENGAGE_LTI_VALIDATOR` | String | `pyjwt` | Inbound LTI 1.3 `id_token` validator mode: `pyjwt` (native PyJWT validator, default), `dual` (validates with PyJWT and shadow-logs any PyLTI1p3 discrepancies), or `pylti1p3` (legacy rollback). |
+
+## Web Server & Concurrency
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `GUNICORN_WORKERS` | Integer | `3` | Number of Gunicorn worker processes. Standard recommendation: `(2 * CPU_CORES) + 1`. |
+| `GUNICORN_TIMEOUT` | Integer | `30` | Worker request timeout in seconds. Requests exceeding this duration are gracefully terminated. |
+
+## Email & Notifications
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `ENGAGE_EMAIL_BACKEND` | String | `django.core.mail.backends.smtp.EmailBackend` | Django email backend class path. |
+| `EMAIL_HOST` | String | `localhost` | Outbound SMTP server hostname. |
+| `EMAIL_PORT` | Integer | `25` | Outbound SMTP port (e.g., 25, 587, 465). |
+| `EMAIL_HOST_USER` | String | `""` | SMTP authentication username. |
+| `EMAIL_HOST_PASSWORD` | String | `""` | SMTP authentication password. |
+| `EMAIL_USE_TLS` | Boolean | `0` | Enable explicit STARTTLS encryption. |
+| `EMAIL_USE_SSL` | Boolean | `0` | Enable implicit SSL/TLS encryption. |
+| `DEFAULT_FROM_EMAIL` | String | `engage@localhost` | Sender email address for system emails and notifications. |
+| `EMAIL_TIMEOUT` | Integer | `5` | Socket timeout in seconds for SMTP server communication. |
+
+## Authentication & Login Providers
+
+Login providers, set up in Django admin or by the Moodle Connect wizard, have one of these kinds: **Open edX OAuth2** (`openedx`), **Moodle OAuth2** (`moodle`), **Moodle 5.3+ core OAuth 2** (`moodle_core`, new 5.3+ sites only; see [the Moodle guide](lms/moodle.md#sign-in-options)), **Canvas OAuth2** (`canvas`), generic **OIDC** (`oidc`), and **SAML 2.0** (`saml`). They are stored as `LoginProvider` rows. OAuth2/OIDC providers read their client secrets from environment variables matching `LoginProvider.client_secret_env` (or encrypted secrets persisted by the Moodle Connect wizard); SAML providers use certificate-based XML signature validation with no client secret.
+
+| Variable | Type | Description |
+|---|---|---|
+| `ENGAGE_OAUTH_OPENEDX_SECRET` | String | Example env var referenced by `LoginProvider.client_secret_env` for Open edX OAuth2 sign-on (and analogous secrets for Moodle, Canvas, or OIDC). |
+
+## Storage & Static Assets
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `STATIC_STORAGE_BACKEND` | String | `whitenoise` | Storage engine for static files: `whitenoise` (compressed manifest), `s3` (AWS S3 storage), or `reverse_proxy`. |
+| `AWS_ACCESS_KEY_ID` | String | `""` | AWS IAM access key ID (when `STATIC_STORAGE_BACKEND=s3`). |
+| `AWS_SECRET_ACCESS_KEY` | String | `""` | AWS IAM secret access key. |
+| `AWS_STORAGE_BUCKET_NAME`| String | `""` | Target AWS S3 bucket name. |
+| `AWS_S3_REGION_NAME` | String | `""` | AWS region name (e.g. `us-east-1`). |
+| `AWS_S3_ENDPOINT_URL` | String | `""` | Custom S3 endpoint URL for S3-compatible object stores (MinIO, Cloudflare R2, Ceph). |
+
+## Course Data & Recommendations
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `ENGAGE_SYNC_RETENTION_DAYS` | Integer | `30` | Days kept after an enrolment ends, a sync job finishes, an unlinked roster user is last seen, or an archived course is last updated, before `engage_purge_expired` deletes the row. |
+| `ENGAGE_SYNC_MAX_ENROLLMENTS` | Integer | `50000` | Largest roster one course sync reads. A larger course fails with `too_large` and is not fetched in full. |
+| `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
+| `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
+| `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses and every URL sent during Dynamic Registration. Set it to the public HTTPS address of Engage. It must be an origin: no path, query, fragment or credentials, or the process refuses to start. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking and a `not_configured` error for registration, and `engage_doctor` fails. |
+| `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
+
+## Audit, Observability & Rate Limiting
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `ENGAGE_AUDIT_RETENTION_DAYS` | Integer | `730` | Days to keep append-only `AuditEvent` records before `engage_purge_expired` purges them. |
+| `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` | Integer | `90` | Days after an event ends before `engage_purge_expired` deletes its RSVP answers. |
+| `ENGAGE_EVENT_APPROVAL` | String | `none` | Which events an officer publishes go to staff review first. `none`: publish goes live at once. `campus_audience`: campus events wait for review; members-only events do not. `all`: every officer-published event waits. Staff publishing always skips review. Changing the value affects publishes made after the change, not events already waiting. |
+| `ENGAGE_LOG_FORMAT` | String | `text` | Console log format: `text` or `json` (structured single-line JSON with `request_id` and sensitive-data scrubbing). |
+| `ENGAGE_LOG_LEVEL` | String | `INFO` | Root and application log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
+| `ENGAGE_SENTRY_DSN` | String | `""` | Optional Sentry DSN. Initializes Sentry with `send_default_pii=False` and `before_send` scrubbing of cookies, `Authorization`, `X-CSRFToken`, tokens, and PINs when `sentry-sdk` is installed. |
+| `ENGAGE_METRICS_TOKEN` | String | `""` | Static bearer token protecting `GET /metrics` (Prometheus `text/plain; version=0.0.4`). Empty disables `/metrics` (`404`). |
+| `ENGAGE_THROTTLE_USER` | String | `300/min` | Default DRF rate limit for authenticated API users (`UserRateThrottle`). Enabled only when the cache is not `DatabaseCache` (see Rate limiting below). |
+| `ENGAGE_THROTTLE_ANON` | String | `60/min` | Default DRF rate limit for anonymous API callers (`AnonRateThrottle`). Enabled only when the cache is not `DatabaseCache`. |
+| `ENGAGE_THROTTLE_AUTH_LOGIN` | String | `300/min` | Per-client limit on every `GET /auth/login/<provider_id>/` request. The client is the IPv4 address or the IPv6 /64 prefix (see `ENGAGE_TRUSTED_PROXY_COUNT`). |
+| `ENGAGE_THROTTLE_AUTH_CALLBACK` | String | `60/min` | Per-client budget of **failed** `GET /auth/callback/<provider_id>/` attempts. A sign-in that completes does not count. A 4xx response or an unhandled exception counts; a 5xx does not. Once the budget is spent, callbacks from that client get `429` with `Retry-After` until the window resets, except a callback whose `state` belongs to a live sign-in attempt that this browser started. Such a callback is admitted at most twice per attempt, and its failures still count. An IdP cancellation (`?error=`) on that attempt does not count and consumes the attempt. |
+| `ENGAGE_THROTTLE_SAML_ACS` | String | `60/min` | Per-client budget of **failed** `POST /auth/saml/acs/<provider_id>/` attempts, counted the same way as `ENGAGE_THROTTLE_AUTH_CALLBACK`, including the exception for a live sign-in attempt bound to this browser's flow cookie. |
+| `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. The public feeds (`ENGAGE_PUBLIC_CALENDAR`) use the same budget per client IP. Public involvement record links (`/api/v1/record/<token>/`) use the same rate in a bucket of their own. |
+| `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`) and personal data exports (`GET /api/v1/me/export/`). Report CSV downloads use the same rate, with a budget of their own. |
+
+Image uploads (`POST /api/v1/media/`) use a fixed scope, `media_upload`, of `20/hour` per client, set in `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`.
+
+- **Audit log:** `engage.audit.AuditEvent` is append-only (updates are refused, admin is read-only) and records membership decisions/role changes, event status transitions, check-in PIN rotations (never the PIN itself), attendance void/restore/CSV export, LTI identity link/unlink, login provider/registration/connector admin changes, and Moodle platform connect pushes. Officers and staff can read an organization's scoped activity via `GET /api/v1/organizations/<id>/audit-events/`.
+- **Observability:** `RequestObservabilityMiddleware` binds a correlation `X-Request-ID` (accepting incoming `X-Request-ID` only when `ENGAGE_TRUST_PROXY=1`), echoes `X-Request-ID` on responses, scrubs bearer tokens, cookies, OAuth codes/tokens, SAML responses, secrets, and PINs from logs, and exposes `/metrics` with queue depth/oldest-age gauges, sync failure counts, login failure counters, and HTTP request latency histograms. Note that DB-backed metrics (`engage_queue_depth`, `engage_queue_oldest_age_seconds`, `engage_sync_failures_total`) are cluster-wide across Gunicorn workers, whereas `engage_login_failures_total` and `engage_http_request_duration_seconds` are per-worker in-process counters/histograms unless running `GUNICORN_WORKERS=1`.
+- **Rate limiting:** Backed by Django's configured `CACHES` (`DatabaseCache` or Redis in production) and returns HTTP `429` with `Retry-After` when exceeded.
+  - **Fail open:** if the cache raises, the request is allowed and a warning with only the exception class name is logged. This applies to the auth limits and the API throttles. A cache outage therefore disables these limits; it does not lock users out. Configuration and programming errors, such as an unknown throttle scope, still raise.
+  - **API throttles on `DatabaseCache`:** the global user and anonymous API throttles add several database queries to every API request, so they are disabled when `DatabaseCache` is the default cache. The scoped throttles (attendance and personal data exports, self check-in PIN, calendar feed) stay on. Set `ENGAGE_CACHE_URL` or `ENGAGE_CACHE_DIR` to enable the global throttles.
+  - **Soft limits on `DatabaseCache` and `FileBasedCache`:** these backends have no atomic increment, so counters are read, incremented and written back. Concurrent requests can overshoot a limit by a small margin. Redis and locmem increment atomically.
