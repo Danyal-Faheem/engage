@@ -59,9 +59,10 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_EMAIL_USE_TLS", "{{ SMTP_USE_TLS }}"),
         ("ENGAGE_EMAIL_USE_SSL", "{{ SMTP_USE_SSL }}"),
         ("ENGAGE_DEFAULT_FROM_EMAIL", "{{ CONTACT_EMAIL }}"),
-        # Web Push. Empty keys keep push off. Create a pair with `tutor local exec engage python
-        # service/manage.py engage_generate_vapid_keys`, then save both with `tutor config save --set`.
-        # The private key is a secret, rendered into the compose files like SMTP_PASSWORD.
+        # Web Push. Empty keys keep push off. Create a pair with
+        # `tutor local exec engage python service/manage.py engage_generate_vapid_keys`, then
+        # save both with `tutor config save --set`. The private key is a secret, rendered into
+        # the compose files like SMTP_PASSWORD.
         ("ENGAGE_VAPID_PUBLIC_KEY", ""),
         ("ENGAGE_VAPID_PRIVATE_KEY", ""),
         ("ENGAGE_VAPID_SUBJECT", "mailto:{{ CONTACT_EMAIL }}"),
