@@ -502,3 +502,68 @@ class EventInterest(models.Model):
     def __str__(self) -> str:
         """Return the user and the event they marked interested."""
         return f"{self.user} is interested in {self.event}"
+
+
+class EventQuestion(models.Model):
+    """A question attendees answer when they RSVP, or an agreement they accept (a waiver)."""
+
+    class Kind(models.TextChoices):
+        """Answer shapes an event question can take."""
+
+        SHORT_TEXT = "short_text", "Short text"
+        LONG_TEXT = "long_text", "Long text"
+        SINGLE_CHOICE = "single_choice", "One choice"
+        MULTI_CHOICE = "multi_choice", "Several choices"
+        CHECKBOX_ACK = "checkbox_ack", "Agreement checkbox"
+
+    # Kinds whose answer is picked from ``options``.
+    CHOICE_KINDS: frozenset[str] = frozenset({Kind.SINGLE_CHOICE, Kind.MULTI_CHOICE})
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="questions")
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    label = models.CharField(max_length=300)
+    # For a waiver (checkbox_ack), the agreement text the attendee reads before ticking the box.
+    help_text = models.TextField(blank=True)
+    options = models.JSONField(default=list, blank=True)
+    required = models.BooleanField(default=False)
+    sort = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("sort", "created_at", "id")
+
+    def __str__(self) -> str:
+        """Return the question label."""
+        return self.label
+
+
+class RegistrationAnswer(models.Model):
+    """One attendee's answer to one event question, given when they RSVP."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    registration = models.ForeignKey(
+        Registration,
+        on_delete=models.CASCADE,
+        related_name="answers",
+    )
+    question = models.ForeignKey(
+        EventQuestion,
+        on_delete=models.PROTECT,
+        related_name="answers",
+    )
+    # Text, a choice, a list of choices, or a boolean, depending on the question kind.
+    value = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("registration", "question"),
+                name="events_registrationanswer_reg_question_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the registration and question the answer belongs to."""
+        return f"Answer to {self.question} from {self.registration.user}"

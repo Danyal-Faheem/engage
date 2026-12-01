@@ -17,8 +17,10 @@ from .models import (
     ContextEvent,
     Event,
     EventInterest,
+    EventQuestion,
     EventSeries,
     Registration,
+    RegistrationAnswer,
 )
 from .services import (
     _active_registration_count,
@@ -393,6 +395,98 @@ class EventInterestAdmin(admin.ModelAdmin):
         Args:
             request: The admin request.
             obj: The bookmark, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(EventQuestion)
+class EventQuestionAdmin(admin.ModelAdmin):
+    """Read-only view of RSVP questions, for support. Officers change them through the event API."""
+
+    list_display = ("label", "event", "kind", "required", "sort")
+    search_fields = ("label", "event__title")
+    readonly_fields = ("event", "kind", "label", "help_text", "options", "required", "sort")
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding questions here; the event question API is the only writer.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: EventQuestion | None = None) -> bool:
+        """Keep questions read-only in admin.
+
+        Args:
+            request: The admin request.
+            obj: The question, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: EventQuestion | None = None) -> bool:
+        """Refuse deleting questions here, so the append-only rule has one enforcement point.
+
+        Args:
+            request: The admin request.
+            obj: The question, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(RegistrationAnswer)
+class RegistrationAnswerAdmin(admin.ModelAdmin):
+    """Read-only view of attendee answers, for support. Answers are personal data."""
+
+    list_display = ("question", "registration", "created_at")
+    search_fields = ("question__label", "registration__event__title")
+    readonly_fields = ("registration", "question", "value", "created_at")
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding answers here; RSVPs are the only writer.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(
+        self, request: HttpRequest, obj: RegistrationAnswer | None = None
+    ) -> bool:
+        """Keep answers read-only in admin.
+
+        Args:
+            request: The admin request.
+            obj: The answer, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_delete_permission(
+        self, request: HttpRequest, obj: RegistrationAnswer | None = None
+    ) -> bool:
+        """Refuse deleting answers here; the purge job and erasure remove them.
+
+        Args:
+            request: The admin request.
+            obj: The answer, if any.
 
         Returns:
             Always False.
