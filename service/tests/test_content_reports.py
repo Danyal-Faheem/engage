@@ -289,7 +289,7 @@ def test_dismissing_restores_a_hidden_update_and_members_get_it_again(
     reports = _report_update(members[:3], announcement)
     assert Announcement.objects.get(pk=announcement.pk).hidden_pending_review_at is not None
 
-    resolved = resolve_content_reports(staff, reports[0], action=Action.DISMISS, note="Not spam.")
+    resolved = resolve_content_reports(staff, reports[-1], action=Action.DISMISS, note="Not spam.")
 
     assert resolved == 3
     assert Announcement.objects.get(pk=announcement.pk).hidden_pending_review_at is None
@@ -318,7 +318,7 @@ def test_dismissing_reports_on_an_update_removed_while_hidden_does_not_restore_i
     reports = _report_update(members[:3], announcement)
     remove_announcement(staff, announcement)
 
-    resolve_content_reports(staff, reports[0], action=Action.DISMISS)
+    resolve_content_reports(staff, reports[-1], action=Action.DISMISS)
 
     announcement.refresh_from_db()
     assert announcement.removed_at is not None
@@ -336,7 +336,7 @@ def test_removing_an_update_removes_it_for_everyone_and_tells_each_reporter(
     announcement = _update(officer, club)
     reports = _report_update(members[:2], announcement)
 
-    resolve_content_reports(staff, reports[0], action=Action.REMOVE_CONTENT)
+    resolve_content_reports(staff, reports[-1], action=Action.REMOVE_CONTENT)
 
     announcement.refresh_from_db()
     assert announcement.removed_at is not None
@@ -382,12 +382,12 @@ def test_a_club_is_never_removed_from_the_queue_and_actioned_needs_a_note(
     ]
 
     with pytest.raises(ValidationError, match="Edit or archive"):
-        resolve_content_reports(staff, reports[0], action=Action.REMOVE_CONTENT)
+        resolve_content_reports(staff, reports[-1], action=Action.REMOVE_CONTENT)
     with pytest.raises(ValidationError, match="Say what you did"):
-        resolve_content_reports(staff, reports[0], action=Action.ACTIONED, note="   ")
+        resolve_content_reports(staff, reports[-1], action=Action.ACTIONED, note="   ")
 
     resolved = resolve_content_reports(
-        staff, reports[0], action=Action.ACTIONED, note="Renamed the club in admin."
+        staff, reports[-1], action=Action.ACTIONED, note="Renamed the club in admin."
     )
 
     club.refresh_from_db()
@@ -419,7 +419,7 @@ def test_one_resolution_closes_every_open_report_on_the_item(
     announcement = _update(officer, club)
     reports = _report_update(members[:3], announcement)
 
-    resolved = resolve_content_reports(staff, reports[1], action=Action.DISMISS, note="Fine.")
+    resolved = resolve_content_reports(staff, reports[-1], action=Action.DISMISS, note="Fine.")
 
     assert resolved == 3
     closed = ContentReport.objects.filter(target_id=announcement.pk)
@@ -439,6 +439,28 @@ def test_a_handled_report_cannot_be_resolved_again(
 
     with pytest.raises(ValidationError, match="already handled"):
         resolve_content_reports(staff, report, action=Action.DISMISS)
+
+
+@pytest.mark.django_db
+def test_a_stale_queue_row_cannot_close_reports_staff_never_saw(
+    officer: User, staff: User, club: Organization, members: list[User]
+) -> None:
+    announcement = _update(officer, club)
+    first = _report_update(members[:1], announcement)[0]
+    # A report arrives after staff loaded the queue, so the row's report is no longer the newest.
+    newest = _report_update(members[1:2], announcement)[0]
+
+    with pytest.raises(ValidationError, match="New reports arrived. Reload the queue."):
+        resolve_content_reports(staff, first, action=Action.DISMISS)
+    assert ContentReport.objects.filter(status=ContentReport.Status.OPEN).count() == 2
+
+    # Resolving from the newest report closes both. A row that still points at a handled report
+    # is refused while a newer report is open.
+    resolve_content_reports(staff, newest, action=Action.DISMISS)
+    late = _report_update(members[2:3], announcement)[0]
+    with pytest.raises(ValidationError, match="New reports arrived. Reload the queue."):
+        resolve_content_reports(staff, newest, action=Action.DISMISS)
+    assert ContentReport.objects.get(pk=late.pk).status == ContentReport.Status.OPEN
 
 
 @pytest.mark.django_db
@@ -462,7 +484,7 @@ def test_every_resolution_is_audited_with_its_action_count_and_note(
     announcement = _update(officer, club)
     reports = _report_update(members[:2], announcement)
 
-    resolve_content_reports(staff, reports[0], action=Action.DISMISS, note="Checked it.")
+    resolve_content_reports(staff, reports[-1], action=Action.DISMISS, note="Checked it.")
 
     audit = AuditEvent.objects.get(action="content_report.resolved", object_id=str(announcement.pk))
     assert audit.actor_id == staff.pk

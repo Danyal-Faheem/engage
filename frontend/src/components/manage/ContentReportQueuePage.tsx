@@ -72,6 +72,14 @@ export const ContentReportQueuePage: React.FC = () => {
     setNoteError(null);
   };
 
+  // A refused resolution means the row was stale. Close the dialog so the same report id is not
+  // sent again. The page keeps the message, and the queue reloads behind it.
+  const closeAfterRefusal = () => {
+    setPending(null);
+    setNote("");
+    setNoteError(null);
+  };
+
   const confirm = () => {
     if (!pending) return;
     const text = note.trim();
@@ -81,7 +89,7 @@ export const ContentReportQueuePage: React.FC = () => {
     }
     resolve.mutate(
       { reportId: pending.item.latest_report_id, action: pending.action, note: text },
-      { onSuccess: closePending },
+      { onSuccess: closePending, onError: closeAfterRefusal },
     );
   };
 
@@ -145,7 +153,10 @@ export const ContentReportQueuePage: React.FC = () => {
               variant={option.value === "remove_content" ? "danger" : "outline"}
               disabled={resolve.isPending}
               isLoading={isBusy(row.latest_report_id) && pending?.action === option.value}
-              onClick={() => setPending({ item: row, action: option.value })}
+              onClick={() => {
+                resolve.reset();
+                setPending({ item: row, action: option.value });
+              }}
             >
               {option.label}
             </Button>
@@ -170,6 +181,9 @@ export const ContentReportQueuePage: React.FC = () => {
       {queue.isPending && <p className="text-body text-muted">Loading reports…</p>}
       {queue.isError && (
         <Alert variant="danger">The queue could not load. Refresh the page to try again.</Alert>
+      )}
+      {resolve.isError && pending === null && (
+        <Alert variant="danger">{resolve.error.message}</Alert>
       )}
       {queue.data && queue.data.length === 0 && (
         <EmptyState

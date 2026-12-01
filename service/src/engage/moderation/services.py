@@ -373,7 +373,7 @@ def resolve_content_reports(
 
     Args:
         actor: Campus staff member resolving the reports.
-        report: Any open report on the item, which picks the item.
+        report: The newest open report on the item, as the queue shows it. It picks the item.
         action: A ``ContentReport.ResolveAction`` value.
         note: Staff note, at most ``REPORT_NOTE_MAX_LENGTH`` characters. Required for actioned.
 
@@ -383,7 +383,8 @@ def resolve_content_reports(
     Raises:
         PermissionDenied: If the actor is not campus staff.
         ValidationError: If the action or note is invalid for this item, the item was already
-            handled, or the item can no longer be changed this way.
+            handled, a newer report arrived after the queue was loaded, or the item can no longer
+            be changed this way.
     """
     lock_user_for_write(actor, _REVIEW_CLOSED_REFUSAL)
     if not _is_staff(actor):
@@ -409,6 +410,10 @@ def resolve_content_reports(
     )
     if not open_reports:
         raise ValidationError("These reports were already handled.")
+    # The queue shows the newest open report, so staff must resolve from that row. Otherwise a
+    # report they never saw would be closed with the others.
+    if open_reports[-1].pk != report.pk:
+        raise ValidationError("New reports arrived. Reload the queue.")
 
     restored = False
     if action == ContentReport.ResolveAction.DISMISS:

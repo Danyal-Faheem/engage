@@ -43,7 +43,8 @@ export function useFileContentReport() {
 }
 
 /**
- * Resolves the open reports on one item, and refreshes the queue and the feeds it can change.
+ * Resolves the open reports on one item, and refreshes the queue and the feeds it can change. A
+ * refused resolution also refreshes the queue, so the staff member sees the newest reports.
  *
  * @returns Mutation taking the id of any open report on the item, and the action.
  */
@@ -57,5 +58,7 @@ export function useResolveContentReport() {
         queryClient.invalidateQueries({ queryKey: ["organizations", "announcements"] }),
         queryClient.invalidateQueries({ queryKey: ["events"] }),
       ]),
+    // A refused resolution usually means the queue is stale, so reload it.
+    onError: () => queryClient.invalidateQueries({ queryKey: QUEUE_KEY }),
   });
 }

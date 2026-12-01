@@ -4762,7 +4762,7 @@ class ContentReportViewSet(viewsets.GenericViewSet):
 
         Args:
             request: The incoming HTTP request; body carries ``action`` and an optional ``note``.
-            pk: Any open report on the item.
+            pk: The newest open report on the item, as the queue shows it.
 
         Returns:
             Response with the number of reports resolved.
