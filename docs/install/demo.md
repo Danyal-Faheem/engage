@@ -57,7 +57,8 @@ database, the uploaded images, and the generated keys. The next `make demo` star
 - **Data.** The seed runs once, when the first staff account is missing. It creates fictional
   people with `example.edu` addresses, two clubs with bundled images, upcoming and past events,
   a weekly series, a waitlist, announcements, a badge and report rollups. The check-in PIN for the
-  live "Autonomous Rover Showcase" is `482913`.
+  live "Autonomous Rover Showcase" is `482913`. The seed acts on the whole database, so it refuses
+  to run on a database that already holds other accounts or clubs. Pass `--force` to override.
 - **Background jobs.** The worker runs as it does in production, so reminders, badges and rollups
   keep working. Email is printed to the container log instead of sent.
 
