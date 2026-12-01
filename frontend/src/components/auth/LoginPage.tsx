@@ -77,11 +77,15 @@ export const LoginPage: React.FC = () => {
             providers.map((provider) => {
               const loginUrl = `/auth/login/${provider.id}/?next=${encodeURIComponent(next)}`;
               return (
-                <a key={provider.id} href={loginUrl} className="block w-full">
-                  <Button variant="primary" className="w-full">
+                <div key={provider.id} className="block w-full">
+                  <Button
+                    variant="primary"
+                    className="w-full"
+                    onClick={() => window.location.assign(loginUrl)}
+                  >
                     Sign in with {provider.name}
                   </Button>
-                </a>
+                </div>
               );
             })
           ) : (
