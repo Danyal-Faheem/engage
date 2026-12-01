@@ -382,6 +382,26 @@ def test_officer_rule_counts_distinct_terms_including_past_seats(
 
 
 @pytest.mark.django_db
+def test_officer_rule_places_a_past_seat_by_its_term(
+    learner: User, robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A past seat counts toward its own term, even when its start day falls in another term."""
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+    OfficerTermRecord.objects.create(
+        user=learner,
+        organization=robotics,
+        term=fall,
+        title="Secretary",
+        started_on=date(2027, 1, 20),
+        ended_on=date(2027, 2, 10),
+    )
+
+    assert evaluate_badges(today=TODAY) == 1
+    award = BadgeAward.objects.get(badge=badge, user=learner)
+    assert award.evidence == {"term_ids": [str(fall.pk)]}
+
+
+@pytest.mark.django_db
 def test_officer_rule_two_seats_in_one_term_count_once(
     staff: User, learner: User, robotics: Organization, chess: Organization, fall: Term
 ) -> None:

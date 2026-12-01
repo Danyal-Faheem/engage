@@ -853,7 +853,8 @@ def _record_past_seat(membership: Membership, *, today: date) -> None:
     """Write the seat a membership holds now to ``OfficerTermRecord``, ending on ``today``.
 
     Callers hold the membership lock and read the seat fields before they change them, because the
-    start day falls back on the role and decision dates.
+    start day falls back on the role and decision dates. A seat whose term has not begun was never
+    held, so nothing is written for it.
 
     Args:
         membership: The membership whose current seat is ending.
@@ -861,9 +862,13 @@ def _record_past_seat(membership: Membership, *, today: date) -> None:
     """
     if membership.user_id is None or membership.organization_id is None:
         return
+    term = membership.term
+    if term is not None and term.starts_on > today:
+        return
     OfficerTermRecord.objects.create(
         user_id=membership.user_id,
         organization_id=membership.organization_id,
+        term=term,
         title=membership.officer_title,
         started_on=_officer_seat_started_on(membership, today),
         ended_on=today,
@@ -4127,7 +4132,8 @@ def build_involvement_record(user: User) -> InvolvementRecord:
     Events: checked-in, non-voided attendance at club events, so a voided check-in never shows.
 
     Each item goes under the term that holds its date. An active officer goes under the term of
-    its seat when the seat has one. Items outside every term go under "Other", which comes last.
+    its seat when the seat has one, and a past seat under the term it was held for. Items outside
+    every term go under "Other", which comes last.
 
     Badges: the student's awards that have not been revoked, oldest first. They sit outside the
     terms, so a badge never depends on which term it was earned in.
@@ -4211,11 +4217,12 @@ def build_involvement_record(user: User) -> InvolvementRecord:
 
     past_seats = (
         OfficerTermRecord.objects.filter(user=user, organization__kind=Organization.Kind.CLUB)
-        .select_related("organization")
+        .select_related("organization", "term")
         .order_by("started_on", "created_at", "id")
     )
     for seat in past_seats:
-        group_for(_term_for_day(terms, seat.started_on))["officer_roles"].append(
+        seat_term = seat.term if seat.term is not None else _term_for_day(terms, seat.started_on)
+        group_for(seat_term)["officer_roles"].append(
             InvolvementOfficerRole(
                 organization_name=seat.organization.name,
                 organization_slug=seat.organization.slug,

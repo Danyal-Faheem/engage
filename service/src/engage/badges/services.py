@@ -78,9 +78,9 @@ def _ordered_ids(terms: Sequence[Term], term_ids: Iterable[uuid.UUID]) -> list[s
 def _term_containing(terms: Sequence[Term], day: date) -> Term | None:
     """Return the term whose inclusive dates contain a day.
 
-    This is the same placement the involvement record uses for a past officer seat, so the badge
-    and the record agree. Terms are expected to be ordered latest start first, as ``current_term``
-    breaks ties in that order.
+    This is the placement the involvement record uses for a past officer seat that has no term,
+    so the badge and the record agree. Terms are expected to be ordered latest start first, as
+    ``current_term`` breaks ties in that order.
 
     Args:
         terms: Terms ordered latest start first.
@@ -151,7 +151,10 @@ def _officer_term_evidence(badge: BadgeClass, terms: Sequence[Term]) -> dict[uui
     held: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
     for user_id, term_id in seats.values_list("user_id", "term_id"):
         held[user_id].add(term_id)
-    for user_id, started_on in past.values_list("user_id", "started_on"):
+    for user_id, term_id, started_on in past.values_list("user_id", "term_id", "started_on"):
+        if term_id is not None:
+            held[user_id].add(term_id)
+            continue
         term = _term_containing(terms, started_on)
         if term is not None:
             held[user_id].add(term.pk)

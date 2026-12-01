@@ -633,6 +633,15 @@ class OfficerTermRecord(models.Model):
         on_delete=models.PROTECT,
         related_name="officer_term_records",
     )
+    # The term the seat was held for. The record groups by it, so a term whose dates later change
+    # keeps its seats. Without a term, the record falls back to the day the seat started.
+    term = models.ForeignKey(
+        Term,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="officer_term_records",
+    )
     title = models.CharField(max_length=OFFICER_POSITION_TITLE_MAX_LENGTH, blank=True)
     started_on = models.DateField()
     ended_on = models.DateField()

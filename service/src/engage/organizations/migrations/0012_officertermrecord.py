@@ -43,6 +43,16 @@ class Migration(migrations.Migration):
                         to=settings.AUTH_USER_MODEL,
                     ),
                 ),
+                (
+                    "term",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="officer_term_records",
+                        to="organizations.term",
+                    ),
+                ),
             ],
             options={
                 "ordering": ("started_on", "created_at", "id"),

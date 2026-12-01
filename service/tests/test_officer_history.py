@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -261,6 +261,46 @@ def test_erasing_a_titleless_officer_leaves_no_past_role(
     _titleless_officer(staff, robotics, learner)
 
     erase_user(learner, reason="gdpr_transient")
+
+    assert not OfficerTermRecord.objects.filter(user=learner).exists()
+
+
+@pytest.mark.django_db
+def test_a_past_seat_sits_under_its_own_term_even_when_its_start_day_is_outside_it(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A past seat sits under its own term, so a term whose dates later changed keeps its seats."""
+    today = timezone.localdate()
+    current = Term.objects.create(
+        name="Current term",
+        starts_on=today - timedelta(days=30),
+        ends_on=today + timedelta(days=60),
+    )
+    membership = _officer_membership(
+        staff, robotics, learner, title="Treasurer", term=current, started_on=date(2025, 1, 10)
+    )
+
+    remove_officer_role(staff, membership)
+
+    assert [role["term"] for role in _past_roles(build_involvement_record(learner))] == [
+        "Current term"
+    ]
+
+
+@pytest.mark.django_db
+def test_a_seat_whose_term_has_not_started_is_not_recorded(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A seat for a term that has not begun was never held, so no past role is written."""
+    today = timezone.localdate()
+    upcoming = Term.objects.create(
+        name="Upcoming term",
+        starts_on=today + timedelta(days=20),
+        ends_on=today + timedelta(days=120),
+    )
+    membership = _officer_membership(staff, robotics, learner, title="Treasurer", term=upcoming)
+
+    remove_officer_role(staff, membership)
 
     assert not OfficerTermRecord.objects.filter(user=learner).exists()
 
