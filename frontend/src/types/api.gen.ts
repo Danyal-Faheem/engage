@@ -4,6 +4,179 @@
  */
 
 export interface paths {
+  "/api/v1/applications/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Club applications: start and edit a draft, add founders, send it to staff, and review it.
+     *
+     *     A person sees their own applications and the ones they are a founder of. Staff see all of
+     *     them. Anyone else gets a 404, so a stranger cannot tell that a draft exists.
+     */
+    get: operations["applications_list"];
+    put?: never;
+    /**
+     * @description Start a club application as a draft. The caller becomes its first founder.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         Response containing the new draft, with status 201.
+     */
+    post: operations["applications_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/applications/{id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Club applications: start and edit a draft, add founders, send it to staff, and review it.
+     *
+     *     A person sees their own applications and the ones they are a founder of. Staff see all of
+     *     them. Anyone else gets a 404, so a stranger cannot tell that a draft exists.
+     */
+    get: operations["applications_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * @description Change a draft, or an application that staff sent back, as its submitter.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         Response containing the updated application.
+     */
+    patch: operations["applications_partial_update"];
+    trace?: never;
+  };
+  "/api/v1/applications/{id}/confirm/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Confirm that the caller is a founder of this application.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Application primary key.
+     *
+     *     Returns:
+     *         Response containing the application.
+     */
+    post: operations["applications_confirm_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/applications/{id}/founders/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Add a founder by the exact email of their account. The founder is asked to confirm.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Application primary key.
+     *
+     *     Returns:
+     *         Response containing the application, with status 201.
+     */
+    post: operations["applications_founders_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/applications/{id}/review/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Approve, send back for changes, or decline a submitted application. Staff only.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Application primary key.
+     *
+     *     Returns:
+     *         Response containing the decided application.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is not campus staff.
+     */
+    post: operations["applications_review_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/applications/{id}/submit/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Send a draft, or an application with requested changes, to staff for review.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Application primary key.
+     *
+     *     Returns:
+     *         Response containing the submitted application.
+     */
+    post: operations["applications_submit_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/auth/me/": {
     parameters: {
       query?: never;
@@ -2004,6 +2177,56 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/organizations/{id}/renewal/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Read a club's renewal position, or submit its renewal for the current term.
+     *
+     *     Only an active officer of the club may submit. Its officers and campus staff may read it.
+     *     Staff approve or decline the renewal in the review queue.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response with the club status, the term, whether the window is open, the grace end, the
+     *         club's renewal and whether the caller may submit.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller reads without being an officer or staff.
+     */
+    get: operations["organizations_renewal_retrieve"];
+    put?: never;
+    /**
+     * @description Read a club's renewal position, or submit its renewal for the current term.
+     *
+     *     Only an active officer of the club may submit. Its officers and campus staff may read it.
+     *     Staff approve or decline the renewal in the review queue.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response with the club status, the term, whether the window is open, the grace end, the
+     *         club's renewal and whether the caller may submit.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller reads without being an officer or staff.
+     */
+    post: operations["organizations_renewal_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/organizations/{id}/restore-membership/": {
     parameters: {
       query?: never;
@@ -2024,6 +2247,65 @@ export interface paths {
      *         Response with the restored membership record.
      */
     post: operations["organizations_restore_membership_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/renewals/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List renewals by status, defaulting to those awaiting review. Staff only.
+     *
+     *     Args:
+     *         request: The incoming HTTP request. ``status`` narrows the list.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         A page of renewals.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is not campus staff.
+     */
+    get: operations["renewals_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/renewals/{id}/review/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Approve or decline a submitted renewal. Staff only.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Renewal primary key.
+     *
+     *     Returns:
+     *         Response containing the decided renewal.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is not campus staff.
+     */
+    post: operations["renewals_review_create"];
     delete?: never;
     options?: never;
     head?: never;
@@ -2214,6 +2496,16 @@ export interface components {
       readonly context_title: string | null;
       readonly contexts: components["schemas"]["UserContext"][];
       readonly manages_organizations: components["schemas"]["ManagedOrganization"][];
+      /**
+       * @description Report whether this user may start a club application under the campus setting.
+       *
+       *     Args:
+       *         obj: The current user.
+       *
+       *     Returns:
+       *         True when applications are open to everyone, or the user is campus staff.
+       */
+      readonly can_start_club: boolean;
     };
     /** @enum {unknown} */
     BlankEnum: "";
@@ -2233,6 +2525,214 @@ export interface components {
       readonly code: string;
       readonly pin: string;
       readonly seconds_remaining: number;
+    };
+    /** @description Read shape of a club application, with what the requesting user may do next. */
+    ClubApplication: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly proposed_name: string;
+      readonly proposed_slug: string;
+      readonly purpose: string;
+      readonly category: components["schemas"]["OrganizationCategoryEnum"];
+      readonly advisor_name: string;
+      /** Format: email */
+      readonly advisor_email: string;
+      readonly status: components["schemas"]["ClubApplicationStatusEnum"];
+      readonly review_comment: string;
+      /**
+       * @description Return the web address of the club this application created, once approved.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         The club's slug, or None before approval.
+       */
+      readonly club_slug: string | null;
+      /** Format: date-time */
+      readonly submitted_at: string | null;
+      /** Format: date-time */
+      readonly reviewed_at: string | null;
+      /** Format: date-time */
+      readonly created_at: string;
+      /** Format: date-time */
+      readonly updated_at: string;
+      readonly founders: components["schemas"]["ClubApplicationFounder"][];
+      /**
+       * @description Count the founders who have confirmed, the submitter included.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         The number of confirmed founder rows.
+       */
+      readonly confirmed_founder_count: number;
+      /**
+       * @description Return the number of confirmed founders a submission needs.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         The campus setting for the founder minimum.
+       */
+      readonly minimum_founders: number;
+      /**
+       * @description Report whether the requesting user started this application.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         True for the submitter.
+       */
+      readonly is_submitter: boolean;
+      /**
+       * @description Report whether the requesting user may edit and send this application now.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         True for the submitter while the application is a draft or has requested changes.
+       */
+      readonly can_edit: boolean;
+      /**
+       * @description Report whether the requesting user is a founder still to confirm.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         True when the user is an unconfirmed founder and the application is still open.
+       */
+      readonly can_confirm: boolean;
+      /**
+       * @description Report whether the requesting user may decide this application.
+       *
+       *     Args:
+       *         obj: The application.
+       *
+       *     Returns:
+       *         True for campus staff while the application is awaiting review.
+       */
+      readonly can_review: boolean;
+    };
+    /**
+     * @description A founder of a club application: their display name and whether they have confirmed.
+     *
+     *     Email addresses are never shown here, so a founder list cannot be used to look people up.
+     */
+    ClubApplicationFounder: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly display_name: string;
+      /** Format: date-time */
+      readonly confirmed_at: string | null;
+      /**
+       * @description Report whether this founder row is the requesting user's own.
+       *
+       *     Args:
+       *         obj: The founder row.
+       *
+       *     Returns:
+       *         True when the row belongs to the requesting user.
+       */
+      readonly is_me: boolean;
+    };
+    /** @description Input for adding a founder by the exact email address of their account. */
+    ClubApplicationFounderAdd: {
+      /** Format: email */
+      email: string;
+    };
+    /** @description Input for a staff decision on a submitted club application. */
+    ClubApplicationReview: {
+      decision: components["schemas"]["ClubApplicationReviewDecisionEnum"];
+      /** @default  */
+      comment: string;
+    };
+    /**
+     * @description * `approve` - approve
+     *     * `request_changes` - request_changes
+     *     * `decline` - decline
+     * @enum {string}
+     */
+    ClubApplicationReviewDecisionEnum: "approve" | "request_changes" | "decline";
+    /**
+     * @description * `draft` - Draft
+     *     * `submitted` - Submitted
+     *     * `changes_requested` - Changes requested
+     *     * `approved` - Approved
+     *     * `declined` - Declined
+     * @enum {string}
+     */
+    ClubApplicationStatusEnum:
+      | "draft"
+      | "submitted"
+      | "changes_requested"
+      | "approved"
+      | "declined";
+    /** @description Input for starting or changing a club application. Partial updates are allowed. */
+    ClubApplicationWrite: {
+      proposed_name: string;
+      proposed_slug: string;
+      purpose?: string;
+      category?: components["schemas"]["OrganizationCategoryEnum"];
+      advisor_name?: string;
+      advisor_email?: string;
+    };
+    /** @description Read shape of a club renewal for a term. */
+    ClubRenewal: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly status: components["schemas"]["ClubRenewalStatusEnum"];
+      readonly organization: components["schemas"]["ClubRenewalOrganization"];
+      readonly term: components["schemas"]["Term"];
+      readonly comment: string;
+      /** Format: date-time */
+      readonly submitted_at: string;
+      /** Format: date-time */
+      readonly reviewed_at: string | null;
+    };
+    /** @description The club a renewal belongs to, in the staff review queue. */
+    ClubRenewalOrganization: {
+      readonly slug: string;
+      readonly name: string;
+      readonly status: components["schemas"]["OrganizationStatusEnum"];
+    };
+    /** @description Input for a staff decision on a submitted renewal. */
+    ClubRenewalReview: {
+      decision: components["schemas"]["ClubRenewalReviewDecisionEnum"];
+      /** @default  */
+      comment: string;
+    };
+    /**
+     * @description * `approve` - approve
+     *     * `decline` - decline
+     * @enum {string}
+     */
+    ClubRenewalReviewDecisionEnum: "approve" | "decline";
+    /** @description A club's renewal position for the current term, as its officers see it. */
+    ClubRenewalStatus: {
+      readonly club_status: string;
+      readonly term: components["schemas"]["Term"] | null;
+      readonly window_open: boolean;
+      /** Format: date */
+      readonly grace_ends_on: string | null;
+      readonly can_submit: boolean;
+      readonly renewal: components["schemas"]["ClubRenewal"] | null;
+    };
+    /**
+     * @description * `submitted` - Submitted
+     *     * `approved` - Approved
+     *     * `declined` - Declined
+     * @enum {string}
+     */
+    ClubRenewalStatusEnum: "submitted" | "approved" | "declined";
+    /** @description Input for submitting a renewal. The officer must confirm the officers are up to date. */
+    ClubRenewalSubmit: {
+      officers_confirmed: boolean;
     };
     /** @description Serializer for course event attendance summary metrics. */
     CourseAttendanceSummary: {
@@ -2778,6 +3278,8 @@ export interface components {
      *     * `waitlist_promoted` - A place opened for you from a waitlist
      *     * `waitlist_offer` - A spot is offered to you from a waitlist
      *     * `announcement` - Updates from clubs and course spaces you belong to
+     *     * `club_application` - Club applications, founder requests and their decisions
+     *     * `club_renewal` - Club renewal openings and decisions
      * @enum {string}
      */
     NotificationKindEnum:
@@ -2793,7 +3295,9 @@ export interface components {
       | "new_event"
       | "waitlist_promoted"
       | "waitlist_offer"
-      | "announcement";
+      | "announcement"
+      | "club_application"
+      | "club_renewal";
     /** @description One kind's channel settings as shown in the preferences table. */
     NotificationPreference: {
       readonly kind: components["schemas"]["NotificationKindEnum"];
@@ -3006,10 +3510,11 @@ export interface components {
     };
     /**
      * @description * `active` - Active
+     *     * `inactive` - Inactive
      *     * `archived` - Archived
      * @enum {string}
      */
-    OrganizationStatusEnum: "active" | "archived";
+    OrganizationStatusEnum: "active" | "inactive" | "archived";
     /** @description Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images. */
     OrganizationUpdate: {
       slug: string;
@@ -3075,6 +3580,36 @@ export interface components {
        */
       previous?: string | null;
       results: components["schemas"]["AuditEvent"][];
+    };
+    PaginatedClubApplicationList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["ClubApplication"][];
+    };
+    PaginatedClubRenewalList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["ClubRenewal"][];
     };
     PaginatedDeepLinkCandidateList: {
       /** @example 123 */
@@ -3170,6 +3705,15 @@ export interface components {
     PatchedAnnouncementEdit: {
       title?: string;
       body?: string;
+    };
+    /** @description Input for starting or changing a club application. Partial updates are allowed. */
+    PatchedClubApplicationWrite: {
+      proposed_name?: string;
+      proposed_slug?: string;
+      purpose?: string;
+      category?: components["schemas"]["OrganizationCategoryEnum"];
+      advisor_name?: string;
+      advisor_email?: string;
     };
     /** @description Fields an event manager sends for an RSVP question. Partial on PATCH. */
     PatchedEventQuestionWrite: {
@@ -3406,6 +3950,203 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  applications_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedClubApplicationList"];
+        };
+      };
+    };
+  };
+  applications_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ClubApplicationWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["ClubApplicationWrite"];
+        "multipart/form-data": components["schemas"]["ClubApplicationWrite"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
+  applications_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization application. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
+  applications_partial_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization application. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedClubApplicationWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedClubApplicationWrite"];
+        "multipart/form-data": components["schemas"]["PatchedClubApplicationWrite"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
+  applications_confirm_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization application. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
+  applications_founders_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization application. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ClubApplicationFounderAdd"];
+        "application/x-www-form-urlencoded": components["schemas"]["ClubApplicationFounderAdd"];
+        "multipart/form-data": components["schemas"]["ClubApplicationFounderAdd"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
+  applications_review_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization application. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ClubApplicationReview"];
+        "application/x-www-form-urlencoded": components["schemas"]["ClubApplicationReview"];
+        "multipart/form-data": components["schemas"]["ClubApplicationReview"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
+  applications_submit_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization application. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubApplication"];
+        };
+      };
+    };
+  };
   auth_me_retrieve: {
     parameters: {
       query?: never;
@@ -5006,9 +5747,10 @@ export interface operations {
         slug?: string;
         /**
          * @description * `active` - Active
+         *     * `inactive` - Inactive
          *     * `archived` - Archived
          */
-        status?: "active" | "archived";
+        status?: "active" | "archived" | "inactive";
         /**
          * @description * `listed` - Listed
          *     * `unlisted` - Unlisted
@@ -5716,6 +6458,56 @@ export interface operations {
       };
     };
   };
+  organizations_renewal_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubRenewalStatus"];
+        };
+      };
+    };
+  };
+  organizations_renewal_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ClubRenewalSubmit"];
+        "application/x-www-form-urlencoded": components["schemas"]["ClubRenewalSubmit"];
+        "multipart/form-data": components["schemas"]["ClubRenewalSubmit"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubRenewalStatus"];
+        };
+      };
+    };
+  };
   organizations_restore_membership_create: {
     parameters: {
       query?: never;
@@ -5740,6 +6532,56 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OrganizationDetail"];
+        };
+      };
+    };
+  };
+  renewals_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedClubRenewalList"];
+        };
+      };
+    };
+  };
+  renewals_review_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization renewal. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ClubRenewalReview"];
+        "application/x-www-form-urlencoded": components["schemas"]["ClubRenewalReview"];
+        "multipart/form-data": components["schemas"]["ClubRenewalReview"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ClubRenewal"];
         };
       };
     };

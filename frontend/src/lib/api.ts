@@ -13,6 +13,13 @@ import type {
   CalendarTokenResponse,
   CampusEvent,
   CheckInDisplay,
+  ClubApplication,
+  ClubApplicationReview,
+  ClubApplicationStatus,
+  ClubApplicationWrite,
+  ClubRenewal,
+  ClubRenewalReview,
+  ClubRenewalStatus,
   CourseAttendanceSummary,
   CourseDataCourse,
   DeepLinkCandidate,
@@ -578,6 +585,18 @@ export const api = {
       });
     },
 
+    /** A club's renewal position for the current term. Officers and staff only. */
+    renewal: async (idOrSlug: string): Promise<ClubRenewalStatus> => {
+      return request<ClubRenewalStatus>(`/api/v1/organizations/${idOrSlug}/renewal/`);
+    },
+
+    submitRenewal: async (idOrSlug: string): Promise<ClubRenewalStatus> => {
+      return request<ClubRenewalStatus>(`/api/v1/organizations/${idOrSlug}/renewal/`, {
+        method: "POST",
+        body: JSON.stringify({ officers_confirmed: true }),
+      });
+    },
+
     archive: async (idOrSlug: string): Promise<Organization> => {
       return request<Organization>(`/api/v1/organizations/${idOrSlug}/archive/`, {
         method: "POST",
@@ -613,6 +632,72 @@ export const api = {
   /**
    * Club logo and cover uploads. Attach the returned asset with `organizations.update`.
    */
+  clubApplications: {
+    /** Applications the caller may read: their own, the ones they found, or all for staff. */
+    list: async (status?: ClubApplicationStatus): Promise<PaginatedResponse<ClubApplication>> => {
+      const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+      return request<PaginatedResponse<ClubApplication>>(`/api/v1/applications/${qs}`);
+    },
+
+    get: async (id: string): Promise<ClubApplication> => {
+      return request<ClubApplication>(`/api/v1/applications/${id}/`);
+    },
+
+    create: async (data: ClubApplicationWrite): Promise<ClubApplication> => {
+      return request<ClubApplication>("/api/v1/applications/", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
+    update: async (id: string, data: Partial<ClubApplicationWrite>): Promise<ClubApplication> => {
+      return request<ClubApplication>(`/api/v1/applications/${id}/`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+      });
+    },
+
+    addFounder: async (id: string, email: string): Promise<ClubApplication> => {
+      return request<ClubApplication>(`/api/v1/applications/${id}/founders/`, {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+    },
+
+    confirm: async (id: string): Promise<ClubApplication> => {
+      return request<ClubApplication>(`/api/v1/applications/${id}/confirm/`, { method: "POST" });
+    },
+
+    submit: async (id: string): Promise<ClubApplication> => {
+      return request<ClubApplication>(`/api/v1/applications/${id}/submit/`, { method: "POST" });
+    },
+
+    review: async (id: string, data: ClubApplicationReview): Promise<ClubApplication> => {
+      return request<ClubApplication>(`/api/v1/applications/${id}/review/`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+  },
+
+  clubRenewals: {
+    /** Renewals with the given status, awaiting review by default. Staff only. */
+    list: async (
+      status: ClubRenewal["status"] = "submitted",
+    ): Promise<PaginatedResponse<ClubRenewal>> => {
+      return request<PaginatedResponse<ClubRenewal>>(
+        `/api/v1/renewals/?status=${encodeURIComponent(status)}`,
+      );
+    },
+
+    review: async (id: string, data: ClubRenewalReview): Promise<ClubRenewal> => {
+      return request<ClubRenewal>(`/api/v1/renewals/${id}/review/`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+  },
+
   media: {
     upload: async (form: FormData): Promise<MediaAsset> => {
       return request<MediaAsset>("/api/v1/media/", { method: "POST", body: form });

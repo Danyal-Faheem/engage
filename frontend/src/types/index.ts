@@ -51,6 +51,8 @@ export interface UserMe {
    * guard all read this one list, so they agree on who may schedule events.
    */
   manages_organizations?: ManagedOrganization[];
+  /** Whether this user may start a club application under the campus setting. */
+  can_start_club?: boolean;
 }
 
 /**
@@ -588,3 +590,20 @@ export type AuditEvent = components["schemas"]["AuditEvent"];
  * Response returned by `POST /api/v1/me/delete/` after self-service erasure.
  */
 export type UserAccountDeleteResponse = components["schemas"]["UserAccountDeleteResponse"];
+
+/** A student's club application, as the API shows it to the requesting user. */
+export type ClubApplication = components["schemas"]["ClubApplication"];
+/** Input for starting or changing a club application. */
+export type ClubApplicationWrite = components["schemas"]["ClubApplicationWrite"];
+/** A founder row on a club application. Email addresses are never included. */
+export type ClubApplicationFounder = components["schemas"]["ClubApplicationFounder"];
+/** Where a club application is in its lifecycle. */
+export type ClubApplicationStatus = components["schemas"]["ClubApplicationStatusEnum"];
+/** A staff decision on a submitted club application. */
+export type ClubApplicationReview = components["schemas"]["ClubApplicationReview"];
+/** A club's renewal for one term. */
+export type ClubRenewal = components["schemas"]["ClubRenewal"];
+/** A club's renewal position for the current term, as its officers see it. */
+export type ClubRenewalStatus = components["schemas"]["ClubRenewalStatus"];
+/** A staff decision on a submitted renewal. */
+export type ClubRenewalReview = components["schemas"]["ClubRenewalReview"];
