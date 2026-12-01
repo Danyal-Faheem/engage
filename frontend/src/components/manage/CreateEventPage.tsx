@@ -9,7 +9,7 @@ import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
-import { useCreateEvent } from "../../hooks/useEvents";
+import { useCreateEvent, useCreateEventSeries } from "../../hooks/useEvents";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
 import { apiFormErrors } from "../../lib/api";
 import {
@@ -20,13 +20,20 @@ import {
 } from "../../lib/eventTime";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
 import {
+  buildRepeatRule,
+  MAX_REPEAT_COUNT,
+  type RepeatEnd,
+  type RepeatFrequency,
+  repeatLabel,
+} from "../../lib/recurrence";
+import {
   DEFAULT_OFFER_HOURS,
   MAX_OFFER_HOURS,
   offerHoursError,
   type WaitlistChoice,
   waitlistWrite,
 } from "../../lib/waitlist";
-import type { EventAudience, EventCategory, EventWrite } from "../../types";
+import type { EventAudience, EventCategory, EventSeriesWrite, EventWrite } from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
@@ -49,6 +56,14 @@ interface EventFormValues {
   waitlist: WaitlistChoice;
   /** Hours to claim an offered spot, as typed. */
   offer_hours: string;
+  /** How the event repeats. `none` creates one event. */
+  repeat: RepeatFrequency;
+  /** How a repeat ends: after a number of dates, or on a date. */
+  repeatEnd: "count" | "date";
+  /** Number of dates in the repeat, as typed. */
+  repeatCount: string;
+  /** Last date of the repeat (`YYYY-MM-DD`), as typed. */
+  repeatUntil: string;
 }
 
 type EventFormKey = keyof EventFormValues;
@@ -77,9 +92,21 @@ const FIELD_LABELS: readonly [EventFormKey, string, string][] = [
   ["timezone", "event-timezone", "Time zone"],
   ["starts_at", "event-starts", "Starts"],
   ["ends_at", "event-ends", "Ends"],
+  ["repeat", "event-repeat", "Repeats"],
+  ["repeatCount", "event-repeat-count", "Number of times"],
+  ["repeatUntil", "event-repeat-until", "Last date"],
   ["location", "event-location", "Location"],
   ["capacity", "event-capacity", "Capacity"],
   ["offer_hours", "event-offer-hours", "Hours to claim the spot"],
+];
+
+/** The repeat choices, in the order the Repeats select lists them. */
+const REPEAT_FREQUENCIES: RepeatFrequency[] = ["none", "daily", "weekly", "biweekly", "monthly"];
+
+/** The two ways a repeat can end, with the label of each. */
+const REPEAT_END_OPTIONS: { value: "count" | "date"; label: string }[] = [
+  { value: "count", label: "After a number of times" },
+  { value: "date", label: "On a date" },
 ];
 
 /** The three answers to "When the event is full", with the plain line each one explains. */
@@ -133,6 +160,10 @@ function initialValues(zone: string): EventFormValues {
     capacity: "",
     waitlist: "closed",
     offer_hours: String(DEFAULT_OFFER_HOURS),
+    repeat: "none",
+    repeatEnd: "count",
+    repeatCount: "4",
+    repeatUntil: "",
   };
 }
 
@@ -161,17 +192,22 @@ export const CreateEventPage: React.FC = () => {
   const [clientErrors, setClientErrors] = useState<Partial<Record<EventFormKey, string>>>({});
   const clubs = useManageableOrganizations({ isStaff, enabled: true });
   const createMutation = useCreateEvent();
-  const serverErrors = apiFormErrors(createMutation.error, FORM_FIELDS);
+  const createSeriesMutation = useCreateEventSeries();
+  const submitError = createMutation.error ?? createSeriesMutation.error;
+  // The server names a bad repeat rule `rrule`; it is shown next to the Repeats control.
+  const serverErrors = apiFormErrors(submitError, [...FORM_FIELDS, "rrule"]);
 
   // Move focus to the first rejected field after each failed submit.
   useEffect(() => {
-    if (createMutation.error || Object.keys(clientErrors).length > 0) {
+    if (submitError || Object.keys(clientErrors).length > 0) {
       formRef.current?.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
     }
-  }, [createMutation.error, clientErrors]);
+  }, [submitError, clientErrors]);
 
   const messageFor = (key: EventFormKey): string | undefined =>
-    serverErrors.fields[key] ?? clientErrors[key];
+    serverErrors.fields[key] ??
+    clientErrors[key] ??
+    (key === "repeat" ? serverErrors.fields.rrule : undefined);
 
   const summaryErrors = FIELD_LABELS.flatMap(([key, id, label]) => {
     const message = messageFor(key);
@@ -197,8 +233,50 @@ export const CreateEventPage: React.FC = () => {
       const hoursError = offerHoursError(values.offer_hours);
       if (hoursError) errors.offer_hours = hoursError;
     }
+    let rrule: string | null = null;
+    if (values.repeat !== "none") {
+      const end: RepeatEnd =
+        values.repeatEnd === "date"
+          ? { kind: "date", date: values.repeatUntil }
+          : { kind: "count", count: values.repeatCount };
+      const built = buildRepeatRule(values.repeat, values.starts_at.slice(0, 10), end);
+      if (built.problem) {
+        const key: EventFormKey =
+          built.problem.target === "frequency"
+            ? "repeat"
+            : built.problem.target === "count"
+              ? "repeatCount"
+              : "repeatUntil";
+        errors[key] = built.problem.message;
+      }
+      rrule = built.rrule;
+    }
     setClientErrors(errors);
     if (!startsAt || !endsAt || Object.keys(errors).length > 0) return;
+
+    if (rrule) {
+      // A repeating event is one series: the server creates each date from the same details.
+      const seriesPayload: EventSeriesWrite = {
+        organization: values.organization,
+        rrule,
+        title: values.title,
+        description: values.description,
+        category: values.category,
+        audience: values.audience,
+        starts_at: startsAt,
+        ends_at: endsAt,
+        timezone: values.timezone,
+        location: values.location,
+        capacity: hasCapacity ? Number(values.capacity) : null,
+        ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
+      };
+      createSeriesMutation.mutate(seriesPayload, {
+        onSuccess: () => {
+          navigate("/events");
+        },
+      });
+      return;
+    }
 
     const payload: EventWrite = {
       organization: values.organization,
@@ -438,6 +516,92 @@ export const CreateEventPage: React.FC = () => {
             </FormField>
           </FormSection>
 
+          <FormSection legend="Repeats">
+            <FormField
+              id="event-repeat"
+              label="Repeats"
+              hint="Each date is saved as a draft. Publish them all from any date."
+              error={messageFor("repeat")}
+            >
+              {(a11y) => (
+                <select
+                  {...a11y}
+                  value={values.repeat}
+                  onChange={(e) => update("repeat", e.target.value as RepeatFrequency)}
+                  className={controlClassName}
+                >
+                  {REPEAT_FREQUENCIES.map((frequency) => (
+                    <option key={frequency} value={frequency}>
+                      {repeatLabel(frequency, values.starts_at.slice(0, 10))}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+
+            {values.repeat !== "none" && (
+              <fieldset className="min-w-0 space-y-3 border-0 p-0">
+                <legend className="mb-2 text-body font-semibold text-text">Ends</legend>
+                <div className="space-y-1">
+                  {REPEAT_END_OPTIONS.map((option) => (
+                    <label
+                      key={option.value}
+                      className="flex min-h-11 cursor-pointer items-center gap-3 rounded-control px-1 py-2"
+                    >
+                      <input
+                        type="radio"
+                        name="event-repeat-end"
+                        value={option.value}
+                        checked={values.repeatEnd === option.value}
+                        onChange={() => update("repeatEnd", option.value)}
+                        className="size-4 shrink-0 accent-primary"
+                      />
+                      <span className="text-body text-text">{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+                {values.repeatEnd === "count" ? (
+                  <FormField
+                    id="event-repeat-count"
+                    label="Number of times"
+                    hint={`From 1 to ${MAX_REPEAT_COUNT}, including the first.`}
+                    error={messageFor("repeatCount")}
+                  >
+                    {(a11y) => (
+                      <input
+                        {...a11y}
+                        type="number"
+                        min={1}
+                        max={MAX_REPEAT_COUNT}
+                        step={1}
+                        inputMode="numeric"
+                        value={values.repeatCount}
+                        onChange={(e) => update("repeatCount", e.target.value)}
+                        className={controlClassName}
+                      />
+                    )}
+                  </FormField>
+                ) : (
+                  <FormField
+                    id="event-repeat-until"
+                    label="Last date"
+                    error={messageFor("repeatUntil")}
+                  >
+                    {(a11y) => (
+                      <input
+                        {...a11y}
+                        type="date"
+                        value={values.repeatUntil}
+                        onChange={(e) => update("repeatUntil", e.target.value)}
+                        className={controlClassName}
+                      />
+                    )}
+                  </FormField>
+                )}
+              </fieldset>
+            )}
+          </FormSection>
+
           <FormSection legend="Capacity">
             <FormField
               id="event-capacity"
@@ -519,7 +683,7 @@ export const CreateEventPage: React.FC = () => {
             <Button
               type="submit"
               variant="primary"
-              isLoading={createMutation.isPending}
+              isLoading={createMutation.isPending || createSeriesMutation.isPending}
               disabled={clubs.isPending || clubs.isError}
             >
               Create event
