@@ -364,7 +364,6 @@ if ENGAGE_MEDIA_BACKEND == "s3":
         "OPTIONS": {
             "location": "media",
             "querystring_auth": False,
-            "file_overwrite": False,
         },
     }
 else:

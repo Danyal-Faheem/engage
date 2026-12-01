@@ -939,7 +939,7 @@ Officers can upload a club logo and cover image. The uploads are re-encoded to W
 
 - **Compose:** the `engage-media` named volume, mounted at `/app/media`. Back it up with `docker run --rm -v engage_engage-media:/media -v "$PWD":/backup alpine tar -czf /backup/engage-media.tgz -C /media .`, or with whatever volume backup tool you use. The volume name has the Compose project prefix (`engage_` by default).
 - **Tutor:** the `data/engage-media` directory under the Tutor data root (`tutor config printroot`, then `data/`). Copy it with the `data/engage-postgres` directory.
-- **S3 (`ENGAGE_MEDIA_BACKEND=s3`):** back up the bucket's `media/` prefix. Files are public-read by URL, so the bucket policy must allow `s3:GetObject` on that prefix. Uploads also need `s3:ListBucket` on the bucket: each new file is first checked for a free name with a HEAD request, and without `s3:ListBucket` S3 answers that check with 403 instead of 404, so the upload fails.
+- **S3 (`ENGAGE_MEDIA_BACKEND=s3`):** back up the bucket's `media/` prefix. Files are public-read by URL, so the bucket policy must allow `s3:GetObject` on that prefix.
 
 Files are written by the web service and deleted by the purge job (`engage_purge_expired`, which runs in the worker). Both need write access to the directory. Images that no club uses are deleted 30 days after they were replaced or, if never used, 30 days after upload.
 
