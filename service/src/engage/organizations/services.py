@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
@@ -30,12 +30,18 @@ from engage.notifications.services import notify, notify_many, notify_queryset, 
 from .models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
     ANNOUNCEMENT_TITLE_MAX_LENGTH,
+    CLUB_APPLICATION_ADVISOR_MAX_LENGTH,
+    CLUB_APPLICATION_PURPOSE_MAX_LENGTH,
+    CLUB_REVIEW_COMMENT_MAX_LENGTH,
     Announcement,
+    ApplicationFounder,
     ContextOrganization,
     Follow,
     Membership,
     OfficerPosition,
     Organization,
+    OrganizationApplication,
+    OrganizationRenewal,
     Term,
 )
 
@@ -2560,3 +2566,1100 @@ def deliver_announcement_fanout(payload: dict[str, Any]) -> None:
             email_body=announcement.body,
             email_dedupe_prefix=_announcement_email_prefix(announcement),
         )
+
+
+# Club registration: applications, founder confirmation and staff review.
+
+_APPLICATION_CLOSED_REFUSAL = "Only campus staff can start a club application right now."
+_APPLICATION_EDIT_REFUSAL = "This application can no longer be edited. Ask staff what to change."
+_APPLICATION_ACCESS_REFUSAL = "Only campus staff can start a club application here."
+_REVIEW_DECISIONS = frozenset({"approve", "request_changes", "decline"})
+# Statuses in which the submitter may still change the draft and founders may still confirm.
+_EDITABLE_APPLICATION_STATUSES = frozenset(
+    {OrganizationApplication.Status.DRAFT, OrganizationApplication.Status.CHANGES_REQUESTED}
+)
+_RENEWAL_LIVE_STATUSES = (OrganizationRenewal.Status.SUBMITTED, OrganizationRenewal.Status.APPROVED)
+
+
+def _lock_live_users(users: Iterable[User]) -> list[User]:
+    """Lock the rows of some accounts in primary-key order and return the ones still open.
+
+    Club registration writes lock User rows before any application or organization row, the
+    documented order. Taking them sorted by key means two requests that lock the same people
+    cannot deadlock. A closed account is left out instead of failing the whole write.
+
+    Args:
+        users: The accounts to lock.
+
+    Returns:
+        The locked accounts that are still active and not erased.
+    """
+    live: list[User] = []
+    for pk in sorted({user.pk for user in users}):
+        locked = User.objects.select_for_update(no_key=True).get(pk=pk)
+        if locked.is_active and locked.deleted_at is None:
+            live.append(locked)
+    return live
+
+
+def _application_is_open_to_apply(actor: User) -> None:
+    """Refuse an application write when the campus only lets staff apply.
+
+    Args:
+        actor: The user writing the application.
+
+    Raises:
+        PermissionDenied: If the setting is staff_only and the actor is not campus staff.
+    """
+    if settings.ENGAGE_CLUB_APPLICATIONS == "staff_only" and not _is_staff(actor):
+        raise PermissionDenied(_APPLICATION_ACCESS_REFUSAL)
+
+
+def _lock_application(application: OrganizationApplication) -> OrganizationApplication:
+    """Select an application row for update, after the user locks.
+
+    Args:
+        application: The application to lock.
+
+    Returns:
+        The locked application as it is now.
+    """
+    return OrganizationApplication.objects.select_for_update().get(pk=application.pk)
+
+
+def _require_submitter(actor: User, application: OrganizationApplication) -> None:
+    """Allow only the person who submitted a draft to change it.
+
+    Args:
+        actor: The user making the change.
+        application: The locked application.
+
+    Raises:
+        PermissionDenied: If the actor is not the submitter.
+    """
+    if application.submitted_by_id != actor.pk:
+        raise PermissionDenied("Only the person who started this application can change it.")
+
+
+def _confirmed_live_founder_count(application: OrganizationApplication) -> int:
+    """Count the confirmed founders whose accounts are still open.
+
+    Args:
+        application: The application whose founders are counted.
+
+    Returns:
+        The number of confirmed founders on live accounts, the submitter included.
+    """
+    return ApplicationFounder.objects.filter(
+        application=application,
+        confirmed_at__isnull=False,
+        user__is_active=True,
+        user__deleted_at__isnull=True,
+    ).count()
+
+
+def _duplicate_name_message(name: str, slug: str, *, exclude_pk: uuid.UUID | None) -> str | None:
+    """Explain why a name or web address is taken, or return None when both are free.
+
+    The comparison ignores case. It checks every club, whatever its status, and every open
+    application, so two clubs never share a name or a web address.
+
+    Args:
+        name: The proposed club name.
+        slug: The proposed web address.
+        exclude_pk: An application to ignore, the one being edited.
+
+    Returns:
+        A plain-language refusal, or None.
+    """
+    open_applications = OrganizationApplication.objects.filter(
+        status__in=OrganizationApplication.OPEN_STATUSES
+    )
+    if exclude_pk is not None:
+        open_applications = open_applications.exclude(pk=exclude_pk)
+    taken = (
+        Organization.objects.filter(Q(name__iexact=name) | Q(slug__iexact=slug)).exists()
+        or open_applications.filter(
+            Q(proposed_name__iexact=name) | Q(proposed_slug__iexact=slug)
+        ).exists()
+    )
+    if taken:
+        return "A club or application with this name or web address already exists. Choose another."
+    return None
+
+
+def _require_unique_name(name: str, slug: str, *, exclude_pk: uuid.UUID | None) -> None:
+    """Refuse a name or web address that another club or open application already uses.
+
+    Args:
+        name: The proposed club name.
+        slug: The proposed web address.
+        exclude_pk: An application to ignore, the one being edited.
+
+    Raises:
+        ValidationError: If the name or web address is taken.
+    """
+    message = _duplicate_name_message(name, slug, exclude_pk=exclude_pk)
+    if message is not None:
+        raise ValidationError(message)
+
+
+def _clean_application_text(value: str, limit: int) -> str:
+    """Trim a text field and refuse it when it is longer than its limit.
+
+    Args:
+        value: The submitted text.
+        limit: The longest allowed length in characters.
+
+    Returns:
+        The trimmed text.
+
+    Raises:
+        ValidationError: If the text is longer than the limit.
+    """
+    cleaned = value.strip()
+    if len(cleaned) > limit:
+        raise ValidationError(f"Keep this under {limit} characters.")
+    return cleaned
+
+
+def _apply_application_fields(
+    application: OrganizationApplication,
+    *,
+    name: str | None,
+    slug: str | None,
+    purpose: str | None,
+    category: str | None,
+    advisor_name: str | None,
+    advisor_email: str | None,
+) -> None:
+    """Copy the given fields onto an application, trimming text and checking each field.
+
+    Args:
+        application: The application to change in place. The caller saves it.
+        name: New proposed name, or None to keep it.
+        slug: New proposed web address, or None to keep it.
+        purpose: New purpose, or None to keep it.
+        category: New category, or None to keep it.
+        advisor_name: New advisor name, or None to keep it.
+        advisor_email: New advisor email, or None to keep it.
+
+    Raises:
+        ValidationError: If a required field is empty or a field is out of range.
+    """
+    if name is not None:
+        cleaned_name = _clean_application_text(name, 255)
+        if not cleaned_name:
+            raise ValidationError({"proposed_name": "Give the club a name."})
+        application.proposed_name = cleaned_name
+    if slug is not None:
+        application.proposed_slug = slug.strip().lower()
+    if purpose is not None:
+        application.purpose = _clean_application_text(purpose, CLUB_APPLICATION_PURPOSE_MAX_LENGTH)
+    if category is not None:
+        application.category = category
+    if advisor_name is not None:
+        application.advisor_name = _clean_application_text(
+            advisor_name, CLUB_APPLICATION_ADVISOR_MAX_LENGTH
+        )
+    if advisor_email is not None:
+        application.advisor_email = advisor_email.strip()
+    application.full_clean(exclude=["status", "submitted_by", "reviewer", "created_organization"])
+
+
+def application_is_visible_to(
+    user: User | AnonymousUser | object, application: OrganizationApplication
+) -> bool:
+    """Check whether a user may read an application.
+
+    Staff read every application. Anyone else reads their own application and the ones they are
+    a founder of. Other people cannot see a draft.
+
+    Args:
+        user: The requesting user.
+        application: The application to check.
+
+    Returns:
+        True if the user may read the application.
+    """
+    if _is_staff(user):
+        return True
+    if not isinstance(user, User):
+        return False
+    if application.submitted_by_id == user.pk:
+        return True
+    return ApplicationFounder.objects.filter(application=application, user=user).exists()
+
+
+def visible_applications_for(
+    user: User | AnonymousUser | object,
+) -> QuerySet[OrganizationApplication]:
+    """Return the applications a user may read.
+
+    Args:
+        user: The requesting user.
+
+    Returns:
+        Every application for staff, otherwise the user's own and those they are a founder of.
+    """
+    if _is_staff(user) and isinstance(user, User):
+        return OrganizationApplication.objects.all()
+    if not isinstance(user, User):
+        return OrganizationApplication.objects.none()
+    founder_of = ApplicationFounder.objects.filter(user=user).values("application")
+    return OrganizationApplication.objects.filter(Q(submitted_by=user) | Q(pk__in=founder_of))
+
+
+@transaction.atomic
+def create_club_application(
+    actor: User,
+    *,
+    name: str,
+    slug: str,
+    purpose: str = "",
+    category: str = Organization.Category.ACADEMIC,
+    advisor_name: str = "",
+    advisor_email: str = "",
+) -> OrganizationApplication:
+    """Start a club application as a draft, with the submitter as its first confirmed founder.
+
+    Args:
+        actor: The active user starting the application.
+        name: The proposed club name.
+        slug: The proposed web address.
+        purpose: What the club is for. It may be blank until submission.
+        category: The club's category.
+        advisor_name: The staff or faculty advisor's name, if any.
+        advisor_email: The advisor's email, if any.
+
+    Returns:
+        The new draft application.
+
+    Raises:
+        PermissionDenied: If the actor's account is closed, or only staff may apply and the
+            actor is not staff.
+        ValidationError: If a field is invalid or the name or web address is taken.
+    """
+    _application_is_open_to_apply(actor)
+    lock_user_for_write(actor, _CLOSED_ACCOUNT_REFUSAL)
+    application = OrganizationApplication(submitted_by=actor)
+    _apply_application_fields(
+        application,
+        name=name,
+        slug=slug,
+        purpose=purpose,
+        category=category,
+        advisor_name=advisor_name,
+        advisor_email=advisor_email,
+    )
+    _require_unique_name(application.proposed_name, application.proposed_slug, exclude_pk=None)
+    application.save()
+    ApplicationFounder.objects.create(
+        application=application, user=actor, confirmed_at=timezone.now()
+    )
+    record(
+        "club_application.created",
+        application,
+        actor=actor,
+        changes={"proposed_name": application.proposed_name},
+    )
+    return application
+
+
+@transaction.atomic
+def update_club_application(
+    actor: User,
+    application: OrganizationApplication,
+    *,
+    name: str | None = None,
+    slug: str | None = None,
+    purpose: str | None = None,
+    category: str | None = None,
+    advisor_name: str | None = None,
+    advisor_email: str | None = None,
+) -> OrganizationApplication:
+    """Change a draft, or an application that staff sent back, as its submitter.
+
+    Args:
+        actor: The submitter.
+        application: The application to change.
+        name: New proposed name, or None to keep it.
+        slug: New proposed web address, or None to keep it.
+        purpose: New purpose, or None to keep it.
+        category: New category, or None to keep it.
+        advisor_name: New advisor name, or None to keep it.
+        advisor_email: New advisor email, or None to keep it.
+
+    Returns:
+        The updated application.
+
+    Raises:
+        PermissionDenied: If the actor is not the submitter or the account is closed.
+        ValidationError: If the application cannot be edited, a field is invalid, or the name
+            or web address is taken.
+    """
+    _application_is_open_to_apply(actor)
+    lock_user_for_write(actor, _CLOSED_ACCOUNT_REFUSAL)
+    locked = _lock_application(application)
+    _require_submitter(actor, locked)
+    if locked.status not in _EDITABLE_APPLICATION_STATUSES:
+        raise ValidationError(_APPLICATION_EDIT_REFUSAL)
+    _apply_application_fields(
+        locked,
+        name=name,
+        slug=slug,
+        purpose=purpose,
+        category=category,
+        advisor_name=advisor_name,
+        advisor_email=advisor_email,
+    )
+    _require_unique_name(locked.proposed_name, locked.proposed_slug, exclude_pk=locked.pk)
+    locked.save()
+    record(
+        "club_application.updated",
+        locked,
+        actor=actor,
+        changes={"status": locked.status},
+    )
+    return locked
+
+
+@transaction.atomic
+def add_application_founder(
+    actor: User, application: OrganizationApplication, *, email: str
+) -> ApplicationFounder:
+    """Add an existing account as a founder of a draft, and ask that person to confirm.
+
+    Accounts are found by an exact email match, because the app has no people search. Adding a
+    founder notifies them. They confirm on their own account.
+
+    Args:
+        actor: The submitter.
+        application: The draft to add the founder to.
+        email: The founder's email address, matched without regard to case.
+
+    Returns:
+        The new unconfirmed founder row.
+
+    Raises:
+        PermissionDenied: If the actor is not the submitter.
+        ValidationError: If no open account uses the email, the person is already a founder, or
+            the application is no longer open for founders.
+    """
+    _application_is_open_to_apply(actor)
+    candidate = (
+        User.objects.filter(email__iexact=email.strip())
+        .filter(is_active=True, deleted_at__isnull=True)
+        .first()
+    )
+    if candidate is None:
+        raise ValidationError(
+            "No account uses that email. Ask the person to sign in once, then add them again."
+        )
+    live = _lock_live_users([actor, candidate])
+    if actor.pk not in {user.pk for user in live}:
+        raise PermissionDenied(_CLOSED_ACCOUNT_REFUSAL)
+    if candidate.pk == actor.pk:
+        raise ValidationError("You are already a founder of this application.")
+    locked = _lock_application(application)
+    _require_submitter(actor, locked)
+    if locked.status not in _EDITABLE_APPLICATION_STATUSES:
+        raise ValidationError(
+            "Founders can only be added to a draft or an application with requested changes."
+        )
+    if ApplicationFounder.objects.filter(application=locked, user=candidate).exists():
+        raise ValidationError("That person is already a founder of this application.")
+    founder = ApplicationFounder.objects.create(application=locked, user=candidate)
+    record(
+        "club_application.founder_added",
+        locked,
+        actor=actor,
+        changes={"user_id": candidate.pk, "display_name": candidate.display_name},
+    )
+    text = (
+        f"{actor.display_name} named you a founder of {locked.proposed_name}. Confirm it in Engage."
+    )
+    notify(
+        candidate,
+        NotificationKind.CLUB_APPLICATION,
+        title=f"Confirm you're a founder of {locked.proposed_name}",
+        body=text,
+        url=f"/club-applications/{locked.pk}",
+        email_subject=f"Confirm you're a founder of {locked.proposed_name}",
+        email_body=text,
+    )
+    return founder
+
+
+@transaction.atomic
+def confirm_application_founder(
+    actor: User, application: OrganizationApplication
+) -> ApplicationFounder:
+    """Confirm that the actor is a founder of an application before it is submitted.
+
+    Confirming twice changes nothing.
+
+    Args:
+        actor: The founder confirming.
+        application: The application they are a founder of.
+
+    Returns:
+        The founder row, now confirmed.
+
+    Raises:
+        PermissionDenied: If the actor is not a founder or the account is closed.
+        ValidationError: If the application is no longer open for confirmation.
+    """
+    lock_user_for_write(actor, _CLOSED_ACCOUNT_REFUSAL)
+    locked = _lock_application(application)
+    founder = (
+        ApplicationFounder.objects.select_for_update()
+        .filter(application=locked, user=actor)
+        .first()
+    )
+    if founder is None:
+        raise PermissionDenied("Only a founder of this application can confirm it.")
+    if founder.confirmed_at is not None:
+        return founder
+    if locked.status not in _EDITABLE_APPLICATION_STATUSES:
+        raise ValidationError("This application is no longer open for founder confirmation.")
+    founder.confirmed_at = timezone.now()
+    founder.save(update_fields=["confirmed_at"])
+    record(
+        "club_application.founder_confirmed",
+        locked,
+        actor=actor,
+        changes={"user_id": actor.pk, "display_name": actor.display_name},
+    )
+    return founder
+
+
+@transaction.atomic
+def submit_club_application(
+    actor: User, application: OrganizationApplication
+) -> OrganizationApplication:
+    """Send a draft, or an application with requested changes, to staff for review.
+
+    Submission needs a purpose and at least the configured number of confirmed founders,
+    including the submitter. The name and web address must still be free.
+
+    Args:
+        actor: The submitter.
+        application: The application to submit.
+
+    Returns:
+        The submitted application.
+
+    Raises:
+        PermissionDenied: If the actor is not the submitter, the account is closed, or only staff
+            may apply and the actor is not staff.
+        ValidationError: If the application is not open for submission, has no purpose, has too
+            few confirmed founders, or its name or web address is now taken.
+    """
+    _application_is_open_to_apply(actor)
+    lock_user_for_write(actor, _CLOSED_ACCOUNT_REFUSAL)
+    locked = _lock_application(application)
+    _require_submitter(actor, locked)
+    if locked.status not in _EDITABLE_APPLICATION_STATUSES:
+        raise ValidationError("Only a draft or an application with requested changes can be sent.")
+    if not locked.purpose.strip():
+        raise ValidationError({"purpose": "Describe what the club does before you send it."})
+    minimum = settings.ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS
+    confirmed = _confirmed_live_founder_count(locked)
+    if confirmed < minimum:
+        raise ValidationError(
+            f"A club needs at least {minimum} confirmed founders, including you. "
+            f"{confirmed} confirmed so far."
+        )
+    _require_unique_name(locked.proposed_name, locked.proposed_slug, exclude_pk=locked.pk)
+    previous = locked.status
+    locked.status = OrganizationApplication.Status.SUBMITTED
+    locked.submitted_at = timezone.now()
+    locked.review_comment = ""
+    locked.save()
+    record(
+        "club_application.submitted",
+        locked,
+        actor=actor,
+        changes={"status": [previous, locked.status], "founders_confirmed": confirmed},
+    )
+    return locked
+
+
+def _notify_application_decision(
+    application: OrganizationApplication,
+    *,
+    title: str,
+    text: str,
+    url: str,
+    founders: Iterable[User] = (),
+    organization: Organization | None = None,
+) -> None:
+    """Tell the submitter, and any founders named, about a decision on an application.
+
+    Args:
+        application: The decided application.
+        title: Inbox title.
+        text: Inbox and email body.
+        url: In-app path to open.
+        founders: Other people to tell, such as the founders of an approved club.
+        organization: The new club, for an approval.
+    """
+    recipients: list[User] = list(founders)
+    if application.submitted_by is not None:
+        recipients.insert(0, application.submitted_by)
+    notify_many(
+        recipients,
+        NotificationKind.CLUB_APPLICATION,
+        title=title,
+        body=text,
+        url=url,
+        organization=organization,
+        email_subject=title,
+        email_body=text,
+    )
+
+
+def _approve_application(actor: User, locked: OrganizationApplication) -> OrganizationApplication:
+    """Create the club for a locked, submitted application and seat its people.
+
+    The caller holds the user locks of the submitter and the confirmed founders, then the
+    application lock. The submitter becomes an officer for the current term. Each other confirmed
+    founder becomes a member.
+
+    Args:
+        actor: The staff reviewer.
+        locked: The application, locked and submitted.
+
+    Returns:
+        The approved application, linked to the new club.
+
+    Raises:
+        ValidationError: If the submitter has closed their account, or the name or web address is
+            now taken by a club.
+    """
+    submitter = locked.submitted_by
+    if submitter is None or not (submitter.is_active and submitter.deleted_at is None):
+        raise ValidationError(
+            "The person who sent this application has closed their account. Decline it instead."
+        )
+    if Organization.objects.filter(
+        Q(name__iexact=locked.proposed_name) | Q(slug__iexact=locked.proposed_slug)
+    ).exists():
+        raise ValidationError(
+            "A club with this name or web address already exists. "
+            "Ask the applicant to request changes with a new name."
+        )
+    organization = create_organization(
+        actor,
+        slug=locked.proposed_slug,
+        name=locked.proposed_name,
+        description=locked.purpose,
+        category=locked.category or Organization.Category.ACADEMIC,
+    )
+    officer_membership = create_membership_for_staff(
+        actor, organization, submitter, state=Membership.State.ACTIVE
+    )
+    appoint_officer(actor, officer_membership, term=current_term())
+    founders = _lock_live_users(
+        founder.user
+        for founder in locked.founders.select_related("user")
+        if founder.confirmed_at is not None and founder.user_id != submitter.pk
+    )
+    for founder_user in founders:
+        create_membership_for_staff(
+            actor, organization, founder_user, state=Membership.State.ACTIVE
+        )
+    locked.status = OrganizationApplication.Status.APPROVED
+    locked.created_organization = organization
+    locked.reviewer = actor
+    locked.reviewed_at = timezone.now()
+    locked.review_comment = ""
+    locked.save()
+    record(
+        "club_application.approved",
+        locked,
+        actor=actor,
+        organization=organization,
+        changes={
+            "status": [OrganizationApplication.Status.SUBMITTED, locked.status],
+            "slug": organization.slug,
+        },
+    )
+    _notify_application_decision(
+        locked,
+        title=f"{organization.name} is approved",
+        text=f"{organization.name} is now a club on Engage. You are its first officer.",
+        url=f"/clubs/{organization.slug}",
+        founders=founders,
+        organization=organization,
+    )
+    return locked
+
+
+@transaction.atomic
+def review_club_application(
+    actor: User,
+    application: OrganizationApplication,
+    *,
+    decision: str,
+    comment: str = "",
+) -> OrganizationApplication:
+    """Approve, send back for changes, or decline a submitted application. Staff only.
+
+    Approval creates the club. Changes and declines need a comment that says what to fix or why.
+    Lock order: the submitter and confirmed founders (sorted), then the application, then the
+    club that approval creates.
+
+    Args:
+        actor: The reviewing staff user.
+        application: The submitted application.
+        decision: One of ``approve``, ``request_changes`` or ``decline``.
+        comment: What the club must change, or why it was declined.
+
+    Returns:
+        The decided application.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If the decision is unknown, a comment is missing, the application is not
+            awaiting review, or approval would clash with an existing club.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can review club applications.")
+    if decision not in _REVIEW_DECISIONS:
+        raise ValidationError("Choose approve, request changes or decline.")
+    note = _clean_application_text(comment, CLUB_REVIEW_COMMENT_MAX_LENGTH)
+    if decision != "approve" and not note:
+        raise ValidationError(
+            {"comment": "Say what the club needs to change, or why it was declined."}
+        )
+    preview = OrganizationApplication.objects.filter(pk=application.pk).first()
+    if preview is None:
+        raise ValidationError("This application no longer exists.")
+    people = ([preview.submitted_by] if preview.submitted_by is not None else []) + [
+        founder.user
+        for founder in preview.founders.select_related("user")
+        if founder.confirmed_at is not None
+    ]
+    if decision == "approve":
+        _lock_live_users(people)
+    locked = _lock_application(application)
+    if locked.status != OrganizationApplication.Status.SUBMITTED:
+        raise ValidationError("Only a submitted application can be reviewed.")
+    if decision == "approve":
+        return _approve_application(actor, locked)
+    previous = locked.status
+    locked.status = (
+        OrganizationApplication.Status.CHANGES_REQUESTED
+        if decision == "request_changes"
+        else OrganizationApplication.Status.DECLINED
+    )
+    locked.reviewer = actor
+    locked.reviewed_at = timezone.now()
+    locked.review_comment = note
+    locked.save()
+    record(
+        "club_application.reviewed",
+        locked,
+        actor=actor,
+        changes={"status": [previous, locked.status]},
+    )
+    if decision == "request_changes":
+        title = f"Changes requested for {locked.proposed_name}"
+        text = f"Staff asked for changes before {locked.proposed_name} can be approved. {note}"
+    else:
+        title = f"{locked.proposed_name} was not approved"
+        text = f"Staff declined {locked.proposed_name}. {note}"
+    _notify_application_decision(
+        locked, title=title, text=text, url=f"/club-applications/{locked.pk}"
+    )
+    return locked
+
+
+# Club registration: annual renewal, the renewal window and lapsed clubs.
+
+_RENEWAL_REVIEW_DECISIONS = frozenset({"approve", "decline"})
+_RENEWAL_ALREADY_FILED = "This club has already renewed for {term}. Staff will confirm it soon."
+
+
+@dataclass(frozen=True)
+class RenewalStatus:
+    """A club's renewal position for the current term.
+
+    Attributes:
+        term: The current term, or None between terms.
+        window_open: True once the renewal window for the term has opened.
+        grace_ends_on: The last day a renewal keeps the club active, or None before the window.
+        renewal: The club's renewal row for the term, if one exists.
+    """
+
+    term: Term | None
+    window_open: bool
+    grace_ends_on: date | None
+    renewal: OrganizationRenewal | None
+
+
+def _long_date(day: date) -> str:
+    """Format a day for a notice, such as 30 January 2027.
+
+    Args:
+        day: The day to format.
+
+    Returns:
+        The day spelled out in plain English.
+    """
+    return f"{day.day} {day.strftime('%B %Y')}"
+
+
+def renewal_grace_ends_on(term: Term) -> date | None:
+    """Return the last day a club may renew for a term and stay active.
+
+    The grace period runs from the later of the term's first day and the day the window opened,
+    so a club is never judged before it was told. The last day counts. The club lapses the day
+    after.
+
+    Args:
+        term: The term to measure.
+
+    Returns:
+        The last day of the grace period, or None while the window has not opened.
+    """
+    if term.renewal_opened_at is None:
+        return None
+    opened_on = timezone.localtime(term.renewal_opened_at).date()
+    return max(term.starts_on, opened_on) + timedelta(days=settings.ENGAGE_CLUB_RENEWAL_GRACE_DAYS)
+
+
+def _clubs_due_for_renewal(term: Term) -> QuerySet[Organization]:
+    """Return the active clubs that must renew for a term.
+
+    A club created on or after the term's first day counts as registered for that term when it
+    was created, so it is not asked to renew it. A club with a submitted or approved renewal for
+    the term is not due.
+
+    Args:
+        term: The term being renewed.
+
+    Returns:
+        Active clubs, not course spaces, that existed before the term and have not renewed yet.
+    """
+    renewed = OrganizationRenewal.objects.filter(
+        term=term, status__in=_RENEWAL_LIVE_STATUSES
+    ).values("organization")
+    return Organization.objects.filter(
+        kind=Organization.Kind.CLUB,
+        status=Organization.Status.ACTIVE,
+        created_at__date__lt=term.starts_on,
+    ).exclude(pk__in=renewed)
+
+
+def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
+    """Open the renewal window for the current term, once, and tell each club's officers.
+
+    The term row is locked and its marker is set in the same transaction, so a repeated run, or a
+    second worker, does nothing. A term that is already open is skipped.
+
+    Args:
+        today: The campus-local day to check. Defaults to today.
+
+    Returns:
+        The term whose window opened in this call, or None when there was nothing to open.
+    """
+    term = current_term(today=today)
+    if term is None:
+        return None
+    with transaction.atomic():
+        locked = (
+            Term.objects.select_for_update(skip_locked=True)
+            .filter(pk=term.pk, renewal_opened_at__isnull=True)
+            .first()
+        )
+        if locked is None:
+            return None
+        locked.renewal_opened_at = timezone.now()
+        locked.save(update_fields=["renewal_opened_at"])
+        deadline = renewal_grace_ends_on(locked)
+        deadline_text = _long_date(deadline) if deadline is not None else ""
+        clubs = list(_clubs_due_for_renewal(locked))
+        for club in clubs:
+            text = (
+                f"Renewal for {club.name} is open for {locked.name}. Confirm that your officers "
+                f"are up to date, then submit by {deadline_text}."
+            )
+            notify_many(
+                [
+                    membership.user
+                    for membership in _live_active_officers(club).select_related("user")
+                ],
+                NotificationKind.CLUB_RENEWAL,
+                title=f"Renew {club.name} for {locked.name}",
+                body=text,
+                url=f"/clubs/{club.slug}",
+                organization=club,
+                email_subject=f"Renew {club.name} for {locked.name}",
+                email_body=text,
+            )
+        record(
+            "term.renewal_window_opened",
+            locked,
+            changes={"term": locked.name, "clubs_notified": len(clubs)},
+        )
+    return locked
+
+
+@transaction.atomic
+def _inactivate_lapsed_club(club_pk: uuid.UUID, term_pk: uuid.UUID) -> bool:
+    """Make one club inactive because it did not renew for a term whose grace period ended.
+
+    The club row is locked and the club is checked again under the lock, so a renewal approved a
+    moment earlier keeps it active.
+
+    Args:
+        club_pk: The club to check.
+        term_pk: The term whose grace period ended.
+
+    Returns:
+        True when the club was made inactive here, otherwise False.
+    """
+    club = Organization.objects.select_for_update().filter(pk=club_pk).first()
+    term = Term.objects.filter(pk=term_pk).first()
+    if club is None or term is None:
+        return False
+    if not _clubs_due_for_renewal(term).filter(pk=club.pk).exists():
+        return False
+    club.status = Organization.Status.INACTIVE
+    club.save(update_fields=["status", "updated_at"])
+    record(
+        "organization.inactivated",
+        club,
+        organization=club,
+        changes={
+            "term": term.name,
+            "reason": "renewal_lapsed",
+            "status": [Organization.Status.ACTIVE, Organization.Status.INACTIVE],
+        },
+    )
+    text = (
+        f"{club.name} did not renew for {term.name}, so it is inactive and hidden from the "
+        "directory. Its data is kept. Submit a renewal to make it active again."
+    )
+    notify_many(
+        [membership.user for membership in _live_active_officers(club).select_related("user")],
+        NotificationKind.CLUB_RENEWAL,
+        title=f"{club.name} is inactive",
+        body=text,
+        url=f"/clubs/{club.slug}",
+        organization=club,
+        email_subject=f"{club.name} is inactive",
+        email_body=text,
+    )
+    return True
+
+
+def lapse_clubs_without_renewal(*, today: date | None = None) -> int:
+    """Make inactive each club that did not renew for a term whose grace period has ended.
+
+    Every term whose window has opened is checked, so a club that a late decline leaves unrenewed
+    is still caught. A club that is already inactive is not checked again, so a repeat run changes
+    nothing. Course spaces are never touched.
+
+    Args:
+        today: The campus-local day to check. Defaults to today.
+
+    Returns:
+        The number of clubs made inactive in this call.
+    """
+    day = today or timezone.localdate()
+    lapsed = 0
+    for term in Term.objects.filter(renewal_opened_at__isnull=False).order_by("starts_on"):
+        ends_on = renewal_grace_ends_on(term)
+        if ends_on is None or day <= ends_on:
+            continue
+        candidates = list(_clubs_due_for_renewal(term).values_list("pk", flat=True))
+        for club_pk in candidates:
+            try:
+                if _inactivate_lapsed_club(club_pk, term.pk):
+                    lapsed += 1
+            except Exception:
+                logger.exception("Could not make club %s inactive for term %s", club_pk, term.pk)
+    return lapsed
+
+
+def renewal_status_for(organization: Organization) -> RenewalStatus:
+    """Return a club's renewal position for the current term.
+
+    Args:
+        organization: The club.
+
+    Returns:
+        The current term, whether its window is open, the grace end and the club's renewal row.
+    """
+    term = current_term()
+    if term is None:
+        return RenewalStatus(term=None, window_open=False, grace_ends_on=None, renewal=None)
+    renewal = OrganizationRenewal.objects.filter(organization=organization, term=term).first()
+    return RenewalStatus(
+        term=term,
+        window_open=term.renewal_opened_at is not None,
+        grace_ends_on=renewal_grace_ends_on(term),
+        renewal=renewal,
+    )
+
+
+@transaction.atomic
+def submit_club_renewal(
+    actor: User, organization: Organization, *, officers_confirmed: bool
+) -> OrganizationRenewal:
+    """Submit a club's renewal for the current term, as one of its officers.
+
+    The window must be open. Active and inactive clubs may renew. An inactive club's renewal is a
+    late one, and staff approval makes the club active again. A declined renewal is submitted again
+    on the same row.
+
+    Lock order: the actor's user row, then the club, then the renewal row.
+
+    Args:
+        actor: An active officer of the club.
+        organization: The club renewing.
+        officers_confirmed: Must be True. The officer confirms the officers are up to date.
+
+    Returns:
+        The submitted renewal.
+
+    Raises:
+        PermissionDenied: If the actor is not an active officer or the account is closed.
+        ValidationError: If the club cannot renew, the window is not open, the officers were not
+            confirmed, or the club has already renewed for the term.
+    """
+    lock_user_for_write(actor, _CLOSED_ACCOUNT_REFUSAL)
+    locked_org = Organization.objects.select_for_update().get(pk=organization.pk)
+    if not _active_officer(actor, locked_org):
+        raise PermissionDenied("Only the club's officers can renew it.")
+    if locked_org.kind != Organization.Kind.CLUB:
+        raise ValidationError("Course spaces do not renew.")
+    if locked_org.status == Organization.Status.ARCHIVED:
+        raise ValidationError("Archived clubs cannot renew.")
+    term = current_term()
+    if term is None or term.renewal_opened_at is None:
+        raise ValidationError("Renewal is not open right now.")
+    if not officers_confirmed:
+        raise ValidationError({"officers_confirmed": "Confirm that the officers are up to date."})
+    renewal = (
+        OrganizationRenewal.objects.select_for_update()
+        .filter(organization=locked_org, term=term)
+        .first()
+    )
+    if renewal is not None and renewal.status in _RENEWAL_LIVE_STATUSES:
+        raise ValidationError(_RENEWAL_ALREADY_FILED.format(term=term.name))
+    now = timezone.now()
+    if renewal is None:
+        renewal = OrganizationRenewal(organization=locked_org, term=term)
+    renewal.status = OrganizationRenewal.Status.SUBMITTED
+    renewal.submitted_by = actor
+    renewal.submitted_at = now
+    renewal.reviewer = None
+    renewal.reviewed_at = None
+    renewal.comment = ""
+    renewal.save()
+    record(
+        "club.renewal_submitted",
+        renewal,
+        actor=actor,
+        organization=locked_org,
+        changes={"term": term.name, "officers_confirmed": True},
+    )
+    return renewal
+
+
+@transaction.atomic
+def review_club_renewal(
+    actor: User, renewal: OrganizationRenewal, *, decision: str, comment: str = ""
+) -> OrganizationRenewal:
+    """Approve or decline a submitted renewal. Staff only.
+
+    Approving a renewal for an inactive club makes it active again. Each decision tells the
+    club's officers. A decline needs a comment that says why.
+
+    Lock order: the club, then the renewal row.
+
+    Args:
+        actor: The reviewing staff user.
+        renewal: The submitted renewal.
+        decision: ``approve`` or ``decline``.
+        comment: Why the renewal was declined.
+
+    Returns:
+        The decided renewal.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If the decision is unknown, a decline has no comment, the renewal is not
+            awaiting review, or the club is archived.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can review club renewals.")
+    if decision not in _RENEWAL_REVIEW_DECISIONS:
+        raise ValidationError("Choose approve or decline.")
+    note = _clean_application_text(comment, CLUB_REVIEW_COMMENT_MAX_LENGTH)
+    if decision == "decline" and not note:
+        raise ValidationError({"comment": "Say why the renewal was declined."})
+    club_pk = renewal.organization_id
+    locked_org = Organization.objects.select_for_update().get(pk=club_pk)
+    locked = OrganizationRenewal.objects.select_for_update().get(pk=renewal.pk)
+    if locked.status != OrganizationRenewal.Status.SUBMITTED:
+        raise ValidationError("Only a submitted renewal can be reviewed.")
+    previous_club_status = locked_org.status
+    if decision == "approve":
+        if locked_org.status == Organization.Status.ARCHIVED:
+            raise ValidationError("Archived clubs cannot renew.")
+        locked.status = OrganizationRenewal.Status.APPROVED
+        if locked_org.status == Organization.Status.INACTIVE:
+            locked_org.status = Organization.Status.ACTIVE
+            locked_org.save(update_fields=["status", "updated_at"])
+            record(
+                "organization.reactivated",
+                locked_org,
+                actor=actor,
+                organization=locked_org,
+                changes={
+                    "status": [previous_club_status, locked_org.status],
+                    "reason": "renewal_approved",
+                },
+            )
+    else:
+        locked.status = OrganizationRenewal.Status.DECLINED
+        locked.comment = note
+    locked.reviewer = actor
+    locked.reviewed_at = timezone.now()
+    locked.save()
+    record(
+        "club.renewal_reviewed",
+        locked,
+        actor=actor,
+        organization=locked_org,
+        changes={"term": locked.term.name, "decision": decision},
+    )
+    if decision == "approve":
+        if previous_club_status == Organization.Status.INACTIVE:
+            text = f"{locked_org.name} is renewed for {locked.term.name} and active again."
+        else:
+            text = f"{locked_org.name} is renewed for {locked.term.name}."
+        title = f"{locked_org.name} is renewed"
+    else:
+        text = f"The renewal of {locked_org.name} for {locked.term.name} was not approved. {note}"
+        title = f"{locked_org.name} renewal not approved"
+    notify_many(
+        [
+            membership.user
+            for membership in _live_active_officers(locked_org).select_related("user")
+        ],
+        NotificationKind.CLUB_RENEWAL,
+        title=title,
+        body=text,
+        url=f"/clubs/{locked_org.slug}",
+        organization=locked_org,
+        email_subject=title,
+        email_body=text,
+    )
+    return locked
