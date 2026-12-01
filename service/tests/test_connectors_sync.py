@@ -47,6 +47,7 @@ from engage.connectors.services import (
     link_external_users_for,
     note_launch,
     reconcile_spaces,
+    request_nudge_sync,
     sync_course,
     track_course,
 )
@@ -4658,3 +4659,115 @@ def test_note_launch_respects_nrps_auto_mirror_flag() -> None:
 
     note_launch(ctx_on)
     assert SyncJob.objects.filter(course=course_on, status=SyncJob.Status.QUEUED).count() == 1
+
+
+@pytest.mark.django_db
+def test_claim_holds_a_catalogue_job_back_while_another_one_runs(
+    connector: Connector, course: Course
+) -> None:
+    """A queued catalogue job waits for the running one. A course job still claims."""
+    now = timezone.now()
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+    )
+    catalogue = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.NUDGE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    course_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.LAUNCH,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+
+    assert claim_next_job("worker-b", now=now) == course_job
+    assert claim_next_job("worker-b", now=now) is None
+
+    SyncJob.objects.filter(course__isnull=True, status=SyncJob.Status.RUNNING).update(
+        status=SyncJob.Status.SUCCEEDED, finished_at=now
+    )
+    assert claim_next_job("worker-b", now=now) == catalogue
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_workers_never_start_a_second_catalogue_job(
+    connector: Connector, race: Any
+) -> None:
+    """Two workers race for a queued catalogue job while another one runs: neither claims it."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    now = timezone.now()
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+    )
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.NUDGE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now,
+    )
+    claimed: list[SyncJob | None] = []
+
+    def claim(worker: str) -> Any:
+        def run() -> None:
+            claimed.append(claim_next_job(worker, now=now))
+
+        return run
+
+    outcomes = race(claim("worker-a"), claim("worker-b"))
+
+    assert outcomes == [None, None]
+    assert claimed == [None, None]
+
+
+@pytest.fixture
+def cohorts_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the connector's catalogue job refresh site groups, as a Moodle connector does."""
+    monkeypatch.setattr("engage.connectors.services._supports_site_groups", lambda conn: True)
+
+
+@pytest.mark.django_db
+def test_a_cohort_nudge_skips_the_catalogue_while_one_runs(
+    connector: Connector, cohorts_supported: None
+) -> None:
+    """A cohort change arriving during a full catalogue run queues no second run."""
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+    )
+
+    assert request_nudge_sync(connector, refresh_site_groups=True) == 0
+    assert not SyncJob.objects.filter(status=SyncJob.Status.QUEUED).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("minutes_ago", "queued"), [(9, 0), (11, 1)])
+def test_a_cohort_nudge_waits_ten_minutes_after_a_catalogue_run(
+    connector: Connector, cohorts_supported: None, minutes_ago: int, queued: int
+) -> None:
+    """The catalogue is not run again until ten minutes after the last run finished."""
+    now = timezone.now()
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        claimed_at=now - datetime.timedelta(minutes=minutes_ago + 1),
+        finished_at=now - datetime.timedelta(minutes=minutes_ago),
+    )
+
+    assert request_nudge_sync(connector, refresh_site_groups=True) == queued
+    assert (
+        SyncJob.objects.filter(course__isnull=True, status=SyncJob.Status.QUEUED).count() == queued
+    )

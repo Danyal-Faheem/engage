@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
-from django.db.models import Case, Exists, OuterRef, QuerySet, Subquery, When
+from django.db.models import Case, Exists, OuterRef, Q, QuerySet, Subquery, When
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -2310,6 +2310,11 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
         running_courses = SyncJob.objects.filter(
             status=SyncJob.Status.RUNNING, course__isnull=False
         ).values("course_id")
+        # A catalogue job (no course, no program) waits for a running one of its connector. A nudge
+        # can queue one while a scheduled refresh runs, and two full refreshes must not overlap.
+        running_catalogues = SyncJob.objects.filter(
+            status=SyncJob.Status.RUNNING, course__isnull=True, program__isnull=True
+        ).values("connector_id")
         # A disabled connector's queued jobs wait unclaimed until it is enabled again.
         # of=("self",) locks only the job row. Without it, the connector join also locks the
         # shared Connector row, and SKIP LOCKED then hides every job of that connector from
@@ -2322,6 +2327,11 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
                 connector__enabled=True,
             )
             .exclude(course_id__in=running_courses)
+            .exclude(
+                course__isnull=True,
+                program__isnull=True,
+                connector_id__in=running_catalogues,
+            )
             .order_by("not_before", "created_at")
             .first()
         )
@@ -2345,6 +2355,8 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
 USER_LAUNCH_RETRY_WINDOW = datetime.timedelta(minutes=5)
 # A nudged sync waits this long, so a burst of changes is picked up by one job.
 NUDGE_DELAY = datetime.timedelta(seconds=60)
+# A cohort nudge does not queue a full catalogue run within this long of the last one finishing.
+CATALOGUE_RERUN_WINDOW = datetime.timedelta(minutes=10)
 
 
 def note_launch(context: LTIContext, *, user: User | None = None) -> None:
@@ -2720,6 +2732,30 @@ def request_sync(connector: Connector) -> int:
     return len(courses)
 
 
+def _catalogue_recently_active(connector: Connector, now: datetime.datetime) -> bool:
+    """Tell whether a catalogue job of the connector is running or finished within the window.
+
+    Args:
+        connector: Connector whose catalogue jobs are checked.
+        now: Reference time for the rerun window.
+
+    Returns:
+        True while a catalogue run is in progress, or once one has ended less than
+        ``CATALOGUE_RERUN_WINDOW`` ago.
+    """
+    return (
+        SyncJob.objects.filter(connector=connector, course__isnull=True, program__isnull=True)
+        .filter(
+            Q(status=SyncJob.Status.RUNNING)
+            | Q(
+                status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED),
+                finished_at__gte=now - CATALOGUE_RERUN_WINDOW,
+            )
+        )
+        .exists()
+    )
+
+
 def request_nudge_sync(
     connector: Connector,
     *,
@@ -2732,8 +2768,9 @@ def request_nudge_sync(
     queues a sync of that tracked course, and the connector's catalogue job when cohorts changed
     and the adapter mirrors site groups (the catalogue job is what refreshes them). Each job waits
     one minute, so a burst of changes lands on one queued job. A target that already has a queued
-    job gets no second one; the queued-job constraint only covers some databases, so this is
-    checked here too.
+    job gets no second one; a queued job due later than that is pulled forward to the nudge time,
+    so a job queued for a later schedule does not hold the change back. The catalogue job is not
+    queued while a catalogue run is in progress or ended less than ten minutes ago.
 
     Args:
         connector: Connector to nudge. A disabled connector queues nothing.
@@ -2741,7 +2778,7 @@ def request_nudge_sync(
         refresh_site_groups: Whether cohorts changed, so the catalogue job should run.
 
     Returns:
-        The number of jobs queued by this call.
+        The number of new jobs queued by this call. Pulling a queued job forward queues none.
     """
     if not connector.enabled:
         return 0
@@ -2752,24 +2789,27 @@ def request_nudge_sync(
         )
     if refresh_site_groups and _supports_site_groups(connector):
         targets.append(None)
+    now = timezone.now()
+    not_before = now + NUDGE_DELAY
+    catalogue_busy = _catalogue_recently_active(connector, now)
     queued = SyncJob.objects.filter(
         connector=connector, status=SyncJob.Status.QUEUED, program__isnull=True
     )
-    queued_course_ids = set(queued.filter(course__isnull=False).values_list("course_id", flat=True))
-    catalogue_queued = queued.filter(course__isnull=True).exists()
-    not_before = timezone.now() + NUDGE_DELAY
-    jobs = [
-        SyncJob(
-            connector=connector,
-            course=course,
-            reason=SyncJob.Reason.NUDGE,
-            status=SyncJob.Status.QUEUED,
-            not_before=not_before,
+    jobs: list[SyncJob] = []
+    for course in targets:
+        if course is None and catalogue_busy:
+            continue
+        if queued.filter(course=course).exists():
+            continue
+        jobs.append(
+            SyncJob(
+                connector=connector,
+                course=course,
+                reason=SyncJob.Reason.NUDGE,
+                status=SyncJob.Status.QUEUED,
+                not_before=not_before,
+            )
         )
-        for course in targets
-        if (course is None and not catalogue_queued)
-        or (course is not None and course.pk not in queued_course_ids)
-    ]
     if jobs:
         SyncJob.objects.bulk_create(jobs, ignore_conflicts=True)
     return len(jobs)
