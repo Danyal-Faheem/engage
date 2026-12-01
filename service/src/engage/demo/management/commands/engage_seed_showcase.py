@@ -15,14 +15,14 @@ from typing import Any
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.badges.models import BadgeClass
 from engage.badges.services import evaluate_badges
-from engage.demo.personas import OFFICER, STAFF, STUDENT
+from engage.demo.personas import OFFICER, PERSONAS, STAFF, STUDENT
 from engage.events.models import Attendance, Event, Registration
 from engage.events.services import (
     create_event,
@@ -70,6 +70,11 @@ PEERS: tuple[tuple[str, str], ...] = (
 CULINARY_OFFICER_INDEX = 0
 CULINARY_MEMBER_COUNT = 12
 ROVER_PIN = "482913"
+# Every account and club the showcase creates. The seed refuses a database that holds any other.
+SHOWCASE_EMAILS: frozenset[str] = frozenset(
+    [persona.email for persona in PERSONAS] + [email for _, email in PEERS]
+)
+SHOWCASE_SLUGS: frozenset[str] = frozenset({"robotics-society", "culinary-guild"})
 
 
 @dataclass
@@ -681,21 +686,49 @@ def _announcements(cast: Cast, clubs: Clubs) -> None:
         )
 
 
+def _other_records() -> tuple[int, int]:
+    """Count the accounts and clubs that the showcase did not create.
+
+    Returns:
+        The number of other accounts, including ones without an email, and the number of other
+        organizations.
+    """
+    other_users = User.objects.exclude(email__in=SHOWCASE_EMAILS).count()
+    other_organizations = Organization.objects.exclude(slug__in=SHOWCASE_SLUGS).count()
+    return other_users, other_organizations
+
+
 class Command(BaseCommand):
     """Seed the demo with fictional people, two clubs, events, updates, a badge and reports."""
 
     help = "Seeds the one-command demo with fictional people, clubs, events and reports."
 
+    def add_arguments(self, parser: CommandParser) -> None:
+        """Add the ``--force`` option.
+
+        Args:
+            parser: The argument parser for this command.
+        """
+        parser.add_argument(
+            "--force",
+            action="store_true",
+            help="Seed even when the database already holds accounts or clubs the demo did not "
+            "create. The seed acts on the whole database, so use this only on a database you own.",
+        )
+
     def handle(self, *args: Any, **options: Any) -> None:
         """Seed the demo once. A second run finds the staff account and does nothing.
 
+        The check for other accounts and clubs runs only when the seed would write, so a restart
+        of a demo that has real sign-ins stays a no-op.
+
         Args:
             *args: Unused positional arguments.
-            **options: Unused options.
+            **options: The parsed options. ``force`` seeds even when other records exist.
 
         Raises:
-            CommandError: If demo mode or DEBUG is off. Demo data never goes into a production
-                database.
+            CommandError: If demo mode or DEBUG is off, or if the database already holds accounts
+                or clubs the demo did not create and ``--force`` is not given.
         """
         if not (settings.DEBUG and getattr(settings, "ENGAGE_DEMO_MODE", False)):
             raise CommandError(
@@ -704,6 +737,14 @@ class Command(BaseCommand):
         if User.objects.filter(email=STAFF.email).exists():
             self.stdout.write("Demo data is already seeded. Nothing to do.")
             return
+        other_users, other_organizations = _other_records()
+        if (other_users or other_organizations) and not options.get("force", False):
+            raise CommandError(
+                f"The database already has {other_users} other account(s) and "
+                f"{other_organizations} other organization(s). The showcase seed acts on the "
+                "whole database, so it refuses to run here. Use an empty database, or pass "
+                "--force to seed anyway."
+            )
 
         with transaction.atomic():
             self.stdout.write("1. Seeding fictional people...")

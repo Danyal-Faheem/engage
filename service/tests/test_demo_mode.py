@@ -322,3 +322,58 @@ def test_seed_is_refused_without_demo_mode(settings: Any, tmp_path: Path) -> Non
     with pytest.raises(CommandError, match="ENGAGE_DEMO_MODE=1"):
         ShowcaseSeed(stdout=io.StringIO()).handle()
     assert not User.objects.filter(email=STAFF.email).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("email", ["real.person@campus.example", None])
+def test_seed_refuses_a_database_with_other_accounts(
+    settings: Any, tmp_path: Path, email: str | None
+) -> None:
+    settings.DEBUG = True
+    settings.ENGAGE_DEMO_MODE = True
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    # An account with no email is what a sign-in creates when the identity has none.
+    User.objects.create_user(email=email, display_name="Real Person")
+
+    with pytest.raises(CommandError, match="1 other account.*--force"):
+        ShowcaseSeed(stdout=io.StringIO()).handle()
+    assert not User.objects.filter(email=STAFF.email).exists()
+    assert not Organization.objects.filter(slug="robotics-society").exists()
+
+
+@pytest.mark.django_db
+def test_seed_refuses_a_database_with_another_club(settings: Any, tmp_path: Path) -> None:
+    settings.DEBUG = True
+    settings.ENGAGE_DEMO_MODE = True
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    Organization.objects.create(slug="campus-chess", name="Campus Chess")
+
+    with pytest.raises(CommandError, match="1 other organization.*--force"):
+        ShowcaseSeed(stdout=io.StringIO()).handle()
+    assert not User.objects.filter(email=STAFF.email).exists()
+
+
+@pytest.mark.django_db
+def test_seed_with_force_seeds_past_other_accounts(settings: Any, tmp_path: Path) -> None:
+    settings.DEBUG = True
+    settings.ENGAGE_DEMO_MODE = True
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    User.objects.create_user(email="real.person@campus.example", display_name="Real Person")
+
+    ShowcaseSeed(stdout=io.StringIO()).handle(force=True)
+
+    assert User.objects.filter(email=STAFF.email).exists()
+    assert User.objects.get(email="real.person@campus.example").display_name == "Real Person"
+
+
+@pytest.mark.django_db
+def test_seed_restart_stays_a_no_op_once_other_accounts_exist(
+    settings: Any, tmp_path: Path
+) -> None:
+    _seed(settings, tmp_path)
+    User.objects.create_user(email="real.person@campus.example", display_name="Real Person")
+    output = io.StringIO()
+
+    ShowcaseSeed(stdout=output).handle()
+
+    assert "already seeded" in output.getvalue()
