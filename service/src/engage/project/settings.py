@@ -427,6 +427,16 @@ ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_F
 ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
 # Campus-wide and per-club .ics feeds that need no sign-in. Off by default: an institution choice.
 ENGAGE_PUBLIC_CALENDAR: bool = _env_bool("ENGAGE_PUBLIC_CALENDAR", False)
+# Club registration. "open" lets any active user start a club application; "staff_only" limits
+# applying to campus staff. The founder minimum counts the submitter, and the grace period runs
+# from the later of the term's first day and the day its renewal window opened.
+ENGAGE_CLUB_APPLICATIONS: str = _env("ENGAGE_CLUB_APPLICATIONS", "open").lower()
+if ENGAGE_CLUB_APPLICATIONS not in {"open", "staff_only"}:
+    raise ImproperlyConfigured("ENGAGE_CLUB_APPLICATIONS must be 'open' or 'staff_only'.")
+ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS: int = _validated_positive_int(
+    "ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS", 3
+)
+ENGAGE_CLUB_RENEWAL_GRACE_DAYS: int = _validated_positive_int("ENGAGE_CLUB_RENEWAL_GRACE_DAYS", 30)
 
 _DATABASE_CACHE_BACKEND = "django.core.cache.backends.db.DatabaseCache"
 

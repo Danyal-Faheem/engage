@@ -25,6 +25,8 @@ class NotificationKind(models.TextChoices):
     WAITLIST_PROMOTED = "waitlist_promoted", "A place opened for you from a waitlist"
     WAITLIST_OFFER = "waitlist_offer", "A spot is offered to you from a waitlist"
     ANNOUNCEMENT = "announcement", "Updates from clubs and course spaces you belong to"
+    CLUB_APPLICATION = "club_application", "Club applications, founder requests and their decisions"
+    CLUB_RENEWAL = "club_renewal", "Club renewal openings and decisions"
 
 
 class ReminderOffset(models.TextChoices):

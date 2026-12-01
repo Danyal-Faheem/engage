@@ -17,6 +17,10 @@ ANNOUNCEMENT_BODY_MAX_LENGTH = 5000
 # Limits for an officer position's title and its handover notes.
 OFFICER_POSITION_TITLE_MAX_LENGTH = 120
 HANDOVER_NOTES_MAX_LENGTH = 5000
+# Limits for a club application's purpose and advisor, and for a renewal or review comment.
+CLUB_APPLICATION_PURPOSE_MAX_LENGTH = 2000
+CLUB_APPLICATION_ADVISOR_MAX_LENGTH = 255
+CLUB_REVIEW_COMMENT_MAX_LENGTH = 2000
 
 
 class Organization(models.Model):
@@ -35,9 +39,14 @@ class Organization(models.Model):
         UNLISTED = "unlisted", "Unlisted"
 
     class Status(models.TextChoices):
-        """Organization status choices."""
+        """Organization status choices.
+
+        An inactive club is one whose annual renewal lapsed. It is hidden from the directory and
+        its events, like an archived club, but its data is kept and its officers can renew it late.
+        """
 
         ACTIVE = "active", "Active"
+        INACTIVE = "inactive", "Inactive"
         ARCHIVED = "archived", "Archived"
 
     class MembershipPolicy(models.TextChoices):
@@ -471,6 +480,8 @@ class Term(models.Model):
     name = models.CharField(max_length=120, unique=True)
     starts_on = models.DateField()
     ends_on = models.DateField()
+    # When the renewal window for this term opened. The worker sets it once; it is never edited.
+    renewal_opened_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ("-starts_on", "name", "id")
@@ -544,3 +555,177 @@ class OfficerPosition(models.Model):
     def __str__(self) -> str:
         """Return the position title and club name."""
         return f"{self.title} ({self.organization})"
+
+
+class OrganizationApplication(models.Model):
+    """A student-proposed club, from a draft through staff review to an approved organization.
+
+    The submitter and the founders must confirm before submission. A decision notifies the
+    submitter, and approval creates the organization with the submitter as its officer.
+    """
+
+    class Status(models.TextChoices):
+        """Application lifecycle states."""
+
+        DRAFT = "draft", "Draft"
+        SUBMITTED = "submitted", "Submitted"
+        CHANGES_REQUESTED = "changes_requested", "Changes requested"
+        APPROVED = "approved", "Approved"
+        DECLINED = "declined", "Declined"
+
+    # Statuses in which the club name and slug still reserve them against other applications.
+    OPEN_STATUSES = (Status.DRAFT, Status.SUBMITTED, Status.CHANGES_REQUESTED)
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    proposed_name = models.CharField(max_length=255)
+    proposed_slug = models.SlugField(max_length=120)
+    purpose = models.TextField(
+        blank=True,
+        validators=[MaxLengthValidator(CLUB_APPLICATION_PURPOSE_MAX_LENGTH)],
+    )
+    category = models.CharField(
+        max_length=32,
+        choices=Organization.Category.choices,
+        default=Organization.Category.ACADEMIC,
+        blank=True,
+    )
+    advisor_name = models.CharField(
+        max_length=CLUB_APPLICATION_ADVISOR_MAX_LENGTH,
+        blank=True,
+    )
+    advisor_email = models.EmailField(max_length=254, blank=True)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.DRAFT)
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="club_applications",
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="club_application_reviews",
+    )
+    review_comment = models.TextField(
+        blank=True,
+        validators=[MaxLengthValidator(CLUB_REVIEW_COMMENT_MAX_LENGTH)],
+    )
+    created_organization = models.ForeignKey(
+        Organization,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="club_applications",
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "id")
+
+    def __str__(self) -> str:
+        """Return the proposed club name and its status."""
+        return f"{self.proposed_name} ({self.status})"
+
+
+class ApplicationFounder(models.Model):
+    """A person named as a founder of a club application.
+
+    The submitter's own row is confirmed when the draft is created. Other founders confirm
+    themselves, and submission counts only confirmed rows.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    application = models.ForeignKey(
+        OrganizationApplication,
+        on_delete=models.CASCADE,
+        related_name="founders",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="club_application_founders",
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("application", "user"),
+                name="organizations_founder_app_user_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the founder and the application they were added to."""
+        return f"{self.user} for {self.application}"
+
+
+class OrganizationRenewal(models.Model):
+    """A club's renewal for one academic term, submitted by its officers and decided by staff.
+
+    A club has at most one renewal per term. A declined renewal can be submitted again on the same
+    row.
+    """
+
+    class Status(models.TextChoices):
+        """Renewal lifecycle states."""
+
+        SUBMITTED = "submitted", "Submitted"
+        APPROVED = "approved", "Approved"
+        DECLINED = "declined", "Declined"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="renewals",
+    )
+    term = models.ForeignKey(
+        Term,
+        on_delete=models.PROTECT,
+        related_name="renewals",
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.SUBMITTED)
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="club_renewals",
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="club_renewal_reviews",
+    )
+    comment = models.TextField(
+        blank=True,
+        validators=[MaxLengthValidator(CLUB_REVIEW_COMMENT_MAX_LENGTH)],
+    )
+    submitted_at = models.DateTimeField(default=timezone.now)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-submitted_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("organization", "term"),
+                name="organizations_renewal_org_term_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the club, the term and the renewal status."""
+        return f"{self.organization} for {self.term} ({self.status})"
