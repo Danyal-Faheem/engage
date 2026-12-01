@@ -3161,7 +3161,14 @@ class EventViewSet(viewsets.ModelViewSet):
             EventDetailSerializer(self._reloaded(published), context={"request": request}).data
         )
 
-    @action(detail=False, methods=["get"], url_path="review-queue")
+    @extend_schema(responses=EventReviewQueueSerializer(many=True))
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="review-queue",
+        filter_backends=[],
+        pagination_class=None,
+    )
     def review_queue(self, request: Request) -> Response:
         """List the events waiting for staff review, longest unchanged first (campus staff only).
 

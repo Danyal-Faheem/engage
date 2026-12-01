@@ -1221,7 +1221,7 @@ export interface paths {
      *     Raises:
      *         PermissionDenied: If the caller is not campus staff.
      */
-    get: operations["events_review_queue_retrieve"];
+    get: operations["events_review_queue_list"];
     put?: never;
     post?: never;
     delete?: never;
@@ -3152,6 +3152,25 @@ export interface components {
       options?: string[];
       required?: boolean;
       sort?: number;
+    };
+    /** @description An event waiting for review, as the staff queue shows it, with what the reviewer needs. */
+    EventReviewQueue: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly organization: components["schemas"]["OrganizationShort"];
+      readonly title: string;
+      readonly description: string;
+      readonly category: components["schemas"]["EventCategoryEnum"];
+      readonly audience: components["schemas"]["AudienceEnum"];
+      /** Format: date-time */
+      readonly starts_at: string;
+      /** Format: date-time */
+      readonly ends_at: string;
+      readonly timezone: string;
+      readonly location: string;
+      readonly capacity: number | null;
+      /** Format: date-time */
+      readonly updated_at: string;
     };
     /** @description Body of a review decision: approve, or request changes with a comment. */
     EventReviewRequest: {
@@ -5441,7 +5460,7 @@ export interface operations {
       };
     };
   };
-  events_review_queue_retrieve: {
+  events_review_queue_list: {
     parameters: {
       query?: never;
       header?: never;
@@ -5455,7 +5474,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["EventDetail"];
+          "application/json": components["schemas"]["EventReviewQueue"][];
         };
       };
     };
