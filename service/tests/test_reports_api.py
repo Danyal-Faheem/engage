@@ -263,34 +263,48 @@ def test_small_counts_are_suppressed_and_totals_are_not(
 
 
 @pytest.mark.django_db
-def test_per_event_and_repeat_counts_are_suppressed(
+def test_organization_report_shows_exact_small_counts(
     api_client: APIClient, staff: User, club: Organization, officer: User
 ) -> None:
-    """Per-event counts and the repeat-attendee count are suppressed when they are 1 to 4."""
+    """A club's own report shows exact counts from 1 to 4, in the series, totals and event rows."""
     second = [User.objects.get(email="a0@campus.edu"), User.objects.get(email="a1@campus.edu")]
     _event_with_attendees(staff, club, title="Second", attendees=second)
     roll_up_day(DAY)
     api_client.force_authenticate(user=officer)
     body = api_client.get(f"/api/v1/reports/organizations/{club.pk}/", _window()).json()
     assert body["totals"]["attendances"] == 5
-    assert body["totals"]["repeat_attendees"] is None  # two people attended two events
-    assert body["totals"]["repeat_attendees_suppressed"] is True
+    assert body["totals"]["repeat_attendees"] == 2  # two people attended two events
+    assert "repeat_attendees_suppressed" not in body["totals"]
+    assert body["series"][0]["attendances"] == 5
     assert len(body["events"]) == 2
-    for event in body["events"]:
-        assert event["attendances"] is None
-        assert event["rsvps"] is None
-        assert event["suppressed"] is True
+    counts = sorted((event["rsvps"], event["attendances"]) for event in body["events"])
+    assert counts == [(2, 2), (3, 3)]
+    assert all("suppressed" not in event for event in body["events"])
 
 
 @pytest.mark.django_db
-def test_zero_repeat_attendees_is_shown_not_suppressed(
+def test_organization_csv_shows_exact_small_counts(
     api_client: APIClient, club: Organization, officer: User, rolled_up: None
 ) -> None:
-    """Zero is not a small count: no one repeated, so the report says 0."""
+    """The club's events CSV shows the three check-ins as 3, not as ``<5``."""
+    api_client.force_authenticate(user=officer)
+    resp = api_client.get(
+        f"/api/v1/reports/organizations/{club.pk}/", _window(format="csv", table="events")
+    )
+    assert resp.status_code == status.HTTP_200_OK
+    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))
+    assert rows[0] == ["event_id", "title", "starts_at", "rsvps", "attendances"]
+    assert [row[3:] for row in rows[1:]] == [["3", "3"]]
+
+
+@pytest.mark.django_db
+def test_zero_repeat_attendees_is_shown_as_zero(
+    api_client: APIClient, club: Organization, officer: User, rolled_up: None
+) -> None:
+    """Zero is shown as zero: no one repeated."""
     api_client.force_authenticate(user=officer)
     body = api_client.get(f"/api/v1/reports/organizations/{club.pk}/", _window()).json()
     assert body["totals"]["repeat_attendees"] == 0
-    assert body["totals"]["repeat_attendees_suppressed"] is False
 
 
 @pytest.mark.django_db

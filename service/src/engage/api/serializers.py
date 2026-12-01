@@ -2161,7 +2161,7 @@ class CampusReportSerializer(serializers.Serializer[dict[str, Any]]):
 
 
 class OrganizationTotalsSerializer(serializers.Serializer[dict[str, Any]]):
-    """Totals for one organization. ``repeat_attendees`` is null when suppressed."""
+    """Exact totals for one organization. Only its managers and campus staff read them."""
 
     events_held = serializers.IntegerField()
     rsvps = serializers.IntegerField()
@@ -2169,8 +2169,7 @@ class OrganizationTotalsSerializer(serializers.Serializer[dict[str, Any]]):
     no_shows = serializers.IntegerField()
     no_show_rate = serializers.FloatField(allow_null=True)
     unique_attendees = serializers.IntegerField()
-    repeat_attendees = serializers.IntegerField(allow_null=True)
-    repeat_attendees_suppressed = serializers.BooleanField()
+    repeat_attendees = serializers.IntegerField()
 
 
 class ReportOrganizationSerializer(serializers.Serializer[dict[str, Any]]):
@@ -2183,14 +2182,13 @@ class ReportOrganizationSerializer(serializers.Serializer[dict[str, Any]]):
 
 
 class OrganizationEventSerializer(serializers.Serializer[dict[str, Any]]):
-    """One recent event in an organization report. Counts are null when suppressed."""
+    """One recent event in an organization report, with exact counts."""
 
     event_id = serializers.UUIDField()
     title = serializers.CharField()
     starts_at = serializers.DateTimeField()
-    rsvps = serializers.IntegerField(allow_null=True)
-    attendances = serializers.IntegerField(allow_null=True)
-    suppressed = serializers.BooleanField()
+    rsvps = serializers.IntegerField()
+    attendances = serializers.IntegerField()
 
 
 class OrganizationReportSerializer(serializers.Serializer[dict[str, Any]]):

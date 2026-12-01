@@ -4003,16 +4003,15 @@ export interface components {
       readonly course: components["schemas"]["CourseSummary"] | null;
       readonly site_group: components["schemas"]["SiteGroupSummary"] | null;
     };
-    /** @description One recent event in an organization report. Counts are null when suppressed. */
+    /** @description One recent event in an organization report, with exact counts. */
     OrganizationEvent: {
       /** Format: uuid */
       event_id: string;
       title: string;
       /** Format: date-time */
       starts_at: string;
-      rsvps: number | null;
-      attendances: number | null;
-      suppressed: boolean;
+      rsvps: number;
+      attendances: number;
     };
     /**
      * @description * `club` - Club
@@ -4107,7 +4106,7 @@ export interface components {
      * @enum {string}
      */
     OrganizationStatusEnum: "active" | "inactive" | "archived";
-    /** @description Totals for one organization. ``repeat_attendees`` is null when suppressed. */
+    /** @description Exact totals for one organization. Only its managers and campus staff read them. */
     OrganizationTotals: {
       events_held: number;
       rsvps: number;
@@ -4116,8 +4115,7 @@ export interface components {
       /** Format: double */
       no_show_rate: number | null;
       unique_attendees: number;
-      repeat_attendees: number | null;
-      repeat_attendees_suppressed: boolean;
+      repeat_attendees: number;
     };
     /** @description Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images. */
     OrganizationUpdate: {

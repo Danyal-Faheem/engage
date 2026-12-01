@@ -66,13 +66,13 @@ const EVENT_COLUMNS: DataTableColumn<EventRow>[] = [
   {
     key: "rsvps",
     header: "RSVPs",
-    cell: (row) => formatCount(row.rsvps, row.suppressed),
+    cell: (row) => formatCount(row.rsvps),
     align: "right",
   },
   {
     key: "attendances",
     header: "Check-ins",
-    cell: (row) => formatCount(row.attendances, row.suppressed),
+    cell: (row) => formatCount(row.attendances),
     align: "right",
   },
 ];
@@ -170,10 +170,7 @@ export const ClubReportsPage: React.FC = () => {
             <StatTile label="Unique students" value={formatCount(data.totals.unique_attendees)} />
             <StatTile
               label="Repeat attendees"
-              value={formatCount(
-                data.totals.repeat_attendees,
-                data.totals.repeat_attendees_suppressed,
-              )}
+              value={formatCount(data.totals.repeat_attendees)}
               note="Students who came to two or more events"
             />
             <StatTile label="No-show rate" value={formatRate(data.totals.no_show_rate)} />

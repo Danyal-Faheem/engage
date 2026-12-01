@@ -4,9 +4,11 @@ Campus days are the days of ``settings.TIME_ZONE``. A day is the half-open inter
 local midnight to the next one, so the filters never depend on database time-zone support.
 Events count on their start day, and RSVPs and attendance count on the day of their event.
 
-Counts about students are small-number suppressed in the reports: a count from 1 to 4 is
-returned as null, and totals are not suppressed. Course spaces leave out learners who opted out
-of course signals (``share_course_signals``), in the rollups and in the live queries alike, so
+Counts about students are small-number suppressed in the campus breakdowns: a count from 1 to 4
+is returned as null, and totals are not suppressed. Organization reports show exact counts, because
+only campus staff and that organization's managers read them, and those readers can already see
+each attendee in the organization's attendance export. Course spaces leave out learners who opted
+out of course signals (``share_course_signals``), in the rollups and in the live queries alike, so
 the two always agree.
 """
 
@@ -116,8 +118,8 @@ def complete_days_end(today: date | None = None) -> date:
 def suppress_small_count(count: int) -> tuple[int | None, bool]:
     """Apply the small-number rule to one count that could identify a student.
 
-    Zero stays zero. A count from 1 to 4 becomes null and is flagged, so that a breakdown cannot
-    single out a student. Campus totals do not use this rule.
+    Zero stays zero. A count from 1 to 4 becomes null and is flagged, so that a campus breakdown
+    cannot single out a student. Campus totals and organization reports do not use this rule.
 
     Args:
         count: The count to test.
@@ -708,9 +710,7 @@ def organization_report(organization: Organization, window: ReportWindow) -> dic
     }
     totals["no_show_rate"] = _no_show_rate(totals["rsvps"], totals["no_shows"])
     totals["unique_attendees"] = per_user.count()
-    repeat_value, repeat_suppressed = suppress_small_count(per_user.filter(n__gte=2).count())
-    totals["repeat_attendees"] = repeat_value
-    totals["repeat_attendees_suppressed"] = repeat_suppressed
+    totals["repeat_attendees"] = per_user.filter(n__gte=2).count()
 
     events = list(
         Event.objects.filter(
@@ -733,16 +733,13 @@ def organization_report(organization: Organization, window: ReportWindow) -> dic
     event_rows = []
     for event in events:
         counts = per_event.get(event["id"], {"rsvps": 0, "attendances": 0})
-        rsvps, rsvps_suppressed = suppress_small_count(counts["rsvps"])
-        attendances, attendances_suppressed = suppress_small_count(counts["attendances"])
         event_rows.append(
             {
                 "event_id": event["id"],
                 "title": event["title"],
                 "starts_at": event["starts_at"],
-                "rsvps": rsvps,
-                "attendances": attendances,
-                "suppressed": rsvps_suppressed or attendances_suppressed,
+                "rsvps": counts["rsvps"],
+                "attendances": counts["attendances"],
             }
         )
 
@@ -866,8 +863,8 @@ def organization_csv_table(
                 str(event["event_id"]),
                 event["title"],
                 event["starts_at"].isoformat(),
-                _count_cell(event["rsvps"], event["suppressed"]),
-                _count_cell(event["attendances"], event["suppressed"]),
+                event["rsvps"],
+                event["attendances"],
             ]
             for event in report["events"]
         ]
