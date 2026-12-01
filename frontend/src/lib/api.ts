@@ -18,6 +18,9 @@ import type {
   DeepLinkSession,
   EventAudience,
   EventCategory,
+  EventSeries,
+  EventSeriesScope,
+  EventSeriesWrite,
   EventWrite,
   LoginProvider,
   MediaAsset,
@@ -508,6 +511,38 @@ export const api = {
   /**
    * Campus Events and Attendee endpoints.
    */
+  /** Repeating events. Each date is an ordinary event; the series holds the rule and details. */
+  eventSeries: {
+    /** Creates a repeating event. Its dates start as drafts until the series is published. */
+    create: async (data: EventSeriesWrite): Promise<EventSeries> => {
+      return request<EventSeries>("/api/v1/event-series/", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
+    /** Publishes every upcoming draft date of a series and tells members once. Managers only. */
+    publish: async (id: string): Promise<EventSeries> => {
+      return request<EventSeries>(`/api/v1/event-series/${id}/publish/`, { method: "POST" });
+    },
+
+    /**
+     * Cancels one date, this date and the ones after it, or the whole series. `occurrenceId` is the
+     * date the change starts from; leave it out for `all`.
+     */
+    cancel: async (
+      id: string,
+      scope: EventSeriesScope,
+      occurrenceId?: string,
+    ): Promise<EventSeries> => {
+      const params = new URLSearchParams({ scope });
+      if (occurrenceId) params.set("occurrence", occurrenceId);
+      return request<EventSeries>(`/api/v1/event-series/${id}/cancel/?${params.toString()}`, {
+        method: "POST",
+      });
+    },
+  },
+
   events: {
     list: async (params?: {
       page?: number;

@@ -43,6 +43,22 @@ describe("formatAuditEvent", () => {
     expect(rotated.summary).toBe("Check-in PIN rotated (Robotics Expo)");
   });
 
+  it("names repeating event changes in plain words", () => {
+    expect(
+      formatAuditEvent(
+        makeEvent({
+          action: "event_series.created",
+          changes: { title: "Robotics", rrule: "FREQ=WEEKLY;BYDAY=TU;COUNT=4", occurrences: 4 },
+        }),
+      ).summary,
+    ).toBe("Repeating event created (Robotics)");
+    expect(
+      formatAuditEvent(
+        makeEvent({ action: "event_series.updated", changes: { scope: "all", fields: ["title"] } }),
+      ).summary,
+    ).toBe("Repeating event changed");
+  });
+
   it("includes year when the event year differs from the current year", () => {
     const pastYear = new Date().getFullYear() - 2;
     const formatted = formatAuditEvent(makeEvent({ at: `${pastYear}-11-03T14:30:00Z` }));

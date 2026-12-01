@@ -18,6 +18,8 @@ import type {
   CheckInDisplay,
   EventAudience,
   EventCategory,
+  EventSeriesScope,
+  EventSeriesWrite,
   EventWrite,
   PaginatedResponse,
   Registration,
@@ -340,6 +342,56 @@ export function useCancelEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.cancel(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["involvement"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for creating a repeating event. Its dates start as drafts.
+ */
+export function useCreateEventSeries() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: EventSeriesWrite) => api.eventSeries.create(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for publishing every upcoming draft date of a repeating event.
+ */
+export function usePublishEventSeries() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (seriesId: string) => api.eventSeries.publish(seriesId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for cancelling one date, the dates from it onwards, or a whole repeating event.
+ */
+export function useCancelEventSeries() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      seriesId,
+      scope,
+      occurrenceId,
+    }: {
+      seriesId: string;
+      scope: EventSeriesScope;
+      occurrenceId?: string;
+    }) => api.eventSeries.cancel(seriesId, scope, occurrenceId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });

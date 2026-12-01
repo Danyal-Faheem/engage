@@ -294,6 +294,8 @@ export interface CampusEvent {
   checkin_pin?: string;
   /** ISO 8601 creation timestamp. */
   created_at?: string;
+  /** The repeating series this date belongs to, or null for a one-off event (list and detail). */
+  series?: EventSeriesRef | null;
 }
 
 /**
@@ -406,6 +408,21 @@ export interface MediaAsset {
  * Request body for creating an event. `status` is server-owned: new events always start as drafts.
  */
 export type EventWrite = Omit<components["schemas"]["EventWrite"], "status">;
+
+/** A repeating event as its managers see it: the rule, the shared details and the summary. */
+export type EventSeries = components["schemas"]["EventSeriesDetail"];
+
+/** Request body for creating a repeating event. Its dates start as drafts. */
+export type EventSeriesWrite = components["schemas"]["EventSeriesWrite"];
+
+/** The series an event belongs to, shown on each of its dates. */
+export type EventSeriesRef = components["schemas"]["EventSeriesRef"];
+
+/**
+ * Which dates a series change applies to: this date, this date and later ones, or every upcoming
+ * date.
+ */
+export type EventSeriesScope = "this" | "following" | "all";
 
 /**
  * Personalized peer-based organization recommendation (GET /api/v1/me/recommendations/).
