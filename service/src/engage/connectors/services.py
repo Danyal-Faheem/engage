@@ -1962,7 +1962,9 @@ def link_external_users_for(account: ProviderAccount) -> int:
     point to account.user. If any linked tracked courses have a sync due,
     enqueues a launch-reason sync job. A first link also counts as due even inside the
     debounce window: memberships are derived only by a sync, so the learner has none until
-    one runs.
+    one runs. Inside the debounce window a first link queues no sync: the course was synced
+    recently, so its enrolments are already mirrored, and the learner's memberships are rebuilt
+    from them after commit instead.
 
     Args:
         account: The ProviderAccount instance that was authenticated.
@@ -1995,9 +1997,10 @@ def link_external_users_for(account: ProviderAccount) -> int:
     )
 
     jobs_to_create: list[SyncJob] = []
+    relink_course_ids: list[uuid.UUID] = []
     debounce_threshold = now - datetime.timedelta(minutes=5)
     for course in tracked_courses:
-        if first_link or course.synced_at is None or course.synced_at <= debounce_threshold:
+        if course.synced_at is None or course.synced_at <= debounce_threshold:
             jobs_to_create.append(
                 SyncJob(
                     connector=course.connector,
@@ -2007,6 +2010,10 @@ def link_external_users_for(account: ProviderAccount) -> int:
                     not_before=now,
                 )
             )
+        elif first_link:
+            # A full LMS fetch is not needed here. Every term start would otherwise queue one per
+            # course for each first sign-in.
+            relink_course_ids.append(course.pk)
 
     if jobs_to_create:
         try:
@@ -2015,7 +2022,34 @@ def link_external_users_for(account: ProviderAccount) -> int:
         except IntegrityError:
             pass
 
+    for course_id in relink_course_ids:
+        transaction.on_commit(lambda course_id=course_id: _reconcile_linked_course(course_id))
+
     return updated_count
+
+
+def _reconcile_linked_course(course_id: uuid.UUID) -> None:
+    """Rebuild one course's memberships after a learner links, without an LMS fetch.
+
+    Runs after the link commits, in its own transaction. The course row is locked first, as a sync
+    locks it before it reconciles, so a sync of the same course serialises with this one. A failure
+    is logged and not raised: the next sync reconciles the course anyway.
+
+    Args:
+        course_id: Primary key of the tracked course.
+    """
+    try:
+        with transaction.atomic():
+            course = (
+                Course.objects.select_for_update(of=("self",))
+                .select_related("connector")
+                .filter(pk=course_id)
+                .first()
+            )
+            if course is not None:
+                reconcile_spaces(course)
+    except Exception:
+        logger.exception("Could not reconcile memberships for course %s after a link", course_id)
 
 
 def _supports_site_groups(connector: Connector) -> bool:

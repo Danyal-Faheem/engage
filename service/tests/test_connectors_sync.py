@@ -1318,14 +1318,13 @@ def test_launch_by_a_mirrored_learner_leaves_a_fresh_course_alone(connector: Con
 
 
 @pytest.mark.django_db
-def test_first_login_link_queues_a_sync_for_the_space_membership(
-    connector: Connector,
+def test_first_login_inside_the_debounce_queues_no_lms_sync(
+    connector: Connector, django_capture_on_commit_callbacks: Callable[..., Any]
 ) -> None:
-    """A rostered learner who logs in inside the sync debounce still gets a space membership.
+    """A first link into a course synced under five minutes ago queues no LMS sync.
 
-    The login links the ExternalUser row for the first time. That link queues a launch sync even
-    though the course synced under five minutes ago, since the learner has no membership until a
-    sync runs.
+    The enrolment is already mirrored, so the learner's memberships come from a local reconcile
+    after commit. Queueing a full sync here would repeat for every first sign-in at term start.
     """
     _ctx, course = _launch_course(connector)
     ext = ExternalUser.objects.create(
@@ -1334,12 +1333,42 @@ def test_first_login_link_queues_a_sync_for_the_space_membership(
     Enrollment.objects.create(course=course, external_user=ext, role=Enrollment.Role.LEARNER)
     # The last sync created the space while the learner had no login, so no membership yet.
     reconcile_spaces(course)
+    course.refresh_from_db()
     user = User.objects.create_user(email="rostered@example.edu", display_name="Rostered")
     account = ProviderAccount.objects.create(
         provider=connector.login_provider,
         external_user_id="link-id-1",
         user=user,
         username="rostered",
+    )
+
+    with django_capture_on_commit_callbacks(execute=True):
+        link_external_users_for(account)
+
+    assert not SyncJob.objects.filter(course=course, reason=SyncJob.Reason.LAUNCH).exists()
+    assert Membership.objects.filter(
+        organization_id=course.space_id, user=user, state=Membership.State.ACTIVE
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_first_login_queues_a_launch_sync_when_the_course_never_synced(
+    connector: Connector,
+) -> None:
+    """A course with no sync yet has no mirrored enrolments, so the first link queues a sync."""
+    _ctx, course = _launch_course(connector)
+    course.synced_at = None
+    course.save(update_fields=["synced_at", "updated_at"])
+    ext = ExternalUser.objects.create(
+        connector=connector, external_user_id="link-id-2", username="newcomer"
+    )
+    Enrollment.objects.create(course=course, external_user=ext, role=Enrollment.Role.LEARNER)
+    user = User.objects.create_user(email="newcomer@example.edu", display_name="Newcomer")
+    account = ProviderAccount.objects.create(
+        provider=connector.login_provider,
+        external_user_id="link-id-2",
+        user=user,
+        username="newcomer",
     )
 
     link_external_users_for(account)
@@ -1350,13 +1379,15 @@ def test_first_login_link_queues_a_sync_for_the_space_membership(
 
 @pytest.mark.django_db
 def test_first_login_inside_the_debounce_gets_space_memberships_after_the_queued_sync(
-    connector: Connector, monkeypatch: pytest.MonkeyPatch
+    connector: Connector,
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Callable[..., Any],
 ) -> None:
     """A first sign-in within five minutes of a sync still gets course and section memberships.
 
     The sync mirrors the enrolment before the learner has a login, so no membership exists yet.
-    The first link queues a launch sync inside the debounce. Running that sync, with no scheduled
-    sync involved, creates the memberships in the course and section spaces.
+    The first link inside the debounce queues no LMS sync. The local reconcile that runs after the
+    link commits creates the memberships in the course and section spaces.
     """
     remote_c = RemoteCourse(
         external_id="course-v1:Campus+CS102+2026_T1",
@@ -1388,17 +1419,15 @@ def test_first_login_inside_the_debounce_gets_space_memberships_after_the_queued
     )
     assert sync_course(first_sync).status == "succeeded"
 
-    user = resolve_provider_user(
-        connector.login_provider,
-        Profile(external_user_id="201", username="dana", email="dana@example.edu", name="Dana"),
-    )
+    with django_capture_on_commit_callbacks(execute=True):
+        user = resolve_provider_user(
+            connector.login_provider,
+            Profile(
+                external_user_id="201", username="dana", email="dana@example.edu", name="Dana"
+            ),
+        )
 
-    launch = claim_next_job("worker-test", now=timezone.now())
-    assert launch is not None
-    assert launch.course_id == course.pk
-    assert launch.reason == SyncJob.Reason.LAUNCH
-    assert sync_course(launch).status == "succeeded"
-
+    assert claim_next_job("worker-test", now=timezone.now()) is None
     course.refresh_from_db()
     section = CourseGroup.objects.get(course=course, external_id="sec-a")
     assert Membership.objects.filter(
