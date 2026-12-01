@@ -25,9 +25,11 @@ from .models import (
     RegistrationAnswer,
 )
 from .services import (
+    CHECKIN_NEEDS_RSVP,
     _active_registration_count,
     cancel_registration,
     create_event,
+    event_needs_answers,
     register_for_event,
     revealed_checkin_pin,
     update_event,
@@ -176,10 +178,27 @@ class EventAdmin(ServiceErrorAdminMixin):
         return False
 
 
+class RegistrationAdminForm(forms.ModelForm):
+    """Registration admin form. A new registration cannot answer the event's questions here."""
+
+    def clean(self) -> dict[str, Any]:
+        """Refuse a new registration for an event with required questions, as a form error.
+
+        Returns:
+            The cleaned form data.
+        """
+        cleaned = super().clean() or {}
+        event = cleaned.get("event")
+        if self.instance._state.adding and event is not None and event_needs_answers(event):
+            self.add_error("event", CHECKIN_NEEDS_RSVP)
+        return cleaned
+
+
 @admin.register(Registration)
 class RegistrationAdmin(ServiceErrorAdminMixin):
     """Admin interface for managing event attendee registrations."""
 
+    form = RegistrationAdminForm
     list_display = ("event", "user", "status", "registered_at", "cancelled_at")
     list_filter = ("status",)
     search_fields = ("event__title", "user__email", "user__display_name")

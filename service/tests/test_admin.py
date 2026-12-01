@@ -3,12 +3,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
 from engage.connectors.models import Connector, SiteGroup, SyncJob
-from engage.events.models import ContextEvent, Event
+from engage.events.models import ContextEvent, Event, EventQuestion, Registration
 from engage.events.services import (
+    CHECKIN_NEEDS_RSVP,
+    add_event_question,
     check_in_registration,
     create_event,
     publish_event,
@@ -151,6 +154,39 @@ def test_organization_admin_refuses_a_status_change_it_cannot_apply(
     )
     organization.refresh_from_db()
     assert organization.status == Organization.Status.ACTIVE
+
+
+@pytest.mark.django_db
+def test_admin_registration_add_shows_the_required_question_as_a_form_error(
+    admin_client: Client, admin_user: User
+) -> None:
+    """An admin cannot add a walk-in to an event with required questions; the form says why."""
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+    start = timezone.now() + timedelta(days=2)
+    event = publish_event(
+        admin_user,
+        create_event(
+            admin_user,
+            organization,
+            title="Chess night",
+            starts_at=start,
+            ends_at=start + timedelta(hours=2),
+        ),
+    )
+    add_event_question(
+        admin_user, event, kind=EventQuestion.Kind.CHECKBOX_ACK, label="I agree", required=True
+    )
+    learner = User.objects.create_user(email="admin-walk-in@example.edu", display_name="Walk")
+
+    response = admin_client.post(
+        reverse("admin:events_registration_add"),
+        {"event": str(event.pk), "user": str(learner.pk), "status": Registration.Status.REGISTERED},
+    )
+
+    assert response.status_code == 200
+    errors = response.context["adminform"].form.errors["event"]
+    assert errors == [CHECKIN_NEEDS_RSVP]
+    assert not Registration.objects.filter(event=event).exists()
 
 
 @pytest.mark.django_db

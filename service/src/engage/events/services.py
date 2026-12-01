@@ -1317,6 +1317,18 @@ def _lock_event_for_questions(actor: User, event_pk: UUID) -> Event:
     return locked
 
 
+def event_needs_answers(event: Event) -> bool:
+    """Say whether joining the event needs answers, because it has a required question.
+
+    Args:
+        event: The event.
+
+    Returns:
+        True when a seat cannot be taken without the attendee's answers.
+    """
+    return event.questions.filter(required=True).exists()
+
+
 def _answers_exist(event: Event) -> bool:
     """Return whether any attendee has answered a question for the event.
 
@@ -2219,6 +2231,7 @@ CHECKIN_REFUSED = "Invalid check-in PIN."
 CHECKIN_CODE_REFUSED = "This code has expired or is not valid. Scan the screen again."
 CHECKIN_CODE_EXPIRED = "This code has expired. Scan the code again."
 CHECKIN_NOT_GENERATED = "Generate the check-in PIN and code for this event first."
+CHECKIN_NEEDS_RSVP = "Answer the event's questions first: RSVP from the event page."
 PASS_REFUSED = "This pass is not valid for this event. Ask the attendee to open their pass again."
 CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
 CHECKIN_MAX_FAILURES = 5
@@ -2321,8 +2334,9 @@ def _attempt_self_check_in(
         Attendance record on success, or None for any refusal the caller must report generically.
 
     Raises:
-        ValidationError: If the check-in window is closed (only after authorization), or the room
-            code was on the screen in the last few minutes.
+        ValidationError: If the check-in window is closed (only after authorization), the event
+            needs answers first (only after the code matched), or the room code was on the screen
+            in the last few minutes.
     """
     locked = (
         Event.objects.select_for_update(of=("self",))
@@ -2372,6 +2386,10 @@ def _attempt_self_check_in(
         return None
 
     if not is_registered:
+        if event_needs_answers(locked):
+            # Only the RSVP page collects answers. Checked after the code matched, so it reveals
+            # nothing to someone who has not shown the screen.
+            raise ValidationError(CHECKIN_NEEDS_RSVP)
         registration = register_for_event(locked, user)
         if registration.status != Registration.Status.REGISTERED:
             return None

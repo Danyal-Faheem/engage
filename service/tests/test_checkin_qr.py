@@ -21,12 +21,14 @@ from rest_framework.test import APIClient
 from engage import secret_store
 from engage.accounts.models import User
 from engage.events import checkin
-from engage.events.models import Attendance, CheckInAttempt, Event, Registration
+from engage.events.models import Attendance, CheckInAttempt, Event, EventQuestion, Registration
 from engage.events.services import (
     CHECKIN_CODE_EXPIRED,
     CHECKIN_CODE_REFUSED,
     CHECKIN_MAX_FAILURES,
+    CHECKIN_NEEDS_RSVP,
     CHECKIN_NOT_GENERATED,
+    add_event_question,
     check_in_registration,
     check_in_with_pass,
     create_event,
@@ -538,6 +540,28 @@ def test_api_self_check_in_accepts_a_room_code_and_refuses_expired_ones(
     )
     assert stale.status_code == 400
     assert CHECKIN_CODE_REFUSED in str(stale.json())
+
+
+@pytest.mark.django_db
+def test_walk_in_check_in_asks_for_required_questions_only_after_the_code_matches(
+    staff: User, live_event: Event, clock: Callable[[datetime], None]
+) -> None:
+    """A walk-in with no RSVP is told to answer the questions, once the code has matched."""
+    add_event_question(
+        staff, live_event, kind=EventQuestion.Kind.CHECKBOX_ACK, label="I agree", required=True
+    )
+    clock(START)
+    code = current_checkin_display(staff, live_event).code
+    walker = _user("walk-in@example.edu")
+
+    with pytest.raises(ValidationError) as wrong:
+        self_check_in(walker, live_event, code="ZZZZZZZZ")
+    assert wrong.value.messages == [CHECKIN_CODE_REFUSED]
+
+    with pytest.raises(ValidationError) as refused:
+        self_check_in(walker, live_event, code=code)
+    assert refused.value.messages == [CHECKIN_NEEDS_RSVP]
+    assert not Registration.objects.filter(event=live_event, user=walker).exists()
 
 
 @pytest.mark.django_db
