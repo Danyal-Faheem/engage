@@ -66,6 +66,18 @@ async function openRoverDetail(page: Page): Promise<void> {
   await settle(page);
 }
 
+/**
+ * The header notification bell. Its "1 new" label depends on whether an unread notice exists when
+ * the page renders, which varies with seed timing. The whole button is masked, because the label
+ * also moves the icon, so masking only the label would leave a shift in the screenshot.
+ *
+ * @param page - Page the header is rendered in.
+ * @returns A locator for the bell button; it matches nothing for an anonymous visitor.
+ */
+function headerBell(page: Page): Locator {
+  return page.getByTestId("notification-bell");
+}
+
 const SCREENS: Screen[] = [
   {
     name: "login",
@@ -437,7 +449,7 @@ test.describe("visual regression", () => {
             await expect(page).toHaveScreenshot(`${screen.name}-${viewportName}-${scheme}.png`, {
               animations: "disabled",
               maxDiffPixelRatio: 0.01,
-              mask: screen.mask?.(page) ?? [],
+              mask: [...(screen.mask?.(page) ?? []), headerBell(page)],
             });
           } finally {
             await closeContext(context);
@@ -499,7 +511,7 @@ test.describe("visual regression, presets", () => {
             await applyPreset(page, preset);
             await expect(page).toHaveScreenshot(
               `${preset}-${screen.name}-${viewportName}-light.png`,
-              { animations: "disabled", maxDiffPixelRatio: 0.01 },
+              { animations: "disabled", maxDiffPixelRatio: 0.01, mask: [headerBell(page)] },
             );
           } finally {
             await closeContext(context);
