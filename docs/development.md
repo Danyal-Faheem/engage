@@ -51,6 +51,7 @@ database:
 ```bash
 export ENGAGE_BASE_DIR="$(mktemp -d)" DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only
 export ENGAGE_TEST_FAKE_OAUTH=1 ENGAGE_TEST_FAKE_LMS=1 ENGAGE_TEST_FAKE_CANVAS=1 ENGAGE_TEST_FAKE_SSO=1
+export FAKE_CANVAS_OAUTH_SECRET=fake-canvas-oauth-secret FAKE_CANVAS_API_TOKEN=fake-canvas-api-token
 uv run --package engage-service python service/manage.py migrate
 uv run --package engage-service python service/manage.py runserver 127.0.0.1:8002
 ```
@@ -60,6 +61,7 @@ flags, because the commands write to the database that the server reads. Then co
 Canvas connector and track course `101`:
 
 ```bash
+export FAKE_CANVAS_OAUTH_SECRET=fake-canvas-oauth-secret FAKE_CANVAS_API_TOKEN=fake-canvas-api-token
 uv run --package engage-service python service/manage.py engage_seed_fake_canvas
 ```
 

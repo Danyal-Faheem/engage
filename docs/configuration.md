@@ -9,7 +9,7 @@ All settings are driven via environment variables.
 | `DJANGO_SECRET_KEY` | String | *Required in Prod* | High-entropy cryptographic secret for signing cookies, CSRF tokens, and session data. Rejects default/insecure values when `DJANGO_DEBUG=0`. |
 | `DJANGO_DEBUG` | Boolean | `0` | Debug mode. Must be `0` or `False` in production. Enables detailed error traces and dev secret fallbacks when `1`. |
 | `DATABASE_URL` | String | *Required in Prod* | PostgreSQL connection string (`postgresql://user:pass@host:port/dbname`). Required when `DJANGO_DEBUG=0`. |
-| `DATABASE_ADMIN_URL`| String | `""` | Superuser connection string used by `ensure_db_role.py` during initialization to create the application database and role. |
+| `DATABASE_ADMIN_URL`| String | `""` | Superuser connection string used by `ensure_db_role.py` during initialization to create the application database and role. It must name the same database as `DATABASE_URL`; the script creates that database if it is missing. |
 | `APP_PUBLIC_HOSTS` | Comma-list | `localhost,127.0.0.1` | Allowed HTTP Host headers (`ALLOWED_HOSTS`). Validates request authority against host poisoning. |
 | `CSRF_TRUSTED_ORIGINS` | Comma-list | Auto-derived | Origins permitted to perform POST/PUT requests (e.g. `https://engage.institution.edu`). Automatically derived from `APP_PUBLIC_HOSTS` if omitted. |
 | `ENGAGE_TRUST_PROXY`| Boolean | `0` | Set to `1` when deployed behind a TLS-terminating reverse proxy (Caddy, Nginx, ALB). Configures `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`. `compose.yml` defaults this to `${ENGAGE_TRUST_PROXY:-1}`; set `ENGAGE_TRUST_PROXY=0` when exposing Compose directly on plain HTTP without a reverse proxy. |

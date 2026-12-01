@@ -23,6 +23,9 @@ Crucial environment variables in `.env`:
 - `ENGAGE_DB_PASSWORD`: Password for the restricted `engage_app` runtime role.
 - `APP_PUBLIC_HOSTS`: Domain names hosting Engage (e.g., `engage.institution.edu`).
 - `ENGAGE_PUBLIC_BASE_URL`: The public HTTPS address of Engage (e.g., `https://engage.institution.edu`). Deep Linking builds its launch URLs from it, and `engage-init` fails while it is empty.
+- `ENGAGE_SECRETS_KEY`: A Fernet key, not a hex string. Generate one with `python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`. Back it up separately from the database: without it, stored secrets cannot be read.
+
+Compose refuses to run until `DJANGO_SECRET_KEY`, `ENGAGE_SECRETS_KEY`, `POSTGRES_ADMIN_PASSWORD` and `ENGAGE_DB_PASSWORD` are set.
 
 ## Service Boot & Idempotent Initialization
 

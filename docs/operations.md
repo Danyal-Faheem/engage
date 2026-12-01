@@ -12,8 +12,11 @@ Run the doctor command inside your environment:
 # Docker Compose:
 docker compose exec engage python service/manage.py engage_doctor
 
-# Standalone / Tutor:
+# Standalone:
 python service/manage.py engage_doctor
+
+# Tutor:
+tutor local exec engage python service/manage.py engage_doctor
 ```
 
 ### Diagnostic Checks Performed:
@@ -63,6 +66,10 @@ Deletions run in batches of 500 records per transaction.
 When running `engage-worker` (`engage_worker --loop` or `engage_sync --loop`), `engage_purge_expired` runs automatically once every `--purge-interval` seconds (default `3600`, hourly; set `0` to disable). For standalone deployments without the worker loop, schedule the purge command as an hourly cron job:
 
 ```cron
+# Standalone: from the checkout, with the web service's variables in /etc/engage.env (the set -a line exports them)
+0 * * * * cd /path/to/checkout && set -a && . /etc/engage.env && set +a && /opt/engage/.venv/bin/python service/manage.py engage_purge_expired >> /var/log/engage_purge.log 2>&1
+
+# Docker Compose
 0 * * * * cd /opt/engage && docker compose exec -T engage python service/manage.py engage_purge_expired > /var/log/engage_purge.log 2>&1
 ```
 
@@ -143,11 +150,7 @@ External user rows cannot be deleted in the admin, so `engage_forget_lms_user` i
 
 ### Retention
 
-The connector rules run inside `engage_purge_expired`, which `engage-worker` invokes automatically every hour (or via the cron entry in [Periodic Maintenance](#periodic-maintenance-engage_purge_expired) for standalone installs):
-
-```cron
-0 * * * * cd /opt/engage && docker compose exec -T engage python service/manage.py engage_purge_expired > /var/log/engage_purge.log 2>&1
-```
+The connector rules run inside `engage_purge_expired`, which `engage-worker` invokes automatically every hour. Standalone installs without the worker loop use the cron entries in [Periodic Maintenance](#periodic-maintenance-engage_purge_expired).
 
 The rules for connector data are:
 
@@ -207,8 +210,8 @@ docker compose build engage engage-init
 #    Setup). engage-init fails in engage_doctor until both are set.
 docker compose run --rm engage-init
 
-# 4. Restart web service with zero-downtime recreation
-docker compose up -d engage
+# 4. Recreate the web service and the worker. Expect a short restart while they come back.
+docker compose up -d engage engage-worker
 
 # 5. Verify system health
 docker compose exec engage python service/manage.py engage_doctor --strict

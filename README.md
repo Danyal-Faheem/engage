@@ -79,7 +79,7 @@ Each path starts from a checkout of this repository. The guides cover the other 
 
 ### Open edX with Tutor
 
-Build Engage from your checkout until a release image is published, then launch the development stack:
+Build Engage from your checkout until a release image is published, then launch the development stack. The plugin pins Tutor 22.0.2, so installing it replaces any other Tutor version in that environment.
 
 ```bash
 pip install -e ./tutor-plugin
@@ -89,7 +89,17 @@ tutor dev launch
 tutor dev exec engage python service/manage.py createsuperuser
 ```
 
-Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in with the account you created. For the demo course, run `tutor engage import-demo-course --env dev`. Full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
+Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in with the account you created.
+
+For the demo course, first create the Open edX users `admin` and `student`. The import needs at least one of them.
+
+```bash
+tutor dev do createuser --staff --superuser admin admin@example.com
+tutor dev do createuser student student@example.com
+tutor engage import-demo-course --env dev
+```
+
+Full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
 
 ![Engage opened in a new tab from an Open edX course on a 1280-pixel screen in the light theme, showing the learner's club and event pages](docs/images/openedx-launch-1280-light.png)
 
@@ -105,42 +115,44 @@ docker compose up -d engage engage-worker
 docker compose exec engage python service/manage.py createsuperuser
 ```
 
-Before the third command, paste the two generated values into `.env` and fill in `POSTGRES_ADMIN_PASSWORD`, `ENGAGE_DB_PASSWORD`, `APP_PUBLIC_HOSTS` (the host name users type) and `ENGAGE_PUBLIC_BASE_URL` (the public `https://` address). The init container fails until `ENGAGE_PUBLIC_BASE_URL` and `ENGAGE_SECRETS_KEY` are set. The second line produces a Fernet key in the same format as `Fernet.generate_key()`.
+Before the third command, paste the two generated values into `.env` and fill in `POSTGRES_ADMIN_PASSWORD`, `ENGAGE_DB_PASSWORD`, `APP_PUBLIC_HOSTS` (the host name users type) and `ENGAGE_PUBLIC_BASE_URL` (the public `https://` address). Compose refuses to run until `DJANGO_SECRET_KEY`, `ENGAGE_SECRETS_KEY`, `POSTGRES_ADMIN_PASSWORD` and `ENGAGE_DB_PASSWORD` are set, and `engage-init` fails until `ENGAGE_PUBLIC_BASE_URL` is set. The second line produces a Fernet key in the same format as `Fernet.generate_key()`.
 
 Expected result: `docker compose ps` shows `engage` as healthy, and `curl http://127.0.0.1:8000/healthz` returns `{"status": "ok"}` (set `ENGAGE_PORT` to change the port). Users reach Engage through your HTTPS proxy. Full guide: [Docker Compose](docs/install/docker-compose.md).
 
 ### Standalone Python
 
-Requires Python 3.11 and a PostgreSQL server. Set the environment variables first, as listed in steps 3 and 4 of the [standalone guide](docs/install/standalone.md#step-by-step-installation).
+Requires Python 3.11, Node.js 22 with npm, and a PostgreSQL server. Set the environment variables first, as listed in steps 3 and 4 of the [standalone guide](docs/install/standalone.md#step-by-step-installation).
 
 ```bash
 python3.11 -m venv .venv && . .venv/bin/activate && pip install ./service
+(cd frontend && npm ci && npm run build)
+export ENGAGE_BASE_DIR="$PWD/service" ENGAGE_SPA_DIR="$PWD/frontend/dist"
 python service/scripts/ensure_db_role.py
 python service/manage.py migrate --noinput && python service/manage.py createcachetable && python service/manage.py collectstatic --noinput
 python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor
-gunicorn --bind 0.0.0.0:8000 --workers 3 --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger engage.project.wsgi:application
+gunicorn --bind 127.0.0.1:8000 --workers 3 --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger engage.project.wsgi:application
 ```
 
-Expected result: `engage_doctor` reports no failures (warnings are listed), and Gunicorn serves on port 8000. Start the worker as well, as described in the guide, and create the first staff account with `python service/manage.py createsuperuser`. Full guide: [Standalone Python](docs/install/standalone.md).
+Expected result: `engage_doctor` reports no failures (warnings are listed), and Gunicorn serves on `127.0.0.1:8000` for a reverse proxy on the same host. Start the worker as well, as described in the guide, and create the first staff account with `python service/manage.py createsuperuser`. Full guide: [Standalone Python](docs/install/standalone.md).
 
 ### Moodle (local development stack)
 
-Needs Docker, `uv` and `npm`. This starts Moodle and Engage on localhost with a demo course:
+Needs Docker, git, `uv`, `npm`, Node.js, Python 3, `openssl`, `perl` and `curl`. This starts Moodle and Engage on localhost with a demo course:
 
 ```bash
 make moodle-dev
 scripts/moodle-dev.sh creds
 ```
 
-Expected result: Moodle answers at `http://localhost:8120` and Engage at `http://localhost:8140`. Sign in to Moodle as `student1` and open the "Engage" activity, which opens in a new tab. `creds` prints where the random passwords are stored. Set `MOODLE_BRANCH=MOODLE_503_STABLE` to use Moodle 5.3. Full guide: [Moodle](docs/lms/moodle.md).
+Expected result: Moodle answers at `http://localhost:8120` and Engage at `http://localhost:8140`. Sign in to Moodle as `student1` and open the "Engage" activity, which opens in a new tab. `creds` prints where the random passwords are stored. For Moodle 5.3, run `MOODLE_BRANCH=MOODLE_503_STABLE make moodle-dev` and `scripts/moodle-dev.sh creds --branch MOODLE_503_STABLE`. Moodle 5.3 answers on port 8121. Full guide: [Moodle](docs/lms/moodle.md).
 
 ### Moodle on a real site, and Canvas
 
-These are configured in each platform's admin pages, with no commands in this repository. For Moodle, install the `local_engage` release zip and use the Connect wizard: [Moodle](docs/lms/moodle.md). For Canvas, create the developer keys and the login provider by hand: [Canvas](docs/lms/canvas.md).
+These are configured in each platform's admin pages, with no commands in this repository. For Moodle, install the `local_engage` plugin and use the Connect wizard: [Moodle](docs/lms/moodle.md). Until a release zip is published, copy `moodle-plugin/local_engage` into place. For Canvas, create the developer keys and the login provider by hand: [Canvas](docs/lms/canvas.md).
 
 ## Architecture
 
-- **Web app:** a React 19 and TypeScript single-page app styled with Tailwind CSS 4. Its production build is bundled into the Python service.
+- **Web app:** a React 19 and TypeScript single-page app styled with Tailwind CSS 4. Its production build is bundled into the container image and the wheels that `make build` creates. A plain `pip install ./service` does not include it.
 - **API:** Django 5.2 and Django REST Framework on Python 3.11. The OpenAPI schema is at `/api/v1/schema/`, for staff and in debug mode only.
 - **Database:** PostgreSQL. CI and the PostgreSQL test target use PostgreSQL 16. Without `DATABASE_URL`, development falls back to SQLite.
 - **Worker:** `engage_worker --loop` runs the durable job queue, course syncs, LTI score passback, outbound email, reminders, rollups and purges. Compose and Tutor run it as the `engage-worker` service.
