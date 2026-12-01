@@ -26,6 +26,8 @@ import {
   usePublishEventSeries,
   useRotatePin,
 } from "../../hooks/useEvents";
+import { useNow } from "../../hooks/useNow";
+import { hasEventStarted } from "../../lib/eventList";
 import { cn } from "../../lib/utils";
 import type { CampusEvent, EventSeriesScope } from "../../types";
 import { Alert } from "../common/Alert";
@@ -66,6 +68,7 @@ const SERIES_CANCEL_ACTION: Record<EventSeriesScope, string> = {
  */
 export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) => {
   const panelId = useId();
+  const now = useNow();
   const [isOpen, setIsOpen] = useState(event.status === "draft");
   const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
   const [isRosterOpen, setIsRosterOpen] = useState(false);
@@ -83,6 +86,10 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
 
   // The repeating series this date belongs to, if any. Series dates publish and cancel as a set.
   const seriesId = event.series?.id ?? null;
+  // "This and following" cannot reach a date that has started, so it is not offered from then on.
+  const scopeOptions = SERIES_CANCEL_OPTIONS.filter(
+    (option) => option.value !== "following" || !hasEventStarted(event.starts_at, now),
+  );
 
   const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
@@ -265,7 +272,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                 Which events does this cancel? Everyone who registered will see them marked as
                 cancelled.
               </legend>
-              {SERIES_CANCEL_OPTIONS.map((option) => (
+              {scopeOptions.map((option) => (
                 <label
                   key={option.value}
                   className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control px-1 py-2"

@@ -2896,7 +2896,8 @@ def cancel_event_series(
     """Cancel one date, this date and later ones, or the whole series.
 
     Published dates are cancelled through ``cancel_event``, so registrants are notified. Draft dates
-    have no audience yet, so they are deleted. Dates that started before the cut are not touched.
+    have no audience yet, so they are deleted. Dates that have started are never touched: "this and
+    following" refuses a date that has started, and "all" cancels only dates that have not started.
 
     Args:
         actor: Acting manager of the organization.
@@ -2909,7 +2910,8 @@ def cancel_event_series(
 
     Raises:
         PermissionDenied: If the actor cannot manage the organization.
-        ValidationError: If the scope or date is invalid.
+        ValidationError: If the scope is unknown, the date is missing or not in the series, or
+            the scope is "following" and the date has started.
     """
     if scope not in SERIES_SCOPES:
         raise ValidationError({"scope": "Choose this event, this and following, or all events."})
@@ -2927,6 +2929,8 @@ def cancel_event_series(
         if scope == SERIES_SCOPE_THIS:
             rows = _series_rows(locked, pk=occurrence.pk)
         else:
+            if occurrence.starts_at <= now:
+                raise ValidationError({"occurrence": "Choose a date that has not started yet."})
             pivot = _original_start(occurrence)
             old_zone = ZoneInfo(locked.timezone)
             old_rule = _parsed_rule(locked.rrule)
@@ -2937,7 +2941,7 @@ def cancel_event_series(
             )
             locked.generated_until = None
             locked.save(update_fields=["rrule", "generated_until", "updated_at"])
-            rows = _series_rows(locked, from_original=pivot)
+            rows = _series_rows(locked, from_original=pivot, starts_after=now)
 
     cancelled = 0
     removed = 0

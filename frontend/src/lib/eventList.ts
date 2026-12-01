@@ -18,6 +18,17 @@ export interface EventDayGroup {
 }
 
 /**
+ * Tells whether an event has started, so its date can no longer be cancelled from there on.
+ *
+ * @param startsAt - ISO 8601 event start.
+ * @param now - Reference instant; injectable for tests.
+ * @returns True once the start instant has been reached.
+ */
+export function hasEventStarted(startsAt: string, now: Date = new Date()): boolean {
+  return new Date(startsAt).getTime() <= now.getTime();
+}
+
+/**
  * Groups an already ordered event list into consecutive calendar days. Order is kept, so the
  * Upcoming tab reads soonest first and the Past tab most recent first.
  *

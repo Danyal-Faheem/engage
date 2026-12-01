@@ -612,6 +612,27 @@ def test_split_series_is_never_recreated_for_removed_dates(
 
 
 @pytest.mark.django_db
+def test_cancel_following_refuses_a_date_that_has_already_started(
+    staff: User, club: Organization, learner: User, clock: Callable[[datetime], None]
+) -> None:
+    series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=5")
+    _publish_all(staff, series)
+    _, second, third, *_ = _dates(series)
+    register_for_event(Event.objects.get(pk=second.pk), learner)
+    clock(second.starts_at + timedelta(minutes=1))
+
+    with pytest.raises(ValidationError):
+        cancel_event_series(staff, series, scope="following", occurrence_id=second.pk)
+
+    # Nothing changed: the started date keeps its registration and the later dates stay live.
+    assert Event.objects.get(pk=second.pk).status == Event.Status.PUBLISHED
+    assert Event.objects.get(pk=third.pk).status == Event.Status.PUBLISHED
+    assert Registration.objects.filter(event_id=second.pk, user=learner).exists()
+    series.refresh_from_db()
+    assert series.rrule == "FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;COUNT=5"
+
+
+@pytest.mark.django_db
 def test_cancelling_one_published_date_notifies_its_registrants(
     staff: User,
     club: Organization,

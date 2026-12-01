@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CampusEvent } from "../types";
 import { isCheckInOpen } from "./checkin";
-import { deriveEventRowState, groupEventsByDay, pickNextUp } from "./eventList";
+import { deriveEventRowState, groupEventsByDay, hasEventStarted, pickNextUp } from "./eventList";
 import { formatEventDayHeading, formatEventTimeRange } from "./eventTime";
 
 // Intl separates time and AM/PM with a narrow no-break space; collapse all whitespace.
@@ -32,6 +32,14 @@ function makeEvent(overrides: Partial<CampusEvent> = {}, startMin = 120, lengthM
     ...overrides,
   } as CampusEvent;
 }
+describe("hasEventStarted", () => {
+  it("counts an event as started from its start instant, not before", () => {
+    const start = "2026-11-04T12:00:00Z";
+    expect(hasEventStarted(start, new Date("2026-11-04T11:59:59Z"))).toBe(false);
+    expect(hasEventStarted(start, new Date("2026-11-04T12:00:00Z"))).toBe(true);
+    expect(hasEventStarted(start, new Date("2026-11-04T12:30:00Z"))).toBe(true);
+  });
+});
 
 describe("formatEventTimeRange", () => {
   it("drops the first AM/PM when both times share it and names the zone once", () => {
