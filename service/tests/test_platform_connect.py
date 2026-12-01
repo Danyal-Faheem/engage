@@ -23,6 +23,7 @@ from jwt.algorithms import RSAAlgorithm
 
 from engage import secret_store
 from engage.accounts.models import User
+from engage.audit.models import AuditEvent
 from engage.connectors.models import Connector, SyncJob
 from engage.http_guard import GuardedResponse, GuardError
 from engage.identity.models import LoginProvider
@@ -34,6 +35,7 @@ ISSUER = "https://lms.example.edu"
 CLIENT_ID = "Tq3rLm7vPbX9sKd"
 KEY = secret_store.generate_key()
 URL = "/lti/platform/connect/"
+DISCONNECT_URL = "/lti/platform/disconnect/"
 WS_TOKEN = "ws-token-value-0123456789"
 OAUTH_SECRET = "oauth-secret-value-0123456789"
 
@@ -98,9 +100,9 @@ def _token(body: bytes, **overrides: Any) -> str:
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "k1"})
 
 
-def _post(body: bytes, token: str | None) -> Any:
+def _post(body: bytes, token: str | None, url: str = URL) -> Any:
     headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"} if token else {}
-    return Client().post(URL, data=body, content_type="application/json", **headers)
+    return Client().post(url, data=body, content_type="application/json", **headers)
 
 
 def _error(response: Any) -> str:
@@ -955,3 +957,94 @@ def test_moodle_connect_push_clears_stale_connector_login_provider_after_sso_swi
     connector.refresh_from_db()
     assert connector.login_provider is None
     connector.full_clean()
+
+
+def _disconnect_body(base_url: str = ISSUER) -> bytes:
+    return json.dumps({"base_url": base_url}).encode()
+
+
+def _disconnect(body: bytes | None = None, token: str | None = None) -> Any:
+    payload = _disconnect_body() if body is None else body
+    return _post(payload, token or _token(payload), DISCONNECT_URL)
+
+
+def test_disconnect_turns_off_moodle_login_and_connector(registration: LTIRegistration) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    response = _disconnect()
+    assert response.status_code == 200, response.content
+    assert response.json() == {"status": "disconnected"}
+    provider = LoginProvider.objects.get()
+    connector = Connector.objects.get()
+    assert provider.enabled is False
+    assert connector.enabled is False
+    registration.refresh_from_db()
+    assert registration.enabled is True
+    event = AuditEvent.objects.get(action="platform_connect.disconnected")
+    assert event.object_id == str(registration.pk)
+    assert event.changes["login_provider_ids"] == [str(provider.pk)]
+    assert event.changes["connector_ids"] == [str(connector.pk)]
+
+
+def test_disconnect_replayed_jti_is_refused(registration: LTIRegistration) -> None:
+    body = _disconnect_body()
+    token = _token(body)
+    assert _disconnect(body, token).status_code == 200
+    assert _error(_disconnect(body, token)) == "replayed"
+
+
+def test_disconnect_for_unknown_registration_is_refused(registration: LTIRegistration) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    response = _disconnect(token=_token(_disconnect_body(), aud="some-other-client"))
+    assert response.status_code == 401
+    assert _error(response) == "invalid_assertion"
+    assert Connector.objects.get().enabled is True
+    assert LoginProvider.objects.get().enabled is True
+
+
+def test_disconnect_refuses_a_base_url_for_another_site(registration: LTIRegistration) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    other = _disconnect_body("https://other.example.edu")
+    response = _disconnect(other)
+    assert response.status_code == 400
+    assert _error(response) == "base_url_mismatch"
+    assert Connector.objects.get().enabled is True
+
+
+def test_disconnect_leaves_institutional_sso_enabled(registration: LTIRegistration) -> None:
+    sso = LoginProvider.objects.create(
+        kind="oidc",
+        name="Campus OIDC",
+        issuer="https://idp.example.edu",
+        client_id="campus-oidc-client",
+        enabled=True,
+    )
+    registration.login_provider = sso
+    registration.save(update_fields=["login_provider", "updated_at"])
+    assert _disconnect().status_code == 200
+    sso.refresh_from_db()
+    assert sso.enabled is True
+
+
+def test_reconnect_after_disconnect_enables_the_pair_again(registration: LTIRegistration) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    assert _disconnect().status_code == 200
+    rotated = _body(ws_token="rotated-after-disconnect-0123456")
+    response = _post(rotated, _token(rotated))
+    assert response.status_code == 200, response.content
+    assert LoginProvider.objects.get().enabled is True
+    assert Connector.objects.get().enabled is True
+
+
+def test_push_keeps_a_provider_that_staff_disabled_without_a_disconnect(
+    registration: LTIRegistration,
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    LoginProvider.objects.update(enabled=False)
+    rotated = _body(ws_token="rotated-after-staff-disable-012")
+    assert _post(rotated, _token(rotated)).status_code == 200
+    assert LoginProvider.objects.get().enabled is False

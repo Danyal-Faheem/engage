@@ -62,6 +62,8 @@ JWKS_CACHE_TIMEOUT = 300
 JWKS_NEGATIVE_CACHE_TIMEOUT = 60
 MIN_JTI_LENGTH = 16
 MAX_SECRET_LENGTH = 512
+APPLIED_ACTION = "platform_connect.applied"
+DISCONNECT_ACTION = "platform_connect.disconnected"
 
 _ERRORS: dict[str, tuple[int, str]] = {
     "invalid_json": (400, "The body is not a JSON object."),
@@ -410,6 +412,30 @@ def _text(value: object, *, max_length: int) -> str | None:
     return value if 0 < len(value) <= max_length else None
 
 
+def _issuer_base_url(base_url: str, registration: LTIRegistration) -> str:
+    """Normalise a pushed base URL and require it to name the registration's issuer site.
+
+    Args:
+        base_url: The ``base_url`` value from the request body.
+        registration: The authenticated registration.
+
+    Returns:
+        The normalised base URL.
+
+    Raises:
+        ConnectError: ``invalid_payload`` if either URL is malformed, ``base_url_mismatch`` if
+            they name different sites.
+    """
+    try:
+        norm_base = normalize_site_url(base_url)
+        norm_issuer = normalize_site_url(registration.issuer)
+    except ValueError:
+        raise ConnectError("invalid_payload") from None
+    if norm_base != norm_issuer:
+        raise ConnectError("base_url_mismatch")
+    return norm_base
+
+
 @sensitive_variables("body", "data", "ws_token", "oauth", "csecret", "client_secret")
 def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentials:
     """Validate the body of a push.
@@ -434,13 +460,7 @@ def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentia
     ws_token = _text(data.get("ws_token"), max_length=MAX_SECRET_LENGTH)
     if base_url is None or ws_token is None:
         raise ConnectError("invalid_payload")
-    try:
-        norm_base = normalize_site_url(base_url)
-        norm_issuer = normalize_site_url(registration.issuer)
-    except ValueError:
-        raise ConnectError("invalid_payload") from None
-    if norm_base != norm_issuer:
-        raise ConnectError("base_url_mismatch")
+    norm_base = _issuer_base_url(base_url, registration)
     site_name = _text(data.get("site_name"), max_length=100) or ""
     oauth = data.get("oauth")
     client_id = client_secret = ""
@@ -484,7 +504,10 @@ def _provider_has_conflicting_registration(
 
 
 def _apply_provider(
-    registration: LTIRegistration, credentials: _Credentials, name: str
+    registration: LTIRegistration,
+    credentials: _Credentials,
+    name: str,
+    turned_off: frozenset[str],
 ) -> LoginProvider:
     """Create or update the Moodle login provider for a registration.
 
@@ -492,6 +515,7 @@ def _apply_provider(
         registration: The locked registration.
         credentials: Validated credentials with an OAuth client.
         name: Display name.
+        turned_off: Ids that the latest platform disconnect turned off; these are enabled again.
 
     Returns:
         The saved provider.
@@ -532,7 +556,7 @@ def _apply_provider(
         provider.base_url = credentials.base_url
     provider.name = provider.name or name
     provider.client_id = credentials.oauth_client_id
-    if provider._state.adding:
+    if provider._state.adding or str(provider.pk) in turned_off:
         provider.enabled = True
     elif provider.client_secret_env and os.environ.get(provider.client_secret_env):
         logger.warning(
@@ -557,6 +581,7 @@ def _apply_connector(
     name: str,
     *,
     clear_login_provider: bool = False,
+    turned_off: frozenset[str],
 ) -> tuple[Connector, bool]:
     """Create or update the Moodle connector for a registration.
 
@@ -567,6 +592,7 @@ def _apply_connector(
         name: Display name.
         clear_login_provider: Clear any existing ``connector.login_provider`` when the paired
             registration uses a non-LMS login provider.
+        turned_off: Ids that the latest platform disconnect turned off; these are enabled again.
 
     Returns:
         The saved connector and whether it was created.
@@ -603,7 +629,7 @@ def _apply_connector(
         connector.login_provider = provider
     elif clear_login_provider:
         connector.login_provider = None
-    if created:
+    if created or str(connector.pk) in turned_off:
         connector.enabled = True
     elif connector.client_secret_env and os.environ.get(connector.client_secret_env):
         logger.warning("Connector %s: its environment secret shadows the pushed one", connector.pk)
@@ -627,9 +653,11 @@ def _queue_sync(connector: Connector) -> None:
         logger.exception("Could not queue the first sync for connector %s", connector.pk)
 
 
-@sensitive_variables("authorization", "body", "token", "credentials")
-def handle_push(authorization: str, body: bytes, client_address: str = "") -> ConnectResult:
-    """Authenticate a pushed credential set and store it.
+@sensitive_variables("authorization", "body", "token")
+def _authenticate(authorization: str, body: bytes, client_address: str) -> LTIRegistration:
+    """Verify a platform's bearer assertion over the exact body and refuse a replayed ``jti``.
+
+    Shared by the connect and disconnect pushes, so both are held to the same checks.
 
     Args:
         authorization: The ``Authorization`` header value.
@@ -637,7 +665,7 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
         client_address: The caller's address, for the pre-authentication rate limit.
 
     Returns:
-        What was created or updated.
+        The registration that the assertion names.
 
     Raises:
         ConnectError: For every refusal, with a stable code.
@@ -666,6 +694,52 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
             )
     except IntegrityError:
         raise ConnectError("replayed") from None
+    return registration
+
+
+def _turned_off_by_disconnect(registration: LTIRegistration) -> frozenset[str]:
+    """Return the ids that the latest platform disconnect turned off, until a push supersedes it.
+
+    A later successful connect push re-enables these rows. A disconnect only counts when it is the
+    newest connect event for the registration, so a staff decision made after a push is kept.
+
+    Args:
+        registration: The registration being pushed.
+
+    Returns:
+        Login provider and connector ids as strings; the ids are UUIDs, so one set is enough.
+    """
+    last = (
+        AuditEvent.objects.filter(
+            action__in=(DISCONNECT_ACTION, APPLIED_ACTION),
+            changes__registration_id=str(registration.pk),
+        )
+        .order_by("-at", "-id")
+        .first()
+    )
+    if last is None or last.action != DISCONNECT_ACTION:
+        return frozenset()
+    changes = last.changes if isinstance(last.changes, dict) else {}
+    ids = [*changes.get("login_provider_ids", []), *changes.get("connector_ids", [])]
+    return frozenset(str(item) for item in ids)
+
+
+@sensitive_variables("authorization", "body", "token", "credentials")
+def handle_push(authorization: str, body: bytes, client_address: str = "") -> ConnectResult:
+    """Authenticate a pushed credential set and store it.
+
+    Args:
+        authorization: The ``Authorization`` header value.
+        body: The raw request body, at most MAX_BODY_BYTES.
+        client_address: The caller's address, for the pre-authentication rate limit.
+
+    Returns:
+        What was created or updated.
+
+    Raises:
+        ConnectError: For every refusal, with a stable code.
+    """
+    registration = _authenticate(authorization, body, client_address)
     with transaction.atomic():
         locked = (
             LTIRegistration.objects.select_for_update(of=("self",))
@@ -683,6 +757,7 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
         host = origin_of(credentials.base_url)[1]
         name = credentials.site_name or f"Moodle ({host})"
         clear_connector_provider = False
+        turned_off = _turned_off_by_disconnect(locked)
         try:
             if (
                 locked.login_provider is not None
@@ -691,7 +766,7 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
                 provider = None
                 clear_connector_provider = True
             elif credentials.oauth_client_id:
-                provider = _apply_provider(locked, credentials, name)
+                provider = _apply_provider(locked, credentials, name, turned_off)
             else:
                 provider = None
             connector, created = _apply_connector(
@@ -700,11 +775,12 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
                 provider,
                 name,
                 clear_login_provider=clear_connector_provider,
+                turned_off=turned_off,
             )
         except SecretStoreError as err:
             raise ConnectError(err.code if err.code in _ERRORS else "secrets_key_invalid") from None
         record(
-            "platform_connect.applied",
+            APPLIED_ACTION,
             connector,
             actor_kind=AuditEvent.ActorKind.PLATFORM_PUSH,
             ip_address=client_address or None,
@@ -722,3 +798,72 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
         login_provider_id=str(provider.pk) if provider is not None else None,
         created=created,
     )
+
+
+@sensitive_variables("authorization", "body")
+def handle_disconnect(authorization: str, body: bytes, client_address: str = "") -> int:
+    """Turn off the Moodle sign-in provider and connector paired with a platform registration.
+
+    The request only turns things off, so it needs no secrets and skips the key check. It is also
+    accepted for a registration still pending approval. The registration itself stays enabled, so
+    a later connect push needs no new approval.
+
+    Args:
+        authorization: The ``Authorization`` header value.
+        body: The raw request body: a JSON object whose ``base_url`` names the platform site.
+        client_address: The caller's address, for the pre-authentication rate limit.
+
+    Returns:
+        How many login providers and connectors were turned off.
+
+    Raises:
+        ConnectError: For every refusal, with a stable code.
+    """
+    registration = _authenticate(authorization, body, client_address)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        raise ConnectError("invalid_json") from None
+    if not isinstance(data, dict):
+        raise ConnectError("invalid_json")
+    base_url = _text(data.get("base_url"), max_length=500)
+    if base_url is None:
+        raise ConnectError("invalid_payload")
+    _issuer_base_url(base_url, registration)
+    with transaction.atomic():
+        locked = (
+            LTIRegistration.objects.select_for_update(of=("self",))
+            .select_related("login_provider")
+            .get(pk=registration.pk)
+        )
+        if locked.source != LTIRegistration.Source.DYNAMIC:
+            raise ConnectError("not_dynamic")
+        provider_ids: list[str] = []
+        provider = locked.login_provider
+        # Only a Moodle provider is turned off. An institutional SSO paired with the same
+        # registration must keep working for everyone who signs in with it.
+        if provider is not None and provider.kind == "moodle" and provider.enabled:
+            provider.enabled = False
+            provider.save(update_fields=["enabled"])
+            provider_ids.append(str(provider.pk))
+        connector_ids: list[str] = []
+        connectors = Connector.objects.filter(
+            kind=Connector.Kind.MOODLE, registration=locked, enabled=True
+        )
+        for connector in connectors:
+            connector.enabled = False
+            connector.save(update_fields=["enabled"])
+            connector_ids.append(str(connector.pk))
+        record(
+            DISCONNECT_ACTION,
+            locked,
+            actor_kind=AuditEvent.ActorKind.PLATFORM_PUSH,
+            ip_address=client_address or None,
+            changes={
+                "registration_id": locked.pk,
+                "login_provider_ids": provider_ids,
+                "connector_ids": connector_ids,
+            },
+        )
+    logger.info("Accepted a disconnect push for registration %s", registration.pk)
+    return len(provider_ids) + len(connector_ids)
