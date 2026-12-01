@@ -3528,7 +3528,8 @@ def update_event_series_occurrence(
 def update_event_series_template(actor: User, series: EventSeries, **changes: Any) -> EventSeries:
     """Change the shared details of every upcoming, non-detached date ("all events").
 
-    Dates that have started, cancelled dates and detached dates are not changed.
+    Dates that have started, cancelled dates and detached dates are not changed. Opening a
+    published members-only series to campus under approval makes its later dates wait for review.
 
     Args:
         actor: Acting manager of the organization.
@@ -3548,8 +3549,17 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
             {name: "Only the shared details change for all events." for name in unknown}
         )
     locked = _lock_series(actor, series.pk, active=True)
+    widening = (
+        locked.published_at is not None
+        and locked.audience == Event.Audience.MEMBER
+        and changes.get("audience") == Event.Audience.CAMPUS
+        and approval_applies(Event.Audience.CAMPUS, actor)
+    )
     for field, value in changes.items():
         setattr(locked, field, value)
+    if widening:
+        # Dates created later wait for review, as the dates published under approval did.
+        locked.review_new_dates = True
     locked.full_clean()
     locked.save()
     updated = 0

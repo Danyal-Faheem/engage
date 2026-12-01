@@ -453,6 +453,47 @@ def test_all_edit_applies_to_dates_created_later(
 
 
 @pytest.mark.django_db
+def test_widening_a_published_series_to_campus_sends_its_later_dates_to_review(
+    settings: Any, officer: User, club: Organization, clock: Callable[[datetime], None]
+) -> None:
+    """Under approval a members-only series opened to campus has its later dates reviewed."""
+    settings.ENGAGE_EVENT_APPROVAL = "campus_audience"
+    series = _create(officer, club, rrule="FREQ=DAILY;COUNT=200", audience=Event.Audience.MEMBER)
+    publish_event_series(officer, series)
+    for date in _dates(series):
+        # Detached dates keep their own details, so the widening leaves them alone.
+        update_event_series_occurrence(officer, series, date.pk, title="Own title")
+
+    update_event_series_template(officer, series, audience=Event.Audience.CAMPUS)
+    series.refresh_from_db()
+    assert series.review_new_dates is True
+
+    clock(NOW + timedelta(days=39))
+    extend_event_series()
+
+    later = Event.objects.filter(series=series, series_detached=False)
+    assert later.exists()
+    assert set(later.values_list("status", flat=True)) == {Event.Status.PENDING_REVIEW}
+
+
+@pytest.mark.django_db
+def test_widening_refuses_while_an_upcoming_published_date_is_not_detached(
+    settings: Any, officer: User, club: Organization
+) -> None:
+    """A published, shared date is reviewed under the per-date guard, so the widening is refused."""
+    settings.ENGAGE_EVENT_APPROVAL = "campus_audience"
+    series = _create(officer, club, rrule="FREQ=DAILY;COUNT=5", audience=Event.Audience.MEMBER)
+    publish_event_series(officer, series)
+
+    with pytest.raises(ValidationError, match="Ask staff to review"):
+        update_event_series_template(officer, series, audience=Event.Audience.CAMPUS)
+
+    series.refresh_from_db()
+    assert series.audience == Event.Audience.MEMBER
+    assert series.review_new_dates is False
+
+
+@pytest.mark.django_db
 def test_all_edit_refuses_schedule_fields(
     staff: User, club: Organization, clock: Callable[[datetime], None]
 ) -> None:
