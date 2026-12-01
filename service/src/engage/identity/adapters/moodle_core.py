@@ -246,7 +246,12 @@ class MoodleCoreOAuthAdapter:
         """
         claims = _claims_of(access_token)
         subject = claims.get("sub")
-        if not isinstance(subject, str) or not subject.isdigit() or int(subject) < 1:
+        if (
+            not isinstance(subject, str)
+            or not subject.isascii()
+            or not subject.isdigit()
+            or int(subject) < 1
+        ):
             # Id 0 is the system account, which a token without a user carries.
             raise MoodleCoreOAuthError("The access token does not name a Moodle user.")
         audience = claims.get("aud")
