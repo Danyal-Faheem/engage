@@ -1146,3 +1146,49 @@ def test_staff_enable_then_disable_after_disconnect_stays_off_after_reconnect(
     connector.refresh_from_db()
     assert provider.enabled is False
     assert connector.enabled is False
+
+
+def test_disconnect_leaves_a_provider_that_another_registration_uses(
+    registration: LTIRegistration,
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    provider = LoginProvider.objects.get()
+    LTIRegistration.objects.create(
+        issuer=ISSUER,
+        client_id="second-platform-client",
+        auth_login_url=f"{ISSUER}/mod/lti/auth.php",
+        auth_token_url=f"{ISSUER}/mod/lti/token.php",
+        platform_jwks_url=f"{ISSUER}/mod/lti/certs.php",
+        source=LTIRegistration.Source.DYNAMIC,
+        login_provider=provider,
+        enabled=True,
+    )
+    assert _disconnect().status_code == 200
+    provider.refresh_from_db()
+    assert provider.enabled is True
+    assert provider.disabled_by_platform_at is None
+    # The connector belongs to this registration only, so it is still turned off.
+    assert Connector.objects.get().enabled is False
+
+
+def test_disconnect_of_a_pending_registration_leaves_its_provider_on(
+    registration: LTIRegistration,
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    registration.enabled = False
+    registration.save(update_fields=["enabled", "updated_at"])
+    assert _disconnect().status_code == 200
+    assert LoginProvider.objects.get().enabled is True
+
+
+def test_push_keeps_a_provider_that_staff_disabled_without_a_disconnect(
+    registration: LTIRegistration,
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    LoginProvider.objects.update(enabled=False)
+    rotated = _body(ws_token="rotated-after-staff-disable-012")
+    assert _post(rotated, _token(rotated)).status_code == 200
+    assert LoginProvider.objects.get().enabled is False
