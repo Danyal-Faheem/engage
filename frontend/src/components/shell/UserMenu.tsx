@@ -11,6 +11,8 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import { quickSpring, tapScale } from "../../lib/motion";
+import { removeThisDevice } from "../../lib/push";
+import { clearOfflineCaches } from "../../lib/pwa";
 import { cn } from "../../lib/utils";
 import { Button } from "../common/Button";
 import { useMenu } from "./useMenu";
@@ -53,6 +55,9 @@ export const UserMenu: React.FC = () => {
   const handleLogout = async () => {
     try {
       setIsLoggingOut(true);
+      // Push and offline data belong to this learner: remove them before the session ends.
+      await removeThisDevice((endpoint) => api.push.unsubscribe(endpoint)).catch(() => {});
+      await clearOfflineCaches();
       await api.auth.logout();
     } catch {
       // Proceed to login even if logout request fails

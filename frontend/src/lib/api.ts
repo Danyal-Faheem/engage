@@ -27,6 +27,7 @@ import type {
   DeepLinkRespondRequest,
   DeepLinkRespondResponse,
   DeepLinkSession,
+  DeviceSubscription,
   EventAudience,
   EventCategory,
   EventReviewQueueItem,
@@ -53,6 +54,7 @@ import type {
   PaginatedResponse,
   PublicInvolvementRecord,
   PublicMember,
+  PushConfig,
   Recommendation,
   RecordShare,
   RecordShareCreated,
@@ -66,6 +68,7 @@ import type {
   UserPreferences,
 } from "../types";
 import { type EventDiscoveryQuery, eventDiscoveryParams } from "./eventFilters";
+import { clearOfflineCaches } from "./pwa";
 import type { ReportRange } from "./reportRanges";
 
 /**
@@ -246,6 +249,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     ) {
       const currentPath = window.location.pathname + window.location.search;
       const next = encodeURIComponent(currentPath);
+      // The session is gone, so the offline copy of the learner's data goes with it.
+      await clearOfflineCaches();
       window.location.href = `/login?next=${next}`;
     }
 
@@ -1173,6 +1178,27 @@ export const api = {
           body: JSON.stringify({ preferences }),
         });
       },
+    },
+  },
+
+  /**
+   * Web Push for this device. The server stores the subscription; the browser keeps the key pair.
+   */
+  push: {
+    config: async (): Promise<PushConfig> => {
+      return request<PushConfig>("/api/v1/me/push-subscriptions/");
+    },
+    subscribe: async (subscription: DeviceSubscription): Promise<void> => {
+      await request<void>("/api/v1/me/push-subscriptions/", {
+        method: "POST",
+        body: JSON.stringify(subscription),
+      });
+    },
+    unsubscribe: async (endpoint: string): Promise<void> => {
+      await request<void>("/api/v1/me/push-subscriptions/", {
+        method: "DELETE",
+        body: JSON.stringify({ endpoint }),
+      });
     },
   },
 

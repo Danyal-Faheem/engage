@@ -588,6 +588,20 @@ export type NotificationPreferencesResponse =
   components["schemas"]["NotificationPreferencesResponse"];
 
 /**
+ * Web Push settings from GET /api/v1/me/push-subscriptions/: whether the server can send pushes,
+ * and the VAPID public key a browser subscribes with.
+ */
+export type PushConfig = components["schemas"]["PushConfig"];
+
+/**
+ * A browser push subscription as the server stores it: the endpoint and the two device keys.
+ */
+export interface DeviceSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+/**
  * One requested channel change in a preferences PATCH.
  */
 export type NotificationPreferenceChange = components["schemas"]["NotificationPreferenceChange"];

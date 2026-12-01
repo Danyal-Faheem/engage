@@ -1,6 +1,7 @@
 /**
- * Notification preferences on My settings: for each kind, whether Engage emails the learner and
- * whether it shows in the in-app inbox. Required emails are labelled and cannot be turned off.
+ * Notification preferences on My settings: for each kind, whether Engage emails the learner, whether
+ * it shows in the in-app inbox, and whether this device gets a push. Required emails are labelled and
+ * cannot be turned off.
  */
 
 import { motion } from "motion/react";
@@ -9,6 +10,7 @@ import {
   useNotificationPreferences,
   useUpdateNotificationPreference,
 } from "../../hooks/useNotificationPreferences";
+import { type DevicePush, useDevicePush } from "../../hooks/usePushNotifications";
 import { fluidSpring } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import type { NotificationKind, NotificationPreference } from "../../types";
@@ -65,17 +67,19 @@ const PreferenceSwitch: React.FC<PreferenceSwitchProps> = ({
 interface PreferenceRowProps {
   row: NotificationPreference;
   pending: boolean;
-  onChange: (kind: NotificationKind, channel: "email" | "in_app", next: boolean) => void;
+  /** Whether this device is subscribed, which is when the push switch means anything. */
+  showPush: boolean;
+  onChange: (kind: NotificationKind, channel: "email" | "in_app" | "push", next: boolean) => void;
 }
 
 /**
- * One notification kind: its plain title and its email and in-app switches. Transactional kinds
- * show "Always on" for email instead of a switch.
+ * One notification kind: its plain title and its email, in-app and push switches. Transactional
+ * kinds show "Always on" for email instead of a switch.
  *
- * @param props - The row, whether a save is in flight, and the change handler.
+ * @param props - The row, whether a save is in flight, whether push applies here, and the handler.
  * @returns A list item for the preferences list.
  */
-const PreferenceRow: React.FC<PreferenceRowProps> = ({ row, pending, onChange }) => (
+const PreferenceRow: React.FC<PreferenceRowProps> = ({ row, pending, showPush, onChange }) => (
   <li className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
     <div className="min-w-0 space-y-1">
       <p className="text-body text-text">{row.title}</p>
@@ -85,7 +89,7 @@ const PreferenceRow: React.FC<PreferenceRowProps> = ({ row, pending, onChange })
         </p>
       )}
     </div>
-    <div className="flex items-center gap-6">
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
       <div className="flex items-center gap-2">
         <span className="text-small text-text">Email</span>
         {row.transactional ? (
@@ -108,18 +112,81 @@ const PreferenceRow: React.FC<PreferenceRowProps> = ({ row, pending, onChange })
           onChange={(next) => onChange(row.kind, "in_app", next)}
         />
       </div>
+      {showPush && (
+        <div className="flex items-center gap-2">
+          <span className="text-small text-text">Push</span>
+          <PreferenceSwitch
+            label={`Push for ${row.title}`}
+            checked={row.push}
+            disabled={pending}
+            onChange={(next) => onChange(row.kind, "push", next)}
+          />
+        </div>
+      )}
     </div>
   </li>
 );
 
+/** Props for {@link DevicePushPanel}. */
+interface DevicePushPanelProps {
+  devicePush: DevicePush;
+}
+
+/**
+ * The "on this device" push control. Says what to do on iPhone and iPad, and why a browser cannot
+ * push, instead of showing a switch that cannot work.
+ *
+ * @param props - The device push state and actions.
+ * @returns The push explanation or switch, or nothing when the server has push turned off.
+ */
+const DevicePushPanel: React.FC<DevicePushPanelProps> = ({ devicePush }) => {
+  if (!devicePush.serverEnabled) {
+    return null;
+  }
+  if (devicePush.support === "needs-home-screen") {
+    return (
+      <p className="text-body text-muted">
+        On iPhone and iPad, add Engage to your Home Screen first (iOS 16.4 or later). Then turn on
+        push notifications here.
+      </p>
+    );
+  }
+  if (devicePush.support === "unsupported") {
+    return (
+      <p className="text-body text-muted">
+        This browser cannot show push notifications. Engage still lists them in your inbox.
+      </p>
+    );
+  }
+  const on = devicePush.subscribed === true;
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-control border border-border p-4">
+      <div className="min-w-0 space-y-1">
+        <p className="text-body text-text">Push notifications on this device</p>
+        <p className="text-small text-muted">
+          A short alert with the title only. Open Engage from it to see the details.
+        </p>
+      </div>
+      <PreferenceSwitch
+        label="Push notifications on this device"
+        checked={on}
+        disabled={devicePush.pending || devicePush.subscribed === undefined}
+        onChange={(next) => (next ? devicePush.enable() : devicePush.disable())}
+      />
+    </div>
+  );
+};
+
 /**
  * Notification settings section for My settings.
  *
- * @returns The preferences list, with loading, error and save-failure states.
+ * @returns The device push control, the preferences list, and loading, error and save states.
  */
 export const NotificationPreferences: React.FC = () => {
   const preferences = useNotificationPreferences();
   const update = useUpdateNotificationPreference();
+  const devicePush = useDevicePush();
+  const showPush = devicePush.subscribed === true;
 
   return (
     <section
@@ -135,6 +202,20 @@ export const NotificationPreferences: React.FC = () => {
           Turning off an email leaves your in-app inbox unchanged.
         </p>
       </div>
+
+      <DevicePushPanel devicePush={devicePush} />
+
+      {devicePush.error === "denied" && (
+        <Alert variant="danger" title="Notifications are blocked">
+          Allow notifications for Engage in your browser or phone settings, then try again.
+        </Alert>
+      )}
+
+      {devicePush.error === "failed" && (
+        <Alert variant="danger" title="Push could not be changed">
+          Your device setting was not changed. Try again.
+        </Alert>
+      )}
 
       {update.isError && (
         <Alert variant="danger" title="Change not saved">
@@ -157,8 +238,15 @@ export const NotificationPreferences: React.FC = () => {
               key={row.kind}
               row={row}
               pending={update.isPending}
+              showPush={showPush}
               onChange={(kind, channel, next) =>
-                update.mutate(channel === "email" ? { kind, email: next } : { kind, in_app: next })
+                update.mutate(
+                  channel === "email"
+                    ? { kind, email: next }
+                    : channel === "push"
+                      ? { kind, push: next }
+                      : { kind, in_app: next },
+                )
               }
             />
           ))}
