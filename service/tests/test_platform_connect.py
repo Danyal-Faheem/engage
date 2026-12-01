@@ -961,6 +961,46 @@ def test_moodle_connect_push_clears_stale_connector_login_provider_after_sso_swi
     connector.full_clean()
 
 
+def _pair_moodle_core(registration: LTIRegistration) -> LoginProvider:
+    """Pair the registration with a Moodle 5.3+ core sign-in provider on the same site.
+
+    Args:
+        registration: The dynamic registration to pair.
+
+    Returns:
+        The saved moodle_core provider.
+    """
+    provider = LoginProvider.objects.create(
+        kind="moodle_core",
+        name="Moodle core",
+        base_url=ISSUER,
+        client_id="core-oauth-client",
+        client_secret_env="ENGAGE_TEST_CORE_SECRET",
+        enabled=True,
+    )
+    registration.login_provider = provider
+    registration.save(update_fields=["login_provider", "updated_at"])
+    return provider
+
+
+@pytest.mark.django_db
+def test_moodle_core_pairing_ignores_a_pushed_oauth_block(registration: LTIRegistration) -> None:
+    """A core-paired site is accepted with an oauth block, and the core provider keeps its client.
+
+    Moodle 5.3+ core sign-in is set up on the site, so the pushed oauth client is not applied.
+    """
+    provider = _pair_moodle_core(registration)
+    body = _body()
+    response = _post(body, _token(body))
+
+    assert response.status_code == 200, response.content
+    provider.refresh_from_db()
+    assert provider.kind == "moodle_core"
+    assert provider.client_id == "core-oauth-client"
+    assert response.json()["login_provider_id"] is None
+    _assert_no_secret(response)
+
+
 def _disconnect_body(base_url: str = ISSUER, action: str | None = "disconnect") -> bytes:
     data: dict[str, Any] = {"base_url": base_url}
     if action is not None:

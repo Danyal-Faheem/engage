@@ -754,6 +754,10 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
             ):
                 provider = None
                 clear_connector_provider = True
+            elif locked.login_provider is not None and locked.login_provider.kind == "moodle_core":
+                # Moodle 5.3+ core sign-in is configured on the site, so a pushed oauth block is
+                # ignored and the paired provider is left as it is.
+                provider = None
             elif credentials.oauth_client_id:
                 provider = _apply_provider(locked, credentials, name)
             else:
