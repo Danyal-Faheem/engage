@@ -1942,6 +1942,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/terms/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description List academic terms. Staff maintain them in the Django admin. */
+    get: operations["terms_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/terms/{id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description List academic terms. Staff maintain them in the Django admin. */
+    get: operations["terms_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/theme/": {
     parameters: {
       query?: never;
@@ -3141,6 +3175,26 @@ export interface components {
      * @enum {string}
      */
     StateEnum: "pending" | "active" | "declined" | "left" | "removed";
+    /** @description Read shape of an academic term, with whether today falls inside its dates. */
+    Term: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly name: string;
+      /** Format: date */
+      readonly starts_on: string;
+      /** Format: date */
+      readonly ends_on: string;
+      /**
+       * @description Report whether the campus-local date today falls inside the term.
+       *
+       *     Args:
+       *         obj: The term.
+       *
+       *     Returns:
+       *         True when today is on or between the term's first and last days.
+       */
+      readonly is_current: boolean;
+    };
     /** @description Resolved institution theme (GET /api/v1/theme/). */
     Theme: {
       readonly preset: components["schemas"]["PresetEnum"];
@@ -5418,6 +5472,52 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OrganizationDetail"];
+        };
+      };
+    };
+  };
+  terms_list: {
+    parameters: {
+      query?: {
+        /** @description Which field to use when ordering the results. */
+        ordering?: string;
+        /** @description A search term. */
+        search?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Term"][];
+        };
+      };
+    };
+  };
+  terms_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this term. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Term"];
         };
       };
     };

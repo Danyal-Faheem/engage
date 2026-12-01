@@ -421,3 +421,47 @@ class Follow(models.Model):
     def __str__(self) -> str:
         """Return the user and the club they follow."""
         return f"{self.user} follows {self.organization}"
+
+
+class Term(models.Model):
+    """A named academic term, such as Spring 2027, with inclusive first and last days.
+
+    Staff maintain terms in the Django admin. ``clean`` refuses an end on or before the start and
+    any overlap with another term, and the database refuses an end before the start.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    starts_on = models.DateField()
+    ends_on = models.DateField()
+
+    class Meta:
+        ordering = ("-starts_on", "name", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(ends_on__gt=models.F("starts_on")),
+                name="organizations_term_ends_after_start",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the term name."""
+        return self.name
+
+    def clean(self) -> None:
+        """Check the date order and that the term does not overlap another term.
+
+        Raises:
+            ValidationError: If the end is not after the start, or the dates overlap a term.
+        """
+        super().clean()
+        if self.starts_on is None or self.ends_on is None:
+            return
+        if self.ends_on <= self.starts_on:
+            raise ValidationError({"ends_on": "The end date must be after the start date."})
+        # Both ends are inclusive, so two terms that share a single day overlap.
+        overlapping = Term.objects.filter(
+            starts_on__lte=self.ends_on, ends_on__gte=self.starts_on
+        ).exclude(pk=self.pk)
+        if overlapping.exists():
+            raise ValidationError("These dates overlap another term.")

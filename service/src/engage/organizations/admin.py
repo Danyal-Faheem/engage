@@ -11,7 +11,7 @@ from django.http import HttpRequest
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 
-from .models import Announcement, ContextOrganization, Follow, Membership, Organization
+from .models import Announcement, ContextOrganization, Follow, Membership, Organization, Term
 from .services import (
     admin_update_membership,
     archive_organization,
@@ -317,6 +317,14 @@ class AnnouncementAdmin(admin.ModelAdmin):
             Always False.
         """
         return False
+
+
+@admin.register(Term)
+class TermAdmin(admin.ModelAdmin):
+    """Staff maintain academic terms here. The model's clean refuses overlaps and bad dates."""
+
+    list_display = ("name", "starts_on", "ends_on")
+    search_fields = ("name",)
 
 
 @admin.register(Follow)

@@ -123,7 +123,7 @@ from engage.notifications.services import (
     mark_notifications_read,
     set_channel_preference,
 )
-from engage.organizations.models import Announcement, Follow, Membership, Organization
+from engage.organizations.models import Announcement, Follow, Membership, Organization, Term
 from engage.organizations.services import (
     ANNOUNCEMENT_FEED_LIMIT,
     appoint_officer,
@@ -202,6 +202,7 @@ from .serializers import (
     RecommendationSerializer,
     RegistrationSerializer,
     RosterRegistrationSerializer,
+    TermSerializer,
     ThemeSerializer,
     UserAccountDeleteRequestSerializer,
     UserAccountDeleteResponseSerializer,
@@ -2144,6 +2145,26 @@ class MembershipViewSet(viewsets.ReadOnlyModelViewSet):
         membership = self.get_object()
         updated = remove_officer_role(user, membership)
         return Response(MembershipSerializer(updated, context={"request": request}).data)
+
+
+class TermViewSet(viewsets.ReadOnlyModelViewSet):
+    """List academic terms. Staff maintain them in the Django admin."""
+
+    queryset = Term.objects.none()
+    permission_classes = [IsAuthenticated]
+    serializer_class = TermSerializer
+    # A campus has a handful of terms, and clients want all of them, so the list is not paged.
+    pagination_class = None
+
+    def get_queryset(self) -> QuerySet[Term]:
+        """Return every term, newest first.
+
+        Returns:
+            QuerySet of Term instances.
+        """
+        if getattr(self, "swagger_fake_view", False):
+            return Term.objects.none()
+        return Term.objects.all()
 
 
 def _flag_param(params: Mapping[str, str], name: str) -> bool:

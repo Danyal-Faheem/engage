@@ -6,7 +6,7 @@ import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
@@ -34,6 +34,7 @@ from .models import (
     Follow,
     Membership,
     Organization,
+    Term,
 )
 
 if TYPE_CHECKING:
@@ -45,6 +46,23 @@ _CLOSED_ACCOUNT_REFUSAL = (
     "This account is closed. Erased or inactive users cannot join, be restored, "
     "or take a club role."
 )
+
+
+def current_term(*, today: date | None = None) -> Term | None:
+    """Return the academic term whose inclusive dates contain a day.
+
+    Args:
+        today: The day to test. Defaults to today in the campus time zone.
+
+    Returns:
+        The term containing the day, or None. If terms overlap, the one that started latest wins.
+    """
+    day = today or timezone.localdate()
+    return (
+        Term.objects.filter(starts_on__lte=day, ends_on__gte=day)
+        .order_by("-starts_on", "name", "id")
+        .first()
+    )
 
 
 def _is_staff(user: User | AnonymousUser | object) -> bool:

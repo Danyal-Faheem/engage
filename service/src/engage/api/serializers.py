@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from django.utils import timezone
 from rest_framework import serializers
 
 from engage.accounts.models import User
@@ -31,6 +32,7 @@ from engage.organizations.models import (
     Announcement,
     Membership,
     Organization,
+    Term,
 )
 from engage.organizations.services import (
     _is_staff,
@@ -1424,3 +1426,26 @@ class AnnouncementEditSerializer(serializers.Serializer[dict[str, Any]]):
 
     title = serializers.CharField(max_length=ANNOUNCEMENT_TITLE_MAX_LENGTH, required=False)
     body = serializers.CharField(max_length=ANNOUNCEMENT_BODY_MAX_LENGTH, required=False)
+
+
+class TermSerializer(serializers.ModelSerializer):
+    """Read shape of an academic term, with whether today falls inside its dates."""
+
+    is_current = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Term
+        fields = ("id", "name", "starts_on", "ends_on", "is_current")
+        read_only_fields = fields
+
+    def get_is_current(self, obj: Term) -> bool:
+        """Report whether the campus-local date today falls inside the term.
+
+        Args:
+            obj: The term.
+
+        Returns:
+            True when today is on or between the term's first and last days.
+        """
+        today = timezone.localdate()
+        return obj.starts_on <= today <= obj.ends_on

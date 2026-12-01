@@ -26,6 +26,7 @@ from .views import (
     MyNotificationsView,
     OrganizationViewSet,
     SchemaAccessPermission,
+    TermViewSet,
     ThemeView,
     UserAccountDeleteView,
     UserCalendarFeedView,
@@ -40,6 +41,7 @@ router.register(r"memberships", MembershipViewSet, basename="membership")
 router.register(r"events", EventViewSet, basename="event")
 router.register(r"event-series", EventSeriesViewSet, basename="event-series")
 router.register(r"deep-links", DeepLinkViewSet, basename="deep-link")
+router.register(r"terms", TermViewSet, basename="term")
 
 urlpatterns = [
     path("theme/", ThemeView.as_view(), name="theme"),
