@@ -554,6 +554,11 @@ ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS
 ENGAGE_AUDIT_RETENTION_DAYS: int = int(_env("ENGAGE_AUDIT_RETENTION_DAYS", "730"))
 # Days after an event ends before its RSVP answers are purged by engage_purge_expired.
 ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = int(_env("ENGAGE_EVENT_ANSWER_RETENTION_DAYS", "90"))
+# Which officer-published events wait for a staff review before they go live. Staff publishing
+# always skips review. ``campus_audience`` reviews campus events only; ``all`` reviews every event.
+ENGAGE_EVENT_APPROVAL: str = _env("ENGAGE_EVENT_APPROVAL", "none").lower()
+if ENGAGE_EVENT_APPROVAL not in {"none", "campus_audience", "all"}:
+    raise ImproperlyConfigured("ENGAGE_EVENT_APPROVAL must be 'none', 'campus_audience' or 'all'.")
 ENGAGE_SYNC_MAX_ENROLLMENTS: int = int(_env("ENGAGE_SYNC_MAX_ENROLLMENTS", "50000"))
 # Moodle role shortnames that map to course staff and learners (comma separated).
 ENGAGE_MOODLE_STAFF_ROLES: tuple[str, ...] = tuple(
