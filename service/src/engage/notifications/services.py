@@ -170,6 +170,7 @@ def notify_many(
     announcement: Announcement | None = None,
     email_subject: str | None = None,
     email_body: str | None = None,
+    email_dedupe_prefix: str | None = None,
 ) -> None:
     """Write in-app rows and queue emails for many recipients, honouring their preferences.
 
@@ -186,6 +187,8 @@ def notify_many(
         announcement: Optional related Announcement. Removing it deletes these inbox rows.
         email_subject: Email subject. Defaults to ``title``.
         email_body: Email text. Defaults to ``body``.
+        email_dedupe_prefix: When set, each email gets the dedupe key ``prefix + user pk``, so
+            a second run for the same recipient queues nothing. Include the trailing separator.
 
     Raises:
         ValueError: If ``kind`` is not a known ``NotificationKind``.
@@ -216,6 +219,9 @@ def notify_many(
                 body=email_body or body,
                 kind=kind,
                 user=user,
+                dedupe_key=(
+                    f"{email_dedupe_prefix}{user.pk}" if email_dedupe_prefix is not None else None
+                ),
                 headers=_email_headers(user, kind),
             )
 
@@ -232,6 +238,7 @@ def notify_queryset(
     announcement: Announcement | None = None,
     email_subject: str | None = None,
     email_body: str | None = None,
+    email_dedupe_prefix: str | None = None,
 ) -> int:
     """Notify every user in a queryset in primary-key batches, honouring their preferences.
 
@@ -249,6 +256,7 @@ def notify_queryset(
         announcement: Optional related Announcement.
         email_subject: Email subject. Defaults to ``title``.
         email_body: Email text. Defaults to ``body``.
+        email_dedupe_prefix: Per-recipient email dedupe prefix, passed to ``notify_many``.
 
     Returns:
         Number of recipients processed.
@@ -273,6 +281,7 @@ def notify_queryset(
             announcement=announcement,
             email_subject=email_subject,
             email_body=email_body,
+            email_dedupe_prefix=email_dedupe_prefix,
         )
         sent += len(batch)
         last_pk = batch[-1].pk

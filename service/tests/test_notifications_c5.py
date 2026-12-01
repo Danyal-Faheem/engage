@@ -23,6 +23,7 @@ from engage.events.services import (
     cancel_event,
     cancel_registration,
     create_event,
+    deliver_new_event_fanout,
     publish_event,
     register_for_event,
     set_event_capacity,
@@ -351,6 +352,25 @@ def test_new_event_notice_skips_a_member_who_left_before_the_job_runs(
 
     assert _inbox(leaver, NotificationKind.NEW_EVENT) == []
     assert len(_inbox(stayer, NotificationKind.NEW_EVENT)) == 1
+
+
+@pytest.mark.django_db
+def test_rerunning_the_new_event_handler_writes_one_inbox_row_and_one_email(
+    staff: User, club: Organization
+) -> None:
+    member = _member(staff, club, "rerun-c5@example.edu")
+    start = timezone.now() + timedelta(days=4)
+    draft = create_event(
+        staff, club, title="Rerun", starts_at=start, ends_at=start + timedelta(hours=2)
+    )
+    publish_event(staff, draft)
+    payload = {"event_id": str(draft.pk), "actor_id": str(staff.pk)}
+
+    deliver_new_event_fanout(payload)
+    deliver_new_event_fanout(payload)
+
+    assert len(_inbox(member, NotificationKind.NEW_EVENT)) == 1
+    assert len(_mail_for(member, NotificationKind.NEW_EVENT)) == 1
 
 
 @pytest.mark.django_db

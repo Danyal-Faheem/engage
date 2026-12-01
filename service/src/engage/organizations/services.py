@@ -1966,8 +1966,13 @@ def deliver_announcement_fanout(payload: dict[str, Any]) -> None:
         organization = announcement.organization
         if organization.status != Organization.Status.ACTIVE:
             return
+        # A re-run after a hung job skips members who already have the inbox row. Emails are
+        # deduplicated per recipient by the key below.
+        recipients = _announcement_recipients(announcement).exclude(
+            pk__in=Notification.objects.filter(announcement=announcement).values("user_id")
+        )
         notify_queryset(
-            _announcement_recipients(announcement),
+            recipients,
             NotificationKind.ANNOUNCEMENT,
             title=_announcement_inbox_title(organization, announcement.title),
             body=announcement.body,
@@ -1976,4 +1981,5 @@ def deliver_announcement_fanout(payload: dict[str, Any]) -> None:
             announcement=announcement,
             email_subject=f"{organization.name}: {announcement.title}",
             email_body=announcement.body,
+            email_dedupe_prefix=f"announcement:{announcement.pk}:",
         )

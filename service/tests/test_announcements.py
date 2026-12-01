@@ -458,6 +458,23 @@ def test_removal_deletes_the_inbox_rows_and_edits_refresh_them(
 
 
 @pytest.mark.django_db
+def test_rerunning_the_fanout_writes_one_inbox_row_and_one_email_per_member(
+    officer: User, member: User, club: Organization
+) -> None:
+    """Hung-job recovery re-runs a RUNNING job, so the handler must be safe to run twice."""
+    announcement = _post(officer, club)
+    payload = {"announcement_id": str(announcement.pk)}
+
+    deliver_announcement_fanout(payload)
+    deliver_announcement_fanout(payload)
+
+    assert len(_inbox(member)) == 1
+    assert (
+        OutboundEmail.objects.filter(user=member, kind=NotificationKind.ANNOUNCEMENT).count() == 1
+    )
+
+
+@pytest.mark.django_db
 def test_fanout_covers_every_recipient_across_batches(
     monkeypatch: pytest.MonkeyPatch, officer: User, staff: User, club: Organization
 ) -> None:

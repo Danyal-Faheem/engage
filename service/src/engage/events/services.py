@@ -27,7 +27,7 @@ from engage.jobs.services import enqueue
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
-from engage.notifications.models import NotificationKind, ReminderDispatch
+from engage.notifications.models import Notification, NotificationKind, ReminderDispatch
 from engage.notifications.services import notify, notify_many, notify_queryset
 from engage.organizations.models import Follow, Membership, Organization
 from engage.organizations.services import (
@@ -290,6 +290,12 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
     actor_id = payload.get("actor_id")
     if actor_id:
         recipients = recipients.exclude(pk=actor_id)
+    # A re-run after a hung job skips people already told. Their emails are deduplicated below.
+    recipients = recipients.exclude(
+        pk__in=Notification.objects.filter(event=event, kind=NotificationKind.NEW_EVENT).values(
+            "user_id"
+        )
+    )
     with transaction.atomic():
         notify_queryset(
             recipients,
@@ -301,6 +307,7 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
             event=event,
             email_subject=f"{organization.name}: new event",
             email_body=f"{event.title} ({event.starts_at.isoformat()}).",
+            email_dedupe_prefix=f"event-new:{event.pk}:",
         )
 
 
