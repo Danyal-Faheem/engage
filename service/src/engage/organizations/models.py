@@ -9,6 +9,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
 from django.db import models
+from django.db.models import Q
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 # Limits for announcement text. The service and the API check them; the model validator backs up.
@@ -627,6 +629,21 @@ class OrganizationApplication(models.Model):
 
     class Meta:
         ordering = ("-created_at", "id")
+        # The name and web address of every open application are unique, ignoring case. The
+        # database enforces it, so two applications that check at the same moment cannot both save.
+        # The condition lists OPEN_STATUSES as literals, because Meta cannot see the class body.
+        constraints = [
+            models.UniqueConstraint(
+                Lower("proposed_name"),
+                condition=Q(status__in=("draft", "submitted", "changes_requested")),
+                name="organizations_app_open_name_uniq",
+            ),
+            models.UniqueConstraint(
+                Lower("proposed_slug"),
+                condition=Q(status__in=("draft", "submitted", "changes_requested")),
+                name="organizations_app_open_slug_uniq",
+            ),
+        ]
 
     def __str__(self) -> str:
         """Return the proposed club name and its status."""

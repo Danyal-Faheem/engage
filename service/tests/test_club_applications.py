@@ -508,3 +508,49 @@ def test_postgres_two_staff_approving_at_once_create_one_club(
         ).count()
         == 1
     )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_drafts_with_one_name_at_once_keep_one(race: Any, submitter: User) -> None:
+    """Two students start drafts with the same club name at once. Only one draft is saved."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    other = User.objects.create_user(email="d2-racer@example.edu", display_name="Rae Racer")
+
+    outcomes = race(
+        lambda: create_club_application(
+            submitter, name="Race Club", slug="race-club-one", purpose="Yes."
+        ),
+        lambda: create_club_application(
+            other, name="race club", slug="race-club-two", purpose="Yes."
+        ),
+    )
+
+    failures = [outcome for outcome in outcomes if outcome is not None]
+    assert len(failures) == 1
+    assert isinstance(failures[0], ValidationError)
+    assert OrganizationApplication.objects.filter(proposed_name__iexact="race club").count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_postgres_two_drafts_with_one_web_address_at_once_keep_one(
+    race: Any, submitter: User
+) -> None:
+    """Two students start drafts with the same web address at once. Only one draft is saved."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    other = User.objects.create_user(email="d2-racer-two@example.edu", display_name="Ro Racer")
+
+    outcomes = race(
+        lambda: create_club_application(
+            submitter, name="Chess One", slug="race-address", purpose="Yes."
+        ),
+        lambda: create_club_application(
+            other, name="Chess Two", slug="Race-Address", purpose="Yes."
+        ),
+    )
+
+    failures = [outcome for outcome in outcomes if outcome is not None]
+    assert len(failures) == 1
+    assert isinstance(failures[0], ValidationError)
+    assert OrganizationApplication.objects.filter(proposed_slug__iexact="race-address").count() == 1

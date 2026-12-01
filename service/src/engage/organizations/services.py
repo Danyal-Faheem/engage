@@ -2761,6 +2761,11 @@ def _confirmed_live_founder_count(application: OrganizationApplication) -> int:
     ).count()
 
 
+_DUPLICATE_NAME_REFUSAL = (
+    "A club or application with this name or web address already exists. Choose another."
+)
+
+
 def _duplicate_name_message(name: str, slug: str, *, exclude_pk: uuid.UUID | None) -> str | None:
     """Explain why a name or web address is taken, or return None when both are free.
 
@@ -2787,7 +2792,7 @@ def _duplicate_name_message(name: str, slug: str, *, exclude_pk: uuid.UUID | Non
         ).exists()
     )
     if taken:
-        return "A club or application with this name or web address already exists. Choose another."
+        return _DUPLICATE_NAME_REFUSAL
     return None
 
 
@@ -2805,6 +2810,25 @@ def _require_unique_name(name: str, slug: str, *, exclude_pk: uuid.UUID | None) 
     message = _duplicate_name_message(name, slug, exclude_pk=exclude_pk)
     if message is not None:
         raise ValidationError(message)
+
+
+def _save_application(application: OrganizationApplication) -> None:
+    """Save an application, turning a clash with another open application into a refusal.
+
+    The database constraint is the final check. Two requests that both pass the name check before
+    either saves cannot both save the same name or web address; the second one is refused here.
+
+    Args:
+        application: The application to save.
+
+    Raises:
+        ValidationError: If another open application already uses the name or web address.
+    """
+    try:
+        with transaction.atomic():
+            application.save()
+    except IntegrityError as exc:
+        raise ValidationError(_DUPLICATE_NAME_REFUSAL) from exc
 
 
 def _clean_application_text(value: str, limit: int) -> str:
@@ -2867,7 +2891,12 @@ def _apply_application_fields(
         )
     if advisor_email is not None:
         application.advisor_email = advisor_email.strip()
-    application.full_clean(exclude=["status", "submitted_by", "reviewer", "created_organization"])
+    # Constraints are checked by _require_unique_name and by the database, so the refusal keeps
+    # its plain-language message rather than the generic constraint message.
+    application.full_clean(
+        exclude=["status", "submitted_by", "reviewer", "created_organization"],
+        validate_constraints=False,
+    )
 
 
 def application_is_visible_to(
@@ -2956,7 +2985,7 @@ def create_club_application(
         advisor_email=advisor_email,
     )
     _require_unique_name(application.proposed_name, application.proposed_slug, exclude_pk=None)
-    application.save()
+    _save_application(application)
     ApplicationFounder.objects.create(
         application=application, user=actor, confirmed_at=timezone.now()
     )
@@ -3017,7 +3046,7 @@ def update_club_application(
         advisor_email=advisor_email,
     )
     _require_unique_name(locked.proposed_name, locked.proposed_slug, exclude_pk=locked.pk)
-    locked.save()
+    _save_application(locked)
     record(
         "club_application.updated",
         locked,
