@@ -143,6 +143,50 @@ def test_only_staff_can_see_the_queue_or_decide(
     assert EventReview.objects.count() == 0
 
 
+def test_an_officer_withdraws_a_waiting_event_and_resubmits_it(
+    officer: User, waiting: Event
+) -> None:
+    """Withdrawing takes the event back to draft with no decision recorded, so it can be resent."""
+    client = _client(officer)
+
+    response = client.post(f"/api/v1/events/{waiting.pk}/withdraw/")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "draft"
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.DRAFT
+    assert EventReview.objects.count() == 0
+    resubmitted = client.post(f"/api/v1/events/{waiting.pk}/publish/")
+    assert resubmitted.json()["status"] == "pending_review"
+
+
+def test_withdrawing_still_works_once_approval_is_switched_off(
+    settings: Any, officer: User, waiting: Event
+) -> None:
+    """A waiting event is never stuck: turning approval off does not block the withdrawal."""
+    settings.ENGAGE_EVENT_APPROVAL = "none"
+
+    response = _client(officer).post(f"/api/v1/events/{waiting.pk}/withdraw/")
+
+    assert response.status_code == 200
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.DRAFT
+
+
+def test_only_a_waiting_event_can_be_withdrawn(
+    staff: User, officer: User, member: User, waiting: Event
+) -> None:
+    """Members never see a waiting event, and a published or draft one cannot be withdrawn."""
+    assert _client(member).post(f"/api/v1/events/{waiting.pk}/withdraw/").status_code == 404
+
+    review_event(staff, waiting, decision=EventReview.Decision.APPROVED)
+    refused = _client(officer).post(f"/api/v1/events/{waiting.pk}/withdraw/")
+    assert refused.status_code == 400
+    assert "waiting for review" in str(refused.json())
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PUBLISHED
+
+
 def test_queue_lists_only_events_waiting_for_review(
     staff: User, waiting: Event, club: Organization
 ) -> None:

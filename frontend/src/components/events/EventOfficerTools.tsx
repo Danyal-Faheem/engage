@@ -12,6 +12,7 @@ import {
   Radio,
   RotateCw,
   ScanLine,
+  Undo2,
   Users,
 } from "lucide-react";
 import type React from "react";
@@ -25,6 +26,7 @@ import {
   usePublishEvent,
   usePublishEventSeries,
   useRotatePin,
+  useWithdrawEvent,
 } from "../../hooks/useEvents";
 import { useNow } from "../../hooks/useNow";
 import { hasEventStarted } from "../../lib/eventList";
@@ -91,6 +93,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const publishSeriesMutation = usePublishEventSeries();
   const cancelMutation = useCancelEvent();
   const cancelSeriesMutation = useCancelEventSeries();
+  const withdrawMutation = useWithdrawEvent();
 
   // The repeating series this date belongs to, if any. Series dates publish and cancel as a set.
   const seriesId = event.series?.id ?? null;
@@ -235,6 +238,16 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                 </Button>
               </>
             )}
+            {event.status === "pending_review" && (
+              <Button
+                variant="outline"
+                isLoading={withdrawMutation.isPending}
+                onClick={() => withdrawMutation.mutate(event.id)}
+              >
+                <Undo2 className="size-4" aria-hidden="true" />
+                <span>Withdraw from review</span>
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setIsRosterOpen(true)}>
               <Users className="size-4" aria-hidden="true" />
               <span>View Full Roster</span>
@@ -252,6 +265,9 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           )}
           {publishSeriesMutation.isError && (
             <Alert variant="danger">{publishSeriesMutation.error.message}</Alert>
+          )}
+          {withdrawMutation.isError && (
+            <Alert variant="danger">{withdrawMutation.error.message}</Alert>
           )}
         </div>
       )}

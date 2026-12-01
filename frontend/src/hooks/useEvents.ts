@@ -386,6 +386,20 @@ export function usePublishEvent() {
 }
 
 /**
+ * Mutation hook for withdrawing an event from review, back to draft.
+ */
+export function useWithdrawEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (eventId: string) => api.events.withdraw(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
  * Query for the staff review queue: events waiting for a decision. Campus staff only.
  *
  * @param enabled - Set false to skip the request for people who are not staff.

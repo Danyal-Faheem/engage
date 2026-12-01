@@ -118,4 +118,22 @@ test.describe("event approval and co-hosting", () => {
     ).toBeVisible();
     await later.close();
   });
+
+  test("an officer takes a waiting event back to draft to change it", async ({ page }) => {
+    test.skip(
+      process.env.ENGAGE_E2E_EVENT_APPROVAL !== "all",
+      "Run with ENGAGE_E2E_EVENT_APPROVAL=all so officer publishes wait for review.",
+    );
+    const title = uniqueTitle("Withdrawn talk");
+
+    await signInAs(page, "Officer", "/manage/events/new");
+    await createEvent(page, title);
+    await page.getByRole("button", { name: "Publish Event", exact: true }).click();
+    await expect(page.getByText("Submitted for review", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Withdraw from review", exact: true }).click();
+
+    await expect(page.getByRole("button", { name: "Publish Event", exact: true })).toBeVisible();
+    await expect(page.getByText("Submitted for review", { exact: true })).toHaveCount(0);
+  });
 });

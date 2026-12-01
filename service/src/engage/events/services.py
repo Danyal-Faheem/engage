@@ -715,7 +715,8 @@ def _transition_status(locked: Event, actor: User, requested: str, *, audience: 
 
     A publish from draft goes live, or waits for review when ``approval_applies``. Only staff can
     publish an event that waits, and staff publishing skips review, so an officer's publish request
-    leaves a waiting event where it is until a reviewer decides. Published events can be cancelled.
+    leaves a waiting event where it is until a reviewer decides. A waiting event can be withdrawn
+    back to draft. Published events can be cancelled.
 
     Args:
         locked: Locked Event instance.
@@ -737,6 +738,9 @@ def _transition_status(locked: Event, actor: User, requested: str, *, audience: 
     if locked.status == Event.Status.PENDING_REVIEW and requested == Event.Status.PUBLISHED:
         if _is_staff(actor):
             locked.status = Event.Status.PUBLISHED
+        return
+    if locked.status == Event.Status.PENDING_REVIEW and requested == Event.Status.DRAFT:
+        locked.status = Event.Status.DRAFT
         return
     if locked.status == Event.Status.PUBLISHED and requested == Event.Status.CANCELLED:
         locked.status = requested
@@ -866,6 +870,26 @@ def publish_event(actor: User, event: Event) -> Event:
         Published Event instance.
     """
     return update_event(actor, event, status=Event.Status.PUBLISHED)
+
+
+@transaction.atomic
+def withdraw_event(actor: User, event: Event) -> Event:
+    """Take an event waiting for review back to draft, so its officers can change it and resend it.
+
+    Args:
+        actor: Acting manager of the event.
+        event: The event, waiting for review.
+
+    Returns:
+        The Event, now a draft.
+
+    Raises:
+        ValidationError: If the event is not waiting for review.
+    """
+    locked = Event.objects.select_for_update().get(pk=event.pk)
+    if locked.status != Event.Status.PENDING_REVIEW:
+        raise ValidationError("Only an event waiting for review can be withdrawn.")
+    return update_event(actor, locked, status=Event.Status.DRAFT)
 
 
 @transaction.atomic

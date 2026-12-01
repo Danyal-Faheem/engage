@@ -892,6 +892,11 @@ export const api = {
       return request<CampusEvent>(`/api/v1/events/${id}/publish/`, { method: "POST" });
     },
 
+    /** Takes an event waiting for review back to draft, so its officers can change and resend it. */
+    withdraw: async (id: string): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/withdraw/`, { method: "POST" });
+    },
+
     cancel: async (id: string): Promise<CampusEvent> => {
       return request<CampusEvent>(`/api/v1/events/${id}/cancel/`, { method: "POST" });
     },

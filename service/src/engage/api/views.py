@@ -121,6 +121,7 @@ from engage.events.services import (
     void_attendance,
     with_active_registration_count,
     with_viewer_state,
+    withdraw_event,
 )
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
@@ -3177,6 +3178,23 @@ class EventViewSet(viewsets.ModelViewSet):
         published = publish_event(user, self.get_object())
         return Response(
             EventDetailSerializer(self._reloaded(published), context={"request": request}).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def withdraw(self, request: Request, pk: str | None = None) -> Response:
+        """Take an event waiting for review back to draft, so its officers can change it.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the draft event.
+        """
+        user = cast(User, request.user)
+        withdrawn = withdraw_event(user, self.get_object())
+        return Response(
+            EventDetailSerializer(self._reloaded(withdrawn), context={"request": request}).data
         )
 
     @extend_schema(responses=EventReviewQueueSerializer(many=True))

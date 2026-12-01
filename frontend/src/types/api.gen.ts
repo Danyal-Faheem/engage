@@ -1202,6 +1202,32 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/withdraw/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Take an event waiting for review back to draft, so its officers can change it.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response containing the draft event.
+     */
+    post: operations["events_withdraw_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/review-queue/": {
     parameters: {
       query?: never;
@@ -5460,6 +5486,34 @@ export interface operations {
     };
   };
   events_void_attendance_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["EventDetail"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventDetail"];
+        "multipart/form-data": components["schemas"]["EventDetail"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
+  events_withdraw_create: {
     parameters: {
       query?: never;
       header?: never;
