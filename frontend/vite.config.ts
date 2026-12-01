@@ -34,6 +34,10 @@ export default defineConfig(({ mode }) => ({
         target: backendTarget,
         changeOrigin: false,
       },
+      "/media": {
+        target: backendTarget,
+        changeOrigin: false,
+      },
       "/fake_oauth": {
         target: backendTarget,
         changeOrigin: false,
