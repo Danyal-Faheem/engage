@@ -501,6 +501,39 @@ def test_following_edit_keeps_a_cancelled_later_date_cancelled(
 
 
 @pytest.mark.django_db
+def test_following_edit_keeps_a_later_date_edited_on_its_own_as_it_is(
+    staff: User, club: Organization, clock: Callable[[datetime], None]
+) -> None:
+    series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=5")
+    _publish_all(staff, series)
+    _, second, third, fourth, fifth = _dates(series)
+    custom = fourth.starts_at + timedelta(hours=2)
+    update_event_series_occurrence(
+        staff,
+        series,
+        fourth.pk,
+        starts_at=custom,
+        ends_at=custom + timedelta(hours=1),
+        location="Room 9",
+    )
+    new_start = second.starts_at + timedelta(minutes=30)
+
+    new_series = split_event_series(
+        staff, series, second.pk, starts_at=new_start, ends_at=new_start + timedelta(hours=1)
+    )
+
+    # The fourth date keeps the time and room it was given, and stays out of later "all" edits.
+    kept = Event.objects.get(pk=fourth.pk)
+    assert kept.series_id == new_series.pk
+    assert kept.series_detached is True
+    assert kept.starts_at == custom
+    assert kept.location == "Room 9"
+    # Its place in the new pattern is still taken, so the split creates no extra date for it.
+    assert [e.pk for e in _dates(new_series)] == [second.pk, third.pk, fourth.pk, fifth.pk]
+    assert Event.objects.filter(series=new_series).count() == 4
+
+
+@pytest.mark.django_db
 def test_following_edit_without_a_new_rule_keeps_the_remaining_count(
     staff: User, club: Organization, clock: Callable[[datetime], None]
 ) -> None:

@@ -2734,7 +2734,8 @@ def split_event_series(
     and takes the dates of the new rule in order. The pivot takes the first new date. Each later
     date takes the new date in the same place of the old rule, so a date removed from the pattern
     leaves its place empty instead of pulling the dates after it onto earlier days. Cancelled dates
-    keep their status and their place, so they are never created again as live dates. A later date
+    keep their status and their place, so they are never created again as live dates. A date that
+    was edited on its own keeps its own time and stays detached. A later date
     with no place left stays in the old series, detached, when it has registrations, and is
     deleted otherwise. Cancelled dates with no place are left as they are. New dates that no old
     date fills are created as drafts or published.
@@ -2843,16 +2844,19 @@ def split_event_series(
             continue
         target = new_instants[offset]
         target_end = target + new_duration
-        # update_event refuses cancelled dates, which keep their status and only hold their place.
-        if row.status != Event.Status.CANCELLED and (
-            row.starts_at != target or row.ends_at != target_end or row.timezone != new_zone_name
+        # Cancelled dates only hold their place, and detached dates keep the time they were given.
+        # update_event refuses cancelled dates, so both skip the reschedule.
+        if (
+            row.status != Event.Status.CANCELLED
+            and not row.series_detached
+            and (
+                row.starts_at != target
+                or row.ends_at != target_end
+                or row.timezone != new_zone_name
+            )
         ):
             update_event(actor, row, starts_at=target, ends_at=target_end, timezone=new_zone_name)
-        Event.objects.filter(pk=row.pk).update(
-            series=new_series,
-            series_original_start=target,
-            series_detached=False,
-        )
+        Event.objects.filter(pk=row.pk).update(series=new_series, series_original_start=target)
 
     _materialise(new_series, now)
     _record_series(
