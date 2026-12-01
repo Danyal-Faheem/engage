@@ -1,0 +1,315 @@
+"""Involvement record sharing: one-time tokens, the link limit, the public view and throttle."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from django.core.cache import cache
+from django.db import connection
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from engage.accounts.models import User
+from engage.organizations.models import RecordShare
+from engage.organizations.services import MAX_ACTIVE_RECORD_SHARES, create_record_share
+
+SHARES_PATH = "/api/v1/me/record/shares/"
+MY_RECORD_PATH = "/api/v1/me/record/"
+
+
+@pytest.fixture
+def learner(db: Any) -> User:
+    """Return the student who shares a record."""
+    return User.objects.create_user(email="share-learner@example.edu", display_name="Ada Lovelace")
+
+
+@pytest.fixture
+def signed_in(learner: User) -> APIClient:
+    """Return an API client signed in as the learner."""
+    client = APIClient()
+    client.force_authenticate(user=learner)
+    return client
+
+
+@pytest.fixture
+def anonymous() -> APIClient:
+    """Return an API client with no session."""
+    return APIClient()
+
+
+def _create(client: APIClient, days: int = 30) -> dict[str, Any]:
+    """Create a record link and return the response body.
+
+    Args:
+        client: The client that creates the link.
+        days: The link's length in days.
+
+    Returns:
+        The response body, which carries the path with the token.
+    """
+    response = client.post(SHARES_PATH, {"expires_in_days": days}, format="json")
+    assert response.status_code == 201, response.content
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def _token(body: dict[str, Any]) -> str:
+    """Return the raw token from a create response.
+
+    Args:
+        body: The create response body.
+
+    Returns:
+        The token, which is the part of ``path`` after ``/record/``.
+    """
+    return str(body["path"]).removeprefix("/record/")
+
+
+def _public_path(token: str) -> str:
+    """Return the public API path for a token.
+
+    Args:
+        token: The raw token.
+
+    Returns:
+        The path, ``/api/v1/record/<token>/``.
+    """
+    return f"/api/v1/record/{token}/"
+
+
+@pytest.mark.django_db
+def test_token_is_shown_once_and_only_its_hash_is_stored(
+    signed_in: APIClient, learner: User
+) -> None:
+    """The create call returns the token, the row holds only its SHA-256, and the list omits it."""
+    body = _create(signed_in)
+    token = _token(body)
+
+    share = RecordShare.objects.get(pk=body["id"])
+    assert share.token_hash == hashlib.sha256(token.encode("utf-8")).hexdigest()
+    assert token not in share.token_hash
+    assert share.user_id == learner.pk
+
+    listing = signed_in.get(SHARES_PATH)
+    assert listing.status_code == 200
+    assert listing["Cache-Control"] == "private, no-cache, no-store, must-revalidate"
+    assert token not in listing.content.decode()
+    assert "path" not in listing.json()[0]
+    assert listing.json()[0]["id"] == body["id"]
+
+
+@pytest.mark.django_db
+def test_create_response_is_not_cached(signed_in: APIClient) -> None:
+    """The response that carries a token is marked no-store."""
+    response = signed_in.post(SHARES_PATH, {"expires_in_days": 90}, format="json")
+
+    assert response.status_code == 201
+    assert response["Cache-Control"] == "no-store"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("days", [7, 0, 31, None])
+def test_only_the_offered_lengths_are_accepted(signed_in: APIClient, days: Any) -> None:
+    """Only 30, 90 and 365 days are offered, so any other length is refused."""
+    response = signed_in.post(SHARES_PATH, {"expires_in_days": days}, format="json")
+
+    assert response.status_code == 400
+    assert RecordShare.objects.count() == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("days", [30, 90, 365])
+def test_each_offered_length_sets_the_expiry(signed_in: APIClient, days: int) -> None:
+    """The link expires that many days from now."""
+    before = timezone.now()
+    body = _create(signed_in, days=days)
+
+    share = RecordShare.objects.get(pk=body["id"])
+    assert share.expires_at >= before + timedelta(days=days)
+    assert share.expires_at <= timezone.now() + timedelta(days=days)
+
+
+@pytest.mark.django_db
+def test_a_student_has_at_most_five_live_links(signed_in: APIClient) -> None:
+    """The sixth live link is refused, and the message says how to make room."""
+    for _ in range(MAX_ACTIVE_RECORD_SHARES):
+        _create(signed_in)
+
+    response = signed_in.post(SHARES_PATH, {"expires_in_days": 30}, format="json")
+
+    assert response.status_code == 400
+    assert "5 active links" in response.content.decode()
+    assert RecordShare.objects.count() == MAX_ACTIVE_RECORD_SHARES
+
+
+@pytest.mark.django_db
+def test_revoked_and_expired_links_do_not_count_toward_the_limit(
+    signed_in: APIClient, learner: User
+) -> None:
+    """Turning a link off, or letting it expire, makes room for another."""
+    bodies = [_create(signed_in) for _ in range(MAX_ACTIVE_RECORD_SHARES)]
+
+    assert signed_in.post(f"{SHARES_PATH}{bodies[0]['id']}/revoke/").status_code == 204
+    _create(signed_in)  # back to five live links
+
+    RecordShare.objects.filter(pk=bodies[1]["id"]).update(
+        expires_at=timezone.now() - timedelta(days=1)
+    )
+    _create(signed_in)  # the expired link frees a slot again
+
+    refused = signed_in.post(SHARES_PATH, {"expires_in_days": 30}, format="json")
+    assert refused.status_code == 400
+
+
+@pytest.mark.django_db
+def test_revoke_turns_the_link_off_and_twice_is_harmless(signed_in: APIClient) -> None:
+    """Revoking removes the link from the list. A second revoke still succeeds."""
+    body = _create(signed_in)
+
+    assert signed_in.post(f"{SHARES_PATH}{body['id']}/revoke/").status_code == 204
+    assert signed_in.post(f"{SHARES_PATH}{body['id']}/revoke/").status_code == 204
+    assert signed_in.get(SHARES_PATH).json() == []
+
+
+@pytest.mark.django_db
+def test_a_student_cannot_revoke_another_students_link(
+    signed_in: APIClient, anonymous: APIClient
+) -> None:
+    """Revoking someone else's link, or an unknown id, returns 404 and changes nothing."""
+    other = User.objects.create_user(email="share-other@example.edu", display_name="Other")
+    other_client = APIClient()
+    other_client.force_authenticate(user=other)
+    body = _create(other_client)
+    token = _token(body)
+
+    assert signed_in.post(f"{SHARES_PATH}{body['id']}/revoke/").status_code == 404
+    unknown = "00000000-0000-0000-0000-000000000000"
+    assert signed_in.post(f"{SHARES_PATH}{unknown}/revoke/").status_code == 404
+
+    assert anonymous.get(_public_path(token)).status_code == 200
+
+
+@pytest.mark.django_db
+def test_public_view_opens_only_while_the_link_is_live(
+    signed_in: APIClient, anonymous: APIClient
+) -> None:
+    """Active gives the record. Expired, revoked and unknown links all get the same 404."""
+    active = _create(signed_in)
+    active_token = _token(active)
+
+    response = anonymous.get(_public_path(active_token))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["display_name"] == "Ada Lovelace"
+    assert body["expires_on"] == active["expires_on"]
+    assert "campus_name" in body
+    assert body["terms"] == []
+    assert "@" not in response.content.decode()
+
+    expired = _create(signed_in)
+    RecordShare.objects.filter(pk=expired["id"]).update(
+        expires_at=timezone.now() - timedelta(minutes=1)
+    )
+    revoked = _create(signed_in)
+    signed_in.post(f"{SHARES_PATH}{revoked['id']}/revoke/")
+
+    not_found = anonymous.get(_public_path("not-a-real-token"))
+    expired_response = anonymous.get(_public_path(_token(expired)))
+    revoked_response = anonymous.get(_public_path(_token(revoked)))
+
+    for refused in (not_found, expired_response, revoked_response):
+        assert refused.status_code == 404
+        assert refused.json() == {"detail": "Not found."}
+        assert refused.content == not_found.content
+
+
+@pytest.mark.django_db
+def test_public_view_sends_no_store_and_noindex_on_every_answer(
+    signed_in: APIClient, anonymous: APIClient
+) -> None:
+    """Both the record and the 404 are uncacheable and kept out of search engines."""
+    token = _token(_create(signed_in))
+
+    for response in (anonymous.get(_public_path(token)), anonymous.get(_public_path("nope"))):
+        assert response["Cache-Control"] == "no-store"
+        assert "noindex" in response["X-Robots-Tag"]
+
+
+@pytest.mark.django_db
+def test_closed_accounts_links_are_not_served(
+    signed_in: APIClient, anonymous: APIClient, learner: User
+) -> None:
+    """A deactivated or erased student's link stops working, even before its share is deleted."""
+    token = _token(_create(signed_in))
+    learner.is_active = False
+    learner.save(update_fields=["is_active"])
+    assert anonymous.get(_public_path(token)).status_code == 404
+
+    learner.is_active = True
+    learner.deleted_at = timezone.now()
+    learner.save(update_fields=["is_active", "deleted_at"])
+    assert anonymous.get(_public_path(token)).status_code == 404
+
+
+@pytest.mark.django_db
+def test_public_view_is_throttled_per_client(anonymous: APIClient, settings: Any) -> None:
+    """Guessing tokens is rate limited per client address, whatever token is tried."""
+    settings.ENGAGE_THROTTLE_CALENDAR_FEED = "2/min"
+    cache.clear()
+
+    assert anonymous.get(_public_path("guess-1")).status_code == 404
+    assert anonymous.get(_public_path("guess-2")).status_code == 404
+    throttled = anonymous.get(_public_path("guess-3"))
+
+    assert throttled.status_code == 429
+    assert int(throttled["Retry-After"]) >= 1
+
+
+@pytest.mark.django_db
+def test_my_record_needs_a_signed_in_student(anonymous: APIClient) -> None:
+    """The student's own record is not available to an anonymous client."""
+    response = anonymous.get(MY_RECORD_PATH)
+
+    assert response.status_code in (401, 403)
+
+
+@pytest.mark.django_db
+def test_my_record_is_private_and_not_cached(signed_in: APIClient, learner: User) -> None:
+    """The own record is private, returned under the student's own name, and never cached."""
+    response = signed_in.get(MY_RECORD_PATH)
+
+    assert response.status_code == 200
+    assert response["Cache-Control"] == "private, no-cache, no-store, must-revalidate"
+    assert response.json()["display_name"] == learner.display_name
+    assert "@" not in response.content.decode()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="requires PostgreSQL row-lock semantics",
+)
+def test_postgres_concurrent_creates_cannot_exceed_the_limit(race: Any, learner: User) -> None:
+    """Two creates at once, with four live links, let exactly one through."""
+    for _ in range(MAX_ACTIVE_RECORD_SHARES - 1):
+        RecordShare.objects.create(
+            user=learner,
+            token_hash=hashlib.sha256(f"seed-{_}".encode()).hexdigest(),
+            expires_at=timezone.now() + timedelta(days=30),
+        )
+
+    outcomes = race(
+        lambda: create_record_share(learner, expires_in_days=30),
+        lambda: create_record_share(learner, expires_in_days=30),
+    )
+
+    successes = [outcome for outcome in outcomes if outcome is None]
+    refusals = [outcome for outcome in outcomes if outcome is not None]
+    assert len(successes) == 1
+    assert len(refusals) == 1
+    assert "5 active links" in str(refusals[0])
+    live = RecordShare.objects.filter(user=learner, revoked_at__isnull=True).count()
+    assert live == MAX_ACTIVE_RECORD_SHARES

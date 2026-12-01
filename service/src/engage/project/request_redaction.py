@@ -19,6 +19,10 @@ _SECRET_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(/lti/continue/)[^/?#\s\"']+"),
     re.compile(r"(/lti/register/)[^/?#\s\"']+"),
     re.compile(r"(/lti/deep-link/)[^/?#\s\"']+(?=/picker)"),
+    # The public record link: the API path, and the page the single-page app serves at the same
+    # token. The lookbehind keeps a student's own /me/record paths, which carry no token, unmatched.
+    re.compile(r"(/api/v1/record/)[^/?#\s\"']+"),
+    re.compile(r"(?<![\w/])(/record/)[^/?#\s\"']+"),
 )
 
 # Drops the query string from path-like text. Query parameters can carry secrets, so logs never

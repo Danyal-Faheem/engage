@@ -54,6 +54,7 @@ from engage.organizations.models import (
     Term,
 )
 from engage.organizations.services import (
+    RECORD_SHARE_EXPIRY_DAYS,
     _is_staff,
     announcement_can_edit,
     announcement_can_remove,
@@ -1239,6 +1240,83 @@ class MyInvolvementSerializer(serializers.Serializer):
     memberships = MembershipSerializer(many=True)
     registrations = RegistrationSerializer(many=True)
     attendances = AttendanceSerializer(many=True)
+
+
+class InvolvementClubSerializer(serializers.Serializer):
+    """One club row on an involvement record."""
+
+    organization_name = serializers.CharField()
+    organization_slug = serializers.CharField()
+    role = serializers.CharField()
+    position_title = serializers.CharField()
+    status = serializers.CharField()
+    joined_on = serializers.DateField()
+
+
+class InvolvementEventSerializer(serializers.Serializer):
+    """One checked-in club event on an involvement record."""
+
+    title = serializers.CharField()
+    club_name = serializers.CharField()
+    club_slug = serializers.CharField()
+    starts_on = serializers.DateField()
+
+
+class InvolvementTermSerializer(serializers.Serializer):
+    """One term group on an involvement record. ``id`` and the dates are null for "Other"."""
+
+    id = serializers.UUIDField(allow_null=True)
+    name = serializers.CharField()
+    starts_on = serializers.DateField(allow_null=True)
+    ends_on = serializers.DateField(allow_null=True)
+    clubs = InvolvementClubSerializer(many=True)
+    events = InvolvementEventSerializer(many=True)
+
+
+class InvolvementRecordSerializer(serializers.Serializer):
+    """A student's involvement record, grouped by term."""
+
+    display_name = serializers.CharField()
+    campus_name = serializers.SerializerMethodField()
+    terms = InvolvementTermSerializer(many=True)
+
+    @extend_schema_field(str)
+    def get_campus_name(self, obj: Any) -> str:
+        """Return the institution name that the record is issued under.
+
+        Args:
+            obj: The record being serialized. Unused: the name comes from settings.
+
+        Returns:
+            The brand name, which is the campus name.
+        """
+        return str(settings.ENGAGE_BRAND_NAME)
+
+
+class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
+    """A shared record, with the day its link stops working."""
+
+    expires_on = serializers.DateField()
+
+
+class RecordShareSerializer(serializers.Serializer):
+    """A live record link, without its token. The token is never listed again."""
+
+    id = serializers.UUIDField(read_only=True)
+    created_on = serializers.DateField(read_only=True)
+    expires_on = serializers.DateField(read_only=True)
+
+
+class RecordShareCreatedSerializer(RecordShareSerializer):
+    """A new record link. ``path`` carries the token, and it is returned only by the create call."""
+
+    path = serializers.CharField(read_only=True)
+
+
+class RecordShareCreateSerializer(serializers.Serializer):
+    """Request body for a new record link."""
+
+    expires_in_days = serializers.ChoiceField(choices=list(RECORD_SHARE_EXPIRY_DAYS))
 
 
 class RecommendationSerializer(serializers.Serializer):

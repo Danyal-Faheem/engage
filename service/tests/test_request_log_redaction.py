@@ -28,6 +28,9 @@ ACCESS_FORMAT = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(a)s"
         (f"/lti/continue/{SECRET}/", f"/lti/continue/{REDACTED_TOKEN}/"),
         (f"/lti/register/{SECRET}/", f"/lti/register/{REDACTED_TOKEN}/"),
         (f"/lti/deep-link/{SECRET}/picker", f"/lti/deep-link/{REDACTED_TOKEN}/picker"),
+        (f"/api/v1/record/{SECRET}/", f"/api/v1/record/{REDACTED_TOKEN}/"),
+        (f"/record/{SECRET}", f"/record/{REDACTED_TOKEN}"),
+        (f"GET /record/{SECRET} HTTP/1.1", f"GET /record/{REDACTED_TOKEN} HTTP/1.1"),
     ],
 )
 def test_each_secret_route_redacts_its_token_segment(path: str, expected: str) -> None:
@@ -49,6 +52,9 @@ def test_each_secret_route_redacts_its_token_segment(path: str, expected: str) -
         "/lti/register/",
         "/api/v1/events/42/",
         "/healthz/",
+        "/api/v1/me/record/",
+        "/api/v1/me/record/shares/3f9d2c1e-8a4b-4c6d-9e0f-1a2b3c4d5e6f/revoke/",
+        "/me/record",
     ],
 )
 def test_normal_paths_are_unchanged(path: str) -> None:

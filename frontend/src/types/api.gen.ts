@@ -1564,6 +1564,94 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/me/record/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the record. It is private, so it is never cached.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with the record.
+     */
+    get: operations["me_record_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/record/shares/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the live links. The tokens are not included.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with the live links, newest first.
+     */
+    get: operations["me_record_shares_list"];
+    put?: never;
+    /**
+     * @description Create a link. Its token appears in the response once and is never stored raw.
+     *
+     *     Args:
+     *         request: The incoming HTTP request, with ``expires_in_days``.
+     *
+     *     Returns:
+     *         Response with the new link's id, its dates and its path, ``/record/<token>``.
+     */
+    post: operations["me_record_shares_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/record/shares/{id}/revoke/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Revoke a link. Revoking a link twice is harmless.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: The link's id.
+     *
+     *     Returns:
+     *         Empty 204 response.
+     *
+     *     Raises:
+     *         NotFound: If the link does not exist or belongs to another student.
+     */
+    post: operations["me_record_shares_revoke_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/media/": {
     parameters: {
       query?: never;
@@ -2392,6 +2480,32 @@ export interface paths {
      *         Response with the restored membership record.
      */
     post: operations["organizations_restore_membership_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/record/{token}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the shared record. Unknown, expired, revoked and closed links all get one 404.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         token: The raw token from the link.
+     *
+     *     Returns:
+     *         The record with the day the link stops working, or a 404.
+     */
+    get: operations["record_retrieve"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -3495,6 +3609,13 @@ export interface components {
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
     };
+    /**
+     * @description * `30` - 30
+     *     * `90` - 90
+     *     * `365` - 365
+     * @enum {integer}
+     */
+    ExpiresInDaysEnum: 30 | 90 | 365;
     /** @description Whether the signed-in student follows a club, after a follow or unfollow request. */
     FollowState: {
       is_following: boolean;
@@ -3508,6 +3629,51 @@ export interface components {
     /** @description Whether the signed-in student marked an event interested, after a save or clear request. */
     InterestState: {
       is_interested: boolean;
+    };
+    /** @description One club row on an involvement record. */
+    InvolvementClub: {
+      organization_name: string;
+      organization_slug: string;
+      role: string;
+      position_title: string;
+      status: string;
+      /** Format: date */
+      joined_on: string;
+    };
+    /** @description One checked-in club event on an involvement record. */
+    InvolvementEvent: {
+      title: string;
+      club_name: string;
+      club_slug: string;
+      /** Format: date */
+      starts_on: string;
+    };
+    /** @description A student's involvement record, grouped by term. */
+    InvolvementRecord: {
+      display_name: string;
+      /**
+       * @description Return the institution name that the record is issued under.
+       *
+       *     Args:
+       *         obj: The record being serialized. Unused: the name comes from settings.
+       *
+       *     Returns:
+       *         The brand name, which is the campus name.
+       */
+      readonly campus_name: string;
+      terms: components["schemas"]["InvolvementTerm"][];
+    };
+    /** @description One term group on an involvement record. ``id`` and the dates are null for "Other". */
+    InvolvementTerm: {
+      /** Format: uuid */
+      id: string | null;
+      name: string;
+      /** Format: date */
+      starts_on: string | null;
+      /** Format: date */
+      ends_on: string | null;
+      clubs: components["schemas"]["InvolvementClub"][];
+      events: components["schemas"]["InvolvementEvent"][];
     };
     /**
      * @description * `short_text` - Short text
@@ -4171,11 +4337,51 @@ export interface components {
      * @enum {string}
      */
     PresetEnum: "neutral" | "openedx" | "moodle" | "canvas";
+    /** @description A shared record, with the day its link stops working. */
+    PublicInvolvementRecord: {
+      display_name: string;
+      /**
+       * @description Return the institution name that the record is issued under.
+       *
+       *     Args:
+       *         obj: The record being serialized. Unused: the name comes from settings.
+       *
+       *     Returns:
+       *         The brand name, which is the campus name.
+       */
+      readonly campus_name: string;
+      terms: components["schemas"]["InvolvementTerm"][];
+      /** Format: date */
+      expires_on: string;
+    };
     /** @description Serializer for recommended organizations with peer count bucket and reason. */
     Recommendation: {
       readonly organization: components["schemas"]["OrganizationShort"];
       readonly peer_bucket: string;
       readonly reason: string;
+    };
+    /** @description A live record link, without its token. The token is never listed again. */
+    RecordShare: {
+      /** Format: uuid */
+      readonly id: string;
+      /** Format: date */
+      readonly created_on: string;
+      /** Format: date */
+      readonly expires_on: string;
+    };
+    /** @description Request body for a new record link. */
+    RecordShareCreate: {
+      expires_in_days: components["schemas"]["ExpiresInDaysEnum"];
+    };
+    /** @description A new record link. ``path`` carries the token, and it is returned only by the create call. */
+    RecordShareCreated: {
+      /** Format: uuid */
+      readonly id: string;
+      /** Format: date */
+      readonly created_on: string;
+      /** Format: date */
+      readonly expires_on: string;
+      readonly path: string;
     };
     /** @description Serializer for event attendee registrations, including waitlist place and offer deadline. */
     Registration: {
@@ -6077,6 +6283,89 @@ export interface operations {
       };
     };
   };
+  me_record_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InvolvementRecord"];
+        };
+      };
+    };
+  };
+  me_record_shares_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RecordShare"][];
+        };
+      };
+    };
+  };
+  me_record_shares_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RecordShareCreate"];
+        "application/x-www-form-urlencoded": components["schemas"]["RecordShareCreate"];
+        "multipart/form-data": components["schemas"]["RecordShareCreate"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RecordShareCreated"];
+        };
+      };
+    };
+  };
+  me_record_shares_revoke_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   media_create: {
     parameters: {
       query?: never;
@@ -7081,6 +7370,34 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["OrganizationDetail"];
         };
+      };
+    };
+  };
+  record_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        token: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PublicInvolvementRecord"];
+        };
+      };
+      /** @description No response body */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

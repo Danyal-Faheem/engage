@@ -485,6 +485,8 @@ REST_FRAMEWORK = {
         "anon": ENGAGE_THROTTLE_ANON,
         "checkin": "10/minute",
         "calendar_feed": ENGAGE_THROTTLE_CALENDAR_FEED,
+        # The public record link uses the calendar feeds' budget, in a bucket of its own.
+        "public_record": ENGAGE_THROTTLE_CALENDAR_FEED,
         "export": ENGAGE_THROTTLE_EXPORT,
         # Image uploads are expensive to decode, so each client gets a small fixed budget.
         "media_upload": "20/hour",

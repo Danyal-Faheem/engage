@@ -154,19 +154,23 @@ from engage.organizations.services import (
     approve_membership,
     archive_organization,
     associate_organization,
+    build_involvement_record,
     can_manage_organization,
     can_start_club_application,
     confirm_application_founder,
     create_club_application,
     create_officer_position,
     create_organization,
+    create_record_share,
     decline_membership,
     delete_officer_position,
     edit_announcement,
     follow_organization,
     is_active_officer,
     leave_membership,
+    list_live_record_shares,
     list_officer_positions,
+    live_record_share_for_token,
     managed_organizations_for,
     post_announcement,
     reactivate_organization,
@@ -179,6 +183,7 @@ from engage.organizations.services import (
     restore_membership,
     review_club_application,
     review_club_renewal,
+    revoke_record_share,
     roster_is_visible_to,
     submit_club_application,
     submit_club_renewal,
@@ -248,6 +253,7 @@ from .serializers import (
     EventWriteSerializer,
     FollowStateSerializer,
     InterestStateSerializer,
+    InvolvementRecordSerializer,
     MediaAssetSerializer,
     MediaUploadRequestSerializer,
     MembershipSerializer,
@@ -265,8 +271,12 @@ from .serializers import (
     OrganizationReportSerializer,
     OrganizationUpdateSerializer,
     OrganizationWriteSerializer,
+    PublicInvolvementRecordSerializer,
     PublicMemberSerializer,
     RecommendationSerializer,
+    RecordShareCreatedSerializer,
+    RecordShareCreateSerializer,
+    RecordShareSerializer,
     RegistrationSerializer,
     RosterRegistrationSerializer,
     TermSerializer,
@@ -621,6 +631,163 @@ class PublicCalendarFeedThrottle(CalendarFeedTokenThrottle):
         """
         ident = f"ip:{self.get_ident(request)}"
         return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
+class MyRecordView(APIView):
+    """Return the signed-in student's own involvement record, grouped by term."""
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = InvolvementRecordSerializer
+
+    @extend_schema(responses={status.HTTP_200_OK: InvolvementRecordSerializer})
+    def get(self, request: Request) -> Response:
+        """Return the record. It is private, so it is never cached.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with the record.
+        """
+        user = cast(User, request.user)
+        response = Response(
+            InvolvementRecordSerializer(build_involvement_record(user)).data,
+            status=status.HTTP_200_OK,
+        )
+        response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        return response
+
+
+class MyRecordSharesView(APIView):
+    """List the student's live record links, or create a new one."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={status.HTTP_200_OK: RecordShareSerializer(many=True)})
+    def get(self, request: Request) -> Response:
+        """Return the live links. The tokens are not included.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with the live links, newest first.
+        """
+        user = cast(User, request.user)
+        response = Response(
+            RecordShareSerializer(list_live_record_shares(user), many=True).data,
+            status=status.HTTP_200_OK,
+        )
+        response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        return response
+
+    @extend_schema(
+        request=RecordShareCreateSerializer,
+        responses={status.HTTP_201_CREATED: RecordShareCreatedSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        """Create a link. Its token appears in the response once and is never stored raw.
+
+        Args:
+            request: The incoming HTTP request, with ``expires_in_days``.
+
+        Returns:
+            Response with the new link's id, its dates and its path, ``/record/<token>``.
+        """
+        body = RecordShareCreateSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        user = cast(User, request.user)
+        raw_token, share = create_record_share(
+            user, expires_in_days=body.validated_data["expires_in_days"]
+        )
+        created = RecordShareCreatedSerializer(
+            {
+                "id": share.pk,
+                "created_on": share.created_on,
+                "expires_on": share.expires_on,
+                "path": f"/record/{raw_token}",
+            }
+        ).data
+        response = Response(created, status=status.HTTP_201_CREATED)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MyRecordShareRevokeView(APIView):
+    """Turn off one of the student's record links."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses={status.HTTP_204_NO_CONTENT: None})
+    def post(self, request: Request, pk: uuid.UUID) -> Response:
+        """Revoke a link. Revoking a link twice is harmless.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: The link's id.
+
+        Returns:
+            Empty 204 response.
+
+        Raises:
+            NotFound: If the link does not exist or belongs to another student.
+        """
+        if not revoke_record_share(cast(User, request.user), pk):
+            raise NotFound("This link was not found.")
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PublicRecordThrottle(PublicCalendarFeedThrottle):
+    """Throttle the public record link per client IP, in a bucket of its own.
+
+    The budget is ``ENGAGE_THROTTLE_CALENDAR_FEED``, the calendar feeds' budget, so guessing tokens
+    is slow from any one address. The bucket is separate, so the two do not share their budget.
+    """
+
+    scope = "public_record"
+
+
+class PublicRecordView(APIView):
+    """Read-only record for anyone holding a live share link. No sign-in is needed."""
+
+    # The link is the only credential, so no session is read and no CSRF check applies.
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [PublicRecordThrottle]
+
+    @extend_schema(
+        auth=[],
+        responses={
+            status.HTTP_200_OK: PublicInvolvementRecordSerializer,
+            status.HTTP_404_NOT_FOUND: None,
+        },
+    )
+    def get(self, request: Request, token: str) -> Response:
+        """Return the shared record. Unknown, expired, revoked and closed links all get one 404.
+
+        Args:
+            request: The incoming HTTP request.
+            token: The raw token from the link.
+
+        Returns:
+            The record with the day the link stops working, or a 404.
+        """
+        share = live_record_share_for_token(token)
+        if share is None:
+            response = Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            record_data = build_involvement_record(share.user)
+            body = PublicInvolvementRecordSerializer(
+                {
+                    "display_name": record_data["display_name"],
+                    "terms": record_data["terms"],
+                    "expires_on": share.expires_on,
+                }
+            ).data
+            response = Response(body, status=status.HTTP_200_OK)
+        response["Cache-Control"] = "no-store"
+        response["X-Robots-Tag"] = "noindex, nofollow"
+        return response
 
 
 class UserCalendarFeedView(APIView):
