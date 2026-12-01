@@ -16,6 +16,9 @@ const e2eSecretsKey =
   process.env.ENGAGE_E2E_SECRETS_KEY ??
   randomBytes(32).toString("base64").replace(/\+/g, "-").replace(/\//g, "_");
 process.env.ENGAGE_E2E_SECRETS_KEY = e2eSecretsKey;
+// Event approval is one backend setting for the whole run. It stays "none" unless the approval spec
+// is run on purpose, with ENGAGE_E2E_EVENT_APPROVAL=all, because other specs publish live events.
+const e2eEventApproval = process.env.ENGAGE_E2E_EVENT_APPROVAL ?? "none";
 
 /**
  * Playwright E2E configuration for Engage frontend.
@@ -53,7 +56,7 @@ export default defineConfig({
     {
       // The backend is never reused: its environment (fake OAuth, fake LMS, database) must be the
       // one this suite seeds, and a server left over from another run would silently differ.
-      command: `DATABASE_URL= ENGAGE_BASE_DIR=${e2eBaseDir} APP_PUBLIC_HOSTS=localhost,127.0.0.1,localhost:5173,127.0.0.1:5173 CSRF_TRUSTED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:${backendPort},http://127.0.0.1:${backendPort} ENGAGE_PUBLIC_BASE_URL=http://localhost:5173 DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-test-key ENGAGE_ALLOW_INSECURE_DEV=1 ENGAGE_TEST_FAKE_OAUTH=1 ENGAGE_TEST_FAKE_LMS=1 ENGAGE_TEST_FAKE_CANVAS=1 ENGAGE_TEST_FAKE_SSO=1 ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1 FAKE_CANVAS_OAUTH_SECRET=fake-canvas-oauth-secret FAKE_CANVAS_API_TOKEN=fake-canvas-api-token FAKE_SSO_OIDC_SECRET=fake-sso-oidc-secret ENGAGE_THROTTLE_AUTH_LOGIN=10000/min ENGAGE_THROTTLE_AUTH_CALLBACK=10000/min ENGAGE_THROTTLE_SAML_ACS=10000/min ENGAGE_THROTTLE_USER=10000/min ENGAGE_THROTTLE_ANON=10000/min ENGAGE_SECRETS_KEY=${e2eSecretsKey} uv run --package engage-service python service/manage.py runserver 127.0.0.1:${backendPort}`,
+      command: `DATABASE_URL= ENGAGE_BASE_DIR=${e2eBaseDir} APP_PUBLIC_HOSTS=localhost,127.0.0.1,localhost:5173,127.0.0.1:5173 CSRF_TRUSTED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:${backendPort},http://127.0.0.1:${backendPort} ENGAGE_PUBLIC_BASE_URL=http://localhost:5173 DJANGO_DEBUG=1 DJANGO_SECRET_KEY=ci-test-key ENGAGE_ALLOW_INSECURE_DEV=1 ENGAGE_TEST_FAKE_OAUTH=1 ENGAGE_TEST_FAKE_LMS=1 ENGAGE_TEST_FAKE_CANVAS=1 ENGAGE_TEST_FAKE_SSO=1 ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1 FAKE_CANVAS_OAUTH_SECRET=fake-canvas-oauth-secret FAKE_CANVAS_API_TOKEN=fake-canvas-api-token FAKE_SSO_OIDC_SECRET=fake-sso-oidc-secret ENGAGE_THROTTLE_AUTH_LOGIN=10000/min ENGAGE_THROTTLE_AUTH_CALLBACK=10000/min ENGAGE_THROTTLE_SAML_ACS=10000/min ENGAGE_THROTTLE_USER=10000/min ENGAGE_THROTTLE_ANON=10000/min ENGAGE_SECRETS_KEY=${e2eSecretsKey} ENGAGE_EVENT_APPROVAL=${e2eEventApproval} uv run --package engage-service python service/manage.py runserver 127.0.0.1:${backendPort}`,
       url: `http://127.0.0.1:${backendPort}/healthz`,
       cwd: "..",
       reuseExistingServer: false,
