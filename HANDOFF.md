@@ -162,8 +162,8 @@ and per-stage open items; this file records where work currently stands and how 
     and split unit test suites): `0` flagged files across all 34 PHP files (`WMC < 50`, `CC < 10`,
     `<= 10` public methods, `0` boolean params; cleaned `pusher_test.php` blank-line spacing).
   - Verified PHP 8.3 CLI smoke tests (`error_reporting=32767`) across all refactored classes inside
-    both Moodle 4.5 (`engage-moodle-dev-405-webserver-1`) and Moodle 5.3
-    (`engage-moodle-dev-503-webserver-1`) with zero errors/warnings.
+    both Moodle 4.5 (`engage-moodle-dev-405-<tag>-webserver-1`) and Moodle 5.3
+    (`engage-moodle-dev-503-<tag>-webserver-1`, where `<tag>` identifies the checkout) with zero errors/warnings.
   - **Live Moodle 4.5 (`8120`) & Moodle 5.3 (`8121`):** verified full wizard Connect & approval
     flow (on 5.3), live **Rotate credentials** (`14 -> 15` on 4.5; `4 -> 5` on 5.3) + post-rotation
     `engage_sync --once`, `student1` LTI 1.3 launch + `contexts[0].return_url` `"Back to course"`

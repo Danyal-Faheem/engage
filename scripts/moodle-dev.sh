@@ -12,6 +12,10 @@
 # server with SQLite (a worker loop drains sync jobs), because the repository's edits are then
 # live and the compose dev stack would add a second PostgreSQL and an image build for no gain.
 # Everything generated lives under the gitignored .moodle-dev/<version>/ (secrets mode 600).
+# The compose project is engage-moodle-dev-<branch>-<tag>, where <tag> is a short hash of this
+# checkout's path, so two checkouts or worktrees on one Moodle branch keep separate containers,
+# networks and volumes. MOODLE_DEV_PROJECT overrides the name, for example to take over a stack
+# started before the tag existed: MOODLE_DEV_PROJECT=engage-moodle-dev-503 scripts/moodle-dev.sh down
 #
 # Why Engage is http://localhost:8140: Engage's LTI launch cookie is SameSite=Lax under DEBUG, so
 # Engage must be same-site with Moodle (cookies ignore ports) or the browser drops it on Moodle's
@@ -78,7 +82,16 @@ ENV_FILE="$ENGAGE_DIR/engage.env"     # mode 600: connector token, OAuth secret,
 CREDS="$DIR/credentials.env"          # mode 600: generated passwords
 # Exported because the background server and worker run engage_manage in a fresh bash.
 export ROOT ENGAGE_URL ENGAGE_HOST ENGAGE_DIR ENV_FILE MOODLE_URL STAFF_EMAIL
-export COMPOSE_PROJECT_NAME="engage-moodle-dev-${SHORT}"
+checkout_tag() {
+  local digest
+  if command -v shasum > /dev/null 2>&1; then
+    digest="$(printf '%s' "$ROOT" | shasum -a 256)"
+  else
+    digest="$(printf '%s' "$ROOT" | sha256sum)"
+  fi
+  printf '%s' "${digest:0:8}"
+}
+export COMPOSE_PROJECT_NAME="${MOODLE_DEV_PROJECT:-engage-moodle-dev-${SHORT}-$(checkout_tag)}"
 
 log() { printf '[moodle-dev %s] %s\n' "$SHORT" "$*" >&2; }
 die() { log "error: $*"; exit 1; }
