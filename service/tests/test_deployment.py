@@ -111,6 +111,7 @@ def _run_with_settings(code: str, env: dict[str, str | None]) -> subprocess.Comp
         "ENGAGE_TEST_FAKE_LMS",
         "ENGAGE_TEST_FAKE_CANVAS",
         "ENGAGE_TEST_FAKE_SSO",
+        "ENGAGE_DEMO_MODE",
         "ENGAGE_DR_ALLOW_PRIVATE_HOSTS",
         "ENGAGE_PUBLIC_BASE_URL",
         "ENGAGE_SPA_DIR",
