@@ -48,6 +48,7 @@ TRANSACTIONAL_KINDS: frozenset[str] = frozenset(
         NotificationKind.REGISTRATION_CONFIRMED,
         NotificationKind.REGISTRATION_CANCELLED,
         NotificationKind.EVENT_CANCELLED,
+        NotificationKind.EVENT_REVIEW,
         NotificationKind.WAITLIST_PROMOTED,
         NotificationKind.WAITLIST_OFFER,
     }
