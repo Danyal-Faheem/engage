@@ -185,10 +185,12 @@ export async function currentDeviceEndpoint(): Promise<string | null> {
 }
 
 /**
- * Removes this device's subscription. The server is told first, so a failed server call leaves
- * the browser subscribed and the learner can try again.
+ * Removes this device's subscription. The browser is always unsubscribed, even when the server
+ * call fails: a device left subscribed would keep showing alerts to the next learner. A row the
+ * server keeps is harmless, because the push service then answers 410 and the row is deleted.
  *
  * @param removeOnServer - Deletes the given endpoint from the server.
+ * @throws The server call's error, after the browser has been unsubscribed.
  */
 export async function removeThisDevice(
   removeOnServer: (endpoint: string) => Promise<void>,
@@ -197,6 +199,9 @@ export async function removeThisDevice(
   if (!subscription) {
     return;
   }
-  await removeOnServer(subscription.endpoint);
-  await subscription.unsubscribe();
+  try {
+    await removeOnServer(subscription.endpoint);
+  } finally {
+    await subscription.unsubscribe();
+  }
 }

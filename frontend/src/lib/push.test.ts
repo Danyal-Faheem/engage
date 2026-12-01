@@ -167,7 +167,7 @@ describe("removeThisDevice", () => {
     expect(existing.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the browser subscribed when the server call fails, so the learner can retry", async () => {
+  it("unsubscribes the browser even when the server call fails, and still reports the failure", async () => {
     const existing = subscription("https://fcm.googleapis.com/fcm/send/device");
     stubServiceWorker(existing);
     await expect(
@@ -175,7 +175,7 @@ describe("removeThisDevice", () => {
         throw new Error("offline");
       }),
     ).rejects.toThrow("offline");
-    expect(existing.unsubscribe).not.toHaveBeenCalled();
+    expect(existing.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing on a device that is not subscribed", async () => {
