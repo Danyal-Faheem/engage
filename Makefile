@@ -82,7 +82,7 @@ compose-config:
 # docs/install/demo.md. Reset with `make demo-down`.
 demo:
 	docker compose -f compose.demo.yml up --build --wait
-	@echo "Engage demo is running. Open http://localhost:$${ENGAGE_PORT:-8000} and choose a demo person."
+	@echo "The demo is running. Open http://localhost:$${ENGAGE_PORT:-8000} and choose a demo person."
 
 demo-down:
 	docker compose -f compose.demo.yml down -v
