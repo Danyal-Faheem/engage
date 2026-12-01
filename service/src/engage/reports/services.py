@@ -762,3 +762,113 @@ def organization_report(organization: Organization, window: ReportWindow) -> dic
         "series": _series(window, {row["date"]: row for row in rows}, ("active_members",)),
         "events": event_rows,
     }
+
+
+CAMPUS_CSV_TABLES = ("series", "clubs", "categories")
+ORGANIZATION_CSV_TABLES = ("series", "events")
+SUPPRESSED_CELL = "<5"
+_SERIES_COLUMNS = (
+    "start",
+    "available",
+    "events_held",
+    "rsvps",
+    "attendances",
+    "no_shows",
+    "new_members",
+    "active_members",
+)
+
+
+def _series_rows(series: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
+    """Render series buckets as CSV rows. A null count becomes an empty cell.
+
+    Args:
+        series: Buckets built by ``_series``.
+
+    Returns:
+        One row per bucket, in ``_SERIES_COLUMNS`` order.
+    """
+    rows: list[list[Any]] = []
+    for point in series:
+        rows.append(
+            [
+                point["start"].isoformat(),
+                "true" if point["available"] else "false",
+                *["" if point[field] is None else point[field] for field in _SERIES_COLUMNS[2:]],
+            ]
+        )
+    return rows
+
+
+def _count_cell(value: int | None, suppressed: bool) -> str | int:
+    """Return a count for a CSV cell: ``<5`` when suppressed, an empty cell when missing.
+
+    Args:
+        value: The count, or None.
+        suppressed: Whether the count was withheld under the small-number rule.
+
+    Returns:
+        The count or the marker.
+    """
+    if suppressed:
+        return SUPPRESSED_CELL
+    return "" if value is None else value
+
+
+def campus_csv_table(report: Mapping[str, Any], table: str) -> tuple[list[str], list[list[Any]]]:
+    """Return one table of the campus report as CSV columns and rows.
+
+    Args:
+        report: The dict built by ``campus_report``.
+        table: One of ``CAMPUS_CSV_TABLES``.
+
+    Returns:
+        ``(columns, rows)``.
+
+    Raises:
+        ValueError: If the table name is unknown.
+    """
+    if table == "series":
+        return list(_SERIES_COLUMNS), _series_rows(report["series"])
+    if table == "clubs":
+        return ["organization", "attendances"], [
+            [club["name"], _count_cell(club["attendances"], club["suppressed"])]
+            for club in report["clubs_by_activity"]
+        ]
+    if table == "categories":
+        return ["category", "events"], [
+            [row["label"], _count_cell(row["events"], row["suppressed"])]
+            for row in report["events_by_category"]
+        ]
+    raise ValueError(f"Unknown campus table: {table}")
+
+
+def organization_csv_table(
+    report: Mapping[str, Any], table: str
+) -> tuple[list[str], list[list[Any]]]:
+    """Return one table of an organization report as CSV columns and rows.
+
+    Args:
+        report: The dict built by ``organization_report``.
+        table: One of ``ORGANIZATION_CSV_TABLES``.
+
+    Returns:
+        ``(columns, rows)``.
+
+    Raises:
+        ValueError: If the table name is unknown.
+    """
+    if table == "series":
+        return list(_SERIES_COLUMNS), _series_rows(report["series"])
+    if table == "events":
+        return ["event_id", "title", "starts_at", "rsvps", "attendances"], [
+            [
+                str(event["event_id"]),
+                event["title"],
+                event["starts_at"].isoformat(),
+                _count_cell(event["rsvps"], event["suppressed"]),
+                _count_cell(event["attendances"], event["suppressed"]),
+            ]
+            for event in report["events"]
+        ]
+    raise ValueError(f"Unknown organization table: {table}")

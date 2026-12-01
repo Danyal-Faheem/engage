@@ -5,12 +5,13 @@ from __future__ import annotations
 import copy
 import csv
 import hashlib
+import io
 import json
 import logging
 import secrets
 import uuid
 from collections.abc import Iterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -189,6 +190,16 @@ from engage.organizations.services import (
     visible_applications_for,
     visible_organizations_for,
 )
+from engage.reports.services import (
+    CAMPUS_CSV_TABLES,
+    ORGANIZATION_CSV_TABLES,
+    ReportWindow,
+    campus_csv_table,
+    campus_report,
+    organization_csv_table,
+    organization_report,
+    report_window,
+)
 from engage.search import SEARCH_RANK, text_search
 
 from .authentication import DeepLinkTokenAuthentication
@@ -204,6 +215,7 @@ from .serializers import (
     AuditEventSerializer,
     AuthMeSerializer,
     CalendarTokenResponseSerializer,
+    CampusReportSerializer,
     CheckInDisplaySerializer,
     ClubApplicationFounderAddSerializer,
     ClubApplicationReviewSerializer,
@@ -250,6 +262,7 @@ from .serializers import (
     OfficerPositionWriteSerializer,
     OrganizationDetailSerializer,
     OrganizationListSerializer,
+    OrganizationReportSerializer,
     OrganizationUpdateSerializer,
     OrganizationWriteSerializer,
     PublicMemberSerializer,
@@ -1071,6 +1084,220 @@ class CourseAttendanceSummaryView(APIView):
 
         serializer = CourseAttendanceSummarySerializer(events, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class ReportCsvRenderer(BaseRenderer):
+    """Write a report table as CSV. Every cell goes through the same formula escaping as rosters.
+
+    The renderer also handles error bodies, which have no table: those come out as a one-cell
+    ``detail`` table so that a refused request still reads as text.
+    """
+
+    media_type = "text/csv"
+    format = "csv"
+    charset = "utf-8"
+
+    def render(
+        self,
+        data: Any,
+        accepted_media_type: str | None = None,
+        renderer_context: Mapping[str, Any] | None = None,
+    ) -> bytes:
+        """Render ``{"columns": [...], "rows": [[...]]}`` as CSV bytes.
+
+        Args:
+            data: The table, or an error body.
+            accepted_media_type: Unused; required by DRF.
+            renderer_context: Unused; required by DRF.
+
+        Returns:
+            UTF-8 encoded CSV.
+        """
+        if isinstance(data, Mapping) and "columns" in data:
+            table: Mapping[str, Any] = data
+        else:
+            detail = data.get("detail", "") if isinstance(data, Mapping) else data
+            table = {"columns": ["detail"], "rows": [[str(detail)]]}
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow([_sanitize_csv_cell(column) for column in table["columns"]])
+        for row in table["rows"]:
+            writer.writerow([_sanitize_csv_cell(cell) for cell in row])
+        return buffer.getvalue().encode("utf-8")
+
+
+def _report_window(request: Request) -> ReportWindow:
+    """Read the ``from`` and ``to`` query parameters of a report request.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        The validated window.
+
+    Raises:
+        ValidationError: If a date is malformed, the range is reversed, or it is too long.
+    """
+
+    def read_day(name: str) -> date | None:
+        raw = request.query_params.get(name)
+        if not raw:
+            return None
+        try:
+            return date.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValidationError({name: "Use a date in YYYY-MM-DD form."}) from exc
+
+    try:
+        return report_window(read_day("from"), read_day("to"))
+    except ValueError as exc:
+        raise ValidationError({"detail": str(exc)}) from exc
+
+
+class ReportExportThrottle(FailOpenScopedRateThrottle):
+    """Export budget for report CSV downloads.
+
+    The default scoped throttle reads ``view.throttle_scope`` on every request, so the report
+    views keep their scope under another name. Otherwise the JSON report would use up the budget.
+    """
+
+    scope_attr = "report_export_scope"
+
+
+def _throttle_csv_export(request: Request, view: APIView) -> None:
+    """Apply the export rate limit to a CSV download, and only to a CSV download.
+
+    The JSON report loads on every range change, so the 5-an-hour export budget must not cover
+    them. The check runs before the report is computed.
+
+    Args:
+        request: The incoming request.
+        view: The view answering it.
+
+    Raises:
+        Throttled: When the client has used up the export budget.
+    """
+    throttle = ReportExportThrottle()
+    if not throttle.allow_request(request, view):
+        view.throttled(request, throttle.wait() or 0.0)
+
+
+def _report_table(request: Request, allowed: tuple[str, ...]) -> str:
+    """Read the ``table`` query parameter of a CSV download.
+
+    Args:
+        request: The incoming request.
+        allowed: Table names this report offers.
+
+    Returns:
+        The table name.
+
+    Raises:
+        ValidationError: If the table name is not one this report offers.
+    """
+    table = request.query_params.get("table", "series")
+    if table not in allowed:
+        raise ValidationError({"table": f"Use one of: {', '.join(allowed)}."})
+    return table
+
+
+def _report_csv_response(columns: list[str], rows: list[list[Any]], filename: str) -> Response:
+    """Wrap a CSV table in a response that the renderer writes and the browser saves.
+
+    Args:
+        columns: Header cells.
+        rows: Body rows.
+        filename: Suggested download name.
+
+    Returns:
+        The response.
+    """
+    response = Response({"columns": columns, "rows": rows})
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
+class CampusReportView(APIView):
+    """Campus analytics for staff: totals, a series, clubs by activity and events by category.
+
+    ``?format=csv&table=series|clubs|categories`` downloads one table.
+    """
+
+    permission_classes = [IsAuthenticated]
+    renderer_classes = [JSONRenderer, ReportCsvRenderer]
+    report_export_scope = "export"
+
+    @extend_schema(responses={200: CampusReportSerializer})
+    def get(self, request: Request) -> Response:
+        """Return the campus report for a date range.
+
+        Args:
+            request: The incoming HTTP request. ``from`` and ``to`` are YYYY-MM-DD dates.
+
+        Returns:
+            The report as JSON, or one CSV table.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+            ValidationError: If the range or the table is invalid.
+        """
+        user = cast(User, request.user)
+        if not user.is_staff:
+            raise PermissionDenied("Only campus staff can view campus reports.")
+        window = _report_window(request)
+        if request.accepted_renderer.format != "csv":
+            return Response(CampusReportSerializer(campus_report(window)).data)
+        table = _report_table(request, CAMPUS_CSV_TABLES)
+        _throttle_csv_export(request, self)
+        columns, rows = campus_csv_table(campus_report(window), table)
+        return _report_csv_response(
+            columns, rows, f"campus-{table}-{window.start}-{window.end}.csv"
+        )
+
+
+class OrganizationReportView(APIView):
+    """Analytics for one club or course space, for its staff and its officers.
+
+    ``?format=csv&table=series|events`` downloads one table. Students and members get 403.
+    """
+
+    permission_classes = [IsAuthenticated]
+    renderer_classes = [JSONRenderer, ReportCsvRenderer]
+    report_export_scope = "export"
+
+    @extend_schema(responses={200: OrganizationReportSerializer})
+    def get(self, request: Request, pk: uuid.UUID) -> Response:
+        """Return the report for one organization and a date range.
+
+        Args:
+            request: The incoming HTTP request. ``from`` and ``to`` are YYYY-MM-DD dates.
+            pk: The organization's id.
+
+        Returns:
+            The report as JSON, or one CSV table.
+
+        Raises:
+            PermissionDenied: If the caller is neither campus staff nor an officer of it.
+            ValidationError: If the range or the table is invalid.
+        """
+        organization = get_object_or_404(Organization, pk=pk)
+        user = cast(User, request.user)
+        if not can_manage_organization(user, organization):
+            raise PermissionDenied(
+                "Only campus staff and officers of this organization can view its report."
+            )
+        window = _report_window(request)
+        if request.accepted_renderer.format != "csv":
+            return Response(
+                OrganizationReportSerializer(organization_report(organization, window)).data
+            )
+        table = _report_table(request, ORGANIZATION_CSV_TABLES)
+        _throttle_csv_export(request, self)
+        columns, rows = organization_csv_table(organization_report(organization, window), table)
+        slug = organization.slug
+        return _report_csv_response(
+            columns, rows, f"{slug}-{table}-{window.start}-{window.end}.csv"
+        )
 
 
 class UserRecommendationsView(APIView):

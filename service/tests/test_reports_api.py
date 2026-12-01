@@ -1,0 +1,438 @@
+"""Tests for the analytics report API: permissions, suppression, CSV output and query counts."""
+
+from __future__ import annotations
+
+import csv
+import datetime
+import io
+from typing import Any
+
+import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.test import APIClient
+
+from engage.accounts.models import User
+from engage.events.models import Event
+from engage.events.services import (
+    check_in_registration,
+    create_event,
+    publish_event,
+    register_for_event,
+)
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import (
+    appoint_officer,
+    create_membership_for_staff,
+    create_organization,
+)
+from engage.reports.services import roll_up_day
+
+DAY = datetime.date(2026, 10, 5)
+CAMPUS_URL = "/api/v1/reports/campus/"
+
+
+def _at(day: datetime.date, hour: int = 18) -> datetime.datetime:
+    """Return a UTC datetime on a day at the given hour.
+
+    Args:
+        day: The day.
+        hour: Hour of day.
+
+    Returns:
+        An aware UTC datetime.
+    """
+    return datetime.datetime.combine(day, datetime.time(hour), tzinfo=datetime.UTC)
+
+
+def _user(email: str, *, is_staff: bool = False) -> User:
+    """Create an account.
+
+    Args:
+        email: Login email.
+        is_staff: Whether the account is campus staff.
+
+    Returns:
+        The user.
+    """
+    return User.objects.create_user(
+        email=email, display_name=email.split("@")[0].title(), is_staff=is_staff
+    )
+
+
+def _event_with_attendees(
+    staff: User,
+    org: Organization,
+    *,
+    title: str,
+    attendees: list[User],
+    category: str = Event.Category.WORKSHOP,
+    day: datetime.date = DAY,
+) -> Event:
+    """Create a published event on a campus day and check in the given people.
+
+    Args:
+        staff: Acting staff user.
+        org: Hosting organization.
+        title: Event title.
+        attendees: People who RSVP and check in.
+        category: Event category.
+        day: Campus day the event starts on.
+
+    Returns:
+        The event.
+    """
+    now = timezone.now()
+    event = create_event(
+        staff,
+        org,
+        title=title,
+        starts_at=now + datetime.timedelta(days=1),
+        ends_at=now + datetime.timedelta(days=1, hours=2),
+        category=category,
+    )
+    event = publish_event(staff, event)
+    Event.objects.filter(pk=event.pk).update(starts_at=_at(day), ends_at=_at(day, 20))
+    for person in attendees:
+        reg = register_for_event(event, person)
+        check_in_registration(staff, reg, checked_in_at=_at(day, 18))
+    return event
+
+
+@pytest.fixture
+def staff(db: Any) -> User:
+    """A campus staff account."""
+    return _user("staff@campus.edu", is_staff=True)
+
+
+@pytest.fixture
+def api_client() -> APIClient:
+    """An unauthenticated API client."""
+    return APIClient()
+
+
+@pytest.fixture
+def club(staff: User) -> Organization:
+    """A club with an officer, a member, and three attendees on DAY (suppressed)."""
+    org = create_organization(staff, slug="chess", name="Chess Club", kind=Organization.Kind.CLUB)
+    officer = _user("officer@campus.edu")
+    appoint_officer(
+        staff,
+        create_membership_for_staff(staff, org, officer, state=Membership.State.ACTIVE),
+        title="President",
+    )
+    _event_with_attendees(
+        staff,
+        org,
+        title="Blitz",
+        attendees=[_user(f"a{i}@campus.edu") for i in range(3)],
+    )
+    return org
+
+
+@pytest.fixture
+def other_club(staff: User) -> Organization:
+    """A second club with no activity."""
+    return create_organization(staff, slug="film", name="Film Club", kind=Organization.Kind.CLUB)
+
+
+@pytest.fixture
+def rolled_up(club: Organization, other_club: Organization) -> None:
+    """Roll up DAY once the fixtures have created their events."""
+    roll_up_day(DAY)
+
+
+@pytest.fixture
+def officer(club: Organization) -> User:
+    """The officer of the chess club."""
+    return User.objects.get(email="officer@campus.edu")
+
+
+def _window(**extra: str) -> dict[str, str]:
+    """Build the query string for a one-day report on DAY.
+
+    Args:
+        **extra: Extra query parameters.
+
+    Returns:
+        The parameters.
+    """
+    return {"from": str(DAY), "to": str(DAY), **extra}
+
+
+@pytest.mark.django_db
+def test_anonymous_and_students_are_refused(
+    api_client: APIClient, club: Organization, rolled_up: None
+) -> None:
+    """Anonymous callers and students get 403 on both report endpoints."""
+    org_url = f"/api/v1/reports/organizations/{club.pk}/"
+    assert api_client.get(CAMPUS_URL, _window()).status_code == status.HTTP_403_FORBIDDEN
+    assert api_client.get(org_url, _window()).status_code == status.HTTP_403_FORBIDDEN
+
+    student = _user("student@campus.edu")
+    api_client.force_authenticate(user=student)
+    assert api_client.get(CAMPUS_URL, _window()).status_code == status.HTTP_403_FORBIDDEN
+    assert api_client.get(org_url, _window()).status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_club_member_who_is_not_an_officer_is_refused(
+    api_client: APIClient, staff: User, club: Organization
+) -> None:
+    """A plain member of a club cannot open that club's report."""
+    member = _user("plain-member@campus.edu")
+    create_membership_for_staff(staff, club, member, state=Membership.State.ACTIVE)
+    api_client.force_authenticate(user=member)
+    resp = api_client.get(f"/api/v1/reports/organizations/{club.pk}/", _window())
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_officer_sees_own_club_only(
+    api_client: APIClient, club: Organization, other_club: Organization, officer: User
+) -> None:
+    """An officer reads their own club's report and gets 403 for another club."""
+    api_client.force_authenticate(user=officer)
+    assert (
+        api_client.get(f"/api/v1/reports/organizations/{club.pk}/", _window()).status_code
+        == status.HTTP_200_OK
+    )
+    assert (
+        api_client.get(f"/api/v1/reports/organizations/{other_club.pk}/", _window()).status_code
+        == status.HTTP_403_FORBIDDEN
+    )
+    assert api_client.get(CAMPUS_URL, _window()).status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_staff_sees_every_report(
+    api_client: APIClient, staff: User, club: Organization, other_club: Organization
+) -> None:
+    """Staff reads the campus report and any club's report."""
+    api_client.force_authenticate(user=staff)
+    assert api_client.get(CAMPUS_URL, _window()).status_code == status.HTTP_200_OK
+    assert (
+        api_client.get(f"/api/v1/reports/organizations/{other_club.pk}/", _window()).status_code
+        == status.HTTP_200_OK
+    )
+
+
+@pytest.mark.django_db
+def test_course_space_follows_the_course_manager_rule(api_client: APIClient, staff: User) -> None:
+    """A course space report is for its managers. A learner in the space gets 403."""
+    space = Organization.objects.create(
+        slug="course-lab",
+        name="Lab",
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.UNLISTED,
+        membership_policy=Organization.MembershipPolicy.CLOSED,
+    )
+    learner = _user("lab-learner@campus.edu")
+    create_membership_for_staff(staff, space, learner, state=Membership.State.ACTIVE)
+    instructor = _user("instructor@campus.edu")
+    appoint_officer(
+        staff,
+        create_membership_for_staff(staff, space, instructor, state=Membership.State.ACTIVE),
+        title="Instructor",
+    )
+    url = f"/api/v1/reports/organizations/{space.pk}/"
+    api_client.force_authenticate(user=learner)
+    assert api_client.get(url, _window()).status_code == status.HTTP_403_FORBIDDEN
+    api_client.force_authenticate(user=instructor)
+    assert api_client.get(url, _window()).status_code == status.HTTP_200_OK
+
+
+@pytest.mark.django_db
+def test_small_counts_are_suppressed_and_totals_are_not(
+    api_client: APIClient, staff: User, club: Organization, rolled_up: None
+) -> None:
+    """Three attendances show as null in the club breakdown. The campus total still says 3."""
+    api_client.force_authenticate(user=staff)
+    body = api_client.get(CAMPUS_URL, _window()).json()
+    assert body["totals"]["attendances"] == 3
+    assert body["clubs_by_activity"] == [
+        {
+            "organization_id": str(club.pk),
+            "name": "Chess Club",
+            "attendances": None,
+            "suppressed": True,
+        }
+    ]
+
+
+@pytest.mark.django_db
+def test_per_event_and_repeat_counts_are_suppressed(
+    api_client: APIClient, staff: User, club: Organization, officer: User
+) -> None:
+    """Per-event counts and the repeat-attendee count are suppressed when they are 1 to 4."""
+    second = [User.objects.get(email="a0@campus.edu"), User.objects.get(email="a1@campus.edu")]
+    _event_with_attendees(staff, club, title="Second", attendees=second)
+    roll_up_day(DAY)
+    api_client.force_authenticate(user=officer)
+    body = api_client.get(f"/api/v1/reports/organizations/{club.pk}/", _window()).json()
+    assert body["totals"]["attendances"] == 5
+    assert body["totals"]["repeat_attendees"] is None  # two people attended two events
+    assert body["totals"]["repeat_attendees_suppressed"] is True
+    assert len(body["events"]) == 2
+    for event in body["events"]:
+        assert event["attendances"] is None
+        assert event["rsvps"] is None
+        assert event["suppressed"] is True
+
+
+@pytest.mark.django_db
+def test_zero_repeat_attendees_is_shown_not_suppressed(
+    api_client: APIClient, club: Organization, officer: User, rolled_up: None
+) -> None:
+    """Zero is not a small count: no one repeated, so the report says 0."""
+    api_client.force_authenticate(user=officer)
+    body = api_client.get(f"/api/v1/reports/organizations/{club.pk}/", _window()).json()
+    assert body["totals"]["repeat_attendees"] == 0
+    assert body["totals"]["repeat_attendees_suppressed"] is False
+
+
+@pytest.mark.django_db
+def test_category_breakdown_suppresses_small_counts(
+    api_client: APIClient, staff: User, club: Organization, rolled_up: None
+) -> None:
+    """A category with one to four events is shown as null."""
+    api_client.force_authenticate(user=staff)
+    body = api_client.get(CAMPUS_URL, _window()).json()
+    assert body["events_by_category"] == [
+        {"category": "workshop", "label": "Workshop", "events": None, "suppressed": True}
+    ]
+
+
+@pytest.mark.django_db
+def test_csv_escapes_formulas_and_suppresses_small_counts(
+    api_client: APIClient, staff: User, club: Organization, rolled_up: None
+) -> None:
+    """A club name that starts with a formula is escaped, and a small count reads ``<5``."""
+    evil = create_organization(
+        staff, slug="evil", name='=HYPERLINK("x")', kind=Organization.Kind.CLUB
+    )
+    _event_with_attendees(
+        staff,
+        evil,
+        title="Stunt",
+        attendees=[_user(f"e{i}@campus.edu") for i in range(6)],
+    )
+    roll_up_day(DAY)
+    api_client.force_authenticate(user=staff)
+    resp = api_client.get(CAMPUS_URL, _window(format="csv", table="clubs"))
+    assert resp.status_code == status.HTTP_200_OK
+    assert resp["Content-Type"].startswith("text/csv")
+    assert "attachment" in resp["Content-Disposition"]
+    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))
+    assert rows[0] == ["organization", "attendances"]
+    names = {row[0]: row[1] for row in rows[1:]}
+    assert names['\'=HYPERLINK("x")'] == "6"
+    assert names["Chess Club"] == "<5"
+
+
+@pytest.mark.django_db
+def test_csv_series_and_bad_table_names(
+    api_client: APIClient, staff: User, rolled_up: None
+) -> None:
+    """The series table has a header row. An unknown table name is refused with 400."""
+    api_client.force_authenticate(user=staff)
+    resp = api_client.get(CAMPUS_URL, _window(format="csv"))
+    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))
+    assert rows[0][:4] == ["start", "available", "events_held", "rsvps"]
+    assert rows[1][0] == str(DAY)
+    assert api_client.get(CAMPUS_URL, _window(format="csv", table="nope")).status_code == (
+        status.HTTP_400_BAD_REQUEST
+    )
+
+
+@pytest.mark.django_db
+def test_invalid_ranges_are_refused(api_client: APIClient, staff: User) -> None:
+    """A malformed date, a reversed range and a range over a year are all 400."""
+    api_client.force_authenticate(user=staff)
+    assert api_client.get(CAMPUS_URL, {"from": "2026-02-30"}).status_code == 400
+    assert api_client.get(CAMPUS_URL, {"from": "2026-10-10", "to": "2026-10-01"}).status_code == 400
+    assert api_client.get(CAMPUS_URL, {"from": "2024-01-01", "to": "2026-01-01"}).status_code == 400
+
+
+@pytest.mark.django_db
+def test_future_end_is_clamped_to_yesterday(api_client: APIClient, staff: User) -> None:
+    """A range that runs into today or later stops at yesterday, which is the last complete day."""
+    api_client.force_authenticate(user=staff)
+    today = timezone.localdate()
+    body = api_client.get(
+        CAMPUS_URL,
+        {
+            "from": str(today - datetime.timedelta(days=5)),
+            "to": str(today + datetime.timedelta(days=9)),
+        },
+    ).json()
+    assert body["end"] == str(today - datetime.timedelta(days=1))
+
+
+@pytest.mark.django_db
+def test_long_ranges_are_weekly(api_client: APIClient, staff: User) -> None:
+    """A range longer than 90 days is bucketed by week, starting on Monday."""
+    api_client.force_authenticate(user=staff)
+    body = api_client.get(CAMPUS_URL, {"from": "2026-01-01", "to": "2026-06-30"}).json()
+    assert body["granularity"] == "week"
+    assert all(
+        datetime.date.fromisoformat(point["start"]).weekday() == 0 for point in body["series"]
+    )
+
+
+@pytest.mark.django_db
+def test_days_without_a_rollup_are_null_not_zero(api_client: APIClient, staff: User) -> None:
+    """A day that has not been rolled up is reported as unavailable with null counts."""
+    api_client.force_authenticate(user=staff)
+    body = api_client.get(CAMPUS_URL, _window()).json()
+    assert body["days_missing"] == 1
+    assert body["data_through"] is None
+    assert body["series"][0]["available"] is False
+    assert body["series"][0]["attendances"] is None
+
+
+@pytest.mark.django_db
+def test_csv_downloads_are_rate_limited_and_json_is_not(
+    api_client: APIClient, staff: User, rolled_up: None
+) -> None:
+    """Five CSV downloads an hour, then 429. The JSON report is not counted against that."""
+    api_client.force_authenticate(user=staff)
+    for _ in range(5):
+        assert api_client.get(CAMPUS_URL, _window(format="csv")).status_code == 200
+    assert api_client.get(CAMPUS_URL, _window(format="csv")).status_code == 429
+    for _ in range(3):
+        assert api_client.get(CAMPUS_URL, _window()).status_code == 200
+
+
+@pytest.mark.django_db
+def test_campus_report_query_count_does_not_grow_with_clubs(
+    api_client: APIClient, staff: User
+) -> None:
+    """Adding clubs and events leaves the number of queries for the campus report unchanged."""
+    api_client.force_authenticate(user=staff)
+
+    def run_report() -> int:
+        with CaptureQueriesContext(connection) as ctx:
+            resp = api_client.get(CAMPUS_URL, _window())
+        assert resp.status_code == status.HTTP_200_OK
+        return len(ctx.captured_queries)
+
+    def add_club(slug: str, attendees: int) -> None:
+        org = create_organization(staff, slug=slug, name=slug.title(), kind=Organization.Kind.CLUB)
+        _event_with_attendees(
+            staff,
+            org,
+            title=f"{slug} night",
+            attendees=[_user(f"{slug}-{i}@campus.edu") for i in range(attendees)],
+        )
+
+    add_club("first", 6)
+    roll_up_day(DAY)
+    small = run_report()
+    for index in range(4):
+        add_club(f"more-{index}", 6 + index)
+    roll_up_day(DAY)
+    large = run_report()
+    assert small == large

@@ -11,6 +11,7 @@ from .views import (
     CalendarTokenRevokeView,
     CalendarTokenView,
     CampusCalendarFeedView,
+    CampusReportView,
     ClubApplicationViewSet,
     ClubCalendarFeedView,
     ClubRenewalViewSet,
@@ -26,6 +27,7 @@ from .views import (
     MyNotificationPreferencesView,
     MyNotificationsReadView,
     MyNotificationsView,
+    OrganizationReportView,
     OrganizationViewSet,
     SchemaAccessPermission,
     TermViewSet,
@@ -95,6 +97,12 @@ urlpatterns = [
         r"^courses/(?P<id>[0-9a-fA-F-]+)/attendance-summary/?$",
         CourseAttendanceSummaryView.as_view(),
         name="course-attendance-summary",
+    ),
+    path("reports/campus/", CampusReportView.as_view(), name="reports-campus"),
+    path(
+        "reports/organizations/<uuid:pk>/",
+        OrganizationReportView.as_view(),
+        name="reports-organization",
     ),
     path(
         "schema/",

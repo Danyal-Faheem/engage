@@ -1970,3 +1970,113 @@ class ClubRenewalReviewSerializer(serializers.Serializer[dict[str, Any]]):
     comment = serializers.CharField(
         max_length=CLUB_REVIEW_COMMENT_MAX_LENGTH, required=False, allow_blank=True, default=""
     )
+
+
+class ReportSeriesPointSerializer(serializers.Serializer[dict[str, Any]]):
+    """One bucket of a report series: a day, or a week starting on Monday.
+
+    Counts are null when no day in the bucket has a rollup yet. ``active_members`` is the
+    value on the bucket's last available day, not a sum.
+    """
+
+    start = serializers.DateField()
+    available = serializers.BooleanField()
+    events_held = serializers.IntegerField(allow_null=True)
+    rsvps = serializers.IntegerField(allow_null=True)
+    attendances = serializers.IntegerField(allow_null=True)
+    no_shows = serializers.IntegerField(allow_null=True)
+    new_members = serializers.IntegerField(allow_null=True)
+    active_members = serializers.IntegerField(allow_null=True)
+
+
+class CampusTotalsSerializer(serializers.Serializer[dict[str, Any]]):
+    """Campus totals for the requested range. Totals are never small-number suppressed."""
+
+    events_held = serializers.IntegerField()
+    rsvps = serializers.IntegerField()
+    attendances = serializers.IntegerField()
+    no_shows = serializers.IntegerField()
+    no_show_rate = serializers.FloatField(allow_null=True)
+    unique_attendees = serializers.IntegerField()
+    first_time_attendees = serializers.IntegerField()
+    new_members = serializers.IntegerField()
+    active_members = serializers.IntegerField(allow_null=True)
+
+
+class ClubActivitySerializer(serializers.Serializer[dict[str, Any]]):
+    """A club in the clubs-by-activity breakdown. Suppressed counts are null."""
+
+    organization_id = serializers.UUIDField()
+    name = serializers.CharField()
+    attendances = serializers.IntegerField(allow_null=True)
+    suppressed = serializers.BooleanField()
+
+
+class EventCategoryCountSerializer(serializers.Serializer[dict[str, Any]]):
+    """One event category in the events-by-category breakdown. Suppressed counts are null."""
+
+    category = serializers.CharField(allow_blank=True)
+    label = serializers.CharField()  # type: ignore[assignment]
+    events = serializers.IntegerField(allow_null=True)
+    suppressed = serializers.BooleanField()
+
+
+class CampusReportSerializer(serializers.Serializer[dict[str, Any]]):
+    """Campus analytics for staff, for the requested range."""
+
+    start = serializers.DateField()
+    end = serializers.DateField()
+    granularity = serializers.ChoiceField(choices=["day", "week"])
+    data_through = serializers.DateField(allow_null=True)
+    days_missing = serializers.IntegerField()
+    totals = CampusTotalsSerializer()
+    series = ReportSeriesPointSerializer(many=True)
+    clubs_by_activity = ClubActivitySerializer(many=True)
+    events_by_category = EventCategoryCountSerializer(many=True)
+
+
+class OrganizationTotalsSerializer(serializers.Serializer[dict[str, Any]]):
+    """Totals for one organization. ``repeat_attendees`` is null when suppressed."""
+
+    events_held = serializers.IntegerField()
+    rsvps = serializers.IntegerField()
+    attendances = serializers.IntegerField()
+    no_shows = serializers.IntegerField()
+    no_show_rate = serializers.FloatField(allow_null=True)
+    unique_attendees = serializers.IntegerField()
+    repeat_attendees = serializers.IntegerField(allow_null=True)
+    repeat_attendees_suppressed = serializers.BooleanField()
+
+
+class ReportOrganizationSerializer(serializers.Serializer[dict[str, Any]]):
+    """The organization a report is about."""
+
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+    slug = serializers.CharField()
+    kind = serializers.CharField()
+
+
+class OrganizationEventSerializer(serializers.Serializer[dict[str, Any]]):
+    """One recent event in an organization report. Counts are null when suppressed."""
+
+    event_id = serializers.UUIDField()
+    title = serializers.CharField()
+    starts_at = serializers.DateTimeField()
+    rsvps = serializers.IntegerField(allow_null=True)
+    attendances = serializers.IntegerField(allow_null=True)
+    suppressed = serializers.BooleanField()
+
+
+class OrganizationReportSerializer(serializers.Serializer[dict[str, Any]]):
+    """Analytics for one club or course space, for the requested range."""
+
+    organization = ReportOrganizationSerializer()
+    start = serializers.DateField()
+    end = serializers.DateField()
+    granularity = serializers.ChoiceField(choices=["day", "week"])
+    data_through = serializers.DateField(allow_null=True)
+    days_missing = serializers.IntegerField()
+    totals = OrganizationTotalsSerializer()
+    series = ReportSeriesPointSerializer(many=True)
+    events = OrganizationEventSerializer(many=True)
