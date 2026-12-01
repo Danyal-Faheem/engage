@@ -20,12 +20,14 @@ import type {
   EventCategory,
   EventWrite,
   LoginProvider,
+  MediaAsset,
   Membership,
   MyInvolvementData,
   NotificationPreferenceChange,
   NotificationPreferencesResponse,
   Organization,
   OrganizationCategory,
+  OrganizationUpdate,
   OrganizationWrite,
   PaginatedResponse,
   PublicMember,
@@ -455,7 +457,7 @@ export const api = {
       return request<Membership>(`/api/v1/organizations/${idOrSlug}/leave/`, { method: "POST" });
     },
 
-    update: async (idOrSlug: string, data: Partial<Organization>): Promise<Organization> => {
+    update: async (idOrSlug: string, data: OrganizationUpdate): Promise<Organization> => {
       return request<Organization>(`/api/v1/organizations/${idOrSlug}/`, {
         method: "PATCH",
         body: JSON.stringify(data),
@@ -491,6 +493,15 @@ export const api = {
           ...(action === "appoint_officer" ? { officer_title: payload.title } : {}),
         }),
       });
+    },
+  },
+
+  /**
+   * Club logo and cover uploads. Attach the returned asset with `organizations.update`.
+   */
+  media: {
+    upload: async (form: FormData): Promise<MediaAsset> => {
+      return request<MediaAsset>("/api/v1/media/", { method: "POST", body: form });
     },
   },
 

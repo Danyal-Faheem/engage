@@ -939,6 +939,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/media/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Validate and store an image; attach it afterwards with PATCH organizations/{id}.
+     *
+     *     Args:
+     *         request: Multipart request with ``organization``, ``kind``, ``file`` and ``alt_text``.
+     *
+     *     Returns:
+     *         The stored asset, with the URL it will be served from.
+     *
+     *     Raises:
+     *         NotFound: If the organization does not exist.
+     */
+    post: operations["media_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/memberships/": {
     parameters: {
       query?: never;
@@ -1843,12 +1871,41 @@ export interface components {
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
     };
+    /**
+     * @description * `org_logo` - Organization logo
+     *     * `org_cover` - Organization cover
+     * @enum {string}
+     */
+    KindCbcEnum: "org_logo" | "org_cover";
     /** @description Organization the viewer holds an officer role in, for the staff Manage menu. */
     ManagedOrganization: {
       /** Format: uuid */
       readonly id: string;
       readonly slug: string;
       readonly name: string;
+    };
+    /** @description An uploaded image as returned to the officer who uploaded it. */
+    MediaAsset: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly kind: components["schemas"]["KindCbcEnum"];
+      readonly url: string;
+      readonly content_type: string;
+      readonly width: number;
+      readonly height: number;
+      readonly bytes: number;
+      readonly alt_text: string;
+      /** Format: date-time */
+      readonly created_at: string;
+    };
+    /** @description Multipart fields for uploading a club logo or cover image. */
+    MediaUploadRequest: {
+      /** Format: uuid */
+      organization: string;
+      kind: components["schemas"]["KindCbcEnum"];
+      /** Format: uri */
+      file: string;
+      alt_text?: string;
     };
     /** @description Serializer for organization membership relationships. */
     Membership: {
@@ -1962,10 +2019,10 @@ export interface components {
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
       readonly kind: components["schemas"]["OrganizationKindEnum"];
       readonly tagline: string;
-      /** Format: uri */
       readonly logo_url: string;
-      /** Format: uri */
+      readonly logo_alt_text: string;
       readonly cover_image_url: string;
+      readonly cover_alt_text: string;
       /** Format: email */
       readonly contact_email: string;
       /** Format: uri */
@@ -2036,7 +2093,6 @@ export interface components {
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
       readonly kind: components["schemas"]["OrganizationKindEnum"];
       readonly tagline: string;
-      /** Format: uri */
       readonly logo_url: string;
       readonly visibility: components["schemas"]["VisibilityEnum"];
       readonly status: components["schemas"]["OrganizationStatusEnum"];
@@ -2090,7 +2146,6 @@ export interface components {
       readonly slug: string;
       readonly name: string;
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
-      /** Format: uri */
       readonly logo_url: string;
       readonly kind: components["schemas"]["OrganizationKindEnum"];
     };
@@ -2100,6 +2155,26 @@ export interface components {
      * @enum {string}
      */
     OrganizationStatusEnum: "active" | "archived";
+    /** @description Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images. */
+    OrganizationUpdate: {
+      slug: string;
+      name: string;
+      description?: string;
+      category?:
+        | components["schemas"]["OrganizationCategoryEnum"]
+        | components["schemas"]["BlankEnum"];
+      tagline?: string;
+      logo_url?: string;
+      cover_image_url?: string;
+      contact_email?: string;
+      website_url?: string;
+      visibility?: components["schemas"]["VisibilityEnum"];
+      membership_policy?: components["schemas"]["MembershipPolicyEnum"];
+      /** Format: uuid */
+      logo_id?: string | null;
+      /** Format: uuid */
+      cover_id?: string | null;
+    };
     /** @description Serializer for creating and updating organization profile data. */
     OrganizationWrite: {
       slug: string;
@@ -2231,8 +2306,8 @@ export interface components {
     PatchedNotificationPreferenceUpdate: {
       preferences?: components["schemas"]["NotificationPreferenceChange"][];
     };
-    /** @description Serializer for creating and updating organization profile data. */
-    PatchedOrganizationWrite: {
+    /** @description Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images. */
+    PatchedOrganizationUpdate: {
       slug?: string;
       name?: string;
       description?: string;
@@ -2246,6 +2321,10 @@ export interface components {
       website_url?: string;
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
+      /** Format: uuid */
+      logo_id?: string | null;
+      /** Format: uuid */
+      cover_id?: string | null;
     };
     /** @description Serializer for user privacy and signal-sharing preferences. */
     PatchedUserPreferences: {
@@ -3422,6 +3501,29 @@ export interface operations {
       };
     };
   };
+  media_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "multipart/form-data": components["schemas"]["MediaUploadRequest"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MediaAsset"];
+        };
+      };
+    };
+  };
   memberships_list: {
     parameters: {
       query?: {
@@ -3671,9 +3773,9 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["OrganizationWrite"];
-        "application/x-www-form-urlencoded": components["schemas"]["OrganizationWrite"];
-        "multipart/form-data": components["schemas"]["OrganizationWrite"];
+        "application/json": components["schemas"]["OrganizationUpdate"];
+        "application/x-www-form-urlencoded": components["schemas"]["OrganizationUpdate"];
+        "multipart/form-data": components["schemas"]["OrganizationUpdate"];
       };
     };
     responses: {
@@ -3682,7 +3784,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["OrganizationWrite"];
+          "application/json": components["schemas"]["OrganizationUpdate"];
         };
       };
     };
@@ -3699,9 +3801,9 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        "application/json": components["schemas"]["PatchedOrganizationWrite"];
-        "application/x-www-form-urlencoded": components["schemas"]["PatchedOrganizationWrite"];
-        "multipart/form-data": components["schemas"]["PatchedOrganizationWrite"];
+        "application/json": components["schemas"]["PatchedOrganizationUpdate"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedOrganizationUpdate"];
+        "multipart/form-data": components["schemas"]["PatchedOrganizationUpdate"];
       };
     };
     responses: {
@@ -3710,7 +3812,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["OrganizationWrite"];
+          "application/json": components["schemas"]["OrganizationUpdate"];
         };
       };
     };

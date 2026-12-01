@@ -134,6 +134,10 @@ export interface Organization {
   logo_url: string;
   /** CDN URL to wide cover banner image. */
   cover_image_url?: string;
+  /** Alt text for the logo; the club name when the logo has none of its own. */
+  logo_alt_text?: string;
+  /** Alt text for the cover banner; empty when there is no cover. */
+  cover_alt_text?: string;
   /** Detailed rich-text description or markdown overview. */
   description?: string;
   /** Official officer contact email. */
@@ -364,6 +368,39 @@ export interface CalendarTokenResponse {
  * Request body for creating an organization (backend OrganizationWriteSerializer).
  */
 export type OrganizationWrite = components["schemas"]["OrganizationWrite"];
+
+/**
+ * Body of `PATCH /api/v1/organizations/{id}/`. `logo_id` and `cover_id` attach an uploaded image,
+ * or remove it when null.
+ */
+export type OrganizationUpdate = Partial<Organization> & {
+  logo_id?: string | null;
+  cover_id?: string | null;
+};
+
+/**
+ * Uploaded club image, as returned by `POST /api/v1/media/`.
+ */
+export interface MediaAsset {
+  /** Pass as `logo_id` or `cover_id` when saving the club. */
+  id: string;
+  /** Where the image is shown. */
+  kind: "org_logo" | "org_cover";
+  /** Path the image is served from. */
+  url: string;
+  /** MIME type of the stored file. */
+  content_type: string;
+  /** Pixel width of the stored file. */
+  width: number;
+  /** Pixel height of the stored file. */
+  height: number;
+  /** Size of the stored file in bytes. */
+  bytes: number;
+  /** Description for screen readers; empty for logos. */
+  alt_text: string;
+  /** ISO 8601 timestamp of the upload. */
+  created_at: string;
+}
 
 /**
  * Request body for creating an event. `status` is server-owned: new events always start as drafts.
