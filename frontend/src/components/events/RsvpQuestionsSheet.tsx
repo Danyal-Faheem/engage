@@ -130,6 +130,12 @@ const SheetForm: React.FC<SheetFormProps> = ({
           .filter(Boolean)
           .join(" ");
         const invalid = message ? true : undefined;
+        // An agreement has no help element; its tick box is described by its Required line and error.
+        const requiredId = `${fieldId}-required`;
+        const agreementDescribedBy =
+          [question.required ? requiredId : null, message ? errorId : null]
+            .filter(Boolean)
+            .join(" ") || undefined;
         const value = answers[question.id];
 
         if (question.kind === "short_text" || question.kind === "long_text") {
@@ -244,14 +250,19 @@ const SheetForm: React.FC<SheetFormProps> = ({
                 {question.help_text}
               </section>
             )}
-            {question.required && <p className="text-small text-muted">Required</p>}
+            {question.required && (
+              <p id={requiredId} className="text-small text-muted">
+                Required
+              </p>
+            )}
             <label className="flex min-h-11 cursor-pointer items-start gap-3 py-1">
               <input
                 id={fieldId}
                 type="checkbox"
                 checked={value === true}
+                aria-required={question.required || undefined}
                 aria-invalid={invalid}
-                aria-describedby={describedBy || undefined}
+                aria-describedby={agreementDescribedBy || undefined}
                 onChange={(e) => setAnswer(question.id, e.target.checked)}
                 className="mt-0.5 size-4 shrink-0 accent-primary"
               />
