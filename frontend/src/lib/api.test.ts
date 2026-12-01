@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchEventCalendarIcs, getCsrfToken } from "./api";
+import { ApiError, api, fetchEventCalendarIcs, getCsrfToken } from "./api";
 
 describe("getCsrfToken", () => {
   afterEach(() => {
@@ -109,5 +109,42 @@ describe("fetchEventCalendarIcs", () => {
     );
 
     await expect(fetchEventCalendarIcs("abc")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("api.events.rsvp", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the answers as a JSON body when the event asks questions", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response("{}", { status: 201, headers: { "Content-Type": "application/json" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.events.rsvp("evt-1", { q1: "Vegan", q2: true });
+
+    const [path, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(path).toBe("/api/v1/events/evt-1/rsvp/");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ answers: { q1: "Vegan", q2: true } });
+  });
+
+  it("sends no body when there are no answers, as before", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response("{}", { status: 201, headers: { "Content-Type": "application/json" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.events.rsvp("evt-1");
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeUndefined();
   });
 });
