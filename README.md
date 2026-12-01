@@ -30,7 +30,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
 - **Your data stays on your servers.** Each installation serves one institution, with its own PostgreSQL database, secrets and sign-in settings. Students can download their data and delete their account. Attendance can be exported as CSV. Staff can issue read-only API tokens and signed webhooks for public campus events and listed clubs. See [Operations](docs/operations.md), [Privacy](docs/privacy.md) and [API tokens and webhooks](docs/integrations/api-tokens-and-webhooks.md).
 - **No per-student software fee.** Engage is free software under AGPL-3.0-or-later, so its licence does not charge per student. You still pay for the servers or cloud it runs on, the database, the staff time to run and upgrade it, and any LMS setup. See [What you run](#what-you-run).
-- **Built into the LMS students already use.** A course can launch Engage over LTI 1.3, and Engage opens in its own tab. Open edX (with the Tutor plugin) and Moodle (with the `local_engage` plugin, whose Connect page takes an invite pasted from Engage) are tested. Canvas setup is documented but has not yet been run against a live Canvas instance. See [Open edX with Tutor](docs/install/open-edx-tutor.md), [Moodle](docs/lms/moodle.md), [Canvas](docs/lms/canvas.md) and [LMS placement](docs/lms-placement.md).
+- **Built into the LMS students already use.** A course can launch Engage over LTI 1.3, and Engage opens in its own tab. Open edX (with the Tutor plugin), Moodle (with the `local_engage` plugin, marked stable, whose Connect page takes an invite pasted from Engage) and Canvas (with an LTI 1.3 developer key) are tested end to end: course launch, sign-in and roster sync. See [Open edX with Tutor](docs/install/open-edx-tutor.md), [Moodle](docs/lms/moodle.md), [Canvas](docs/lms/canvas.md) and [LMS placement](docs/lms-placement.md).
 - **Not just the club president.** Any active officer of a club can run its events, check people in and see the roster. Officers of a co-hosting club can do the same for a shared event. Staff review new clubs and renewals and, when `ENGAGE_EVENT_APPROVAL` asks for it, events too. See [Architecture](docs/architecture.md) and [Configuration](docs/configuration.md).
 - **Records built from real check-ins.** Students check in with the code on the event screen, and officers check people in by hand or from a Present screen. When a seat opens, the next person on the waitlist is seated, or offered the seat for a limited time, depending on the event. The involvement record and badge rules draw on these records. See [Architecture](docs/architecture.md) and [Reports and exports](docs/features/reports-and-exports.md).
 
@@ -89,7 +89,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 | Elections | No | Not built. |
 | Official co-curricular transcript | No | The involvement record lists what Engage recorded: check-ins, memberships, officer seats and badges. It is not an official transcript. |
 | Offline check-in | No | Only the app shell is kept offline. Event lists and check-in passes are never stored on the device. |
-| LMS launch over LTI 1.3 | Yes, for Open edX and Moodle | Canvas: a by-hand LTI key launched Engage from a course as teacher and student on a September 2022 Canvas build. Dynamic Registration is not checked there. |
+| LMS launch over LTI 1.3 | Yes, for Open edX, Moodle and Canvas | Canvas was checked with a by-hand LTI key (teacher and student launches) on a self-hosted Canvas. Canvas Dynamic Registration is not checked yet. |
 | Waitlists | Yes | Set per event: seat the next person automatically, or offer the seat for a limited time. |
 | Club applications, renewals and event approval | Yes | Staff review, with a renewal grace period and `ENGAGE_EVENT_APPROVAL`. |
 | API and webhooks | Yes, public data only | Read-only tokens and signed webhooks for public campus events and listed clubs. |
@@ -176,8 +176,8 @@ Engage is not a hosted service, and each institution runs its own copy. You prov
 | Platform | What connects | Status |
 | --- | --- | --- |
 | Open edX | `tutor-contrib-engage` Tutor plugin: LTI 1.3 tool, Open edX sign-in, roster sync, demo course | Run with Tutor 22.0.2 in `tutor dev` and `tutor local`. A remote HTTPS install is not yet verified. |
-| Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Tested on Moodle 4.5 and 5.3 in moodle-docker. Plugin CI runs on 4.5, 5.2 and 5.3. |
-| Canvas | LTI 1.3 tool by Dynamic Registration or by hand; Canvas sign-in and roster connector set up by hand | Checked on a live Canvas (a September 2022 build): by-hand launch, sign-in, roster sync, RSVP and check-in. Not checked: Dynamic Registration, Deep Linking, a hosted Canvas. |
+| Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Stable (`MATURITY_STABLE`) since v0.2.0. Tested end to end on Moodle 4.5 and 5.3 in moodle-docker; plugin CI runs on 4.5, 5.2 and 5.3. |
+| Canvas | LTI 1.3 tool by Dynamic Registration or by hand; Canvas sign-in and roster connector set up by hand | Tested end to end on a self-hosted Canvas (September 2022 build): course launch as teacher and student, Canvas sign-in, roster sync, RSVP and check-in. Not checked yet: Dynamic Registration, Deep Linking, a hosted instructure.com Canvas. |
 
 Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. A direct core sign-in receives no name or email, so the new account is named "Campus Member". See [Moodle](docs/lms/moodle.md#sign-in-options).
 

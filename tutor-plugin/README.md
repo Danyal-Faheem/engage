@@ -53,7 +53,7 @@ tutor images build engage
 
 `tutor images build engage` builds `service/Dockerfile` with the checkout as the build context and tags the result as `ENGAGE_DOCKER_IMAGE`. Add `--no-registry-cache` when the registry cache cannot be reached.
 
-- Pre-release: until a release image is published to ghcr.io for your plugin version (`ENGAGE_DOCKER_IMAGE`), `tutor local launch` will not build Engage. Set `ENGAGE_SOURCE_DIR` to a checkout, run `tutor images build engage`, then `tutor local launch`.
+- Each release publishes an image to ghcr.io for its plugin version (`ENGAGE_DOCKER_IMAGE`). If that image is not available to you (for example, a private package or an unreleased checkout), `tutor local launch` will not build Engage: set `ENGAGE_SOURCE_DIR` to a checkout, run `tutor images build engage`, then `tutor local launch`.
 - Launch does not build Engage. Run `tutor images build engage` before `tutor dev launch` or `tutor local launch`, and again after changing Python dependencies.
 - Without `ENGAGE_SOURCE_DIR`, Engage cannot be built. Use `tutor images pull engage` to fetch the published image.
 - With `ENGAGE_SOURCE_DIR` set, `tutor dev` also mounts the checkout's `service/` and `frontend/` into the `engage` container. To serve frontend changes, run `make frontend-build` in the checkout; the container then serves `frontend/dist` instead of the SPA baked into the image. Restart the `engage` service if the page does not pick up the new build.
