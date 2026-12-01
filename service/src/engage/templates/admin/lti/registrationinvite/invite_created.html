@@ -11,9 +11,10 @@
 {% block content %}
 <p><strong>Copy this URL now. It is shown once and cannot be recovered.</strong></p>
 <p>
-  Paste it into the LMS as the tool URL for LTI Advantage registration (in Moodle: Site
-  administration, Plugins, External tool, Manage tools, then "LTI Advantage"). It works once and
-  expires in {{ invite_ttl_hours }} hours.
+  Paste it into the LMS as the tool URL for LTI Advantage registration. In Moodle with the
+  local_engage plugin, use Site administration, Server, Connect to Engage. Without the plugin, use
+  Site administration, Plugins, Activity modules, External tool, Manage tools, then "LTI Advantage".
+  It works once and expires in {{ invite_ttl_hours }} hours.
 </p>
 <p><input type="text" readonly size="90" value="{{ invite_url }}" aria-label="Registration URL" onclick="this.select()"></p>
 <p>

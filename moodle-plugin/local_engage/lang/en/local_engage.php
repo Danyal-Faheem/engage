@@ -42,7 +42,7 @@ $string['disconnected_notified'] = 'Disconnected. Engage turned off the sign-in 
 $string['disconnectedmanual'] = 'The connector web service token was revoked, but Engage could not be told. Ask Engage staff to disable the sign-in provider and connector for this site there.';
 $string['finalizecommand'] = 'php local/engage/cli/finalize_registration.php --engage-url=https://engage.example.edu --activate';
 $string['finishsetup'] = 'Finish setup';
-$string['invalidinvite'] = 'That is not a valid Engage registration invite address. It must be an https address whose path starts with /lti/register/.';
+$string['invalidinvite'] = 'That is not a valid Engage registration invite address. It must be an https address, or an http address when the Engage base URL is http, and its path must start with /lti/register/.';
 $string['invitehostmismatch'] = 'The invite address does not match the configured Engage base URL.';
 $string['inviteurl'] = 'Engage registration invite URL';
 $string['inviteurl_help'] = 'The single-use address that Engage staff created, for example https://engage.example.edu/lti/register/<token>/. It is not stored by this plugin.';
