@@ -85,15 +85,10 @@ const EventActions: React.FC<EventActionsProps> = ({
   onShowPass,
 }) => {
   const reasonId = useId();
-  if (!hasEventActions(state) && !showPass) return null;
+  if (!hasEventActions(state)) return null;
 
   return (
     <div className="flex flex-col gap-2">
-      {showPass && (
-        <Button size="lg" variant="outline" onClick={onShowPass} className="w-full">
-          Show my pass
-        </Button>
-      )}
       {state.primary === "check_in" && (
         <Button size="lg" onClick={onCheckIn} className="w-full">
           Check in
@@ -129,6 +124,11 @@ const EventActions: React.FC<EventActionsProps> = ({
       {state.secondary === "cancel_rsvp" && (
         <Button variant="tertiary" isLoading={isCancelPending} onClick={onCancelRsvp}>
           Cancel RSVP
+        </Button>
+      )}
+      {showPass && (
+        <Button variant="tertiary" onClick={onShowPass}>
+          Show my pass
         </Button>
       )}
       {hasError && (
@@ -239,7 +239,7 @@ export const EventDetailView: React.FC = () => {
       onShowPass={() => setIsPassOpen(true)}
     />
   );
-  const hasActions = hasEventActions(state) || canShowPass;
+  const hasActions = hasEventActions(state);
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
