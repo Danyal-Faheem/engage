@@ -36,6 +36,8 @@ import { CreateEventPage } from "./components/manage/CreateEventPage";
 import { EventReviewPage } from "./components/manage/EventReviewPage";
 import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
 import { ReportsPage } from "./components/manage/ReportsPage";
+import { PublicRecordPage } from "./components/record/PublicRecordPage";
+import { StudentRecordPage } from "./components/record/StudentRecordPage";
 import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
 import { useAuth } from "./hooks/useAuth";
@@ -114,6 +116,9 @@ export default function App() {
               {/* Public Accessibility Statement (reachable signed-in or signed-out) */}
               <Route path="/accessibility" element={<AccessibilityPage />} />
 
+              {/* Shared involvement record: read-only, reached by a link, no sign-in or shell */}
+              <Route path="/record/:token" element={<PublicRecordPage />} />
+
               {/* Framed LTI Deep Linking picker: token-scoped, no session, no app shell */}
               <Route path="/lti/deep-link/:token/picker" element={<FramedDeepLinkPicker />} />
 
@@ -173,6 +178,7 @@ export default function App() {
                 <Route path="/events/:id/check-in/present" element={<PresentCheckIn />} />
                 <Route path="/me" element={<MyInvolvementView />} />
                 <Route path="/me/settings" element={<MySettingsView />} />
+                <Route path="/me/record" element={<StudentRecordPage />} />
 
                 {/* LTI Deep Linking picker, opened in a new top-level window from the LMS */}
                 <Route path="/deep-link/:sessionId" element={<DeepLinkPicker />} />
@@ -189,6 +195,7 @@ export default function App() {
                   <Route path="events/:id/check-in/present" element={<PresentCheckIn />} />
                   <Route path="me" element={<MyInvolvementView />} />
                   <Route path="me/settings" element={<MySettingsView />} />
+                  <Route path="me/record" element={<StudentRecordPage />} />
                   <Route path="*" element={<NotFoundPage />} />
                 </Route>
 

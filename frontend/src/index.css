@@ -231,3 +231,32 @@
     scroll-behavior: auto !important;
   }
 }
+
+/*
+ * Printing the involvement record: black text on white, with the navigation, footer and controls
+ * hidden. Each term starts a new page. Colours are forced here because dark mode follows the OS.
+ */
+@media print {
+  header,
+  footer {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  main,
+  main * {
+    background: transparent !important;
+    color: #000 !important;
+    border-color: #999 !important;
+    box-shadow: none !important;
+  }
+
+  .record-term + .record-term {
+    break-before: page;
+  }
+}
