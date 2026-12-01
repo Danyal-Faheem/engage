@@ -38,6 +38,13 @@ export function pluralize(count: number, singular: string, plural = `${singular}
 }
 
 /**
+ * HTML `pattern` for a club slug typed by hand: letters, digits, hyphens and underscores. The hyphen
+ * is escaped because browsers compile `pattern` with the `v` flag, where a bare hyphen in a
+ * character class is a SyntaxError that silently disables the client-side check.
+ */
+export const CLUB_SLUG_PATTERN = "[\\-a-zA-Z0-9_]+";
+
+/**
  * Derives a URL slug from a display name, e.g. "Robotics & Autonomous Systems" to
  * "robotics-autonomous-systems". Output matches the backend SlugField (max 120 characters).
  *

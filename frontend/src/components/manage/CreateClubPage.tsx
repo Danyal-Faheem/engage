@@ -9,7 +9,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useCreateOrganization } from "../../hooks/useOrganizations";
 import { apiFormErrors } from "../../lib/api";
 import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
-import { slugify } from "../../lib/utils";
+import { CLUB_SLUG_PATTERN, slugify } from "../../lib/utils";
 import type {
   OrganizationCategory,
   OrganizationMembershipPolicy,
@@ -172,7 +172,7 @@ export const CreateClubPage: React.FC = () => {
                 type="text"
                 required
                 maxLength={120}
-                pattern="[-a-zA-Z0-9_]+"
+                pattern={CLUB_SLUG_PATTERN}
                 title="Use letters, numbers, hyphens or underscores."
                 value={values.slug}
                 onChange={(e) => {
