@@ -1,6 +1,6 @@
 import { Ban, Check, CheckCircle2, Copy, Download, RotateCcw, UserMinus } from "lucide-react";
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   useEventAttendances,
@@ -12,8 +12,9 @@ import {
 import { fetchAttendanceCsv, requestErrorMessage } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { saveBlob } from "../../lib/download";
+import { formatAnswerValue } from "../../lib/eventQuestions";
 import { offerDeadlineText, ordinal } from "../../lib/waitlist";
-import type { Attendance, CampusEvent, Registration } from "../../types";
+import type { Attendance, CampusEvent, Registration, RegistrationAnswer } from "../../types";
 import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -22,6 +23,51 @@ import { Modal } from "../common/Modal";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
 import { Tabs, tabPanelProps } from "../common/Tabs";
+
+/** Props for {@link RosterAnswers}. */
+interface RosterAnswersProps {
+  /** The answers the attendee gave, in question order. */
+  answers: RegistrationAnswer[];
+  /** The attendee's name, for the button's accessible name. */
+  name: string;
+}
+
+/**
+ * A compact disclosure under an attendee's name that lists their answers to the event's questions.
+ * It is the only place answers are shown, and only to officers. The panel stays in the page when
+ * closed, so the button's `aria-controls` always points at it.
+ *
+ * @param props - The answers and the attendee's name.
+ * @returns The disclosure button and its panel.
+ */
+const RosterAnswers: React.FC<RosterAnswersProps> = ({ answers, name }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const panelId = useId();
+  return (
+    <div className="mt-1">
+      <Button
+        size="sm"
+        variant="tertiary"
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        onClick={() => setIsOpen((open) => !open)}
+      >
+        Answers
+        <span className="sr-only"> from {name}</span>
+      </Button>
+      <dl id={panelId} hidden={!isOpen} className="mt-1 space-y-1 text-small">
+        {answers.map((answer) => (
+          <div key={answer.question} className="flex flex-wrap gap-x-2">
+            <dt className="text-muted">{answer.label}</dt>
+            <dd className="min-w-0 break-words text-text">
+              {formatAnswerValue(answer.kind, answer.value)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+};
 
 export interface OfficerRosterModalProps {
   event: CampusEvent | null;
@@ -226,7 +272,17 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
       key: "name",
       header: "Attendee",
       rowHeader: true,
-      cell: (row) => row.user.display_name || "Campus attendee",
+      cell: (row) => {
+        const name = row.user.display_name || "Campus attendee";
+        return (
+          <div className="min-w-0">
+            <span>{name}</span>
+            {row.answers && row.answers.length > 0 && (
+              <RosterAnswers answers={row.answers} name={name} />
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "joined",
@@ -280,14 +336,19 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
       rowHeader: true,
       sortValue: (row) => row.name,
       cell: (row) => (
-        <span className="inline-flex flex-wrap items-center gap-2">
-          {row.name}
-          {row.attendee.user.is_staff && (
-            <Badge variant="admin" size="sm">
-              Staff
-            </Badge>
+        <div className="min-w-0">
+          <span className="inline-flex flex-wrap items-center gap-2">
+            {row.name}
+            {row.attendee.user.is_staff && (
+              <Badge variant="admin" size="sm">
+                Staff
+              </Badge>
+            )}
+          </span>
+          {row.attendee.answers && row.attendee.answers.length > 0 && (
+            <RosterAnswers answers={row.attendee.answers} name={row.name} />
           )}
-        </span>
+        </div>
       ),
     },
     {
