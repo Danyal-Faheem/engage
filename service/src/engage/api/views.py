@@ -1998,6 +1998,34 @@ class EventViewSet(viewsets.ModelViewSet):
         attendance = check_in_registration(user, reg)
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
+    @action(detail=True, methods=["post"], url_path="remove-registration")
+    def remove_registration(self, request: Request, pk: str | None = None) -> Response:
+        """Remove another person's registration, waitlist place or offer (event managers only).
+
+        Args:
+            request: The incoming HTTP request; body carries registration_id.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the cancelled registration.
+
+        Raises:
+            ValidationError: If registration_id is missing.
+            NotFound: If the registration does not belong to this event.
+        """
+        if not isinstance(request.data, dict):
+            raise ValidationError("Expected a JSON object in request body.")
+        registration_id = request.data.get("registration_id")
+        if not registration_id:
+            raise ValidationError("registration_id is required.")
+        user = cast(User, request.user)
+        event = self.get_object()
+        reg = Registration.objects.filter(pk=registration_id, event=event).first()
+        if reg is None:
+            raise NotFound("Registration not found.")
+        cancelled = cancel_registration(user, reg)
+        return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
+
     @action(detail=True, methods=["post"], url_path="void-attendance")
     def void_attendance_action(self, request: Request, pk: str | None = None) -> Response:
         """Void the attendance of a registration (event managers only).

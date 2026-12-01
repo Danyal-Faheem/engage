@@ -18,6 +18,7 @@ from engage.events.services import (
     publish_event,
     register_for_event,
     rotate_calendar_feed_token,
+    waitlist_position,
 )
 from engage.organizations.models import Organization
 
@@ -295,3 +296,53 @@ def test_calendar_feed_leaves_out_waiting_and_offered_events(
 
     assert feed.status_code == 200
     assert "Chess social" not in feed.content.decode()
+
+
+@pytest.mark.django_db
+def test_manager_can_remove_a_waiting_person_but_a_learner_cannot_remove_another(
+    staff: User, club: Organization, learners: list[User]
+) -> None:
+    event = _event(staff, club)
+    register_for_event(event, learners[0])
+    register_for_event(event, learners[1])
+    register_for_event(event, learners[2])
+    first_waiting = Registration.objects.get(event=event, user=learners[1])
+
+    refused = _client(learners[2]).post(
+        f"/api/v1/events/{event.pk}/remove-registration/",
+        {"registration_id": str(first_waiting.pk)},
+        format="json",
+    )
+    assert refused.status_code == 403
+    assert Registration.objects.get(pk=first_waiting.pk).status == "waitlisted"
+
+    removed = _client(staff).post(
+        f"/api/v1/events/{event.pk}/remove-registration/",
+        {"registration_id": str(first_waiting.pk)},
+        format="json",
+    )
+
+    assert removed.status_code == 200
+    assert removed.json()["status"] == "cancelled"
+    assert waitlist_position(Registration.objects.get(event=event, user=learners[2])) == 1
+
+
+@pytest.mark.django_db
+def test_remove_registration_validates_input_and_scope(
+    staff: User, club: Organization, learners: list[User]
+) -> None:
+    event = _event(staff, club)
+    other = _event(staff, club)
+    seat = register_for_event(other, learners[0])
+
+    missing = _client(staff).post(
+        f"/api/v1/events/{event.pk}/remove-registration/", {}, format="json"
+    )
+    assert missing.status_code == 400
+
+    wrong_event = _client(staff).post(
+        f"/api/v1/events/{event.pk}/remove-registration/",
+        {"registration_id": str(seat.pk)},
+        format="json",
+    )
+    assert wrong_event.status_code == 404
