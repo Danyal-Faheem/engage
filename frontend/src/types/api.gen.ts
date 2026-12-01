@@ -2828,6 +2828,16 @@ export interface components {
       readonly sort: number;
       readonly is_primary_contact: boolean;
       readonly handover_notes: string;
+      /**
+       * @description Report whether the requesting user currently holds this position.
+       *
+       *     Args:
+       *         obj: The position, annotated by the list query with ``held_by_me``.
+       *
+       *     Returns:
+       *         True when the viewer holds the seat as an active officer.
+       */
+      readonly held_by_me: boolean;
     };
     /** @description Input for adding an officer position. */
     OfficerPositionWrite: {

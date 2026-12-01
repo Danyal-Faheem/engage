@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -1252,16 +1252,31 @@ _POSITION_ARCHIVED_REFUSAL = "Archived clubs cannot change officer positions."
 _POSITION_STAFF_FIELDS = frozenset({"title", "sort", "is_primary_contact"})
 
 
-def list_officer_positions(organization: Organization) -> QuerySet[OfficerPosition]:
-    """Return a club's officer positions in display order.
+def list_officer_positions(
+    organization: Organization, *, viewer: User
+) -> QuerySet[OfficerPosition]:
+    """Return a club's officer positions in display order, flagging the viewer's own seats.
 
     Args:
         organization: The club.
+        viewer: The user reading the list. ``held_by_me`` is true for a position the viewer
+            currently holds as an active officer.
 
     Returns:
-        QuerySet of positions ordered by sort order, then title.
+        QuerySet of positions ordered by sort order, then title, each annotated with
+        ``held_by_me``.
     """
-    return OfficerPosition.objects.filter(organization=organization).order_by("sort", "title", "id")
+    held = Membership.objects.filter(
+        position=OuterRef("pk"),
+        user=viewer,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+    )
+    return (
+        OfficerPosition.objects.filter(organization=organization)
+        .annotate(held_by_me=Exists(held))
+        .order_by("sort", "title", "id")
+    )
 
 
 def _require_club_positions(organization: Organization) -> None:

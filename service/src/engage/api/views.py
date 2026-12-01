@@ -2101,21 +2101,24 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         raise MethodNotAllowed(request.method or "")
 
-    def _position_in(self, org: Organization, position_id: str | None) -> OfficerPosition:
-        """Find one of the club's officer positions by id.
+    def _position_in(
+        self, org: Organization, position_id: str | None, *, viewer: User
+    ) -> OfficerPosition:
+        """Find one of the club's officer positions by id, flagged for the viewer.
 
         Args:
             org: The club the position must belong to.
             position_id: The position's primary key from the URL.
+            viewer: The user making the request.
 
         Returns:
-            The matching OfficerPosition.
+            The matching OfficerPosition, annotated with ``held_by_me``.
 
         Raises:
             NotFound: If the club has no position with that id.
         """
         position = (
-            OfficerPosition.objects.filter(pk=position_id, organization=org).first()
+            list_officer_positions(org, viewer=viewer).filter(pk=position_id).first()
             if position_id is not None
             else None
         )
@@ -2142,7 +2145,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         org = self.get_object()
         if not can_manage_organization(user, org):
             raise PermissionDenied("Only officers and campus staff can see officer positions.")
-        return Response(OfficerPositionSerializer(list_officer_positions(org), many=True).data)
+        return Response(
+            OfficerPositionSerializer(list_officer_positions(org, viewer=user), many=True).data
+        )
 
     @positions.mapping.post
     @extend_schema(
@@ -2164,7 +2169,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         serializer = OfficerPositionWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         position = create_officer_position(user, org, **serializer.validated_data)
-        return Response(OfficerPositionSerializer(position).data, status=status.HTTP_201_CREATED)
+        fresh = self._position_in(org, str(position.pk), viewer=user)
+        return Response(OfficerPositionSerializer(fresh).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
         request=OfficerPositionEditSerializer,
@@ -2191,11 +2197,12 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         org = self.get_object()
-        position = self._position_in(org, position_id)
+        position = self._position_in(org, position_id, viewer=user)
         serializer = OfficerPositionEditSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        updated = update_officer_position(user, position, **serializer.validated_data)
-        return Response(OfficerPositionSerializer(updated).data)
+        update_officer_position(user, position, **serializer.validated_data)
+        fresh = self._position_in(org, position_id, viewer=user)
+        return Response(OfficerPositionSerializer(fresh).data)
 
     @extend_schema(responses={204: None})
     @update_position.mapping.delete
@@ -2214,7 +2221,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         user = cast(User, request.user)
         org = self.get_object()
-        delete_officer_position(user, self._position_in(org, position_id))
+        delete_officer_position(user, self._position_in(org, position_id, viewer=user))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _target_membership(self, request: Request, org: Organization) -> Membership:

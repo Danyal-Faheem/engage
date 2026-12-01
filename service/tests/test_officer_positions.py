@@ -497,3 +497,30 @@ def test_admin_cannot_retitle_a_seated_officer_away_from_its_position(
         officer_title="President",
     )
     assert unchanged.position == president
+
+
+@pytest.mark.django_db
+def test_positions_flag_only_the_seat_the_viewer_holds(
+    api: APIClient,
+    staff: User,
+    club: Organization,
+    officer: User,
+    president: OfficerPosition,
+) -> None:
+    create_officer_position(staff, club, title="Treasurer", sort=2)
+    _hold(officer, club, president)
+
+    listed = api.get(_positions_url(club), **auth_header_for_user(officer)).json()
+    flags = {row["title"]: row["held_by_me"] for row in listed}
+    assert flags == {"President": True, "Treasurer": False}
+
+    staff_view = api.get(_positions_url(club), **auth_header_for_user(staff)).json()
+    assert {row["held_by_me"] for row in staff_view} == {False}
+
+    renamed = api.patch(
+        _position_url(club, president),
+        {"handover_notes": "Ask the treasurer first."},
+        format="json",
+        **auth_header_for_user(officer),
+    ).json()
+    assert renamed["held_by_me"] is True

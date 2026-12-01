@@ -1476,10 +1476,23 @@ class OfficerAppointSerializer(serializers.Serializer[dict[str, Any]]):
 class OfficerPositionSerializer(serializers.ModelSerializer):
     """Read shape of an officer position, with its handover notes."""
 
+    held_by_me = serializers.SerializerMethodField()
+
     class Meta:
         model = OfficerPosition
-        fields = ("id", "title", "sort", "is_primary_contact", "handover_notes")
+        fields = ("id", "title", "sort", "is_primary_contact", "handover_notes", "held_by_me")
         read_only_fields = fields
+
+    def get_held_by_me(self, obj: OfficerPosition) -> bool:
+        """Report whether the requesting user currently holds this position.
+
+        Args:
+            obj: The position, annotated by the list query with ``held_by_me``.
+
+        Returns:
+            True when the viewer holds the seat as an active officer.
+        """
+        return bool(getattr(obj, "held_by_me", False))
 
 
 class OfficerPositionWriteSerializer(serializers.Serializer[dict[str, Any]]):
