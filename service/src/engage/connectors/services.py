@@ -907,6 +907,7 @@ def _failed_since(cutoff: datetime.datetime) -> Exists:
 
 # Upper bound for SyncJob.error_detail, matching its CharField(max_length=500).
 SYNC_ERROR_DETAIL_MAX_LENGTH = 500
+SYNC_SUPERSEDED_DETAIL = "Superseded by a newer queued job."
 # Stored on a job whose claim expired while a worker was running it.
 HUNG_JOB_DETAIL = "claim expired before the job finished; the worker stopped mid-job"
 
@@ -1136,8 +1137,9 @@ def _has_queued_sibling(job: SyncJob) -> bool:
 def _supersede(job: SyncJob, now: datetime.datetime) -> None:
     """Mark a failing job as superseded by a newer queued job for the same target.
 
-    The job keeps its real error code, so the cause (for example auth_failed) is not hidden. The
-    SKIPPED status alone records that a newer job replaces it.
+    The job keeps its real error code, so the cause (for example auth_failed) is not hidden. Its
+    error detail is prefixed with a note, so a skipped job reads as superseded and not as a fault
+    that was handled.
 
     Args:
         job: Job to mark SKIPPED. Its counters and error fields are already set.
@@ -1145,6 +1147,8 @@ def _supersede(job: SyncJob, now: datetime.datetime) -> None:
     """
     job.status = SyncJob.Status.SKIPPED
     job.finished_at = now
+    detail = f"{SYNC_SUPERSEDED_DETAIL} {job.error_detail}".strip()
+    job.error_detail = detail[:SYNC_ERROR_DETAIL_MAX_LENGTH]
 
 
 def _requeue(job: SyncJob, now: datetime.datetime) -> bool:

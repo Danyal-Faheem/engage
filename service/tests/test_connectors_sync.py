@@ -1132,6 +1132,30 @@ def _commit_queued_job_from_another_connection(
     assert not errors, errors
 
 
+@pytest.mark.django_db
+def test_superseded_job_keeps_its_error_and_says_why(connector: Connector, course: Course) -> None:
+    """A superseded job keeps its real error code and detail, and notes why it was skipped."""
+    from engage.connectors.services import _supersede
+
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=timezone.now(),
+        error_code="auth_failed",
+        error_detail="HTTP 401 from the course endpoint",
+    )
+    now = timezone.now()
+
+    _supersede(job, now)
+
+    assert job.status == SyncJob.Status.SKIPPED
+    assert job.finished_at == now
+    assert job.error_code == "auth_failed"
+    assert job.error_detail == "Superseded by a newer queued job. HTTP 401 from the course endpoint"
+
+
 @pytest.mark.django_db(transaction=True)
 def test_failure_requeue_that_loses_a_race_to_a_queued_insert_is_superseded(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
@@ -1422,9 +1446,7 @@ def test_first_login_inside_the_debounce_gets_space_memberships_after_the_queued
     with django_capture_on_commit_callbacks(execute=True):
         user = resolve_provider_user(
             connector.login_provider,
-            Profile(
-                external_user_id="201", username="dana", email="dana@example.edu", name="Dana"
-            ),
+            Profile(external_user_id="201", username="dana", email="dana@example.edu", name="Dana"),
         )
 
     assert claim_next_job("worker-test", now=timezone.now()) is None
