@@ -9,6 +9,9 @@ and per-stage open items; this file records where work currently stands and how 
   Stage 10 and CI fixes). Stages 0–8 plus **Stage 9 (Canvas Integration)** and **Stage 10
   (Institutional SAML 2.0 & Generic OIDC Login Providers)** are implemented, reviewed, and
   verified on `main`.
+- **Phase C (post-implementation features) is built on the local `phase-c` branch**
+  (code at `44f523c`, not pushed). Its release gate passed on 2026-12-01; receipts and follow-ups
+  are in `IMPLEMENTATION_PLAN.md` under "Phase C". **Phase D is next.**
 - **Stages 0, 1, 2, 4, 6, 8, 9, and 10 are DONE. Stages 3, 5, and 7 remain PARTIAL** until
   live external staging tests, HTTPS remote install, and `v0.1.0` final release gates close.
 - **Preparing pre-release `v0.1.0-rc.2` (version bumped from `0.1.0-rc.1` to `0.1.0-rc.2`):**

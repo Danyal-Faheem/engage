@@ -3024,6 +3024,101 @@ equating upstream IDs or breaking multi-context `SameSite=Lax` sessions.
 
 ---
 
+## Phase C (post-implementation) — BUILT on local branch `phase-c` (2026-12-01)
+
+**Goal:** Ship the post-Stage-10 student and officer features on a local branch. Not pushed; no CI
+run and no tags. Code at `44f523c`.
+
+### Features
+
+- **C1 Waitlists:** full events take a waitlist with offers; a student sees their place and can
+  leave it; officers see waitlisted students on the roster's Waitlist tab.
+- **C2 Recurring events:** rule-based series; "this and following" split; series dates start as
+  drafts and "Publish all dates" publishes the upcoming ones.
+- **C3 QR check-in:** officer "Present" screen with a room code; the check-in PIN is hidden until
+  "Show PIN" is tapped.
+- **C4 Media upload:** club logo and cover images, re-encoded to WebP; `filesystem` or `s3` storage.
+- **C5 Notifications and reminders:** inbox and email notices for event changes, 24-hour and 1-hour
+  reminders (fixed windows, not settings), one-click unsubscribe, and notification preferences.
+- **C6 Announcements:** club announcements for all active members or for officers only, with inbox
+  and email fan-out.
+- **C7 Calendar feed polish:** feed links kept encrypted so My activity can show them again; public
+  campus and club feeds behind `ENGAGE_PUBLIC_CALENDAR`.
+- **C8 Follow, interest, filters and search:** follow clubs, mark interest in events, list filters,
+  and PostgreSQL full-text plus contains search.
+
+### Decisions (owner can veto)
+
+- Series split ("this and following") pairs dates by their position in the rule; registrants on a
+  moved date move with it and get the update notice.
+- Series dates are created as drafts; "Publish all dates" publishes upcoming drafts.
+- Check-in PIN hidden on the Present screen until the officer taps "Show PIN".
+- Room codes up to about 5 minutes old answer "expired" and do not count toward the event lockout.
+- Search: PostgreSQL full-text computed on the fly plus contains match; no `unaccent`, no GIN index,
+  no stored vector (no extension migrations). Accented and unaccented spellings do not match.
+- S3 media keeps the default `file_overwrite` (content-hash names); the purge skips files another
+  row uses.
+- Compose now requires `ENGAGE_SECRETS_KEY` (fails before start).
+- Follow is clubs only; followers hear about campus-audience events of listed active clubs.
+- Public calendar feeds are off unless `ENGAGE_PUBLIC_CALENDAR=1`.
+
+### Verification receipts (2026-12-01, at `44f523c`)
+
+- `make lint`, `make typecheck` (235 files), `make test` (SQLite) `2376 passed,
+  44 skipped`; `make test-postgres` (PostgreSQL 16) `2420 passed`; `make frontend-qa` (Biome 143 files,
+  Vitest `332` tests, `tsc -b` and `vite build`); `make frontend-api-check`; `uv lock --check`;
+  `migrate --check`; `makemigrations --check --dry-run` (`No changes detected`); `make tutor-plugin`.
+  All exited 0.
+- Upgrade from release candidate `2b6efcb` to HEAD on a fresh PostgreSQL 16 database: every seeded
+  row count unchanged and `migrate --check` passed. Run through a wrapper because the script's
+  default baseline guard rejects any baseline with connectors migrations (see follow-ups).
+- Playwright Chromium (`--project=chromium`, three shards): `232 passed`, no retries needed.
+  WebKit (three shards): `173 passed`, `59 skipped` by design (Chromium-only specs and visual
+  baselines).
+
+### Follow-ups (medium and low, not fixed)
+
+Platform:
+- Announcement fan-out holds the Announcement row lock in one transaction; removal and edit wait
+  behind a very large fan-out (batch it later).
+- Unattached uploads are publicly served for up to 30 days; the upload size check runs after body
+  parse; deleting a `MediaAsset` in admin leaves its file; the notification purge has no
+  `created_at` index, and `ReminderDispatch` rows are never purged.
+- Emails have no visible unsubscribe or manage link in the body (header only).
+- Narrow races: an email already RUNNING when an announcement is removed can still send;
+  `_send_reminder` is unlocked (cancel or reschedule racing the worker can send one stale reminder);
+  truly concurrent new-event fan-outs can duplicate inbox rows (emails dedupe).
+Events:
+- Editing a single series date through the plain event edit or admin does not mark it detached.
+- Capacity can be lowered below REGISTERED + OFFERED seats.
+- Waitlisted or offered people get a CANCELLED entry in their personal feed when the event is
+  cancelled.
+- No notice when an officer removes someone from the waitlist or an offer expires; no notice when
+  an offer deadline is clamped to a moved start.
+- Split edge cases: a kept registered leftover can share an instant with a moved date; a deleted
+  draft slot can be re-created by a later split; cancelled dates outside a shortened rule can be
+  re-created by a later, longer split; "cancel this event" still works on a started date.
+- Unregistered published dates are deleted on split or cancel (they vanish from subscribed
+  calendars).
+- Draft series dates cannot be cancelled from the UI; no edit-event screen exists in the frontend
+  (scope choice only on cancel).
+- Deactivated (not erased) users keep their waitlist place.
+- Migration `events/0008` stops an upgrade when plaintext PINs exist and no `ENGAGE_SECRETS_KEY` is
+  set (deliberate, documented).
+C7 and C8:
+- Tutor's bundled Caddy logs full feed URLs (README has a filter snippet; not automated).
+- Feed tokens created before C7 need "create a new link" to be shown again.
+- No date-range picker UI (the API supports `from` and `to`).
+Tests and tooling:
+- Club-profile visual baselines load external Unsplash images.
+- Intermittent 5-second heading timeouts in visual accessibility checks were seen during fix runs
+  (none in the 2026-12-01 gate run).
+- `service/scripts/verify_upgrade.py` defaults to baseline `238bfa6`, which predates Stage 6. Its
+  guard requires the baseline to have no connectors migrations, so a post-Stage-6 baseline such as
+  `2b6efcb` is rejected. The 2026-12-01 run used a scratchpad wrapper that relaxed only that guard.
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
 **R1 — Course-aware layer.** DONE as **Stage 6** above.
