@@ -275,24 +275,24 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
     if event is None or event.status != Event.Status.PUBLISHED:
         return
     organization = event.organization
-    recipients = Q(
+    audience = Q(
         pk__in=Membership.objects.filter(
             organization=organization, state=Membership.State.ACTIVE
         ).values("user_id")
     )
     if _followers_hear_about(event):
-        recipients |= Q(pk__in=Follow.objects.filter(organization=organization).values("user_id"))
-    members = User.objects.filter(
-        recipients,
+        audience |= Q(pk__in=Follow.objects.filter(organization=organization).values("user_id"))
+    recipients = User.objects.filter(
+        audience,
         is_active=True,
         deleted_at__isnull=True,
     )
     actor_id = payload.get("actor_id")
     if actor_id:
-        members = members.exclude(pk=actor_id)
+        recipients = recipients.exclude(pk=actor_id)
     with transaction.atomic():
         notify_queryset(
-            members,
+            recipients,
             NotificationKind.NEW_EVENT,
             title=f"New event from {organization.name}: {event.title}",
             body=f"{event.title} ({event.starts_at.isoformat()}).",
