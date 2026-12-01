@@ -121,6 +121,18 @@ The outbox worker sends email over SMTP. In `dev` and `local`, the `engage` and 
 
 ---
 
+## Web push
+
+Web push is off until the three `ENGAGE_VAPID_*` values are set. Create a key pair on the running Engage container, then save the two keys:
+
+```bash
+tutor local exec engage python service/manage.py engage_generate_vapid_keys
+tutor config save --set ENGAGE_VAPID_PUBLIC_KEY=<public key> --set ENGAGE_VAPID_PRIVATE_KEY=<private key>
+tutor local launch
+```
+
+The plugin does not generate the pair itself, so the keys are an explicit operator step. The private key lands in `config.yml` and in the rendered compose files, the same as `SMTP_PASSWORD`; back `config.yml` up with the database. Browsers subscribe only over HTTPS, and on iPhone and iPad a learner must add Engage to the Home Screen first. Changing the key pair makes each device allow push again on its next visit.
+
 ## Showcase Demo Course
 
 The plugin includes a ready-to-run demo course (`course-v1:Engage+ENG101+Demo`) pre-configured with:
@@ -158,6 +170,9 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_BRAND_PRIMARY_COLOR` | `""` | Institution colour as `#RRGGBB`; empty keeps the preset colour. Tip: Open edX operators can set this to their `INDIGO_PRIMARY_COLOR`. It is not defaulted to it, because Indigo may not be installed. Invalid values are ignored by the service with a logged warning. |
 | `ENGAGE_BRAND_LOGO_URL` | `""` | Header logo: an `https://` URL or a same-origin path. Empty shows `ENGAGE_BRAND_NAME` as text. The service sends no `img-src` policy, so any https host works. |
 | `ENGAGE_BRAND_NAME` | `Engage` | Header text and the logo's alt text. |
+| `ENGAGE_VAPID_PUBLIC_KEY` | `""` | Web Push public key, rendered on `engage` and `engage-worker`. Empty keeps push off. See "Web push" below. |
+| `ENGAGE_VAPID_PRIVATE_KEY` | `""` | Web Push private key, rendered on `engage` and `engage-worker`. Secret, written into the compose files like `SMTP_PASSWORD`. |
+| `ENGAGE_VAPID_SUBJECT` | `mailto:{{ CONTACT_EMAIL }}` | Contact URL sent to the push services with each push. |
 | `ENGAGE_PUBLIC_CALENDAR` | `false` | Serves the campus-wide and per-club calendar feeds without a sign-in when `true`. Rendered as `ENGAGE_PUBLIC_CALENDAR=1` on `engage` in `local`. Only published, listed, campus-audience events that have not ended appear. See the Calendar feeds section of the main README. |
 | `ENGAGE_TRUSTED_PROXY_COUNT` | `1` | `X-Forwarded-For` entries between clients and Engage, Tutor's Caddy included. Rendered on `engage` and `engage-worker` in `local`. `1` is right for the default Caddy edge; with `ENABLE_WEB_PROXY=false`, add one per proxy in front of Caddy. See [Reverse proxies](#reverse-proxies-and-engage_trusted_proxy_count). |
 | `ENGAGE_LTI_CLIENT_ID` | Random per install (`{{ 32\|random_string }}`) | LTI 1.3 Client ID registered with Open edX. |

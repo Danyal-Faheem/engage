@@ -296,6 +296,9 @@ All settings are driven via environment variables.
 | `ENGAGE_SPA_DIR` | Path | `""` | Optional path to a pre-built SPA directory (`index.html` + `assets/`) used as a fallback when `frontend/dist` is absent (for example, `/app/spa` inside the Docker image). |
 | `ENGAGE_THEME_PRESET` | String | `neutral` | Optional UI theme preset override (`neutral`, `openedx`, `moodle`, `canvas`). Defaults to auto-detection from enabled connectors or `neutral`. |
 | `ENGAGE_BRAND_NAME` | String | `Engage` | Institution brand name displayed in the header, login page, and accessibility statement. |
+| `ENGAGE_VAPID_PUBLIC_KEY` | String | `""` | Web Push public key (P-256, base64url). Set together with the private key and subject, or push stays off. Generate a pair with `manage.py engage_generate_vapid_keys`. Browsers subscribe with it; it is not secret. |
+| `ENGAGE_VAPID_PRIVATE_KEY` | String | `""` | Web Push private key (base64url scalar). **Secret.** Changing the pair makes every device allow push again on its next visit. |
+| `ENGAGE_VAPID_SUBJECT` | String | `""` | Contact for the push services, `mailto:` or `https:` URL, sent in each push. Required with the keys. |
 | `ENGAGE_BRAND_PRIMARY_COLOR` | Hex color | `""` | Optional `#RRGGBB` primary brand color override (checked for contrast at startup/resolve). |
 | `ENGAGE_BRAND_LOGO_URL` | URL/Path | `""` | Optional `https://` URL or `/static/...` path to an institution logo displayed in the header. |
 | `ENGAGE_LTI_VALIDATOR` | String | `pyjwt` | Inbound LTI 1.3 `id_token` validator mode: `pyjwt` (native PyJWT validator, default), `dual` (validates with PyJWT and shadow-logs any PyLTI1p3 discrepancies), or `pylti1p3` (legacy rollback). |

@@ -704,6 +704,37 @@ def test_brand_values_dollar_signs_are_escaped_for_compose(tutor_config, templat
     assert env_vars[key] == "a$$b"
 
 
+def test_vapid_settings_default_to_push_off(tutor_config):
+    _, _, config = tutor_config
+
+    assert config["ENGAGE_VAPID_PUBLIC_KEY"] == ""
+    assert config["ENGAGE_VAPID_PRIVATE_KEY"] == ""
+    assert config["ENGAGE_VAPID_SUBJECT"].startswith("mailto:")
+
+
+@pytest.mark.parametrize(
+    "template",
+    [("local", "docker-compose.yml"), ("dev", "docker-compose.yml")],
+)
+@pytest.mark.parametrize("service", ["engage", "engage-worker"])
+def test_vapid_settings_reach_the_web_and_worker_services(tutor_config, template, service):
+    """The web app builds push jobs and the worker sends them, so both need the keys."""
+    _, env, config = tutor_config
+    config = {
+        **config,
+        "ENGAGE_VAPID_PUBLIC_KEY": "BPub-_key",
+        "ENGAGE_VAPID_PRIVATE_KEY": "priv_-key",
+        "ENGAGE_VAPID_SUBJECT": "mailto:ops@example.edu",
+    }
+
+    document = yaml.safe_load(env.render_file(config, *template))
+    env_vars = document["services"][service]["environment"]
+
+    assert env_vars["ENGAGE_VAPID_PUBLIC_KEY"] == "BPub-_key"
+    assert env_vars["ENGAGE_VAPID_PRIVATE_KEY"] == "priv_-key"
+    assert env_vars["ENGAGE_VAPID_SUBJECT"] == "mailto:ops@example.edu"
+
+
 def test_brand_env_is_empty_by_default_and_not_derived_from_indigo(tutor_config):
     _, env, config = tutor_config
 
