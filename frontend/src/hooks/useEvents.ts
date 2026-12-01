@@ -40,6 +40,14 @@ export interface UseEventsOptions {
   context?: string;
   /** Optional hosting organization UUID, used by course space profiles. */
   organization?: string;
+  /** Search text, matched against event titles and descriptions. */
+  q?: string;
+  /** Only events in the next seven days. */
+  thisWeek?: boolean;
+  /** Only events of clubs the student follows. */
+  following?: boolean;
+  /** Only events the student marked interested. */
+  interested?: boolean;
 }
 
 /**
@@ -50,10 +58,21 @@ export interface UseEventsOptions {
 export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "past" = {}) {
   const normalizedOptions: UseEventsOptions =
     typeof options === "string" ? { tab: options } : options;
-  const { tab = "upcoming", category, audience, context, organization } = normalizedOptions;
+  const {
+    tab = "upcoming",
+    category,
+    audience,
+    context,
+    organization,
+    q,
+    thisWeek,
+    following,
+    interested,
+  } = normalizedOptions;
+  const discovery = { q, thisWeek, following, interested };
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
-    queryKey: ["events", { tab, category, audience, context, organization }],
+    queryKey: ["events", { tab, category, audience, context, organization, ...discovery }],
     queryFn: ({ pageParam, signal }) =>
       api.events.list({
         page: typeof pageParam === "number" ? pageParam : 1,
@@ -62,6 +81,7 @@ export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "pas
         audience,
         context,
         organization,
+        discovery,
         signal,
       }),
     initialPageParam: 1,
@@ -146,6 +166,21 @@ export function useRsvpEvent() {
   return useMutation({
     mutationFn: (eventId: string) => api.events.rsvp(eventId),
     onSuccess: () => invalidateSeatQueries(queryClient),
+  });
+}
+
+/**
+ * Mutation hook for marking an event "Interested" or clearing the mark. It is a personal bookmark:
+ * it does not register the student and sends no notice.
+ */
+export function useSetEventInterest() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ eventId, interested }: { eventId: string; interested: boolean }) =>
+      api.events.setInterest(eventId, interested),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
   });
 }
 

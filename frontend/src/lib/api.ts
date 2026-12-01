@@ -45,6 +45,7 @@ import type {
   UserMe,
   UserPreferences,
 } from "../types";
+import { type EventDiscoveryFilters, eventDiscoveryParams } from "./eventFilters";
 
 /**
  * Reads the Django CSRF token from the `engage_csrftoken` cookie.
@@ -405,14 +406,14 @@ export const api = {
   organizations: {
     list: async (params?: {
       page?: number;
-      search?: string;
+      q?: string;
       category?: OrganizationCategory;
       context?: string;
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<Organization>> => {
       const query = new URLSearchParams();
       if (params?.page) query.set("page", String(params.page));
-      if (params?.search) query.set("search", params.search);
+      if (params?.q?.trim()) query.set("q", params.q.trim());
       if (params?.category) query.set("category", params.category);
       if (params?.context) query.set("context", params.context);
       const qs = query.toString() ? `?${query.toString()}` : "";
@@ -489,6 +490,19 @@ export const api = {
 
     join: async (idOrSlug: string): Promise<Membership> => {
       return request<Membership>(`/api/v1/organizations/${idOrSlug}/join/`, { method: "POST" });
+    },
+
+    /**
+     * Follows a club without joining it, or stops following it. Repeating either call is safe.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param follow - True to follow, false to stop following.
+     * @returns Whether the caller follows the club after the call.
+     */
+    follow: async (idOrSlug: string, follow: boolean): Promise<{ is_following: boolean }> => {
+      return request<{ is_following: boolean }>(`/api/v1/organizations/${idOrSlug}/follow/`, {
+        method: follow ? "POST" : "DELETE",
+      });
     },
 
     leave: async (idOrSlug: string): Promise<Membership> => {
@@ -586,6 +600,8 @@ export const api = {
       audience?: EventAudience;
       context?: string;
       organization?: string;
+      /** Search, This week, Following and Interested, as built by `eventDiscoveryParams`. */
+      discovery?: EventDiscoveryFilters;
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<CampusEvent>> => {
       const query = new URLSearchParams();
@@ -595,9 +611,25 @@ export const api = {
       if (params?.audience) query.set("audience", params.audience);
       if (params?.context) query.set("context", params.context);
       if (params?.organization) query.set("organization", params.organization);
+      eventDiscoveryParams(params?.discovery ?? {}).forEach((value, key) => {
+        query.set(key, value);
+      });
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<PaginatedResponse<CampusEvent>>(`/api/v1/events/${qs}`, {
         signal: params?.signal,
+      });
+    },
+
+    /**
+     * Marks an event as interested, or clears the mark. This is a bookmark, not an RSVP.
+     *
+     * @param id - Event UUID.
+     * @param interested - True to mark, false to clear.
+     * @returns Whether the caller marked the event interested after the call.
+     */
+    setInterest: async (id: string, interested: boolean): Promise<{ is_interested: boolean }> => {
+      return request<{ is_interested: boolean }>(`/api/v1/events/${id}/interest/`, {
+        method: interested ? "POST" : "DELETE",
       });
     },
 

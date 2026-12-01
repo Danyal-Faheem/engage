@@ -24,8 +24,8 @@ import { useAuth } from "./useAuth";
  * Filter and search options for the organizations infinite query.
  */
 export interface UseOrganizationsOptions {
-  /** Optional search query filtering names and taglines. */
-  search?: string;
+  /** Optional search text, matched against club names and descriptions. */
+  q?: string;
   /** Optional backend category filter (e.g. 'engineering_tech', 'academic'). */
   category?: OrganizationCategory;
   /** Optional LTI course context identifier. */
@@ -39,14 +39,14 @@ export interface UseOrganizationsOptions {
  * @returns TanStack Infinite Query result with paginated organizations.
  */
 export function useOrganizations(options: UseOrganizationsOptions = {}) {
-  const { search, category, context } = options;
+  const { q, category, context } = options;
 
   return useInfiniteQuery<PaginatedResponse<Organization>>({
-    queryKey: ["organizations", { search, category, context }],
+    queryKey: ["organizations", { q, category, context }],
     queryFn: ({ pageParam, signal }) =>
       api.organizations.list({
         page: typeof pageParam === "number" ? pageParam : 1,
-        search,
+        q,
         category,
         context,
         signal,
@@ -130,6 +130,21 @@ export function useJoinOrganization() {
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
       // Officer clubs come from auth/me, so a change to membership refreshes that list too.
       queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for following a club without joining it, or stopping a follow. Repeating a
+ * request is safe, so a double tap cannot create two follows.
+ */
+export function useFollowOrganization() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, follow }: { id: string; follow: boolean }) =>
+      api.organizations.follow(id, follow),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["organizations"] });
     },
   });
 }

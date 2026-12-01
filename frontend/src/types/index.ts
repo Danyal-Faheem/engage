@@ -160,6 +160,8 @@ export interface Organization {
   can_manage?: boolean;
   /** Current user's membership state in this organization. */
   membership_status?: string | null;
+  /** Whether the signed-in student follows this club without being a member. */
+  is_following?: boolean;
   /** ISO 8601 timestamp of creation. */
   created_at?: string;
   /** ISO 8601 timestamp of last update. */
@@ -305,6 +307,8 @@ export interface CampusEvent {
   registration_status?: string | null;
   /** Whether the current authenticated user has an active RSVP. */
   is_registered?: boolean;
+  /** Whether the signed-in student marked this event "Interested" (a bookmark, not an RSVP). */
+  is_interested?: boolean;
   /** Whether the caller can manage the event (staff or org officer). */
   can_manage?: boolean;
   /** Numeric check-in PIN (CHECKIN_PIN_LENGTH digits) visible only to event officers. */

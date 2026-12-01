@@ -3,9 +3,10 @@
  */
 
 import type React from "react";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useOrganizations } from "../../hooks/useOrganizations";
 import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
 import type { OrganizationCategory } from "../../types";
@@ -23,29 +24,22 @@ const SKELETON_SLOTS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
 
 /**
  * Club directory: a "Clubs" title, a search field, a category select and a single-column list.
- * Search is debounced by 250 ms. The list shows each club's status and, where the student can
+ * Search is debounced by 300 ms. The list shows each club's status and, where the student can
  * join, one "Join club" action.
  *
  * @returns The directory page body, including the course recommendations list.
  */
 export const ClubDirectory: React.FC = () => {
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [selectedCategory, setSelectedCategory] = useState<"all" | OrganizationCategory>("all");
   const categoryId = useId();
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(search);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [search]);
 
   const contextId = useCourseContext() ?? undefined;
 
   const { data, isLoading, isError, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } =
     useOrganizations({
-      search: debouncedSearch.trim() || undefined,
+      q: debouncedSearch.trim() || undefined,
       category: selectedCategory === "all" ? undefined : selectedCategory,
       context: contextId,
     });
@@ -64,10 +58,7 @@ export const ClubDirectory: React.FC = () => {
             placeholder="Search clubs"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            onClear={() => {
-              setSearch("");
-              setDebouncedSearch("");
-            }}
+            onClear={() => setSearch("")}
           />
         </search>
 
@@ -144,7 +135,6 @@ export const ClubDirectory: React.FC = () => {
               variant="outline"
               onClick={() => {
                 setSearch("");
-                setDebouncedSearch("");
                 setSelectedCategory("all");
               }}
             >
