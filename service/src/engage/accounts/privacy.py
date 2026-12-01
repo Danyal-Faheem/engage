@@ -60,6 +60,7 @@ from engage.organizations.models import (
     Organization,
     OrganizationApplication,
     OrganizationRenewal,
+    RecordShare,
 )
 from engage.organizations.services import clear_officer_seat, ensure_can_erase_account
 
@@ -92,6 +93,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.ApplicationFounder", "user"): "club_application_founders",
     ("organizations.OrganizationRenewal", "submitted_by"): "club_renewals",
     ("organizations.OrganizationRenewal", "reviewer"): "acted_references.club_renewals_reviewed",
+    # Dates only: the link's token is a bearer credential and is never exported.
+    ("organizations.RecordShare", "user"): "record_shares",
     ("organizations.Membership", "decision_by"): "acted_references.membership_decisions",
     ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
     ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
@@ -147,6 +150,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.ApplicationFounder", "user"): "deleted",
     ("organizations.OrganizationRenewal", "submitted_by"): "kept_anonymized_actor",
     ("organizations.OrganizationRenewal", "reviewer"): "kept_anonymized_actor",
+    ("organizations.RecordShare", "user"): "deleted",
     ("organizations.Membership", "decision_by"): "kept_anonymized_actor",
     ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
@@ -480,6 +484,17 @@ def export_user_data(user: User) -> dict[str, Any]:
             "revoked_at": _iso(tok.revoked_at),
         }
         for tok in CalendarFeedToken.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    # Dates and ids only. The token is what makes a link work, so it is never exported.
+    record_shares = [
+        {
+            "id": str(share.id),
+            "created_at": _iso(share.created_at),
+            "expires_at": _iso(share.expires_at),
+            "revoked_at": _iso(share.revoked_at),
+        }
+        for share in RecordShare.objects.filter(user=user).order_by("created_at", "id")
     ]
 
     launch_grants = [
@@ -853,6 +868,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "reminder_dispatches": reminder_dispatches,
         "course_data": course_data,
         "calendar_feed_tokens": calendar_feed_tokens,
+        "record_shares": record_shares,
         "launch_grants": launch_grants,
         "deep_link_sessions": deep_link_sessions,
         "ags_score_jobs": ags_score_jobs,
@@ -1142,6 +1158,7 @@ def _tombstone_locked_user(
     LTIIdentity.objects.filter(user=locked).delete()
     ProviderAccount.objects.filter(user=locked).delete()
     CalendarFeedToken.objects.filter(user=locked).delete()
+    RecordShare.objects.filter(user=locked).delete()
     CheckInAttempt.objects.filter(user=locked).delete()
     Follow.objects.filter(user=locked).delete()
     EventInterest.objects.filter(user=locked).delete()

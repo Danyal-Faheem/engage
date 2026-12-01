@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import secrets
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -20,6 +21,7 @@ from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
+from engage.events.models import Attendance
 from engage.jobs.services import enqueue
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
@@ -42,6 +44,7 @@ from .models import (
     Organization,
     OrganizationApplication,
     OrganizationRenewal,
+    RecordShare,
     Term,
 )
 
@@ -3941,3 +3944,284 @@ def review_club_renewal(
         email_body=text,
     )
     return locked
+
+
+# Involvement record (E2): a student's clubs and checked-in club events, grouped by academic term.
+
+RECORD_SHARE_EXPIRY_DAYS: tuple[int, ...] = (30, 90, 365)
+MAX_ACTIVE_RECORD_SHARES = 5
+_RECORD_SHARE_REFUSAL = "This account is closed. Erased or inactive users cannot share a record."
+_OTHER_TERM_NAME = "Other"
+
+
+class InvolvementClub(TypedDict):
+    """One club row on an involvement record."""
+
+    organization_name: str
+    organization_slug: str
+    role: str
+    position_title: str
+    status: str
+    joined_on: date
+
+
+class InvolvementEvent(TypedDict):
+    """One checked-in club event on an involvement record."""
+
+    title: str
+    club_name: str
+    club_slug: str
+    starts_on: date
+
+
+class InvolvementTerm(TypedDict):
+    """One term group on an involvement record. ``id`` is None for items outside every term."""
+
+    id: uuid.UUID | None
+    name: str
+    starts_on: date | None
+    ends_on: date | None
+    clubs: list[InvolvementClub]
+    events: list[InvolvementEvent]
+
+
+class InvolvementRecord(TypedDict):
+    """A student's involvement record, grouped by term."""
+
+    display_name: str
+    terms: list[InvolvementTerm]
+
+
+def _record_share_digest(raw_token: str) -> str:
+    """Return the SHA-256 hex digest under which a record share token is stored.
+
+    Args:
+        raw_token: The token as it appears in the link.
+
+    Returns:
+        The 64-character hex digest.
+    """
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _term_for_day(terms: Sequence[Term], day: date) -> Term | None:
+    """Return the term whose inclusive dates contain a day.
+
+    Args:
+        terms: Terms ordered latest start first, the order that ``current_term`` breaks ties in.
+        day: The campus date to place.
+
+    Returns:
+        The first matching term, or None when no term contains the day.
+    """
+    for term in terms:
+        if term.starts_on <= day <= term.ends_on:
+            return term
+    return None
+
+
+def _shared_display_name(user: User) -> str:
+    """Return the name a record shows. It is never the email address.
+
+    Args:
+        user: The record owner.
+
+    Returns:
+        The display name, or a neutral label when the name is blank.
+    """
+    return user.display_name.strip() or "A student"
+
+
+def build_involvement_record(user: User) -> InvolvementRecord:
+    """Build a student's involvement record, grouped by academic term.
+
+    Clubs: active memberships, and memberships that were approved and later left. A withdrawn
+    request never counts, because leaving a pending request also sets the state to left and that
+    row has no approval date. Removed memberships are left out, since a removal is a staff action
+    and the record is shown to others. Course spaces are left out, since they are LMS enrolments
+    and not co-curricular. Archived and inactive clubs stay in: that is history.
+
+    Events: checked-in, non-voided attendance at club events, so a voided check-in never shows.
+
+    Each item goes under the term that holds its date. An active officer goes under the term of
+    its seat when the seat has one. Items outside every term go under "Other", which comes last.
+
+    Args:
+        user: The student whose record is built.
+
+    Returns:
+        The record. Term groups run newest first, and empty groups are left out.
+    """
+    terms = list(Term.objects.order_by("-starts_on", "name", "id"))
+    groups: dict[uuid.UUID | None, InvolvementTerm] = {}
+
+    def group_for(term: Term | None) -> InvolvementTerm:
+        """Return the group for a term, creating it on first use.
+
+        Args:
+            term: The term, or None for items outside every term.
+
+        Returns:
+            The term group, which is shared by every item placed under that term.
+        """
+        key = term.pk if term is not None else None
+        if key not in groups:
+            groups[key] = InvolvementTerm(
+                id=key,
+                name=term.name if term is not None else _OTHER_TERM_NAME,
+                starts_on=term.starts_on if term is not None else None,
+                ends_on=term.ends_on if term is not None else None,
+                clubs=[],
+                events=[],
+            )
+        return groups[key]
+
+    memberships = (
+        Membership.objects.filter(user=user, organization__kind=Organization.Kind.CLUB)
+        .filter(
+            Q(state=Membership.State.ACTIVE)
+            | Q(state=Membership.State.LEFT, decision_at__isnull=False)
+        )
+        .select_related("organization", "term")
+    )
+    for membership in memberships:
+        is_officer = membership.is_officer
+        joined_on = timezone.localdate(membership.decision_at or membership.created_at)
+        seat_term = membership.term if is_officer else None
+        term = seat_term if seat_term is not None else _term_for_day(terms, joined_on)
+        group_for(term)["clubs"].append(
+            InvolvementClub(
+                organization_name=membership.organization.name,
+                organization_slug=membership.organization.slug,
+                role="officer" if is_officer else "member",
+                position_title=membership.officer_title if is_officer else "",
+                status="active" if membership.state == Membership.State.ACTIVE else "left",
+                joined_on=joined_on,
+            )
+        )
+
+    attendances = (
+        Attendance.objects.filter(
+            registration__user=user,
+            checked_in_at__isnull=False,
+            voided_at__isnull=True,
+            registration__event__organization__kind=Organization.Kind.CLUB,
+        )
+        .select_related("registration__event__organization")
+        .order_by("registration__event__starts_at", "registration__event__title", "id")
+    )
+    for attendance in attendances:
+        event = attendance.registration.event
+        starts_on = timezone.localdate(event.starts_at)
+        group_for(_term_for_day(terms, starts_on))["events"].append(
+            InvolvementEvent(
+                title=event.title,
+                club_name=event.organization.name,
+                club_slug=event.organization.slug,
+                starts_on=starts_on,
+            )
+        )
+
+    ordered: list[InvolvementTerm] = [groups[term.pk] for term in terms if term.pk in groups]
+    if None in groups:
+        ordered.append(groups[None])
+    for group in ordered:
+        group["clubs"].sort(key=lambda club: (club["joined_on"], club["organization_name"]))
+    return InvolvementRecord(display_name=_shared_display_name(user), terms=ordered)
+
+
+@transaction.atomic
+def create_record_share(user: User, *, expires_in_days: int) -> tuple[str, RecordShare]:
+    """Create a read-only link to the student's record that expires after a fixed number of days.
+
+    The user row is locked first, so two requests from one student cannot both pass the limit
+    check. Expired and revoked links do not count toward the limit.
+
+    Args:
+        user: The student who shares the record.
+        expires_in_days: How long the link works. Must be one of ``RECORD_SHARE_EXPIRY_DAYS``.
+
+    Returns:
+        The raw token, which is shown once, and the stored RecordShare.
+
+    Raises:
+        ValidationError: If the length is not offered, or the student already has the maximum
+            number of live links.
+        PermissionDenied: If the account is erased or inactive.
+    """
+    if expires_in_days not in RECORD_SHARE_EXPIRY_DAYS:
+        raise ValidationError("Choose a link that lasts 30, 90 or 365 days.")
+    lock_user_for_write(user, _RECORD_SHARE_REFUSAL)
+    now = timezone.now()
+    live_count = RecordShare.objects.filter(
+        user=user, revoked_at__isnull=True, expires_at__gt=now
+    ).count()
+    if live_count >= MAX_ACTIVE_RECORD_SHARES:
+        raise ValidationError(
+            f"You can have {MAX_ACTIVE_RECORD_SHARES} active links. "
+            "Turn one off before you make another."
+        )
+    raw_token = secrets.token_urlsafe(32)
+    share = RecordShare.objects.create(
+        user=user,
+        token_hash=_record_share_digest(raw_token),
+        expires_at=now + timedelta(days=expires_in_days),
+    )
+    return raw_token, share
+
+
+def list_live_record_shares(user: User) -> QuerySet[RecordShare]:
+    """Return the student's links that are neither revoked nor expired.
+
+    Args:
+        user: The student whose links are listed.
+
+    Returns:
+        The live RecordShare rows, newest first. The rows do not carry the token.
+    """
+    return RecordShare.objects.filter(
+        user=user, revoked_at__isnull=True, expires_at__gt=timezone.now()
+    ).order_by("-created_at", "id")
+
+
+def revoke_record_share(user: User, share_id: uuid.UUID) -> bool:
+    """Turn off one of the student's links. Revoking twice is harmless.
+
+    A single conditional UPDATE, so it needs no row lock.
+
+    Args:
+        user: The student who owns the link.
+        share_id: The primary key of the link.
+
+    Returns:
+        True when the link belongs to the student (now revoked), False when it does not exist or
+        belongs to someone else.
+    """
+    RecordShare.objects.filter(user=user, pk=share_id, revoked_at__isnull=True).update(
+        revoked_at=timezone.now()
+    )
+    return RecordShare.objects.filter(user=user, pk=share_id).exists()
+
+
+def live_record_share_for_token(raw_token: str) -> RecordShare | None:
+    """Return the live share that a raw token opens, or None.
+
+    The lookup goes through the stored digest, and the digest is then compared in constant time.
+    Unknown, revoked, expired, and closed-account links all return None, so a caller cannot tell
+    them apart.
+
+    Args:
+        raw_token: The token from the public link.
+
+    Returns:
+        The RecordShare, with its user loaded, or None.
+    """
+    digest = _record_share_digest(raw_token)
+    share = RecordShare.objects.select_related("user").filter(token_hash=digest).first()
+    if share is None or not secrets.compare_digest(share.token_hash, digest):
+        return None
+    if not share.user.is_active or share.user.deleted_at is not None:
+        return None
+    if not share.is_live(timezone.now()):
+        return None
+    return share

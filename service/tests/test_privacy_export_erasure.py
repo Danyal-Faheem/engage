@@ -25,6 +25,7 @@ from engage.accounts.privacy import (
     ERASED_OR_ANONYMIZED_USER_RELATIONS,
     EXPORTED_USER_RELATIONS,
     erase_user,
+    export_user_data,
 )
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
@@ -55,7 +56,8 @@ from engage.lti.models import (
     PendingLaunch,
 )
 from engage.notifications.models import OutboundEmail
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import Membership, Organization, RecordShare
+from engage.organizations.services import create_record_share, live_record_share_for_token
 
 UserModel = get_user_model()
 
@@ -666,3 +668,30 @@ def test_erase_user_cleans_unlinked_pending_launch_and_standalone_saml_attempt()
 
     assert not PendingLaunch.objects.filter(pk=unlinked_pending.pk).exists()
     assert not SAMLAttempt.objects.filter(pk=standalone_saml.pk).exists()
+
+
+@pytest.mark.django_db
+def test_record_links_export_dates_only_and_erasure_removes_them() -> None:
+    """A record link's export lists its dates and never its token. Erasure deletes the link."""
+    user = User.objects.create_user(email="record-privacy@example.edu", display_name="Record Owner")
+    raw_token, share = create_record_share(user, expires_in_days=30)
+    assert live_record_share_for_token(raw_token) is not None
+
+    payload = export_user_data(user)
+    exported = json.dumps(payload, default=str)
+
+    assert payload["record_shares"] == [
+        {
+            "id": str(share.id),
+            "created_at": share.created_at.isoformat(),
+            "expires_at": share.expires_at.isoformat(),
+            "revoked_at": None,
+        }
+    ]
+    assert raw_token not in exported
+    assert share.token_hash not in exported
+
+    erase_user(user, reason="gdpr_transient")
+
+    assert not RecordShare.objects.filter(user=user).exists()
+    assert live_record_share_for_token(raw_token) is None

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -557,6 +557,61 @@ class OfficerPosition(models.Model):
     def __str__(self) -> str:
         """Return the position title and club name."""
         return f"{self.title} ({self.organization})"
+
+
+class RecordShare(models.Model):
+    """A revocable, expiring, read-only link to a student's involvement record.
+
+    Only the SHA-256 digest of the link's token is stored. The raw token is shown once, when the
+    link is created, so a lost link cannot be read back and must be replaced.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="record_shares",
+    )
+    token_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "id")
+
+    def __str__(self) -> str:
+        """Return formatted representation of the record share owner."""
+        return f"RecordShare for {self.user}"
+
+    def is_live(self, now: datetime) -> bool:
+        """Check whether the link is neither revoked nor past its expiry.
+
+        Args:
+            now: The instant to test against.
+
+        Returns:
+            True if the link still opens the record, False otherwise.
+        """
+        return self.revoked_at is None and self.expires_at > now
+
+    @property
+    def created_on(self) -> date:
+        """Return the campus calendar day the link was created.
+
+        Returns:
+            The local date of ``created_at``.
+        """
+        return timezone.localdate(self.created_at)
+
+    @property
+    def expires_on(self) -> date:
+        """Return the campus calendar day the link stops working.
+
+        Returns:
+            The local date of ``expires_at``.
+        """
+        return timezone.localdate(self.expires_at)
 
 
 class OrganizationApplication(models.Model):
