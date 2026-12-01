@@ -53,6 +53,7 @@ import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
 import { StickyActionBar } from "../common/StickyActionBar";
+import { ReportContentModal } from "../moderation/ReportContentModal";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { EventOfficerTools } from "./EventOfficerTools";
@@ -292,6 +293,7 @@ export const EventDetailView: React.FC = () => {
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [isPassOpen, setIsPassOpen] = useState(false);
+  const [isReportOpen, setIsReportOpen] = useState(false);
   // The RSVP questions sheet, open for an RSVP or a waitlist join; null while closed.
   const [sheetAction, setSheetAction] = useState<RsvpSheetAction | null>(null);
 
@@ -518,6 +520,13 @@ export const EventDetailView: React.FC = () => {
               <Calendar className="size-4" aria-hidden="true" />
               <span>Add to calendar</span>
             </Button>
+            <Button
+              variant="tertiary"
+              aria-label="Report this event"
+              onClick={() => setIsReportOpen(true)}
+            >
+              Report
+            </Button>
           </div>
           {copyFailed && (
             <p role="alert" className="text-small text-danger-text">
@@ -560,6 +569,13 @@ export const EventDetailView: React.FC = () => {
 
       <CheckInModal event={event} isOpen={isCheckInOpen} onClose={() => setIsCheckInOpen(false)} />
       <MyPassDialog event={event} isOpen={isPassOpen} onClose={() => setIsPassOpen(false)} />
+      <ReportContentModal
+        isOpen={isReportOpen}
+        onClose={() => setIsReportOpen(false)}
+        targetType="event"
+        targetId={event.id}
+        targetTitle={event.title}
+      />
       {questions.length > 0 && (
         <RsvpQuestionsSheet
           isOpen={sheetAction !== null}

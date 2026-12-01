@@ -31,6 +31,7 @@ import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
 import { type TabItem, Tabs, tabPanelProps } from "../common/Tabs";
+import { ReportContentModal } from "../moderation/ReportContentModal";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { ClubActivityPanel } from "./ClubActivityPanel";
 import { ClubArchiveModal } from "./ClubArchiveModal";
@@ -57,6 +58,7 @@ export const ClubProfileView: React.FC = () => {
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
   const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
   const [selectedTab, setSelectedTab] = useState<ClubTab>("overview");
+  const [isReportOpen, setIsReportOpen] = useState(false);
   const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
 
   const { data: organization, isLoading, isError } = useOrganization(slug, contextId);
@@ -250,6 +252,13 @@ export const ClubProfileView: React.FC = () => {
               {isFollowing ? "Following" : "Follow"}
             </Button>
           )}
+          <Button
+            variant="tertiary"
+            aria-label="Report this club"
+            onClick={() => setIsReportOpen(true)}
+          >
+            Report
+          </Button>
           {isPendingApproval && (
             <>
               <StatusBadge status="request_pending" />
@@ -341,6 +350,14 @@ export const ClubProfileView: React.FC = () => {
         organization={editingOrg}
         isOpen={Boolean(editingOrg)}
         onClose={() => setEditingOrg(null)}
+      />
+
+      <ReportContentModal
+        isOpen={isReportOpen}
+        onClose={() => setIsReportOpen(false)}
+        targetType="organization"
+        targetId={organization.id}
+        targetTitle={organization.name}
       />
 
       <ClubArchiveModal

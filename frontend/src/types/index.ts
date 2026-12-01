@@ -550,6 +550,30 @@ export type EventReviewQueueItem = components["schemas"]["EventReviewQueue"];
 /** A staff decision: `approved`, or `changes_requested` with a comment. */
 export type EventReviewRequest = components["schemas"]["EventReviewRequest"];
 
+/** What a member reported: an update, an event or a club or course space. */
+export type ContentReportTargetType = components["schemas"]["ContentReportTargetTypeEnum"];
+
+/** Why a member reported something. */
+export type ContentReportReason = components["schemas"]["ContentReportReasonEnum"];
+
+/** What campus staff do with the open reports on one item. */
+export type ContentReportAction = components["schemas"]["ContentReportResolveActionEnum"];
+
+/** A report a member filed. It never shows who handled it or the staff note. */
+export type ContentReport = components["schemas"]["ContentReport"];
+
+/** Fields that file a report on an update, event or club. */
+export type ContentReportCreate = components["schemas"]["ContentReportCreate"];
+
+/** One reported item on the staff queue, with its open reports summarized. */
+export type ContentReportQueueItem = components["schemas"]["ContentReportQueueItem"];
+
+/** A staff resolution: the action, and an optional note for the record. */
+export type ContentReportResolve = components["schemas"]["ContentReportResolve"];
+
+/** How many open reports a resolution closed. */
+export type ContentReportResolved = components["schemas"]["ContentReportResolved"];
+
 /**
  * Which dates a series change applies to: this date, this date and later ones, or every upcoming
  * date.

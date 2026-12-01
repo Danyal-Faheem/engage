@@ -13,6 +13,7 @@ import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { LinkedText } from "../common/LinkedText";
 import { Skeleton } from "../common/Skeleton";
+import { ReportContentModal } from "../moderation/ReportContentModal";
 import { AnnouncementComposeModal } from "./AnnouncementComposeModal";
 
 /** Updates shown before "See all". */
@@ -49,6 +50,8 @@ export const ClubUpdates: React.FC<ClubUpdatesProps> = ({ organization, canManag
   const [expanded, setExpanded] = useState(false);
   // null: sheet closed. "new": posting. An announcement: editing that one.
   const [composer, setComposer] = useState<Announcement | "new" | null>(null);
+  // The update a member is reporting. Every viewer who can see an update may report it.
+  const [reporting, setReporting] = useState<Announcement | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
 
@@ -145,27 +148,33 @@ export const ClubUpdates: React.FC<ClubUpdatesProps> = ({ organization, canManag
                       </div>
                     </section>
                   ) : (
-                    (update.can_edit || update.can_remove) && (
-                      <div className="flex flex-wrap gap-2">
-                        {update.can_edit && (
-                          <Button variant="outline" size="sm" onClick={() => setComposer(update)}>
-                            Edit
-                          </Button>
-                        )}
-                        {update.can_remove && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              setRemoveError(null);
-                              setConfirmingId(update.id);
-                            }}
-                          >
-                            Remove
-                          </Button>
-                        )}
-                      </div>
-                    )
+                    <div className="flex flex-wrap gap-2">
+                      {update.can_edit && (
+                        <Button variant="outline" size="sm" onClick={() => setComposer(update)}>
+                          Edit
+                        </Button>
+                      )}
+                      {update.can_remove && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setRemoveError(null);
+                            setConfirmingId(update.id);
+                          }}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                      <Button
+                        variant="tertiary"
+                        size="sm"
+                        aria-label="Report this update"
+                        onClick={() => setReporting(update)}
+                      >
+                        Report
+                      </Button>
+                    </div>
                   )}
                 </article>
               </li>
@@ -185,6 +194,14 @@ export const ClubUpdates: React.FC<ClubUpdatesProps> = ({ organization, canManag
           )}
         </>
       )}
+
+      <ReportContentModal
+        isOpen={reporting !== null}
+        onClose={() => setReporting(null)}
+        targetType="announcement"
+        targetId={reporting?.id ?? ""}
+        targetTitle={reporting?.title ?? ""}
+      />
 
       {composer && (
         <AnnouncementComposeModal

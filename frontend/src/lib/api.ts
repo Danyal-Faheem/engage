@@ -21,6 +21,11 @@ import type {
   ClubRenewal,
   ClubRenewalReview,
   ClubRenewalStatus,
+  ContentReport,
+  ContentReportCreate,
+  ContentReportQueueItem,
+  ContentReportResolve,
+  ContentReportResolved,
   CourseAttendanceSummary,
   CourseDataCourse,
   DeepLinkCandidate,
@@ -1073,6 +1078,35 @@ export const api = {
       return request<OrganizationReport>(
         `/api/v1/reports/organizations/${organizationId}/?${reportQuery(range)}`,
       );
+    },
+  },
+
+  /**
+   * Member reports of updates, events and clubs, and the campus staff queue that handles them.
+   */
+  contentReports: {
+    /** Files a report. An item the member cannot see answers 404, the same as a missing one. */
+    file: async (data: ContentReportCreate): Promise<ContentReport> => {
+      return request<ContentReport>("/api/v1/content-reports/", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
+    /** Items with open reports, for campus staff. */
+    queue: async (): Promise<ContentReportQueueItem[]> => {
+      return request<ContentReportQueueItem[]>("/api/v1/content-reports/");
+    },
+
+    /** Resolves every open report on the item of one report. Campus staff only. */
+    resolve: async (
+      reportId: string,
+      data: ContentReportResolve,
+    ): Promise<ContentReportResolved> => {
+      return request<ContentReportResolved>(`/api/v1/content-reports/${reportId}/resolve/`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
     },
   },
 
