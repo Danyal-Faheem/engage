@@ -178,17 +178,37 @@ export const EventsFeed: React.FC = () => {
 
       <div {...tabPanelProps("events", activeTab)} aria-busy={isLoading || undefined}>
         <div className="space-y-3 pb-4">
-          <search className="block w-full sm:max-w-sm">
-            <SearchInput
-              type="text"
-              aria-label="Search events"
-              placeholder="Search events"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              onClear={() => setSearchText("")}
-            />
-          </search>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <search className="block w-full sm:max-w-sm">
+              <SearchInput
+                type="text"
+                aria-label="Search events"
+                placeholder="Search events"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                onClear={() => setSearchText("")}
+              />
+            </search>
+            <div className="flex items-center gap-2">
+              <label htmlFor={categoryId} className="shrink-0 text-small font-semibold text-text">
+                Category
+              </label>
+              <select
+                id={categoryId}
+                value={category}
+                onChange={(e) => setCategory(e.target.value as "all" | EventCategory)}
+                className="min-h-(--control-height) pointer-coarse:min-h-(--control-height-touch) w-full rounded-control border border-control bg-surface px-3 text-body text-text sm:w-auto"
+              >
+                <option value="all">All categories</option>
+                {CATEGORY_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {EVENT_CATEGORY_LABELS[id]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
             <FilterToggle
               label="This week"
               pressed={thisWeek}
@@ -204,25 +224,6 @@ export const EventsFeed: React.FC = () => {
               pressed={interested}
               onToggle={() => setInterested((value) => !value)}
             />
-            <label
-              htmlFor={categoryId}
-              className="ml-2 shrink-0 text-small font-semibold text-text"
-            >
-              Category
-            </label>
-            <select
-              id={categoryId}
-              value={category}
-              onChange={(e) => setCategory(e.target.value as "all" | EventCategory)}
-              className="min-h-(--control-height) pointer-coarse:min-h-(--control-height-touch) rounded-control border border-control bg-surface px-3 text-body text-text"
-            >
-              <option value="all">All categories</option>
-              {CATEGORY_IDS.map((id) => (
-                <option key={id} value={id}>
-                  {EVENT_CATEGORY_LABELS[id]}
-                </option>
-              ))}
-            </select>
           </div>
         </div>
 
