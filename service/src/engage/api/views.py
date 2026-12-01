@@ -2600,6 +2600,12 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             .select_related("actor")
             .order_by("-at", "-id")
         )
+        if not user.is_staff:
+            # Staff review of a report, and the hide it can cause, is campus staff business. The
+            # club's officers see neither, so no staff note reaches them.
+            events = events.exclude(action__startswith="content_report.").exclude(
+                action="announcement.hidden_pending_review"
+            )
         page = self.paginate_queryset(events)
         target_events = page if page is not None else list(events)
         candidate_ids: list[uuid.UUID] = []

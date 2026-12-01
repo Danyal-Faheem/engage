@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.moderation.models import ContentReport
-from engage.moderation.services import report_content
+from engage.moderation.services import report_content, resolve_content_reports
 from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     create_membership_for_staff,
@@ -220,3 +220,35 @@ def test_the_club_feed_hides_pending_updates_from_members_and_flags_them_for_man
     assert member_feed == []
     assert [row["id"] for row in manager_feed] == [str(update.pk)]
     assert manager_feed[0]["hidden_pending_review"] is True
+
+
+@pytest.mark.django_db
+def test_officers_cannot_read_staff_review_in_the_club_audit_log(
+    api: APIClient,
+    staff: User,
+    club: Organization,
+    officer: User,
+    member: User,
+    update: Announcement,
+) -> None:
+    second = User.objects.create_user(email="cr-api-audit-second@example.edu")
+    create_membership_for_staff(staff, club, second)
+    reports = [
+        report_content(reporter, ContentReport.TargetType.ANNOUNCEMENT, update.pk, reason="spam")
+        for reporter in [member, second, officer]
+    ]
+    resolve_content_reports(
+        staff, reports[-1], action=ContentReport.ResolveAction.DISMISS, note="Staff only note."
+    )
+    audit_url = f"/api/v1/organizations/{club.pk}/audit-events/"
+
+    officer_rows = api.get(audit_url, **auth_header_for_user(officer)).json()["results"]
+    officer_actions = {row["action"] for row in officer_rows}
+    assert "announcement.posted" in officer_actions
+    assert "content_report.resolved" not in officer_actions
+    assert "announcement.hidden_pending_review" not in officer_actions
+    assert "Staff only note." not in str(officer_rows)
+
+    staff_rows = api.get(audit_url, **auth_header_for_user(staff)).json()["results"]
+    staff_actions = {row["action"] for row in staff_rows}
+    assert {"content_report.resolved", "announcement.hidden_pending_review"} <= staff_actions
