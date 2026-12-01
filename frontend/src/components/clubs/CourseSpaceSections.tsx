@@ -47,7 +47,10 @@ export const CourseSpaceMembership: React.FC<CourseSpaceMembershipProps> = ({ or
   } else if (hasLeft) {
     explanation = `You left this space. Engage will not add you back while you stay ${isCohort ? "in" : "enrolled in"} ${courseTitle}.`;
   } else {
-    explanation = `Members come from ${courseTitle}. ${isCohort ? "Joining the cohort" : "Enrolling in the course"} adds you here automatically.`;
+    const joinCopy = isCohort
+      ? "Students in the cohort join automatically the first time they sign in to Engage."
+      : "Students enrolled in the course join automatically the first time they sign in to Engage.";
+    explanation = `Members come from ${courseTitle}. ${joinCopy}`;
   }
 
   return (
