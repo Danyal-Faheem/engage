@@ -192,6 +192,23 @@ export interface Membership {
 /**
  * Public roster member item returned to regular students.
  */
+/** An update a club or course space posted for its members, as the API returns it. */
+export type Announcement = components["schemas"]["Announcement"];
+
+/** Fields that post an announcement. */
+export type AnnouncementWrite = components["schemas"]["AnnouncementWrite"];
+
+/** Who an update is for: every member, or officers only. */
+export type AnnouncementAudience = components["schemas"]["AnnouncementAudienceEnum"];
+
+/** Fields that an author may change after posting. The audience is fixed at posting. */
+export interface AnnouncementEdit {
+  /** New title, if it changes. */
+  title?: string;
+  /** New body, if it changes. */
+  body?: string;
+}
+
 export interface PublicMember {
   id: string;
   user_id?: string;

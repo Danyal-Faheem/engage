@@ -37,6 +37,7 @@ import { ClubManageMenu } from "./ClubManageMenu";
 import { ClubMembersPanel } from "./ClubMembersPanel";
 import { ClubOverview } from "./ClubOverview";
 import { ClubRequestsPanel } from "./ClubRequestsPanel";
+import { ClubUpdates } from "./ClubUpdates";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents } from "./CourseSpaceSections";
 import { getMemberUserId } from "./memberName";
@@ -257,11 +258,17 @@ export const ClubProfileView: React.FC = () => {
 
       <div {...tabPanelProps("club", activeTab)} className="pt-4">
         {activeTab === "overview" && (
-          <ClubOverview
-            organization={organization}
-            officers={rosterVisible ? officers : null}
-            isLoadingOfficers={isLoadingMembers}
-          />
+          <div className="space-y-8">
+            {/* Updates are for members and managers, so visitors do not see the section. */}
+            {(isMember || canManage) && (
+              <ClubUpdates organization={organization} canManage={canManage} />
+            )}
+            <ClubOverview
+              organization={organization}
+              officers={rosterVisible ? officers : null}
+              isLoadingOfficers={isLoadingMembers}
+            />
+          </div>
         )}
         {activeTab === "events" && (
           <div className="space-y-8">

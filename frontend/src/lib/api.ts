@@ -3,6 +3,9 @@
  */
 
 import type {
+  Announcement,
+  AnnouncementEdit,
+  AnnouncementWrite,
   AppNotification,
   Attendance,
   AttendeePass,
@@ -449,6 +452,38 @@ export const api = {
       return request<PaginatedResponse<AuditEvent>>(
         `/api/v1/organizations/${idOrSlug}/audit-events/${qs}`,
         { signal: params?.signal },
+      );
+    },
+
+    getAnnouncements: async (idOrSlug: string): Promise<Announcement[]> => {
+      return request<Announcement[]>(`/api/v1/organizations/${idOrSlug}/announcements/`);
+    },
+
+    createAnnouncement: async (
+      idOrSlug: string,
+      data: AnnouncementWrite,
+    ): Promise<Announcement> => {
+      return request<Announcement>(`/api/v1/organizations/${idOrSlug}/announcements/`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
+    updateAnnouncement: async (
+      idOrSlug: string,
+      announcementId: string,
+      data: AnnouncementEdit,
+    ): Promise<Announcement> => {
+      return request<Announcement>(
+        `/api/v1/organizations/${idOrSlug}/announcements/${announcementId}/`,
+        { method: "PATCH", body: JSON.stringify(data) },
+      );
+    },
+
+    removeAnnouncement: async (idOrSlug: string, announcementId: string): Promise<Announcement> => {
+      return request<Announcement>(
+        `/api/v1/organizations/${idOrSlug}/announcements/${announcementId}/remove/`,
+        { method: "POST" },
       );
     },
 

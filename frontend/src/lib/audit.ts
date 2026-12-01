@@ -47,6 +47,15 @@ export function formatAuditEvent(event: AuditEvent): FormattedAuditEvent {
 
   let summary: string;
   switch (event.action) {
+    case "announcement.posted":
+      summary = "Update posted";
+      break;
+    case "announcement.edited":
+      summary = "Update edited";
+      break;
+    case "announcement.removed":
+      summary = "Update removed";
+      break;
     case "membership.approved":
       summary = memberName ? `Membership approved (${memberName})` : "Membership approved";
       break;
