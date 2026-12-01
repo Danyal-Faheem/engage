@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.audit.context import reset_audit_context, set_audit_context
 from engage.audit.models import AuditEvent
 from engage.events.models import Event
 from engage.events.services import create_event, publish_event, register_for_event
@@ -267,6 +268,29 @@ def test_third_distinct_report_hides_the_update_from_members_and_their_inboxes(
         action="announcement.hidden_pending_review", object_id=str(announcement.pk)
     )
     assert audit.changes == {"open_reports": 3}
+
+
+@pytest.mark.django_db
+def test_the_auto_hide_audit_event_has_no_request_context_of_the_reporter(
+    officer: User, club: Organization, members: list[User]
+) -> None:
+    announcement = _update(officer, club)
+    _report_update(members[:2], announcement)
+
+    # The third report arrives on a request. The hide is the system's action, not that reporter's.
+    token = set_audit_context("request-of-third-reporter", "203.0.113.9")
+    try:
+        _report_update(members[2:3], announcement)
+    finally:
+        reset_audit_context(token)
+
+    audit = AuditEvent.objects.get(
+        action="announcement.hidden_pending_review", object_id=str(announcement.pk)
+    )
+    assert audit.request_id == ""
+    assert audit.ip_hash == ""
+    assert audit.actor is None
+    assert audit.actor_kind == AuditEvent.ActorKind.SYSTEM
 
 
 @pytest.mark.django_db

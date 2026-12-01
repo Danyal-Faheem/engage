@@ -2778,10 +2778,14 @@ def hide_announcement_pending_review(
     locked.hidden_pending_review_at = timezone.now()
     locked.save(update_fields=["hidden_pending_review_at"])
     _hold_unsent_emails(locked)
+    # The hide is the system's action. The reporter whose report triggered it is not the actor, so
+    # the event takes no request id or client address from the request that filed the report.
     record(
         "announcement.hidden_pending_review",
         locked,
         changes={"open_reports": open_reports},
+        request_id="",
+        ip_address="",
     )
     return locked
 
