@@ -782,9 +782,11 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
     re-enables. Rows that are already off keep their marker, so repeated notices change nothing.
     The registration itself stays enabled, so a later connect push needs no new approval.
 
-    The sign-in provider is turned off only when the registration is approved and no other
-    registration uses it: a pending or superseded registration may point at a provider that another
-    platform signs in with. Connectors are scoped to this registration and are always turned off.
+    The sign-in provider is turned off only when the registration is approved and no other enabled
+    registration uses it: an enabled registration may use a provider that another platform signs in
+    with. A disabled registration signs nobody in, so a stale pointer to the provider, which a
+    re-registration leaves behind, does not keep it on. Connectors are scoped to this registration
+    and are always turned off.
 
     Args:
         authorization: The ``Authorization`` header value.
@@ -830,7 +832,7 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
             and provider is not None
             and provider.kind == "moodle"
             and provider.enabled
-            and not provider.lti_registrations.exclude(pk=locked.pk).exists()
+            and not provider.lti_registrations.exclude(pk=locked.pk).filter(enabled=True).exists()
         ):
             provider.enabled = False
             provider.disabled_by_platform_at = now

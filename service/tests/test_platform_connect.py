@@ -1196,6 +1196,30 @@ def test_disconnect_leaves_a_provider_that_another_registration_uses(
     assert Connector.objects.get().enabled is False
 
 
+def test_disconnect_turns_off_a_provider_that_only_a_disabled_registration_points_at(
+    registration: LTIRegistration,
+) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    provider = LoginProvider.objects.get()
+    # A re-registration leaves the superseded row pointing at the provider. It is disabled, so it
+    # signs nobody in and must not keep the provider on.
+    LTIRegistration.objects.create(
+        issuer=ISSUER,
+        client_id="superseded-platform-client",
+        auth_login_url=f"{ISSUER}/mod/lti/auth.php",
+        auth_token_url=f"{ISSUER}/mod/lti/token.php",
+        platform_jwks_url=f"{ISSUER}/mod/lti/certs.php",
+        source=LTIRegistration.Source.DYNAMIC,
+        login_provider=provider,
+        enabled=False,
+    )
+    assert _disconnect().status_code == 200
+    provider.refresh_from_db()
+    assert provider.enabled is False
+    assert provider.disabled_by_platform_at is not None
+
+
 def test_disconnect_of_a_pending_registration_leaves_its_provider_on(
     registration: LTIRegistration,
 ) -> None:
