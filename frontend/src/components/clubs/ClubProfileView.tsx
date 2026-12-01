@@ -37,6 +37,7 @@ import { ClubEditModal } from "./ClubEditModal";
 import { ClubManageMenu } from "./ClubManageMenu";
 import { ClubMembersPanel } from "./ClubMembersPanel";
 import { ClubOverview } from "./ClubOverview";
+import { ClubRenewalBanner } from "./ClubRenewalBanner";
 import { ClubRequestsPanel } from "./ClubRequestsPanel";
 import { ClubUpdates } from "./ClubUpdates";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
@@ -164,10 +165,11 @@ export const ClubProfileView: React.FC = () => {
       ? "Cohort"
       : "Course space"
     : organizationCategoryLabel(organization.category);
-  const canJoin =
-    !isCourseSpace && !isMember && !isPendingApproval && organization.status !== "archived";
+  // Only an active club takes new members or followers. An inactive or archived one is read-only.
+  const isOpenClub = organization.status === "active";
+  const canJoin = !isCourseSpace && !isMember && !isPendingApproval && isOpenClub;
   // Following is for students who are not members. A course space has no follow.
-  const canFollow = !isCourseSpace && !isMember && organization.status !== "archived";
+  const canFollow = !isCourseSpace && !isMember && isOpenClub;
   const isFollowing = Boolean(organization.is_following);
 
   return (
@@ -196,6 +198,7 @@ export const ClubProfileView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h1 className="text-title text-text">{organization.name}</h1>
               {organization.status === "archived" && <StatusBadge status="archived" />}
+              {organization.status === "inactive" && <StatusBadge status="inactive" />}
             </div>
             <p className="text-body text-muted">
               {kindLabel} · {organization.member_count}{" "}
@@ -263,6 +266,8 @@ export const ClubProfileView: React.FC = () => {
           </p>
         )}
       </header>
+
+      {canManage && !isCourseSpace && <ClubRenewalBanner slug={organization.slug} />}
 
       <Tabs
         label="Club sections"

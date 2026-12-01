@@ -36,6 +36,7 @@ export type StatusKind =
   | "cancelled"
   | "ended"
   | "draft"
+  | "inactive"
   | "archived";
 
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
@@ -58,6 +59,7 @@ const STATUSES: Record<StatusKind, { label: string; tone: Tone; Icon: typeof Che
   cancelled: { label: "Cancelled", tone: "danger", Icon: CircleX },
   ended: { label: "Ended", tone: "neutral", Icon: Hourglass },
   draft: { label: "Draft", tone: "neutral", Icon: Pencil },
+  inactive: { label: "Inactive", tone: "warning", Icon: Hourglass },
   archived: { label: "Archived", tone: "danger", Icon: Archive },
 };
 
@@ -131,5 +133,7 @@ export function eventStatusKind(
 export function organizationStatusKind(
   organization: Pick<Organization, "status">,
 ): StatusKind | null {
-  return organization.status === "archived" ? "archived" : null;
+  if (organization.status === "archived") return "archived";
+  if (organization.status === "inactive") return "inactive";
+  return null;
 }

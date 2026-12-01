@@ -18,6 +18,7 @@ import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
 import { ClubProfileView } from "./components/clubs/ClubProfileView";
 import { CourseContextHome } from "./components/clubs/CourseContextHome";
+import { StartClubPage } from "./components/clubs/StartClubPage";
 import { AccessibilityPage } from "./components/common/AccessibilityPage";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
@@ -28,6 +29,7 @@ import { PresentCheckIn } from "./components/events/PresentCheckIn";
 import { StudentCheckIn } from "./components/events/StudentCheckIn";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
 import { MySettingsView } from "./components/involvement/MySettingsView";
+import { ClubReviewQueuePage } from "./components/manage/ClubReviewQueuePage";
 import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
 import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
@@ -117,6 +119,16 @@ export default function App() {
                 {/* Global Campus Directory & Events */}
                 <Route path="/" element={<ClubDirectory />} />
                 <Route path="/clubs/:slug" element={<ClubProfileView />} />
+                <Route path="/club-applications/new" element={<StartClubPage />} />
+                <Route path="/club-applications/:applicationId" element={<StartClubPage />} />
+                <Route
+                  path="/manage/club-reviews"
+                  element={
+                    <RequireStaff>
+                      <ClubReviewQueuePage />
+                    </RequireStaff>
+                  }
+                />
                 <Route
                   path="/manage/clubs/new"
                   element={

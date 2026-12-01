@@ -4,7 +4,7 @@
  * under /manage.
  */
 
-import { CalendarPlus, ChevronDown, Settings2, Users } from "lucide-react";
+import { CalendarPlus, ChevronDown, ClipboardCheck, Settings2, Users } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
 import { Link } from "react-router-dom";
@@ -113,6 +113,15 @@ export const ManageMenu: React.FC = () => {
                 icon={<Users className="h-4 w-4" aria-hidden="true" />}
                 title="New club"
                 description="Add a campus organization"
+                onSelect={menu.close}
+              />
+            )}
+            {isStaff && (
+              <ManageMenuItem
+                to="/manage/club-reviews"
+                icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
+                title="Club applications and renewals"
+                description="Approve, ask for changes or decline"
                 onSelect={menu.close}
               />
             )}

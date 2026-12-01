@@ -6,6 +6,7 @@ import type React from "react";
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
+import { useAuth } from "../../hooks/useAuth";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useOrganizations } from "../../hooks/useOrganizations";
 import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
@@ -30,6 +31,7 @@ const SKELETON_SLOTS = ["sk-1", "sk-2", "sk-3", "sk-4", "sk-5", "sk-6"];
  * @returns The directory page body, including the course recommendations list.
  */
 export const ClubDirectory: React.FC = () => {
+  const { user } = useAuth();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 300);
   const [selectedCategory, setSelectedCategory] = useState<"all" | OrganizationCategory>("all");
@@ -48,7 +50,17 @@ export const ClubDirectory: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-title text-text">Clubs</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-title text-text">Clubs</h1>
+        {user?.can_start_club && (
+          <Link
+            to="/club-applications/new"
+            className="inline-flex min-h-11 items-center rounded-control border border-border px-4 text-small font-semibold text-text hover:bg-surface-subtle"
+          >
+            Start a club
+          </Link>
+        )}
+      </div>
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <search className="block w-full sm:max-w-sm">
