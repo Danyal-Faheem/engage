@@ -236,6 +236,13 @@ Method: leave-one-out ablation on both versions, role assigned at system context
   no course list**; scopes such as `core_enrol:enrolment:read` are declared but no routes use
   them. Only the authorization-code flow is advertised, and there is **no OIDC** (no id_token,
   userinfo, jwks or discovery). Verified on 5.3.
+- **Re-checked for F4 (5.3.1 weekly release, source only):** core's authorization server
+  (`core\oauth2\server`, League OAuth2 Server, PKCE enforced per client) issues an RS256 access
+  token whose `sub` is the Moodle user id and whose `aud` is the client id. No route publishes its
+  public key (no JWKS, no discovery), so a relying app cannot verify that token; only the TLS token
+  response could vouch for `sub`. The one self-scoped REST v2 route, `/user/{user}/preferences`,
+  needs the caller's own numeric id. A `moodle_core` login adapter was therefore not built: every
+  Engage Moodle login today is checked against a signed id_token.
 - **Decision:** 5.3 core OAuth cannot replace `local_oauth2` for login nor `core_*` web services
   for the roster. Keep both for all versions; re-check on 5.4+.
 
