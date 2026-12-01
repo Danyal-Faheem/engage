@@ -183,6 +183,8 @@ const SCREENS: Screen[] = [
     open: async (page) => {
       await page.goto("/manage/clubs/new");
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      // The header's Manage menu appears once the staff flags load, after the heading.
+      await expect(page.getByRole("button", { name: "Manage", exact: true })).toBeVisible();
       await settle(page);
     },
   },
@@ -192,6 +194,7 @@ const SCREENS: Screen[] = [
     open: async (page) => {
       await page.goto("/manage/events/new");
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Manage", exact: true })).toBeVisible();
       await settle(page);
     },
   },
