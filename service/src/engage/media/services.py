@@ -29,6 +29,7 @@ from engage.organizations.models import Organization
 from engage.organizations.services import can_manage_organization
 
 from .models import MediaAsset
+from .references import is_referenced
 
 logger = logging.getLogger(__name__)
 
@@ -289,21 +290,6 @@ def upload_media(
     return asset
 
 
-def _is_referenced(asset: MediaAsset) -> bool:
-    """Check whether any organization still uses an asset as its logo or cover.
-
-    Args:
-        asset: The asset to check.
-
-    Returns:
-        True when an organization points at the asset.
-    """
-    in_organization = Organization.objects.filter(
-        Q(logo_id=asset.pk) | Q(cover_id=asset.pk)
-    ).exists()
-    return in_organization or BadgeClass.objects.filter(image_id=asset.pk).exists()
-
-
 def _is_expired(asset: MediaAsset, cutoff: datetime) -> bool:
     """Decide whether an unreferenced asset has been orphaned for long enough.
 
@@ -346,7 +332,7 @@ def _purge_one(pk: uuid.UUID, cutoff: datetime) -> int:
     """
     with transaction.atomic():
         asset = MediaAsset.objects.select_for_update().filter(pk=pk).first()
-        if asset is None or not _is_expired(asset, cutoff) or _is_referenced(asset):
+        if asset is None or not _is_expired(asset, cutoff) or is_referenced(asset.pk):
             return 0
         name = str(asset.file.name)
         asset.delete()

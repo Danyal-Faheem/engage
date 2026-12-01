@@ -23,18 +23,6 @@ from .models import BadgeAward, BadgeClass
 from .services import revoke_badge_award, save_badge_class
 
 
-def _image_label(asset: MediaAsset) -> str:
-    """Return the label that identifies a logo image in the badge picker.
-
-    Args:
-        asset: The image asset offered by the picker.
-
-    Returns:
-        The club name and the day the image was uploaded.
-    """
-    return f"{asset.organization.name}, uploaded {asset.created_at:%d %b %Y}"
-
-
 class _ImageChoiceField(forms.ModelChoiceField):
     """Image picker that names each logo by its club and upload day, not by its id."""
 

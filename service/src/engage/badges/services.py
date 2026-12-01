@@ -28,6 +28,7 @@ from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
 from engage.events.models import Attendance
 from engage.media.models import MediaAsset
+from engage.media.references import is_referenced
 from engage.notifications.models import NotificationKind
 from engage.notifications.services import notify
 from engage.organizations.models import Membership, OfficerTermRecord, Organization, Term
@@ -415,7 +416,8 @@ def save_badge_class(actor: User, badge: BadgeClass, *, created: bool) -> None:
             if previous.image_id != badge.image_id:
                 if badge.image_id is not None:
                     MediaAsset.objects.filter(pk=badge.image_id).update(orphaned_at=None)
-                if previous.image_id is not None:
+                # A logo that a club still uses, or another badge uses, stays in use.
+                if previous.image_id is not None and not is_referenced(previous.image_id):
                     MediaAsset.objects.filter(pk=previous.image_id).update(
                         orphaned_at=timezone.now()
                     )

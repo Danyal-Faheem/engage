@@ -886,6 +886,23 @@ def test_replacing_the_image_releases_the_old_asset(staff: User, robotics: Organ
     assert new.orphaned_at is None
 
 
+@pytest.mark.django_db
+def test_replacing_a_badge_image_keeps_a_logo_the_club_still_uses(
+    staff: User, robotics: Organization
+) -> None:
+    """A badge that drops its image does not orphan a logo that is still the club's logo."""
+    logo = _asset(robotics, "e" * 64)
+    Organization.objects.filter(pk=robotics.pk).update(logo=logo)
+    badge = BadgeClass(name="Logo", rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, image=logo)
+    save_badge_class(staff, badge, created=True)
+
+    badge.image = None
+    save_badge_class(staff, badge, created=False)
+
+    logo.refresh_from_db()
+    assert logo.orphaned_at is None
+
+
 def _asset(club: Organization, digest: str) -> MediaAsset:
     """Create a stored logo asset row for a club without going through the upload service.
 
