@@ -95,6 +95,18 @@ def _term_containing(terms: Sequence[Term], day: date) -> Term | None:
     return None
 
 
+def _term_midpoint(term: Term) -> date:
+    """Return the day halfway through a term, rounded down.
+
+    Args:
+        term: The term.
+
+    Returns:
+        The midpoint day, which is inside the term's inclusive dates.
+    """
+    return term.starts_on + (term.ends_on - term.starts_on) // 2
+
+
 def _attendance_evidence(badge: BadgeClass) -> dict[uuid.UUID, list[str]]:
     """Return, per student, the counted check-in ids in the order they happened.
 
@@ -175,8 +187,9 @@ def _member_term_evidence(
     This is an approximation, because Engage keeps no leave date. A membership runs from its
     approval day (or its creation day when it has no approval day) to today while it is active.
     A membership that has since left runs to the day of its last change. Only approved or active
-    memberships count, and removed or declined ones never do. A term counts when it overlaps the
-    membership's span, and a rejoin counts from the latest approval.
+    memberships count, and removed or declined ones never do. A term counts when the membership
+    covers the term's midpoint, so a short overlap at either end does not count. A rejoin counts
+    from the latest approval.
 
     Args:
         badge: The badge whose rule is counted.
@@ -203,7 +216,7 @@ def _member_term_evidence(
         else:
             end_day = max(start_day, timezone.localdate(updated_at))
         for term in terms:
-            if term.starts_on <= end_day and term.ends_on >= start_day:
+            if start_day <= _term_midpoint(term) <= end_day:
                 held[user_id].add(term.pk)
     ordered_terms = list(reversed(terms))
     return {user_id: _ordered_ids(ordered_terms, ids) for user_id, ids in held.items()}

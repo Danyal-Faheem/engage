@@ -39,6 +39,8 @@ from engage.organizations.models import Membership, OfficerTermRecord, Organizat
 from engage.organizations.services import create_organization
 
 TODAY = date(2027, 3, 1)  # Inside Spring 2027, so an active member runs through both terms.
+# Spring 2027 is halfway on 13 March, so an active member counts it from then on.
+PAST_SPRING_MIDPOINT = date(2027, 3, 20)
 
 
 @pytest.fixture
@@ -490,7 +492,7 @@ def test_member_rule_active_since_fall_counts_both_terms(
     badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2)
     _member(robotics, learner, joined=datetime(2026, 9, 10, 12, tzinfo=UTC))
 
-    assert evaluate_badges(today=TODAY) == 1
+    assert evaluate_badges(today=PAST_SPRING_MIDPOINT) == 1
     assert BadgeAward.objects.get(badge=badge, user=learner).evidence == {
         "term_ids": [str(fall.pk), str(spring.pk)]
     }
@@ -524,6 +526,38 @@ def test_member_rule_a_left_membership_ends_on_its_last_change(
 
     assert evaluate_badges(today=TODAY) == 0
     assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_member_term_counts_only_when_the_membership_reaches_the_midpoint(
+    robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A membership must cover a term's midpoint. Fall 2026 is halfway on 21 October."""
+    badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=1)
+    short = User.objects.create_user(email="short-member@example.edu")
+    reaches = User.objects.create_user(email="midpoint-member@example.edu")
+    left_before_midpoint = datetime(2026, 10, 20, 12, tzinfo=UTC)
+    left_on_midpoint = datetime(2026, 10, 21, 12, tzinfo=UTC)
+    _member(
+        robotics,
+        short,
+        joined=datetime(2026, 9, 10, 12, tzinfo=UTC),
+        state=Membership.State.LEFT,
+        changed=left_before_midpoint,
+    )
+    _member(
+        robotics,
+        reaches,
+        joined=datetime(2026, 9, 10, 12, tzinfo=UTC),
+        state=Membership.State.LEFT,
+        changed=left_on_midpoint,
+    )
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert _awards(badge, short) == []
+    assert BadgeAward.objects.get(badge=badge, user=reaches).evidence == {
+        "term_ids": [str(fall.pk)]
+    }
 
 
 @pytest.mark.django_db
@@ -562,7 +596,7 @@ def test_member_rule_club_badge_needs_membership_of_that_club(
     campus_badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2, name="Campus")
     _member(chess, learner, joined=datetime(2026, 9, 10, 12, tzinfo=UTC))
 
-    evaluate_badges(today=TODAY)
+    evaluate_badges(today=PAST_SPRING_MIDPOINT)
 
     assert _awards(club_badge, learner) == []
     assert len(_awards(campus_badge, learner)) == 1
