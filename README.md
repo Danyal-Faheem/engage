@@ -226,7 +226,7 @@ The full command list and the fake LMS harness are in [docs/development.md](docs
 | [Open edX with Tutor](docs/install/open-edx-tutor.md) | Install with the Tutor plugin |
 | [Docker Compose](docs/install/docker-compose.md) | Install with Compose and a reverse proxy |
 | [Standalone Python](docs/install/standalone.md) | Install in a virtualenv on a VM |
-| [Configuration](docs/configuration.md) | Every environment setting |
+| [Configuration](docs/configuration.md) | Environment settings |
 | [Architecture](docs/architecture.md) | Scope, components and repository layout |
 | [LMS placement](docs/lms-placement.md) | Why Engage opens in a new tab, and framing rules |
 | [Course connector](docs/integrations/course-connector.md) | Roster mirror, course spaces, recommendations, Deep Linking and grade passback |

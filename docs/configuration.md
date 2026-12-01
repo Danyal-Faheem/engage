@@ -1,6 +1,6 @@
 # Configuration Reference
 
-All settings are driven via environment variables.
+Settings are read from environment variables. Test-only switches (`ENGAGE_TEST_FAKE_*`) and the Tutor plugin's own variables are not listed here; see [development](development.md) and the [Tutor guide](install/open-edx-tutor.md).
 
 ## Core & Security
 
