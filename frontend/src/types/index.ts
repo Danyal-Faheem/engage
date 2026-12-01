@@ -443,6 +443,30 @@ export interface PaginatedResponse<T> {
  */
 export type CalendarTokenResponse = components["schemas"]["CalendarTokenResponse"];
 
+/** One club row on an involvement record. `status` is "left" for a club the student has left. */
+export type InvolvementClub = components["schemas"]["InvolvementClub"];
+
+/** One checked-in club event on an involvement record. */
+export type InvolvementEvent = components["schemas"]["InvolvementEvent"];
+
+/** One term group on an involvement record. `id` and the dates are null for "Other". */
+export type InvolvementTerm = components["schemas"]["InvolvementTerm"];
+
+/** A student's involvement record, grouped by academic term. */
+export type InvolvementRecord = components["schemas"]["InvolvementRecord"];
+
+/** A shared record, with the day its link stops working. */
+export type PublicInvolvementRecord = components["schemas"]["PublicInvolvementRecord"];
+
+/** A live record link. Its token is never listed. */
+export type RecordShare = components["schemas"]["RecordShare"];
+
+/** A new record link. Only the create call returns `path`, which carries the token. */
+export type RecordShareCreated = components["schemas"]["RecordShareCreated"];
+
+/** How long a new record link works, in days. */
+export type RecordShareExpiry = components["schemas"]["ExpiresInDaysEnum"];
+
 /**
  * Request body for creating an organization (backend OrganizationWriteSerializer).
  */

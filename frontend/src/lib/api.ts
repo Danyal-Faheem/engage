@@ -35,6 +35,7 @@ import type {
   EventSeriesScope,
   EventSeriesWrite,
   EventWrite,
+  InvolvementRecord,
   LoginProvider,
   MediaAsset,
   Membership,
@@ -50,8 +51,12 @@ import type {
   OrganizationUpdate,
   OrganizationWrite,
   PaginatedResponse,
+  PublicInvolvementRecord,
   PublicMember,
   Recommendation,
+  RecordShare,
+  RecordShareCreated,
+  RecordShareExpiry,
   Registration,
   RegistrationStatus,
   Term,
@@ -1071,6 +1076,37 @@ export const api = {
   terms: {
     list: async (): Promise<Term[]> => {
       return request<Term[]>("/api/v1/terms/");
+    },
+  },
+
+  /**
+   * The student's involvement record and its share links. The public read goes without a session.
+   */
+  record: {
+    /** Reads the signed-in student's own record. */
+    get: async (): Promise<InvolvementRecord> => {
+      return request<InvolvementRecord>("/api/v1/me/record/");
+    },
+    /** Lists the student's live share links. The tokens are not included. */
+    listShares: async (): Promise<RecordShare[]> => {
+      return request<RecordShare[]>("/api/v1/me/record/shares/");
+    },
+    /** Creates a share link. The response carries its token once, in `path`. */
+    createShare: async (expiresInDays: RecordShareExpiry): Promise<RecordShareCreated> => {
+      return request<RecordShareCreated>("/api/v1/me/record/shares/", {
+        method: "POST",
+        body: JSON.stringify({ expires_in_days: expiresInDays }),
+      });
+    },
+    /** Turns a share link off. Turning off a link that is already off is harmless. */
+    revokeShare: async (shareId: string): Promise<void> => {
+      await request<void>(`/api/v1/me/record/shares/${encodeURIComponent(shareId)}/revoke/`, {
+        method: "POST",
+      });
+    },
+    /** Reads a shared record by its token. Unknown, expired and revoked links all reject with 404. */
+    getPublic: async (token: string): Promise<PublicInvolvementRecord> => {
+      return request<PublicInvolvementRecord>(`/api/v1/record/${encodeURIComponent(token)}/`);
     },
   },
 

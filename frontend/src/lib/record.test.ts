@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import type { InvolvementTerm } from "../types";
+import {
+  clubRoleLabel,
+  clubSpanLabel,
+  formatRecordDay,
+  formatTermRange,
+  parseRecordDay,
+  SHARE_EXPIRY_CHOICES,
+  sharedByLabel,
+  shareExpiryLabel,
+  shareUrlFor,
+  termSummaryLabel,
+} from "./record";
+
+const FALL: Pick<InvolvementTerm, "starts_on" | "ends_on"> = {
+  starts_on: "2026-08-24",
+  ends_on: "2026-12-18",
+};
+
+describe("parseRecordDay", () => {
+  it("reads a calendar day as the same local day, whatever the time zone", () => {
+    // A UTC parse of "2026-11-03" would report the 2nd in zones west of UTC.
+    const day = parseRecordDay("2026-11-03");
+
+    expect(day.getFullYear()).toBe(2026);
+    expect(day.getMonth()).toBe(10);
+    expect(day.getDate()).toBe(3);
+  });
+});
+
+describe("formatRecordDay", () => {
+  it("formats a day in the short form, such as 3 Nov 2026", () => {
+    expect(formatRecordDay("2026-11-03", "en-GB")).toBe("3 Nov 2026");
+  });
+});
+
+describe("formatTermRange", () => {
+  it("joins a term's first and last day", () => {
+    expect(formatTermRange(FALL, "en-GB")).toBe("24 Aug 2026 to 18 Dec 2026");
+  });
+
+  it("returns null for the Other group, which has no dates", () => {
+    expect(formatTermRange({ starts_on: null, ends_on: null }, "en-GB")).toBeNull();
+  });
+});
+
+describe("clubRoleLabel", () => {
+  it("reads a member as Member", () => {
+    expect(clubRoleLabel({ role: "member", position_title: "" })).toBe("Member");
+  });
+
+  it("shows the officer's seat title", () => {
+    expect(clubRoleLabel({ role: "officer", position_title: "Treasurer" })).toBe(
+      "Officer · Treasurer",
+    );
+  });
+
+  it("reads an officer with no seat title as plain Officer", () => {
+    expect(clubRoleLabel({ role: "officer", position_title: "" })).toBe("Officer");
+    expect(clubRoleLabel({ role: "officer", position_title: "   " })).toBe("Officer");
+  });
+});
+
+describe("clubSpanLabel", () => {
+  it("shows the join date for an active club", () => {
+    // ICU spells September "Sept" in some English locales, so both spellings are accepted.
+    expect(clubSpanLabel({ status: "active", joined_on: "2026-09-10" }, "en-GB")).toMatch(
+      /^Joined 10 Sept? 2026$/,
+    );
+  });
+
+  it("marks a club the student has left", () => {
+    expect(clubSpanLabel({ status: "left", joined_on: "2026-09-10" }, "en-GB")).toMatch(
+      /^Joined 10 Sept? 2026 · Left$/,
+    );
+  });
+});
+
+describe("termSummaryLabel", () => {
+  it("counts clubs and events with plural forms", () => {
+    const club = {
+      organization_name: "Robotics",
+      organization_slug: "robotics",
+      role: "member",
+      position_title: "",
+      status: "active",
+      joined_on: "2026-09-10",
+    };
+    const event = {
+      title: "Build night",
+      club_name: "Robotics",
+      club_slug: "robotics",
+      starts_on: "2026-10-05",
+    };
+
+    expect(termSummaryLabel({ clubs: [club], events: [event] })).toBe("1 club · 1 event");
+    expect(termSummaryLabel({ clubs: [club, club], events: [] })).toBe("2 clubs · 0 events");
+  });
+});
+
+describe("sharing labels", () => {
+  it("says who shared the record and when the link stops working", () => {
+    expect(sharedByLabel("Ada Lovelace", "2027-01-02", "en-GB")).toBe(
+      "Shared by Ada Lovelace · expires 2 Jan 2027",
+    );
+  });
+
+  it("gives a share link's expiry as a short label", () => {
+    expect(shareExpiryLabel("2027-01-02", "en-GB")).toBe("Expires 2 Jan 2027");
+  });
+
+  it("builds the share URL on the page's origin", () => {
+    expect(shareUrlFor("/record/abc_DEF-123", "https://engage.example.edu")).toBe(
+      "https://engage.example.edu/record/abc_DEF-123",
+    );
+  });
+
+  it("offers 30 days, 90 days and a year", () => {
+    expect(SHARE_EXPIRY_CHOICES.map((choice) => choice.days)).toEqual([30, 90, 365]);
+  });
+});
