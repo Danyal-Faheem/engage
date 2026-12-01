@@ -23,6 +23,7 @@ class NotificationKind(models.TextChoices):
     NEW_EVENT = "new_event", "New events from clubs you belong to"
     WAITLIST_PROMOTED = "waitlist_promoted", "A place opened for you from a waitlist"
     WAITLIST_OFFER = "waitlist_offer", "A spot is offered to you from a waitlist"
+    ANNOUNCEMENT = "announcement", "Updates from clubs and course spaces you belong to"
 
 
 class ReminderOffset(models.TextChoices):
@@ -125,6 +126,14 @@ class Notification(models.Model):
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    # Removing an announcement deletes its inbox rows, so CASCADE never leaves a stale item behind.
+    announcement = models.ForeignKey(
+        "organizations.Announcement",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
         related_name="+",
     )
     read_at = models.DateTimeField(null=True, blank=True)

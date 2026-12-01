@@ -32,7 +32,7 @@ from .models import (
 
 if TYPE_CHECKING:
     from engage.accounts.models import User
-    from engage.organizations.models import Organization
+    from engage.organizations.models import Announcement, Organization
 
 logger = logging.getLogger("engage.notifications")
 
@@ -168,6 +168,7 @@ def notify_many(
     url: str,
     organization: Organization | None = None,
     event: Event | None = None,
+    announcement: Announcement | None = None,
     email_subject: str | None = None,
     email_body: str | None = None,
 ) -> None:
@@ -183,6 +184,7 @@ def notify_many(
         url: In-app path, such as ``/events/<id>``.
         organization: Optional related Organization.
         event: Optional related Event.
+        announcement: Optional related Announcement. Removing it deletes these inbox rows.
         email_subject: Email subject. Defaults to ``title``.
         email_body: Email text. Defaults to ``body``.
 
@@ -206,6 +208,7 @@ def notify_many(
                 url=url[:255],
                 organization=organization,
                 event=event,
+                announcement=announcement,
             )
         if pref.email:
             queue_email(
@@ -227,6 +230,7 @@ def notify_queryset(
     url: str,
     organization: Organization | None = None,
     event: Event | None = None,
+    announcement: Announcement | None = None,
     email_subject: str | None = None,
     email_body: str | None = None,
 ) -> int:
@@ -243,6 +247,7 @@ def notify_queryset(
         url: In-app path.
         organization: Optional related Organization.
         event: Optional related Event.
+        announcement: Optional related Announcement.
         email_subject: Email subject. Defaults to ``title``.
         email_body: Email text. Defaults to ``body``.
 
@@ -266,6 +271,7 @@ def notify_queryset(
             url=url,
             organization=organization,
             event=event,
+            announcement=announcement,
             email_subject=email_subject,
             email_body=email_body,
         )

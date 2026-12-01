@@ -48,7 +48,7 @@ from engage.notifications.models import (
     OutboundEmail,
     ReminderDispatch,
 )
-from engage.organizations.models import ContextOrganization, Membership, Organization
+from engage.organizations.models import Announcement, ContextOrganization, Membership, Organization
 from engage.organizations.services import ensure_can_erase_account
 
 logger = logging.getLogger(__name__)
@@ -76,6 +76,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
     ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
     ("organizations.Membership", "restored_by"): "acted_references.membership_restorations",
+    ("organizations.Announcement", "author"): "announcements",
+    ("organizations.Announcement", "removed_by"): "acted_references.announcements_removed",
     (
         "organizations.ContextOrganization",
         "created_by",
@@ -119,6 +121,8 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "restored_by"): "kept_anonymized_actor",
+    ("organizations.Announcement", "author"): "cleared_post_kept",
+    ("organizations.Announcement", "removed_by"): "kept_anonymized_actor",
     ("organizations.ContextOrganization", "created_by"): "kept_anonymized_actor",
     ("media.MediaAsset", "uploaded_by"): "kept_asset_uploader_cleared",
     ("events.Event", "creator"): "kept_anonymized_actor",
@@ -659,7 +663,27 @@ def export_user_data(user: User) -> dict[str, Any]:
             .order_by("id")
             .values_list("id", flat=True)
         ],
+        "announcements_removed": [
+            str(pk)
+            for pk in Announcement.objects.filter(removed_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
     }
+
+    announcements = [
+        {
+            "id": str(post.pk),
+            "organization_id": str(post.organization_id),
+            "title": post.title,
+            "body": post.body,
+            "audience": post.audience,
+            "published_at": _iso(post.published_at),
+            "edited_at": _iso(post.edited_at),
+            "removed_at": _iso(post.removed_at),
+        }
+        for post in Announcement.objects.filter(author=user).order_by("published_at", "id")
+    ]
 
     return {
         "exported_at": now.isoformat(),
@@ -681,6 +705,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "outbound_emails": outbound_emails,
         "notifications": notifications,
         "notification_preferences": notification_preferences,
+        "announcements": announcements,
         "reminder_dispatches": reminder_dispatches,
         "course_data": course_data,
         "calendar_feed_tokens": calendar_feed_tokens,
@@ -947,6 +972,8 @@ def _tombstone_locked_user(
     ExternalUser.objects.filter(user=locked).update(user=None, username="")
     # The image stays on the club's profile; only the link to the uploader is removed.
     MediaAsset.objects.filter(uploaded_by=locked).update(uploaded_by=None)
+    # The post stays for members; only the link to the author goes.
+    Announcement.objects.filter(author=locked).update(author=None)
     locked.groups.clear()
     locked.user_permissions.clear()
 

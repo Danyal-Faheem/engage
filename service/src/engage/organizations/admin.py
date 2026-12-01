@@ -11,7 +11,7 @@ from django.http import HttpRequest
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 
-from .models import ContextOrganization, Membership, Organization
+from .models import Announcement, ContextOrganization, Membership, Organization
 from .services import (
     admin_update_membership,
     archive_organization,
@@ -257,6 +257,61 @@ class ContextOrganizationAdmin(admin.ModelAdmin):
         Args:
             request: The incoming HTTP request.
             obj: Optional ContextOrganization instance.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(Announcement)
+class AnnouncementAdmin(admin.ModelAdmin):
+    """Read-only view of announcements. Posting, editing and removal go through the services."""
+
+    list_display = ("title", "organization", "audience", "published_at", "removed_at")
+    list_filter = ("audience",)
+    search_fields = ("title",)
+    readonly_fields = (
+        "organization",
+        "author",
+        "title",
+        "body",
+        "audience",
+        "published_at",
+        "edited_at",
+        "removed_at",
+        "removed_by",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding announcements here, because posting must go through the service.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Refuse changes here, because edits and removals must go through the services.
+
+        Args:
+            request: The admin request.
+            obj: The announcement, if any.
+
+        Returns:
+            Always False. The detail page still shows the fields read-only.
+        """
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        """Refuse deletion. Announcements are removed, not deleted, so the audit trail stays.
+
+        Args:
+            request: The admin request.
+            obj: The announcement, if any.
 
         Returns:
             Always False.

@@ -6,7 +6,13 @@ import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxLengthValidator
 from django.db import models
+from django.utils import timezone
+
+# Limits for announcement text. The service and the API check them; the model validator backs up.
+ANNOUNCEMENT_TITLE_MAX_LENGTH = 200
+ANNOUNCEMENT_BODY_MAX_LENGTH = 5000
 
 
 class Organization(models.Model):
@@ -328,3 +334,61 @@ class ContextOrganization(models.Model):
     def __str__(self) -> str:
         """Return formatted representation of context and organization."""
         return f"{self.context}: {self.organization}"
+
+
+class Announcement(models.Model):
+    """A plain-text update that officers post to a club's or course space's members.
+
+    Removal is a soft delete, so the row stays for the audit trail. The inbox rows it produced are
+    deleted when it is removed.
+    """
+
+    class Audience(models.TextChoices):
+        """Who an announcement is for."""
+
+        ALL_MEMBERS = "all_members", "All members"
+        OFFICERS = "officers", "Officers only"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="announcements",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="announcements",
+    )
+    title = models.CharField(max_length=ANNOUNCEMENT_TITLE_MAX_LENGTH)
+    body = models.TextField(validators=[MaxLengthValidator(ANNOUNCEMENT_BODY_MAX_LENGTH)])
+    audience = models.CharField(
+        max_length=16,
+        choices=Audience.choices,
+        default=Audience.ALL_MEMBERS,
+    )
+    published_at = models.DateTimeField(default=timezone.now)
+    edited_at = models.DateTimeField(null=True, blank=True)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="announcement_removals",
+    )
+
+    class Meta:
+        ordering = ("-published_at", "-id")
+        indexes = [
+            models.Index(
+                fields=("organization", "removed_at", "-published_at"),
+                name="org_announcement_feed_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the title and organization name, without the body."""
+        return f"{self.title} ({self.organization})"

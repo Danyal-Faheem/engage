@@ -6,6 +6,7 @@ import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
@@ -18,13 +19,21 @@ from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
+from engage.jobs.services import enqueue
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.media.models import MediaAsset
-from engage.notifications.models import NotificationKind
-from engage.notifications.services import notify
+from engage.notifications.models import Notification, NotificationKind
+from engage.notifications.services import notify, notify_queryset
 
-from .models import ContextOrganization, Membership, Organization
+from .models import (
+    ANNOUNCEMENT_BODY_MAX_LENGTH,
+    ANNOUNCEMENT_TITLE_MAX_LENGTH,
+    Announcement,
+    ContextOrganization,
+    Membership,
+    Organization,
+)
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
@@ -1515,3 +1524,387 @@ def recommended_organizations_for(user: User, *, limit: int = 6) -> list[dict[st
             }
         )
     return results
+
+
+# Announcements ---------------------------------------------------------------------------------
+
+# Background job that delivers one announcement to its audience. Registered in apps.py.
+ANNOUNCEMENT_FANOUT_JOB = "announcement.fanout"
+# Posts a club or course space may make in any rolling 24 hours. Removed posts still count.
+ANNOUNCEMENT_DAILY_LIMIT = 5
+ANNOUNCEMENT_WINDOW = timedelta(hours=24)
+ANNOUNCEMENT_EDIT_WINDOW = timedelta(hours=24)
+# Newest announcements returned by one read. The compose sheet never shows more than this.
+ANNOUNCEMENT_FEED_LIMIT = 50
+_ANNOUNCEMENT_CLOSED_REFUSAL = (
+    "This account is closed. Erased or inactive users cannot post or change updates."
+)
+
+
+def _announcement_inbox_title(organization: Organization, title: str) -> str:
+    """Return the inbox and email heading for an announcement.
+
+    Args:
+        organization: The club or course space that posted it.
+        title: The announcement title.
+
+    Returns:
+        Heading text, truncated to the inbox title length.
+    """
+    return f"New update from {organization.name}: {title}"[:255]
+
+
+def _clean_announcement_text(title: str, body: str) -> tuple[str, str]:
+    """Strip and check announcement text against the stored limits.
+
+    Args:
+        title: Proposed title.
+        body: Proposed plain-text body.
+
+    Returns:
+        The stripped ``(title, body)`` pair.
+
+    Raises:
+        ValidationError: If the title or body is empty or too long.
+    """
+    clean_title = title.strip()
+    clean_body = body.strip()
+    if not clean_title:
+        raise ValidationError("Add a title for the update.")
+    if len(clean_title) > ANNOUNCEMENT_TITLE_MAX_LENGTH:
+        raise ValidationError(
+            f"Keep the title to {ANNOUNCEMENT_TITLE_MAX_LENGTH} characters or fewer."
+        )
+    if not clean_body:
+        raise ValidationError("Write the text of the update.")
+    if len(clean_body) > ANNOUNCEMENT_BODY_MAX_LENGTH:
+        raise ValidationError(
+            f"Keep the update to {ANNOUNCEMENT_BODY_MAX_LENGTH} characters or fewer."
+        )
+    return clean_title, clean_body
+
+
+def _is_author(user: User | AnonymousUser | object, announcement: Announcement) -> bool:
+    """Check whether a user wrote an announcement.
+
+    Args:
+        user: The requesting user.
+        announcement: The announcement to check.
+
+    Returns:
+        True if the user is the author. An erased author is nobody.
+    """
+    return (
+        getattr(user, "is_authenticated", False)
+        and announcement.author_id is not None
+        and getattr(user, "pk", None) == announcement.author_id
+    )
+
+
+def announcement_can_edit(user: User | AnonymousUser | object, announcement: Announcement) -> bool:
+    """Decide whether a user may edit an announcement right now.
+
+    Only the author may edit, within the edit window, while still able to manage the club.
+
+    Args:
+        user: The requesting user.
+        announcement: The announcement, with its organization loaded.
+
+    Returns:
+        True if the edit is allowed.
+    """
+    if announcement.removed_at is not None or not _is_author(user, announcement):
+        return False
+    if announcement.organization.status != Organization.Status.ACTIVE:
+        return False
+    if timezone.now() - announcement.published_at > ANNOUNCEMENT_EDIT_WINDOW:
+        return False
+    return can_manage_organization(user, announcement.organization)
+
+
+def _may_moderate(user: User | AnonymousUser | object, announcement: Announcement) -> bool:
+    """Check whether a user may remove an announcement, ignoring whether it is already removed.
+
+    Args:
+        user: The requesting user.
+        announcement: The announcement, with its organization loaded.
+
+    Returns:
+        True for campus staff, the club's officers and the author.
+    """
+    return _is_author(user, announcement) or can_manage_organization(
+        user, announcement.organization
+    )
+
+
+def announcement_can_remove(
+    user: User | AnonymousUser | object, announcement: Announcement
+) -> bool:
+    """Decide whether a user may remove an announcement that is still live.
+
+    Args:
+        user: The requesting user.
+        announcement: The announcement, with its organization loaded.
+
+    Returns:
+        True if the announcement is live and the user may remove it.
+    """
+    return announcement.removed_at is None and _may_moderate(user, announcement)
+
+
+def visible_announcements_for(
+    user: User | AnonymousUser | object, organization: Organization
+) -> QuerySet[Announcement]:
+    """Return the announcements a user may read in one organization, newest first.
+
+    Staff and officers see every live announcement. An active member sees the all-members ones.
+    Anyone else sees none. Removed announcements are never returned.
+
+    Args:
+        user: The requesting user.
+        organization: The club or course space.
+
+    Returns:
+        Queryset, unsliced, with the author loaded.
+    """
+    live = Announcement.objects.filter(
+        organization=organization, removed_at__isnull=True
+    ).select_related("author")
+    if can_manage_organization(user, organization):
+        return live
+    if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
+        return live.none()
+    is_member = Membership.objects.filter(
+        organization=organization, user=user, state=Membership.State.ACTIVE
+    ).exists()
+    if not is_member:
+        return live.none()
+    return live.filter(audience=Announcement.Audience.ALL_MEMBERS)
+
+
+@transaction.atomic
+def post_announcement(
+    actor: User,
+    organization: Organization,
+    *,
+    title: str,
+    body: str,
+    audience: str = Announcement.Audience.ALL_MEMBERS,
+) -> Announcement:
+    """Post an announcement and queue its delivery in the same transaction.
+
+    The User row is locked first, then the Organization row. The rate limit count runs under that
+    organization lock, so concurrent posts cannot exceed it. The job row commits with the post, so
+    the worker never sees a delivery for an announcement that did not save.
+
+    Args:
+        actor: The officer, course staff member or campus staff posting the update.
+        organization: The club or course space the update is for.
+        title: Plain-text title.
+        body: Plain-text body, at most ``ANNOUNCEMENT_BODY_MAX_LENGTH`` characters.
+        audience: ``Announcement.Audience`` value.
+
+    Returns:
+        The saved Announcement.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If the text or audience is invalid, the organization is archived, or the
+            organization already posted ``ANNOUNCEMENT_DAILY_LIMIT`` updates in the window.
+    """
+    lock_user_for_write(actor, _ANNOUNCEMENT_CLOSED_REFUSAL)
+    locked = Organization.objects.select_for_update().get(pk=organization.pk)
+    if not can_manage_organization(actor, locked):
+        raise PermissionDenied("Only officers and campus staff can post updates.")
+    if locked.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived clubs cannot post updates.")
+    if audience not in Announcement.Audience.values:
+        raise ValidationError("Choose who the update is for.")
+    clean_title, clean_body = _clean_announcement_text(title, body)
+    now = timezone.now()
+    recent = Announcement.objects.filter(
+        organization=locked, published_at__gt=now - ANNOUNCEMENT_WINDOW
+    ).count()
+    if recent >= ANNOUNCEMENT_DAILY_LIMIT:
+        raise ValidationError(
+            f"This club has posted {ANNOUNCEMENT_DAILY_LIMIT} updates in the last 24 hours. "
+            "Try again tomorrow."
+        )
+    announcement = Announcement.objects.create(
+        organization=locked,
+        author=actor,
+        title=clean_title,
+        body=clean_body,
+        audience=audience,
+        published_at=now,
+    )
+    record(
+        "announcement.posted",
+        announcement,
+        actor=actor,
+        changes={"title": clean_title, "audience": audience},
+    )
+    enqueue(
+        ANNOUNCEMENT_FANOUT_JOB,
+        {"announcement_id": str(announcement.pk)},
+        dedupe_key=f"announcement:{announcement.pk}",
+    )
+    return announcement
+
+
+@transaction.atomic
+def edit_announcement(
+    actor: User,
+    announcement: Announcement,
+    *,
+    title: str | None = None,
+    body: str | None = None,
+) -> Announcement:
+    """Change an announcement's title or body, within 24 hours of posting, by its author.
+
+    Inbox copies follow the edit. Emails already sent cannot be changed.
+
+    Args:
+        actor: The user editing. Must be the author and still able to manage the organization.
+        announcement: The announcement to change.
+        title: New title, or None to keep the current one.
+        body: New body, or None to keep the current one.
+
+    Returns:
+        The updated Announcement.
+
+    Raises:
+        PermissionDenied: If the actor is not the author, or can no longer manage the club.
+        ValidationError: If the announcement was removed, the window has closed, the club is
+            archived, or the new text is invalid.
+    """
+    lock_user_for_write(actor, _ANNOUNCEMENT_CLOSED_REFUSAL)
+    locked = (
+        Announcement.objects.select_for_update(of=("self",))
+        .select_related("organization")
+        .get(pk=announcement.pk)
+    )
+    if not _is_author(actor, locked):
+        raise PermissionDenied("Only the author can edit this update.")
+    if not can_manage_organization(actor, locked.organization):
+        raise PermissionDenied("Only officers and campus staff can edit updates.")
+    if locked.removed_at is not None:
+        raise ValidationError("This update was removed and cannot be edited.")
+    if locked.organization.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived clubs cannot change updates.")
+    if timezone.now() - locked.published_at > ANNOUNCEMENT_EDIT_WINDOW:
+        raise ValidationError("Updates can only be edited within 24 hours of posting.")
+    new_title, new_body = _clean_announcement_text(
+        locked.title if title is None else title,
+        locked.body if body is None else body,
+    )
+    locked.title = new_title
+    locked.body = new_body
+    locked.edited_at = timezone.now()
+    locked.save(update_fields=["title", "body", "edited_at"])
+    Notification.objects.filter(announcement=locked).update(
+        title=_announcement_inbox_title(locked.organization, new_title),
+        body=new_body,
+    )
+    record("announcement.edited", locked, actor=actor, changes={"title": new_title})
+    return locked
+
+
+@transaction.atomic
+def remove_announcement(actor: User, announcement: Announcement) -> Announcement:
+    """Hide an announcement from everyone and delete the inbox rows it produced.
+
+    Removal is audited. Removing an announcement that is already removed returns it unchanged.
+
+    Args:
+        actor: Campus staff, an officer of the organization, or the author.
+        announcement: The announcement to remove.
+
+    Returns:
+        The removed Announcement.
+
+    Raises:
+        PermissionDenied: If the actor may not remove it.
+    """
+    lock_user_for_write(actor, _ANNOUNCEMENT_CLOSED_REFUSAL)
+    locked = (
+        Announcement.objects.select_for_update(of=("self",))
+        .select_related("organization")
+        .get(pk=announcement.pk)
+    )
+    if not _may_moderate(actor, locked):
+        raise PermissionDenied("You cannot remove this update.")
+    if locked.removed_at is not None:
+        return locked
+    locked.removed_at = timezone.now()
+    locked.removed_by = actor
+    locked.save(update_fields=["removed_at", "removed_by"])
+    Notification.objects.filter(announcement=locked).delete()
+    record("announcement.removed", locked, actor=actor, changes={"title": locked.title})
+    return locked
+
+
+def _announcement_recipients(announcement: Announcement) -> QuerySet[User]:
+    """Return the users who should hear about an announcement right now.
+
+    Active members of the organization, or only its officers for the officers audience. Erased or
+    inactive accounts and the author are left out.
+
+    Args:
+        announcement: The announcement, with its organization id set.
+
+    Returns:
+        Queryset of recipients, read at the time it is evaluated.
+    """
+    memberships = Membership.objects.filter(
+        organization_id=announcement.organization_id,
+        state=Membership.State.ACTIVE,
+    )
+    if announcement.audience == Announcement.Audience.OFFICERS:
+        memberships = memberships.filter(role=Membership.Role.OFFICER)
+    recipients = User.objects.filter(
+        is_active=True,
+        deleted_at__isnull=True,
+        pk__in=memberships.values("user_id"),
+    )
+    if announcement.author_id is not None:
+        recipients = recipients.exclude(pk=announcement.author_id)
+    return recipients
+
+
+def deliver_announcement_fanout(payload: dict[str, Any]) -> None:
+    """Background handler: write inbox rows and emails for one announcement.
+
+    The Announcement row is locked for the whole delivery. A removal waits for the lock, then
+    deletes the rows this job committed, so a removed announcement never keeps an inbox item. A
+    delivery that starts after removal finds nothing to send.
+
+    Args:
+        payload: ``announcement_id`` string written by ``post_announcement``.
+    """
+    raw_id = payload.get("announcement_id")
+    if not isinstance(raw_id, str):
+        return
+    with transaction.atomic():
+        announcement = (
+            Announcement.objects.select_for_update(of=("self",))
+            .select_related("organization")
+            .filter(pk=raw_id)
+            .first()
+        )
+        if announcement is None or announcement.removed_at is not None:
+            return
+        organization = announcement.organization
+        if organization.status != Organization.Status.ACTIVE:
+            return
+        notify_queryset(
+            _announcement_recipients(announcement),
+            NotificationKind.ANNOUNCEMENT,
+            title=_announcement_inbox_title(organization, announcement.title),
+            body=announcement.body,
+            url=f"/clubs/{organization.slug}",
+            organization=organization,
+            announcement=announcement,
+            email_subject=f"{organization.name}: {announcement.title}",
+            email_body=announcement.body,
+        )
