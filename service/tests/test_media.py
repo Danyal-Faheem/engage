@@ -588,6 +588,7 @@ def test_export_lists_uploads_and_erasure_keeps_the_asset_without_the_uploader(
 # --- PostgreSQL row locks -----------------------------------------------------------------------
 
 
+@pytest.mark.django_db(transaction=True)
 def test_attach_and_purge_of_the_same_asset_never_leave_a_dangling_logo(
     officer: User,
     club: Organization,
