@@ -28,7 +28,7 @@ import {
 } from "../../hooks/useEvents";
 import { useNow } from "../../hooks/useNow";
 import { hasEventStarted } from "../../lib/eventList";
-import { reviewNotice } from "../../lib/eventReview";
+import { draftPublishAction, reviewNotice } from "../../lib/eventReview";
 import { cn } from "../../lib/utils";
 import type { CampusEvent, EventSeriesScope } from "../../types";
 import { Alert } from "../common/Alert";
@@ -75,6 +75,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
     event.status === "draft" || event.status === "pending_review",
   );
   const notice = reviewNotice(event);
+  const draftPublish = draftPublishAction(event);
   // Cancelling and changing co-hosts belong to the hosting club. A co-host's officers may not.
   const isHostManager = event.is_host_manager === true;
   const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
@@ -195,7 +196,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {event.status === "draft" && seriesId && (
+            {draftPublish === "all-dates" && seriesId && (
               <Button
                 variant="primary"
                 isLoading={publishSeriesMutation.isPending}
@@ -205,7 +206,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                 <span>Publish all dates</span>
               </Button>
             )}
-            {event.status === "draft" && !seriesId && (
+            {draftPublish === "this-date" && (
               <Button
                 variant="primary"
                 isLoading={publishMutation.isPending}

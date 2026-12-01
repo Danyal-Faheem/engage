@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { CampusEvent, OrganizationShort } from "../types";
-import { coHostCandidates, hostedByLine, joinNames, reviewNotice } from "./eventReview";
+import {
+  coHostCandidates,
+  draftPublishAction,
+  hostedByLine,
+  joinNames,
+  reviewNotice,
+} from "./eventReview";
 
 function club(id: string, name: string, kind: "club" | "course_space" = "club"): OrganizationShort {
   return { id, slug: id, name, category: "academic", logo_url: "", kind };
@@ -46,6 +52,40 @@ describe("reviewNotice", () => {
       latest_review: null,
     };
     expect(reviewNotice(event)).toBeNull();
+  });
+});
+
+describe("draftPublishAction", () => {
+  const series = { id: "s1", summary: "Every Tuesday" };
+  const sentBack = {
+    decision: "changes_requested" as const,
+    comment: "Fix the room.",
+    created_at: "2026-12-01T10:00:00Z",
+  };
+
+  it("publishes all dates for a draft series that has not been sent back", () => {
+    expect(draftPublishAction({ status: "draft", series, latest_review: null })).toBe("all-dates");
+  });
+
+  it("publishes just this date once a series date was sent back for changes", () => {
+    expect(draftPublishAction({ status: "draft", series, latest_review: sentBack })).toBe(
+      "this-date",
+    );
+  });
+
+  it("publishes a one-off draft as this date", () => {
+    expect(draftPublishAction({ status: "draft", series: null, latest_review: null })).toBe(
+      "this-date",
+    );
+  });
+
+  it("offers no publish action once the event is not a draft", () => {
+    expect(
+      draftPublishAction({ status: "pending_review", series, latest_review: null }),
+    ).toBeNull();
+    expect(
+      draftPublishAction({ status: "published", series: null, latest_review: null }),
+    ).toBeNull();
   });
 });
 

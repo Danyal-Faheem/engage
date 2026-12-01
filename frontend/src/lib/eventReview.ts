@@ -46,6 +46,22 @@ export function reviewNotice(
 }
 
 /**
+ * Chooses the publish action the officer tools offer a draft. A series date sent back for changes
+ * is published on its own, because publishing all dates does nothing once the series is live.
+ *
+ * @param event - The event, with its series and latest review when it is the detail view.
+ * @returns `all-dates` for a draft series date, `this-date` for any other draft, or null when the
+ *   event is not a draft.
+ */
+export function draftPublishAction(
+  event: Pick<CampusEvent, "status" | "series" | "latest_review">,
+): "all-dates" | "this-date" | null {
+  if (event.status !== "draft") return null;
+  if (event.series && event.latest_review?.decision !== "changes_requested") return "all-dates";
+  return "this-date";
+}
+
+/**
  * Joins names into one plain sentence fragment: "A", "A and B", "A, B and C".
  *
  * @param names - Names to join, in order.
