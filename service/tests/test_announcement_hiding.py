@@ -4,6 +4,8 @@ Covers visibility, edits, delivery and the emails that go with each."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from django.core.exceptions import ValidationError
 from django.utils import timezone
@@ -12,13 +14,17 @@ from rest_framework.test import APIClient
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
+from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
+from engage.notifications import services as notification_services
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
+from engage.notifications.push import PUSH_SEND_JOB
 from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     announcement_can_edit,
     create_membership_for_staff,
     create_organization,
+    deliver_announcement_fanout,
     edit_announcement,
     hide_announcement_pending_review,
     post_announcement,
@@ -27,6 +33,7 @@ from engage.organizations.services import (
     visible_announcements_for,
 )
 from test_api import auth_header_for_user
+from test_web_push import _subscribe, vapid  # noqa: F401
 
 
 @pytest.fixture
@@ -288,3 +295,56 @@ def test_erasing_a_member_removes_their_held_email_so_a_restore_cannot_send_it(
 
     assert not OutboundEmail.objects.filter(user=member).exists()
     assert not OutboundEmail.objects.filter(to=address).exists()
+
+
+@pytest.fixture
+def sent_pushes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record each web push the worker sends, instead of calling a push service.
+
+    Returns:
+        The keyword arguments of every ``send_web_push`` call, in order.
+    """
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        notification_services, "send_web_push", lambda *args, **kwargs: sent.append(kwargs)
+    )
+    return sent
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("vapid")
+def test_a_hidden_update_sends_no_queued_push(
+    officer: User,
+    member: User,
+    club: Organization,
+    sent_pushes: list[dict[str, Any]],
+) -> None:
+    _subscribe(member)
+    announcement = _post(officer, club)
+    deliver_announcement_fanout({"announcement_id": str(announcement.pk)})
+    assert Job.objects.filter(kind=PUSH_SEND_JOB).count() == 1
+
+    hide_announcement_pending_review(announcement, open_reports=3)
+    run_pending_jobs()
+
+    assert sent_pushes == []
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("vapid")
+def test_a_removed_update_sends_no_queued_push(
+    officer: User,
+    staff: User,
+    member: User,
+    club: Organization,
+    sent_pushes: list[dict[str, Any]],
+) -> None:
+    _subscribe(member)
+    announcement = _post(officer, club)
+    deliver_announcement_fanout({"announcement_id": str(announcement.pk)})
+    assert Job.objects.filter(kind=PUSH_SEND_JOB).count() == 1
+
+    remove_announcement(staff, announcement)
+    run_pending_jobs()
+
+    assert sent_pushes == []

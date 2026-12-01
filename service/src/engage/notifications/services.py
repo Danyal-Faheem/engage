@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from engage.events.models import Event, Registration
 from engage.jobs.services import enqueue
+from engage.organizations.models import Announcement
 
 from .models import (
     Notification,
@@ -45,7 +46,7 @@ from .push import (
 
 if TYPE_CHECKING:
     from engage.accounts.models import User
-    from engage.organizations.models import Announcement, Organization
+    from engage.organizations.models import Organization
 
 logger = logging.getLogger("engage.notifications")
 
@@ -250,6 +251,8 @@ def notify_many(
         return
     prefs = channel_preferences_for([u.pk for u in recipients], kind)
     push_subscriptions = _push_subscription_ids(u.pk for u in recipients if prefs[u.pk].push)
+    # A push about an update names it, so delivery can skip it once the update is hidden or removed.
+    announcement_payload = {} if announcement is None else {"announcement_id": str(announcement.pk)}
     for user in recipients:
         pref = prefs[user.pk]
         if pref.push:
@@ -262,6 +265,7 @@ def notify_many(
                         "user_id": str(user.pk),
                         "title": title[:255],
                         "url": url[:255],
+                        **announcement_payload,
                     },
                     # Only a fan-out has a key that a re-run repeats. Other notices can repeat
                     # legitimately, so they are never deduplicated.
@@ -635,17 +639,40 @@ def unsubscribe_device(user: User, *, endpoint: str) -> int:
     return deleted
 
 
+def _announcement_is_shown(raw_id: str) -> bool:
+    """Say whether an update is still shown to members, so a push about it may go out.
+
+    Args:
+        raw_id: The announcement's primary key, as the push job stored it.
+
+    Returns:
+        False when the update is removed, hidden pending review, or no longer exists.
+    """
+    try:
+        pk = UUID(raw_id)
+    except ValueError:
+        return False
+    return Announcement.objects.filter(
+        pk=pk, removed_at__isnull=True, hidden_pending_review_at__isnull=True
+    ).exists()
+
+
 def deliver_push(payload: dict[str, Any]) -> None:
     """Job handler: send one push to one device, then record it or drop the dead subscription.
 
     A subscription that was removed after the job was queued is skipped, and so is one that now
-    belongs to another learner or whose job names no owner. A permanent refusal from the push
-    service deletes the subscription. Any other failure is raised so the job queue retries it.
+    belongs to another learner or whose job names no owner. A push about an update that is now
+    removed or hidden pending review is skipped too. A permanent refusal from the push service
+    deletes the subscription. Any other failure is raised so the job queue retries it.
 
     Args:
-        payload: ``subscription_id``, ``user_id``, ``title`` and ``url``, as ``notify_many`` queues.
+        payload: ``subscription_id``, ``user_id``, ``title`` and ``url``, as ``notify_many`` queues,
+            and ``announcement_id`` when the push is about an update.
     """
     if not push_enabled():
+        return
+    announcement_id = payload.get("announcement_id")
+    if isinstance(announcement_id, str) and not _announcement_is_shown(announcement_id):
         return
     raw_id = payload.get("subscription_id")
     if not isinstance(raw_id, str):
