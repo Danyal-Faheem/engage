@@ -1,6 +1,6 @@
 import type React from "react";
 import { Link } from "react-router-dom";
-import { isCheckInOpen } from "../../lib/checkin";
+import { canCheckInFromNextUp } from "../../lib/eventList";
 import { formatEventSchedule } from "../../lib/eventTime";
 import type { CampusEvent } from "../../types";
 import { Button } from "../common/Button";
@@ -14,20 +14,28 @@ export interface NextUpStripProps {
   to: string;
   /** Reference instant for the check-in window and the Today/Tomorrow label. */
   now: Date;
+  /** True when the student has already checked in to this event. */
+  checkedIn: boolean;
   /** Opens the check-in dialog for this event. */
   onOpenCheckIn: (event: CampusEvent) => void;
 }
 
 /**
  * "Next up" strip above the events list: the student's soonest RSVP with its schedule and, when
- * the check-in window is open, a quiet Check in button (the filled action stays on the row
- * below). The link text is one run, so the title does not appear twice as separate text.
+ * the check-in window is open and the student has not checked in yet, a quiet Check in button
+ * (the filled action stays on the row below). The link text is one run, so the title does not appear twice as separate text.
  *
  * @param props - The event, its route and the check-in handler.
  * @returns A tinted section.
  */
-export const NextUpStrip: React.FC<NextUpStripProps> = ({ event, to, now, onOpenCheckIn }) => {
-  const open = isCheckInOpen(event.starts_at, event.ends_at, now);
+export const NextUpStrip: React.FC<NextUpStripProps> = ({
+  event,
+  to,
+  now,
+  checkedIn,
+  onOpenCheckIn,
+}) => {
+  const offerCheckIn = canCheckInFromNextUp(event, checkedIn, now);
   return (
     <section
       aria-labelledby="next-up-heading"
@@ -45,8 +53,8 @@ export const NextUpStrip: React.FC<NextUpStripProps> = ({ event, to, now, onOpen
           </span>
         </Link>
       </div>
-      <StatusBadge status="going" />
-      {open && (
+      <StatusBadge status={checkedIn ? "checked_in" : "going"} />
+      {offerCheckIn && (
         <Button variant="secondary" onClick={() => onOpenCheckIn(event)}>
           <span>Check in</span>
           <span className="sr-only"> for {event.title}</span>

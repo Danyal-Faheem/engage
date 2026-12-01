@@ -164,6 +164,7 @@ export const EventsFeed: React.FC = () => {
           event={nextUp}
           to={eventPath(nextUp)}
           now={now}
+          checkedIn={checkedInIds.has(nextUp.id)}
           onOpenCheckIn={setCheckInEvent}
         />
       )}

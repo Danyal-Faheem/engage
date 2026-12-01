@@ -158,3 +158,21 @@ export function pickNextUp(events: CampusEvent[], now: Date = new Date()): Campu
     ) ?? null
   );
 }
+
+/**
+ * Whether the "Next up" strip should offer Check in: the check-in window is open and the student has
+ * not checked in yet. The row below shows "Checked in" from the same attendance records, so the strip
+ * must not offer a second check-in.
+ *
+ * @param event - The next-up event.
+ * @param checkedIn - True when the student has a non-voided attendance for this event.
+ * @param now - Reference instant for the check-in window.
+ * @returns True when the strip should show the Check in button.
+ */
+export function canCheckInFromNextUp(
+  event: CampusEvent,
+  checkedIn: boolean,
+  now: Date = new Date(),
+): boolean {
+  return !checkedIn && isCheckInOpen(event.starts_at, event.ends_at, now);
+}

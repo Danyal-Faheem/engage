@@ -132,6 +132,7 @@ export const MyInvolvementView: React.FC = () => {
           event={nextUp}
           to={`${base}/events/${nextUp.id}`}
           now={now}
+          checkedIn={attendances.some((item) => item.registration.event.id === nextUp.id)}
           onOpenCheckIn={setCheckInEvent}
         />
       )}

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { CampusEvent } from "../types";
 import { isCheckInOpen } from "./checkin";
-import { deriveEventRowState, groupEventsByDay, hasEventStarted, pickNextUp } from "./eventList";
+import {
+  canCheckInFromNextUp,
+  deriveEventRowState,
+  groupEventsByDay,
+  hasEventStarted,
+  pickNextUp,
+} from "./eventList";
 import { formatEventDayHeading, formatEventTimeRange } from "./eventTime";
 
 // Intl separates time and AM/PM with a narrow no-break space; collapse all whitespace.
@@ -272,5 +278,20 @@ describe("deriveEventRowState for waitlists", () => {
       NOW,
     );
     expect(state.status).toBe("ended");
+  });
+});
+
+describe("canCheckInFromNextUp", () => {
+  it("offers check-in while the window is open and the student has not checked in", () => {
+    // Started 10 minutes ago: the window opens 15 minutes before the start.
+    expect(canCheckInFromNextUp(makeEvent({}, -10, 120), false, NOW)).toBe(true);
+  });
+
+  it("hides check-in once the student has checked in, even while the window is open", () => {
+    expect(canCheckInFromNextUp(makeEvent({}, -10, 120), true, NOW)).toBe(false);
+  });
+
+  it("hides check-in before the window opens", () => {
+    expect(canCheckInFromNextUp(makeEvent({}, 120, 120), false, NOW)).toBe(false);
   });
 });
