@@ -351,6 +351,26 @@ def test_unsubscribe_removes_only_the_callers_device(
     assert not PushSubscription.objects.filter(pk=own.pk).exists()
 
 
+def test_check_says_yes_only_for_the_callers_own_device(
+    api_client: APIClient, learner: User, other_learner: User, vapid: None
+) -> None:
+    """The check answers for the caller's endpoints only: someone else's device reads as absent."""
+    _subscribe(learner)
+    _subscribe(other_learner, MOZILLA_ENDPOINT)
+    headers = auth_header_for_user(learner)
+    url = "/api/v1/me/push-subscriptions/check/"
+    own = api_client.post(url, {"endpoint": FCM_ENDPOINT}, format="json", **headers)
+    assert own.status_code == 200
+    assert own.json() == {"subscribed": True}
+    for endpoint in (MOZILLA_ENDPOINT, "https://fcm.googleapis.com/fcm/send/never-seen"):
+        response = api_client.post(url, {"endpoint": endpoint}, format="json", **headers)
+        assert response.json() == {"subscribed": False}
+    assert api_client.post(url, {"endpoint": FCM_ENDPOINT}, format="json").status_code in {
+        401,
+        403,
+    }
+
+
 def test_a_device_that_signs_in_as_someone_else_moves_to_that_learner(
     learner: User, other_learner: User, vapid: None
 ) -> None:

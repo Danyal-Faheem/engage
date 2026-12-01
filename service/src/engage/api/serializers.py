@@ -1601,6 +1601,18 @@ class PushUnsubscribeSerializer(serializers.Serializer):
     endpoint = serializers.CharField(max_length=2048)
 
 
+class PushCheckSerializer(serializers.Serializer):
+    """Body of a check call: the push endpoint this browser reports for itself."""
+
+    endpoint = serializers.CharField(max_length=2048)
+
+
+class PushStatusSerializer(serializers.Serializer):
+    """Whether a push endpoint is one of the signed-in learner's own devices."""
+
+    subscribed = serializers.BooleanField(read_only=True)
+
+
 class NotificationReadSerializer(serializers.Serializer):
     """Body of a mark-as-read POST: either ``ids`` or ``all``, never both."""
 

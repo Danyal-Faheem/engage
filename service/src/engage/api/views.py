@@ -135,6 +135,7 @@ from engage.media.services import MAX_UPLOAD_BYTES, upload_media
 from engage.notifications.models import Notification
 from engage.notifications.push import push_enabled
 from engage.notifications.services import (
+    device_is_subscribed,
     list_channel_preferences,
     mark_notifications_read,
     set_channel_preference,
@@ -285,7 +286,9 @@ from .serializers import (
     PublicInvolvementRecordSerializer,
     PublicMemberSerializer,
     PublicOrganizationSerializer,
+    PushCheckSerializer,
     PushConfigSerializer,
+    PushStatusSerializer,
     PushSubscriptionSerializer,
     PushUnsubscribeSerializer,
     RecommendationSerializer,
@@ -1805,6 +1808,28 @@ class MyPushSubscriptionsView(APIView):
         user = cast(User, request.user)
         unsubscribe_device(user, endpoint=serializer.validated_data["endpoint"])
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class MyPushSubscriptionCheckView(APIView):
+    """Tell the signed-in learner whether a browser's push endpoint is one of their own devices."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=PushCheckSerializer, responses={200: PushStatusSerializer})
+    def post(self, request: Request) -> Response:
+        """Check one endpoint. POST keeps the endpoint out of the URL and the access logs.
+
+        Args:
+            request: The incoming request with the browser's ``endpoint``.
+
+        Returns:
+            Response with ``subscribed``: True only for this learner's own device.
+        """
+        serializer = PushCheckSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = cast(User, request.user)
+        subscribed = device_is_subscribed(user, endpoint=serializer.validated_data["endpoint"])
+        return Response(PushStatusSerializer({"subscribed": subscribed}).data)
 
 
 # Room for the multipart boundaries and field names on top of the image itself.

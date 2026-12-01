@@ -575,6 +575,19 @@ def subscribe_device(
     return subscription
 
 
+def device_is_subscribed(user: User, *, endpoint: str) -> bool:
+    """Say whether a push endpoint is one of the learner's own devices.
+
+    Args:
+        user: The learner asking.
+        endpoint: The push service URL the browser reported.
+
+    Returns:
+        True only when the endpoint is stored for this learner.
+    """
+    return PushSubscription.objects.filter(user=user, endpoint=endpoint).exists()
+
+
 def unsubscribe_device(user: User, *, endpoint: str) -> int:
     """Remove one of the learner's device subscriptions. Other users' rows are never touched.
 
