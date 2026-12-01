@@ -1,12 +1,23 @@
 """Demo sign-in views: list the seeded demo people, and sign in as one of them without a password.
 
 The routes are mounted only when ``ENGAGE_DEMO_MODE`` is on. Each view also checks the flag and
-DEBUG at request time, and refuses any request that does not name a loopback host, so the sign-in
-cannot be used from another machine even when the port is reachable.
+DEBUG at request time. Two checks run after that:
+
+- The Host header must name localhost. This defends against DNS rebinding only: a page on another
+  site that points its own name at 127.0.0.1 sends that name in Host, and is refused. The Host
+  header is client-chosen, so it is not a boundary on its own.
+- The connection's peer address (``REMOTE_ADDR``, which a client cannot set) must be loopback or
+  private. Docker's published port reaches the container from the bridge or Desktop gateway, which
+  is private, so this still works in compose.demo.yml. A private peer includes LAN addresses, so
+  this check is also not a boundary on its own.
+
+The real boundary is the port binding: compose.demo.yml publishes Engage on 127.0.0.1 only. Never
+expose the demo port.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from urllib.parse import urlsplit
 
@@ -23,7 +34,31 @@ from .personas import PERSONAS, PERSONAS_BY_KEY
 
 LOCAL_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 NOT_LOCAL_DETAIL = "Demo sign-in only works when the demo is opened on localhost."
+NOT_PRIVATE_PEER_DETAIL = (
+    "Demo sign-in only accepts connections from this machine or a private network."
+)
 NOT_SEEDED_DETAIL = "The demo people are not seeded yet. Run engage_seed_showcase."
+
+
+def _peer_is_local_or_private(request: HttpRequest) -> bool:
+    """Return whether the connection's peer address is loopback or private.
+
+    ``REMOTE_ADDR`` is the TCP peer, so a client cannot set it with a header. An IPv4-mapped IPv6
+    address is judged by the IPv4 address it wraps. An empty or unparsable value is refused.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        True when the peer is a loopback or private address.
+    """
+    raw = str(request.META.get("REMOTE_ADDR", "") or "").strip()
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_private
 
 
 def _refusal(request: HttpRequest) -> JsonResponse | None:
@@ -33,12 +68,15 @@ def _refusal(request: HttpRequest) -> JsonResponse | None:
         request: The incoming request.
 
     Returns:
-        A 404 when demo mode is off, a 403 when the request does not name a loopback host, or None.
+        A 404 when demo mode is off, a 403 when the Host header does not name localhost or the
+        peer is neither loopback nor private, or None.
     """
     if not (getattr(settings, "ENGAGE_DEMO_MODE", False) and settings.DEBUG):
         return JsonResponse({"detail": "Not found."}, status=404)
     if urlsplit(f"//{request.get_host()}").hostname not in LOCAL_HOSTNAMES:
         return JsonResponse({"detail": NOT_LOCAL_DETAIL}, status=403)
+    if not _peer_is_local_or_private(request):
+        return JsonResponse({"detail": NOT_PRIVATE_PEER_DETAIL}, status=403)
     return None
 
 

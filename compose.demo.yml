@@ -8,11 +8,14 @@
 #
 # What differs from compose.yml, on purpose:
 #   - DJANGO_DEBUG=1 and ENGAGE_DEMO_MODE=1. Demo sign-in needs both. The settings refuse
-#     ENGAGE_DEMO_MODE without DEBUG, and the sign-in only answers requests for localhost.
+#     ENGAGE_DEMO_MODE without DEBUG. The sign-in answers only a Host of localhost from a loopback
+#     or private peer. The Host check defends against DNS rebinding only, because a client sets
+#     its own Host header. The real boundary is the 127.0.0.1 port binding below.
 #   - No secret is written in this file or in the repository. The demo-keys service generates the
 #     Django key, the Fernet key and the database passwords once, into the demo-state volume.
 #     down -v deletes them with the data.
-#   - Engage is published on 127.0.0.1 only. PostgreSQL publishes no port at all.
+#   - Engage is published on 127.0.0.1 only. Never expose this port to another machine, and do not
+#     change the binding. PostgreSQL publishes no port at all.
 #   - Mail is printed to the container log instead of sent.
 
 name: engage-demo

@@ -40,7 +40,10 @@ database, the uploaded images, and the generated keys. The next `make demo` star
 
 - **Sign-in.** Demo mode is on only when `ENGAGE_DEMO_MODE=1` and `DJANGO_DEBUG=1`. The settings
   refuse `ENGAGE_DEMO_MODE` without DEBUG, so a production install cannot turn it on. The demo
-  sign-in accepts only the three seeded people, and only for requests to `localhost`.
+  sign-in accepts only the three seeded people. It answers only a `Host` of `localhost` from a
+  loopback or private peer address. The Host check defends against DNS rebinding only, since a
+  client sets its own Host header. The real boundary is the `127.0.0.1` port binding, so never
+  expose the demo port to another machine.
 - **Secrets.** Nothing secret is stored in the repository. On first start, a small container
   writes a Django secret key, an encryption key and the database passwords into a Docker volume.
   Restarts reuse them. `down -v` deletes them.

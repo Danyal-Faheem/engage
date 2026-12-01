@@ -203,6 +203,66 @@ def test_sign_in_refuses_any_host_but_loopback(settings: Any, tmp_path: Path) ->
     assert "_auth_user_id" not in client.session
 
 
+# A TCP peer is what REMOTE_ADDR holds, so a Host of localhost cannot make a public peer local.
+# 203.0.113.9 is not used here: ipaddress counts that documentation range as private.
+_PUBLIC_PEERS = ["8.8.8.8", "::ffff:8.8.8.8", "2001:4860:4860::8888", "", "not-an-address"]
+_LOCAL_AND_PRIVATE_PEERS = [
+    "127.0.0.1",
+    "::1",
+    "172.18.0.1",
+    "192.168.65.1",
+    "::ffff:192.168.65.1",
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("peer", _PUBLIC_PEERS)
+def test_demo_refuses_a_public_peer_even_with_a_localhost_host(settings: Any, peer: str) -> None:
+    settings.ROOT_URLCONF = __name__
+    settings.DEBUG = True
+    settings.ENGAGE_DEMO_MODE = True
+    client = Client(HTTP_HOST="localhost")
+
+    response = client.get("/auth/demo/personas/", REMOTE_ADDR=peer)
+
+    assert response.status_code == 403
+    assert "private network" in response.json()["detail"]
+
+
+@pytest.mark.django_db
+def test_demo_sign_in_refuses_a_public_peer_and_starts_no_session(
+    settings: Any, tmp_path: Path
+) -> None:
+    settings.ROOT_URLCONF = __name__
+    _seed(settings, tmp_path)
+    client, token = _csrf_client()
+
+    response = client.post(
+        "/auth/demo/sign-in/",
+        data=json.dumps({"persona": "staff"}),
+        content_type="application/json",
+        HTTP_X_CSRFTOKEN=token,
+        REMOTE_ADDR="8.8.8.8",
+    )
+
+    assert response.status_code == 403
+    assert "_auth_user_id" not in client.session
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("peer", _LOCAL_AND_PRIVATE_PEERS)
+def test_demo_accepts_loopback_and_private_peers(settings: Any, peer: str) -> None:
+    settings.ROOT_URLCONF = __name__
+    settings.DEBUG = True
+    settings.ENGAGE_DEMO_MODE = True
+    client = Client(HTTP_HOST="localhost")
+
+    response = client.get("/auth/demo/personas/", REMOTE_ADDR=peer)
+
+    assert response.status_code == 200
+    assert response.json() == {"personas": []}
+
+
 @pytest.mark.django_db
 def test_demo_endpoints_are_404_when_demo_mode_is_off(settings: Any, tmp_path: Path) -> None:
     settings.ROOT_URLCONF = __name__
