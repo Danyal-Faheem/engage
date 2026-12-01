@@ -184,12 +184,8 @@ The bullets describe the Open edX credential. For Moodle and Canvas, see [Moodle
 
 Before v0.1.0 there is no upgrade guarantee: some unreleased migrations were edited in place, so a development database may need a reset.
 
-From version `0.1.0` onward, Engage follows these upgrade rules:
+From v0.1.0 the project intends to follow SemVer: patch releases for fixes, minor releases may add migrations. Release notes will call out anything that needs action.
 
-- **Semantic Versioning (SemVer 2.0.0)**:
-  - **Patch releases (0.1.x)**: Backwards-compatible bug fixes, security patches, and performance optimizations.
-  - **Minor releases (0.x.0)**: New features, schema migrations, and additive capabilities. No breaking schema changes.
-- **Non-Destructive Migrations**: All schema modifications are backwards-compatible and non-destructive. Installs do **not** require resetting data.
 - **Install identifiers**: the LTI client and passport IDs that Tutor generates (`ENGAGE_LTI_CLIENT_ID`, `ENGAGE_LTI_PASSPORT_ID`) must stay the same across upgrades, because the LMS registration refers to them.
 - **Session & CSRF Cookie Names**: Engage sets `SESSION_COOKIE_NAME = "engage_sessionid"` and `CSRF_COOKIE_NAME = "engage_csrftoken"` (instead of Django's default `sessionid` and `csrftoken`) so an LMS on a parent domain (such as Open edX Tutor) never collides with Engage cookies. Upgrading from an installation that previously used Django defaults invalidates active browser sessions once; users simply sign in again.
 - **Post-Upgrade Verification**: Every upgrade procedure should conclude with running `python service/manage.py engage_doctor --strict`.

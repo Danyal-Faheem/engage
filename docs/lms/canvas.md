@@ -11,7 +11,7 @@ Canvas has three independent parts. Set up only the ones you need: an LTI 1.3 to
 
 Without Dynamic Registration, create the LTI key by hand in Canvas with the launch URL `<ENGAGE_PUBLIC_BASE_URL>/lti/launch/`, the OIDC login URL `<ENGAGE_PUBLIC_BASE_URL>/lti/login/` and the JWKS URL `<ENGAGE_PUBLIC_BASE_URL>/lti/jwks/`. Then, in Engage admin, create an **LTI registration** with the issuer, client ID, and the authorization, token and JWKS endpoints that Canvas shows for the key, and add its deployment. `platform_family` is read-only and only Dynamic Registration sets it. Engage treats a registration as Canvas when its login provider is Canvas or its issuer is `https://canvas.instructure.com`, so set the login provider on a manual registration.
 
-Both paths need these two custom fields on the tool. `canvas_course_id=$Canvas.course.id` links a launch to its Canvas course; without it the launch works but is not linked to a course. `canvas_user_id=$Canvas.user.id` names the learner who launched, so a Canvas sign-in by anyone else is refused. Without it, the first Canvas sign-in after a launch asks the learner to confirm the link.
+Dynamic Registration requests these two custom fields. On a manual key, add them to the tool yourself. `canvas_course_id=$Canvas.course.id` links a launch to its Canvas course; without it the launch works but is not linked to a course. `canvas_user_id=$Canvas.user.id` names the learner who launched, so a Canvas sign-in by anyone else is refused. Without it, the first Canvas sign-in after a launch asks the learner to confirm the link.
 
 **2. Log in with Canvas.**
 

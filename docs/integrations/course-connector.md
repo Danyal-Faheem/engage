@@ -1,4 +1,4 @@
-# Course-aware layer (Open edX connector)
+# Course connector (Open edX, Moodle, Canvas)
 
 
 The connector mirrors courses, enrolments and course groups (cohorts and teams) from an Open edX LMS. Engage uses that mirror for course spaces, course-scoped attendance, peer recommendations and LTI Deep Linking. Nothing is mirrored until an operator creates an enabled connector and tracks a course. The data handling is described in [`docs/privacy.md`](../privacy.md).

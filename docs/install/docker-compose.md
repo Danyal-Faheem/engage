@@ -57,7 +57,7 @@ The `engage-init` task runs idempotently on every deployment:
 
 - **Private Database Network**: PostgreSQL is attached exclusively to the internal Compose network. Port 5432 is **not** exposed to the host network.
 - **Least-Privilege Database Role**: The runtime web service operates strictly as `ENGAGE_DB_USER` (`engage_app`), which lacks `SUPERUSER`, `CREATEDB`, or `CREATEROLE` permissions.
-- **Non-Root Container**: The application runs as the unprivileged system user `engage` created via `useradd --system` inside the container (no hardcoded UID).
+- **Non-Root Container**: The application runs as the unprivileged system user `engage` created with `useradd --system` inside the container. Its UID and GID are 999.
 - **Healthcheck Probes**: Built-in Docker `HEALTHCHECK` (and the Compose `healthcheck` on `engage`) continually probes `GET /healthz` and marks the container unhealthy if checks fail (`restart: unless-stopped` restarts exited containers, not unhealthy ones).
 
 ## Local Development Overlay

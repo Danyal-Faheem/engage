@@ -28,16 +28,16 @@ Each entry describes what the code does today. The linked guides have the detail
   ![Club page on a 1280-pixel screen in the light theme, with club updates and a follow button](docs/images/club-page-1280-light.png)
 - **Events.** Events can repeat as a series. A full event takes a waitlist, and offers expire. Officers can ask RSVP questions and agreements, add co-hosts, and send events to staff review when `ENGAGE_EVENT_APPROVAL` asks for it. Capacity changes lock the event row, so seats are not oversold.
   ![Events list on a 375-pixel phone in the light theme, with a learner scanning upcoming events](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme, with RSVP and waitlist buttons](docs/images/event-detail-phone-375-light.png)
-- **Check-in.** Officers check people in by hand, or run a Present screen that shows a room code (a new code every 30 seconds) and a six-digit PIN. Learners can check themselves in with the code shown at the event, and officers can give each registered learner a signed attendee pass. Repeated wrong codes are limited.
+- **Check-in.** Officers check people in by hand, or run a Present screen that shows a room code (a new code every 30 seconds) and a six-digit PIN. Learners can check themselves in with the code shown at the event. Each registered learner can show a signed attendee pass that officers scan. Check-in opens 30 minutes before the start and closes when the event ends. Repeated wrong codes are limited.
   ![Present check-in screen on a 1280-pixel screen in the light theme, where an officer shows the room code](docs/images/checkin-present-1280-light.png)
-- **Announcements and notifications.** Club updates go to all members or to officers only. Learners get an inbox, email, reminders 24 hours and 1 hour before an event, and optional web push on up to ten devices. Each email carries a one-click unsubscribe link.
+- **Announcements and notifications.** Club updates go to all members or to officers only. Learners get an inbox, email, reminders 24 hours and 1 hour before an event, and web push on up to ten devices once the VAPID keys are set. Optional emails carry a one-click unsubscribe header (`List-Unsubscribe`) when `ENGAGE_PUBLIC_BASE_URL` is set. Registration, cancellation, waitlist and event-review emails cannot be turned off.
 - **Calendars.** Each learner has a personal `.ics` feed link that can be turned off. Every event has an `.ics` download. An operator can turn on public campus and club feeds with `ENGAGE_PUBLIC_CALENDAR`.
 - **Involvement record and badges.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. Staff define badge classes and rules in the admin. A daily job awards them and tells the learner.
   ![Involvement record on a 1280-pixel screen in the light theme, listing a learner's clubs, events and officer seats by term](docs/images/involvement-record-1280-light.png)
 - **Reports and exports.** Campus and club reports are built from daily rollups. Campus breakdowns hide counts from 1 to 4. Attendance can be exported as CSV.
   ![Staff reports page on a 1280-pixel screen in the light theme, showing campus activity by day](docs/images/reports-1280-light.png)
-- **Content reports.** Members can report an update, an event or a club. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
-- **API tokens and webhooks.** Staff issue read-only API tokens for published campus events and listed clubs. Webhooks send signed JSON for changes to public events and to the registrations, attendance and memberships that belong to them.
+- **Content reports.** Anyone signed in who can see an update, an event or a club can report it. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
+- **API tokens and webhooks.** Staff issue read-only API tokens for published campus events and listed clubs. Webhooks send signed JSON when public campus events change, when people register for or check in to them, and when memberships of listed clubs change.
 - **Installable app.** The web app installs to a home screen. Only the app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device.
 
 ## Platforms and sign-in
@@ -45,10 +45,10 @@ Each entry describes what the code does today. The linked guides have the detail
 | Platform | What connects | Status |
 | --- | --- | --- |
 | Open edX | `tutor-contrib-engage` Tutor plugin: LTI 1.3 tool, Open edX sign-in, roster sync, demo course | Run with Tutor 22.0.2 in `tutor dev` and `tutor local`. A remote HTTPS install is not yet verified. |
-| Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Tested on Moodle 4.5 and 5.3 in moodle-docker. The nightly Moodle workflow has not yet run on GitHub. |
-| Canvas | LTI 1.3 tool, Canvas sign-in and roster connector, set up by hand with developer keys | Not yet run against a live Canvas instance. |
+| Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Tested on Moodle 4.5 and 5.3 in moodle-docker. Plugin CI runs on 4.5, 5.2 and 5.3. |
+| Canvas | LTI 1.3 tool by Dynamic Registration or by hand; Canvas sign-in and roster connector set up by hand | Not yet run against a live Canvas instance. |
 
-Sign-in also works with any institutional OIDC or SAML 2.0 identity provider. Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. See [Moodle](docs/lms/moodle.md#sign-in-options).
+Sign-in can also use an institutional OIDC or SAML 2.0 identity provider, tested so far only against a built-in test IdP. Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. Core sign-in receives no name or email, so new accounts are named "Campus Member". See [Moodle](docs/lms/moodle.md#sign-in-options).
 
 ![Moodle Connect to Engage page on a 1280-pixel screen in the light theme, where an administrator pastes an invite and connects Engage](docs/images/moodle-connect-1280-light.png)
 
@@ -56,13 +56,13 @@ Sign-in also works with any institutional OIDC or SAML 2.0 identity provider. Mo
 
 - **One institution per installation.** Installs are not shared. Each one has its own database, secrets and sign-in settings.
 - **LTI launches are tied to the LMS account.** A launch links to the LMS user that sent it. If the Engage account signed in is a different person, Engage shows an account-linking error instead of merging them.
-- **Engage opens in its own tab.** A course link opens Engage in a new top-level window, not inside an LMS frame, because browsers block session cookies in frames. See [LMS placement](docs/lms-placement.md).
+- **Engage opens in its own tab.** A course link opens Engage in a new top-level window, not inside an LMS frame. The session cookie is `SameSite=Lax`, so the browser does not send it inside a cross-site frame. See [LMS placement](docs/lms-placement.md).
 - **Storage is yours to choose.** Uploaded club images can be kept on disk or in an S3-compatible bucket (`ENGAGE_MEDIA_BACKEND`).
 
 ## What it does not do
 
 - It is not a hosted service. Each institution runs its own copy.
-- It does not mirror LMS changes instantly. Course rosters sync every six hours by default. Moodle change nudges and a learner's first sign-in queue earlier syncs.
+- It does not mirror LMS changes instantly. Course rosters sync every six hours by default. Moodle change nudges, LTI launches and sign-ins by linked learners can queue earlier syncs.
 - It sends no grades to an LMS except attendance scores for events that are linked to a gradebook column (LTI AGS).
 - There is no native mobile app. The web app installs to a home screen.
 
@@ -153,7 +153,7 @@ These are configured in each platform's admin pages, with no commands in this re
 ## Architecture
 
 - **Web app:** a React 19 and TypeScript single-page app styled with Tailwind CSS 4. Its production build is bundled into the container image and the wheels that `make build` creates. A plain `pip install ./service` does not include it.
-- **API:** Django 5.2 and Django REST Framework on Python 3.11. The OpenAPI schema is at `/api/v1/schema/`, for staff and in debug mode only.
+- **API:** Django 5.2 and Django REST Framework on Python 3.11. The OpenAPI schema is at `/api/v1/schema/`. It is open to anyone when `DJANGO_DEBUG=1`, and to staff accounts otherwise.
 - **Database:** PostgreSQL. CI and the PostgreSQL test target use PostgreSQL 16. Without `DATABASE_URL`, development falls back to SQLite.
 - **Worker:** `engage_worker --loop` runs the durable job queue, course syncs, LTI score passback, outbound email, reminders, rollups and purges. Compose and Tutor run it as the `engage-worker` service.
 - **Proxy:** Tutor's own Caddy proxy terminates TLS in an Open edX install. With Compose, a TLS reverse proxy sits in front of Engage.
@@ -199,7 +199,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 - The web service connects with a non-superuser database role, which `engage_doctor` checks. The container runs as UID 999.
 - Audit events are append-only. The model refuses updates, and the admin is read-only.
 - Webhooks are signed with HMAC-SHA256 and refuse private and local addresses.
-- Rate limits cover sign-in callbacks, check-in, exports and API reads.
+- Rate limits cover sign-in, check-in, exports, calendar feeds and API-token reads. In production with the default database cache, only these scoped limits apply. Set `ENGAGE_CACHE_URL` or `ENGAGE_CACHE_DIR` to turn on the general API limits.
 - A learner can download their data and delete their account. Deletion keeps memberships and attendance under the name "Former member".
 
 Operators: read [docs/privacy.md](docs/privacy.md) for what is copied from the LMS and how long it is kept. The accessibility statement, a self-assessment against WCAG 2.2 AA, is [docs/accessibility-vpat.md](docs/accessibility-vpat.md).

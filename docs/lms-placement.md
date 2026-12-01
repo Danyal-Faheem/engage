@@ -11,18 +11,16 @@ This is an architectural requirement enforced by browser security standards, not
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 1. CROSS-SITE COOKIE PARTITIONING (CHIPS / ITP / ETP)                       │
 │ Modern browsers (Chrome, Safari, Firefox) classify iframe content as        │
-│ third-party. SameSite=Lax and SameSite=None cookies are partitioned or      │
-│ blocked entirely. Django session cookies inside an iframe are discarded on  │
-│ navigation, resulting in immediate session termination.                     │
+│ third-party. Engage's session cookie is SameSite=Lax, so the browser does   │
+│ not send it inside a cross-site iframe. The learner is not signed in there. │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       ▲
                                       │
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 2. IDENTITY PROVIDER FRAME-BUSTING (X-Frame-Options: DENY)                  │
-│ Engage authenticates users via OAuth2 against Open edX. All standard        │
-│ Identity Providers emit `X-Frame-Options: DENY`                             │
-│ and `Content-Security-Policy: frame-ancestors 'none'`. Browsers refuse to   │
-│ render IdP login prompts inside iframes, rendering a blank or broken screen.│
+│ Engage sends X-Frame-Options: DENY and frame-ancestors 'none' on most pages.│
+│ LTI responses name the LMS origins that may frame them. Many identity       │
+│ providers refuse to render in a frame, leaving a blank sign-in page.        │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       ▲
                                       │
@@ -39,7 +37,7 @@ This is an architectural requirement enforced by browser security standards, not
    Modern browser privacy safeguards—including **Chrome Privacy Sandbox (CHIPS)**, **Apple Safari Intelligent Tracking Prevention (ITP)**, and **Firefox Enhanced Tracking Protection (ETP)**—treat third-party iframes as potential tracking vectors. Cookies set inside an iframe without complex partitioning headers are stripped on subsequent requests. Because Engage relies on secure, HTTP-only session cookies (`SameSite=Lax`), embedding the application in an LMS iframe causes intermittent or total session loss.
 
 2. **IdP Anti-Clickjacking Protections (Frame-Busting)**:
-   When an unauthenticated user accesses Engage, the platform redirects them to the paired OAuth 2.0 identity provider (e.g., the Open edX LMS `/oauth2/authorize/` endpoint). Every modern Identity Provider emits `X-Frame-Options: DENY` (or `SAMEORIGIN`) and CSP `frame-ancestors 'none'` to protect user credentials against clickjacking. Browsers will refuse to load the login page inside an iframe, producing an unusable blank frame.
+   When an unauthenticated user accesses Engage, the platform redirects them to the paired OAuth 2.0 identity provider (e.g., the Open edX LMS `/oauth2/authorize/` endpoint). Engage sends `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'` on most pages, and LTI responses name the LMS origins that may frame them. Many identity providers also refuse to load inside a frame, which leaves a blank sign-in page.
 
 3. **Responsive UI & Mobile Usability**:
    Engage uses full-screen pages, modal dialogs, a navigation drawer and data tables. Confining the interface to an embedded courseware iframe produces severe letterboxing, double scrollbars, broken viewport units (`100vh`), and unusable mobile experiences.
