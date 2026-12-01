@@ -45,7 +45,7 @@ import type {
   UserMe,
   UserPreferences,
 } from "../types";
-import { type EventDiscoveryFilters, eventDiscoveryParams } from "./eventFilters";
+import { type EventDiscoveryQuery, eventDiscoveryParams } from "./eventFilters";
 
 /**
  * Reads the Django CSRF token from the `engage_csrftoken` cookie.
@@ -600,8 +600,8 @@ export const api = {
       audience?: EventAudience;
       context?: string;
       organization?: string;
-      /** Search, This week, Following and Interested, as built by `eventDiscoveryParams`. */
-      discovery?: EventDiscoveryFilters;
+      /** Search, This week, Following and Interested, as built by `eventDiscoveryQuery`. */
+      discovery?: EventDiscoveryQuery;
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<CampusEvent>> => {
       const query = new URLSearchParams();

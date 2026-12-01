@@ -1,41 +1,55 @@
 import { describe, expect, it } from "vitest";
-import { eventDiscoveryParams, hasDiscoveryFilters, thisWeekRange } from "./eventFilters";
+import {
+  eventDiscoveryParams,
+  eventDiscoveryQuery,
+  hasDiscoveryFilters,
+  thisWeekRange,
+} from "./eventFilters";
 
 // Local-time constructors, so the expected instants hold in any test machine's time zone.
 const NOW = new Date(2026, 11, 1, 15, 30);
 
-describe("eventDiscoveryParams", () => {
-  it("adds nothing when no filter is set", () => {
-    expect(eventDiscoveryParams({}, NOW).toString()).toBe("");
-    expect(eventDiscoveryParams({ q: "   ", thisWeek: false }, NOW).toString()).toBe("");
+describe("eventDiscoveryQuery", () => {
+  it("leaves out every filter that is off", () => {
+    expect(eventDiscoveryQuery({}, NOW)).toEqual({});
+    expect(eventDiscoveryQuery({ q: "   ", thisWeek: false }, NOW)).toEqual({});
+    expect(eventDiscoveryQuery({ following: false, interested: false }, NOW)).toEqual({});
   });
 
   it("trims the search text and drops it when blank", () => {
-    expect(eventDiscoveryParams({ q: "  rover  " }, NOW).get("q")).toBe("rover");
-    expect(eventDiscoveryParams({ q: "" }, NOW).has("q")).toBe(false);
+    expect(eventDiscoveryQuery({ q: "  rover  " }, NOW).q).toBe("rover");
+    expect(eventDiscoveryQuery({ q: "" }, NOW)).not.toHaveProperty("q");
   });
 
-  it("sends following and interested as 1 only when they are on", () => {
-    const on = eventDiscoveryParams({ following: true, interested: true }, NOW);
-    expect(on.get("following")).toBe("1");
-    expect(on.get("interested")).toBe("1");
-
-    const off = eventDiscoveryParams({ following: false, interested: false }, NOW);
-    expect(off.has("following")).toBe(false);
-    expect(off.has("interested")).toBe(false);
+  it("sets following and interested only when they are on", () => {
+    expect(eventDiscoveryQuery({ following: true, interested: true }, NOW)).toEqual({
+      following: true,
+      interested: true,
+    });
   });
 
-  it("sends This week as the local midnight of today up to the midnight seven days on", () => {
-    const params = eventDiscoveryParams({ thisWeek: true }, NOW);
+  it("sets This week to the local midnight of today up to the midnight seven days on", () => {
+    expect(eventDiscoveryQuery({ thisWeek: true }, NOW)).toEqual({
+      from: new Date(2026, 11, 1).toISOString(),
+      to: new Date(2026, 11, 8).toISOString(),
+    });
+  });
+});
 
-    expect(params.get("from")).toBe(new Date(2026, 11, 1).toISOString());
-    expect(params.get("to")).toBe(new Date(2026, 11, 8).toISOString());
+describe("eventDiscoveryParams", () => {
+  it("writes nothing for the empty query", () => {
+    expect(eventDiscoveryParams({}).toString()).toBe("");
+  });
+
+  it("writes following and interested as 1", () => {
+    const params = eventDiscoveryParams({ following: true, interested: true });
+    expect(params.get("following")).toBe("1");
+    expect(params.get("interested")).toBe("1");
   });
 
   it("combines every filter in one query string", () => {
     const params = eventDiscoveryParams(
-      { q: "robot", thisWeek: true, following: true, interested: true },
-      NOW,
+      eventDiscoveryQuery({ q: "robot", thisWeek: true, following: true, interested: true }, NOW),
     );
 
     expect([...params.keys()].sort()).toEqual(

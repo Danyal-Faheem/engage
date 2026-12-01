@@ -23,6 +23,23 @@ export interface InstantRange {
   to: string;
 }
 
+/**
+ * The events list query as the endpoint reads it. A filter that is off is absent, so the object
+ * can be spread straight into a query key: the cache then holds one list per set of bounds.
+ */
+export interface EventDiscoveryQuery {
+  /** Search text, trimmed. Absent when blank. */
+  q?: string;
+  /** Inclusive start of "This week", as an ISO 8601 instant with a UTC offset. */
+  from?: string;
+  /** Exclusive end of "This week", as an ISO 8601 instant with a UTC offset. */
+  to?: string;
+  /** Present and true only when the student limits the list to clubs they follow. */
+  following?: boolean;
+  /** Present and true only when the student limits the list to events they marked interested. */
+  interested?: boolean;
+}
+
 /** Days covered by "This week", counting today. */
 const THIS_WEEK_DAYS = 7;
 
@@ -44,27 +61,44 @@ export function thisWeekRange(now: Date = new Date()): InstantRange {
 }
 
 /**
- * Turns the student's events filters into the query parameters the events endpoint reads. A
- * filter that is off adds no parameter, so the default request stays the same as before.
+ * Turns the student's events filters into the events list query. A filter that is off is left out,
+ * so the default query stays the same as before. "This week" is read at `now`, so a caller that
+ * builds the query during render gets bounds that match its query key.
  *
  * @param filters - The filters the student has set.
  * @param now - Reference instant for "This week".
- * @returns The parameters to add to the events list request.
+ * @returns The events list query.
  */
-export function eventDiscoveryParams(
+export function eventDiscoveryQuery(
   filters: EventDiscoveryFilters,
   now: Date = new Date(),
-): URLSearchParams {
-  const params = new URLSearchParams();
+): EventDiscoveryQuery {
+  const query: EventDiscoveryQuery = {};
   const q = filters.q?.trim();
-  if (q) params.set("q", q);
+  if (q) query.q = q;
   if (filters.thisWeek) {
     const range = thisWeekRange(now);
-    params.set("from", range.from);
-    params.set("to", range.to);
+    query.from = range.from;
+    query.to = range.to;
   }
-  if (filters.following) params.set("following", "1");
-  if (filters.interested) params.set("interested", "1");
+  if (filters.following) query.following = true;
+  if (filters.interested) query.interested = true;
+  return query;
+}
+
+/**
+ * Writes the events list query as the URL parameters the endpoint reads.
+ *
+ * @param query - The query from `eventDiscoveryQuery`.
+ * @returns The parameters to add to the events list request.
+ */
+export function eventDiscoveryParams(query: EventDiscoveryQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  if (query.q) params.set("q", query.q);
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  if (query.following) params.set("following", "1");
+  if (query.interested) params.set("interested", "1");
   return params;
 }
 

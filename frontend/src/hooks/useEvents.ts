@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { refreshDelayMs } from "../lib/checkinCode";
+import { type EventDiscoveryQuery, eventDiscoveryQuery } from "../lib/eventFilters";
 import type {
   Attendance,
   AttendeePass,
@@ -52,30 +53,17 @@ export interface UseEventsOptions {
 }
 
 /**
- * The React Query key of an events list. A discovery filter that is off is left out of the key, so
- * a page that never sets it (the Next up strip) shares the cached list of a page that sets it to
- * false, instead of fetching the same events twice.
+ * The React Query key of an events list. The discovery query carries only the filters that are on,
+ * and "This week" carries its date bounds, so a page that never sets a filter (the Next up strip)
+ * shares the cached list of a page that sets it off, and a midnight rollover starts a new list.
  *
- * @param options - The events query options.
+ * @param options - The events query options; only the tab and the list filters are read.
+ * @param discovery - The discovery query, from `eventDiscoveryQuery`.
  * @returns The query key.
  */
-export function eventsListKey(options: UseEventsOptions): QueryKey {
+export function eventsListKey(options: UseEventsOptions, discovery: EventDiscoveryQuery): QueryKey {
   const { tab = "upcoming", category, audience, context, organization } = options;
-  const { q, thisWeek, following, interested } = options;
-  return [
-    "events",
-    {
-      tab,
-      category,
-      audience,
-      context,
-      organization,
-      q: q || undefined,
-      thisWeek: thisWeek || undefined,
-      following: following || undefined,
-      interested: interested || undefined,
-    },
-  ];
+  return ["events", { tab, category, audience, context, organization, ...discovery }];
 }
 
 /**
@@ -86,12 +74,17 @@ export function eventsListKey(options: UseEventsOptions): QueryKey {
 export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "past" = {}) {
   const normalizedOptions: UseEventsOptions =
     typeof options === "string" ? { tab: options } : options;
-  const { tab = "upcoming", category, audience, context, organization, q } = normalizedOptions;
-  const { thisWeek, following, interested } = normalizedOptions;
-  const discovery = { q, thisWeek, following, interested };
+  const { tab = "upcoming", category, audience, context, organization } = normalizedOptions;
+  // Built during render, not in the query function, so the key and every page share the same bounds.
+  const discovery = eventDiscoveryQuery({
+    q: normalizedOptions.q,
+    thisWeek: normalizedOptions.thisWeek,
+    following: normalizedOptions.following,
+    interested: normalizedOptions.interested,
+  });
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
-    queryKey: eventsListKey(normalizedOptions),
+    queryKey: eventsListKey(normalizedOptions, discovery),
     queryFn: ({ pageParam, signal }) =>
       api.events.list({
         page: typeof pageParam === "number" ? pageParam : 1,
