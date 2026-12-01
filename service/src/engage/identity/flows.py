@@ -193,7 +193,7 @@ def render_identity_error(
     detail: str,
     *,
     status_code: int = 400,
-    title: str = "Sign-In Could Not Complete",
+    title: str = "Sign-in could not complete",
 ) -> HttpResponse:
     """Render consistent HTML or JSON error responses based on the Accept header.
 

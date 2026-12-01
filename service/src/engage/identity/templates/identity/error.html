@@ -53,7 +53,7 @@
     .badge {
       display: inline-block;
       padding: 4px 10px;
-      border-radius: 9999px;
+      border-radius: 8px;
       font-size: 12px;
       font-weight: 600;
       background: var(--danger-bg);
@@ -106,7 +106,7 @@
 <body>
   <main class="card" role="alert">
     <div class="badge">Authentication refused</div>
-    <h1>{{ title|default:"Sign-In Could Not Complete" }}</h1>
+    <h1>{{ title|default:"Sign-in could not complete" }}</h1>
     <p>{{ detail|default:"An error occurred while verifying your identity with the external platform." }}</p>
     <div class="code-box">Error code: <strong>{{ code|default:"unknown_error" }}</strong></div>
     <a href="{{ retry_url|default:"/login" }}" class="btn">Try Again</a>

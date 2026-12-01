@@ -946,7 +946,7 @@ def saml_complete_view(request: HttpRequest, token: str) -> HttpResponse:
         detail: str,
         *,
         status_code: int = 400,
-        title: str = "Sign-In Could Not Complete",
+        title: str = "Sign-in could not complete",
     ) -> HttpResponse:
         record_login_failure("saml")
         err_resp = render_identity_error(
