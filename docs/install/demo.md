@@ -17,8 +17,9 @@ make demo
 ```
 
 This is the same as `docker compose -f compose.demo.yml up --build --wait`. The first run builds
-the image, which takes a few minutes. The three Engage services share one image, `engage:demo`,
-so it builds once. Later runs start in well under a minute.
+the image, which takes a few minutes. The three Engage services share one image name,
+`engage:demo`, but Compose still starts a build for each of them, so the first run builds three
+times. Later runs start in well under a minute.
 
 Open **http://localhost:8000** and choose one of the people:
 

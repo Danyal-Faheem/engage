@@ -21,8 +21,9 @@
 
 name: engage-demo
 
-# The three Engage services share one image tag, so Compose builds the image once and does not
-# pull it. `down --rmi local` keeps this image, because it has a custom tag. Remove it with
+# The three Engage services share one image name, engage:demo. Compose still starts one build per
+# service that declares a build, so the first run builds three times and the dependency steps can
+# repeat. `down --rmi local` keeps this image, because it has a custom tag. Remove it with
 # `docker image rm engage:demo`.
 x-engage-build: &engage-build
   context: .
