@@ -19,6 +19,7 @@ namespace local_engage\task;
 use local_engage\connect_wizard;
 use local_engage\engage_config;
 use local_engage\lti_tool_manager;
+use local_engage\observer;
 use local_engage\pusher;
 
 /**
@@ -50,6 +51,9 @@ class send_nudge extends \core\task\adhoc_task {
      * Send the nudge, unless the site has since disconnected or has no tool registration.
      */
     public function execute(): void {
+        // Cron runs adhoc tasks in one process, so a change made after this nudge has run must
+        // queue another one. The observer must not treat it as already queued.
+        observer::forget_queued();
         $data = (array) $this->get_custom_data();
         $reason = (string) ($data['reason'] ?? '');
         $courseid = (int) ($data['courseid'] ?? 0);

@@ -30,6 +30,19 @@ namespace local_engage;
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 class observer {
+    /** @var array<string, bool> Nudges this process queued since one last ran, keyed by reason and course. */
+    private static array $queuedkeys = [];
+
+    /**
+     * Forget the nudges this process has queued, because one of them has run.
+     *
+     * Only a nudge that is still waiting in the queue may stand in for a repeat, so the task calls
+     * this as it starts.
+     */
+    public static function forget_queued(): void {
+        self::$queuedkeys = [];
+    }
+
     /**
      * A user was enrolled in, or removed from, a course.
      *
@@ -71,9 +84,16 @@ class observer {
             if (!connect_wizard::is_connected()) {
                 return;
             }
+            // A bulk change queues one nudge per course and reason, not one per user. The key skips
+            // the queue lookup for the repeats.
+            $key = $reason . ':' . $courseid;
+            if (isset(self::$queuedkeys[$key])) {
+                return;
+            }
             $task = new \local_engage\task\send_nudge();
             $task->set_custom_data(['reason' => $reason, 'courseid' => $courseid]);
             \core\task\manager::queue_adhoc_task($task, true);
+            self::$queuedkeys[$key] = true;
         } catch (\Throwable $exception) {
             debugging('Could not queue an Engage nudge: ' . $exception->getMessage(), DEBUG_DEVELOPER);
         }

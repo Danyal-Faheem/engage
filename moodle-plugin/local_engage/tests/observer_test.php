@@ -43,6 +43,14 @@ final class observer_test extends \advanced_testcase {
     ];
 
     /**
+     * Start each test with no nudge remembered from an earlier test in this process.
+     */
+    protected function setUp(): void {
+        parent::setUp();
+        observer::forget_queued();
+    }
+
+    /**
      * Mark the site as connected to Engage.
      */
     private function connect(): void {
@@ -224,5 +232,31 @@ final class observer_test extends \advanced_testcase {
         $tasks = $this->queued();
         $this->assertCount(1, $tasks);
         $this->assertSame(['reason' => 'cohort', 'courseid' => 0], (array) reset($tasks)->get_custom_data());
+    }
+
+    /**
+     * A nudge that has run no longer stands in for a later change, even in the same cron process.
+     */
+    public function test_a_later_change_queues_again_once_the_nudge_has_run(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->connect();
+        $course = $this->getDataGenerator()->create_course();
+        $first = $this->getDataGenerator()->create_user();
+        $second = $this->getDataGenerator()->create_user();
+        $this->act(function () use ($course, $first): void {
+            $this->getDataGenerator()->enrol_user($first->id, $course->id, 'student');
+        });
+        $tasks = $this->queued();
+        $this->assertCount(1, $tasks);
+
+        // Cron runs the nudge in this process, then removes it from the queue.
+        reset($tasks)->execute();
+        $DB->delete_records('task_adhoc');
+        $this->act(function () use ($course, $second): void {
+            $this->getDataGenerator()->enrol_user($second->id, $course->id, 'student');
+        });
+
+        $this->assertCount(1, $this->queued());
     }
 }
