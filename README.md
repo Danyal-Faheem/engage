@@ -350,6 +350,7 @@ Login providers configured via Django admin, `engage_seed`, or the Moodle Connec
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `ENGAGE_AUDIT_RETENTION_DAYS` | Integer | `730` | Days to keep append-only `AuditEvent` records before `engage_purge_expired` purges them. |
+| `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` | Integer | `90` | Days after an event ends before `engage_purge_expired` deletes its RSVP answers. |
 | `ENGAGE_LOG_FORMAT` | String | `text` | Console log format: `text` or `json` (structured single-line JSON with `request_id` and sensitive-data scrubbing). |
 | `ENGAGE_LOG_LEVEL` | String | `INFO` | Root and application log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
 | `ENGAGE_SENTRY_DSN` | String | `""` | Optional Sentry DSN. Initializes Sentry with `send_default_pii=False` and `before_send` scrubbing of cookies, `Authorization`, `X-CSRFToken`, tokens, and PINs when `sentry-sdk` is installed. |

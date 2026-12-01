@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from engage.audit.models import AuditEvent
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
-from engage.events.models import CheckInAttempt
+from engage.events.models import CheckInAttempt, RegistrationAnswer
 from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
 from engage.jobs.models import Job
 from engage.lti.models import (
@@ -68,6 +68,10 @@ class Command(BaseCommand):
         retention_cutoff = now - timedelta(days=retention_days)
         audit_retention_days: int = int(getattr(settings, "ENGAGE_AUDIT_RETENTION_DAYS", 730))
         audit_cutoff = now - timedelta(days=audit_retention_days)
+        answer_retention_days: int = int(
+            getattr(settings, "ENGAGE_EVENT_ANSWER_RETENTION_DAYS", 90)
+        )
+        answer_cutoff = now - timedelta(days=answer_retention_days)
         deeplink_cutoff = now - timedelta(days=1)
 
         pending_qs = (
@@ -147,6 +151,9 @@ class Command(BaseCommand):
         )
         audit_qs = AuditEvent.objects.filter(at__lte=audit_cutoff)
         session_qs = Session.objects.filter(expire_date__lt=now)
+        answer_qs = RegistrationAnswer.objects.filter(
+            registration__event__ends_at__lte=answer_cutoff,
+        )
 
         models_and_queries: list[tuple[str, Any, QuerySet[Any]]] = [
             ("Session", Session, session_qs),
@@ -156,6 +163,7 @@ class Command(BaseCommand):
             ("SAMLAttempt", SAMLAttempt, saml_attempt_qs),
             ("SAMLReplay", SAMLReplay, saml_replay_qs),
             ("CheckInAttempt", CheckInAttempt, checkin_qs),
+            ("RegistrationAnswer", RegistrationAnswer, answer_qs),
             ("LaunchGrant", LaunchGrant, launch_grant_qs),
             ("DeepLinkSession", DeepLinkSession, deeplink_qs),
             ("ConnectAssertion", ConnectAssertion, connect_qs),

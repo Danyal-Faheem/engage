@@ -542,6 +542,8 @@ ENGAGE_BRAND_NAME: str = _BRAND["name"] or DEFAULT_NAME
 ENGAGE_SPACE_ARCHIVE_AFTER_DAYS = int(_env("ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", "180"))
 ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS", "30"))
 ENGAGE_AUDIT_RETENTION_DAYS: int = int(_env("ENGAGE_AUDIT_RETENTION_DAYS", "730"))
+# Days after an event ends before its RSVP answers are purged by engage_purge_expired.
+ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = int(_env("ENGAGE_EVENT_ANSWER_RETENTION_DAYS", "90"))
 ENGAGE_SYNC_MAX_ENROLLMENTS: int = int(_env("ENGAGE_SYNC_MAX_ENROLLMENTS", "50000"))
 # Moodle role shortnames that map to course staff and learners (comma separated).
 ENGAGE_MOODLE_STAFF_ROLES: tuple[str, ...] = tuple(
