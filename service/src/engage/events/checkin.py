@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
+from django.conf import settings
 from django.utils.crypto import salted_hmac
 
 CODE_LENGTH = 8
@@ -124,16 +125,28 @@ def normalise_code(value: object) -> str:
     return text
 
 
-def _pass_tag(payload: bytes) -> bytes:
-    """Authenticate a pass payload with an HMAC keyed from the Django secret key.
+def _pass_tag(payload: bytes, secret: str) -> bytes:
+    """Authenticate a pass payload with an HMAC keyed from one Django secret.
 
     Args:
         payload: The unauthenticated pass bytes.
+        secret: A Django secret key, the current one or a fallback.
 
     Returns:
         The first ``_PASS_TAG_BYTES`` of the HMAC.
     """
-    return salted_hmac(_PASS_SALT, payload).digest()[:_PASS_TAG_BYTES]
+    return salted_hmac(_PASS_SALT, payload, secret=secret).digest()[:_PASS_TAG_BYTES]
+
+
+def _pass_secrets() -> list[str]:
+    """Return the Django secret keys that may sign or verify a pass, current key first.
+
+    Returns:
+        ``SECRET_KEY`` followed by the string entries of ``SECRET_KEY_FALLBACKS``, so a rotated
+        key keeps passes valid while the old key remains a fallback.
+    """
+    fallbacks = [key for key in settings.SECRET_KEY_FALLBACKS if isinstance(key, str)]
+    return [settings.SECRET_KEY, *fallbacks]
 
 
 def issue_pass(registration_id: uuid.UUID, event_id: uuid.UUID, expires_at: int) -> str:
@@ -150,7 +163,7 @@ def issue_pass(registration_id: uuid.UUID, event_id: uuid.UUID, expires_at: int)
         URL-safe base64 text of 52 bytes (about 70 characters).
     """
     payload = registration_id.bytes + event_id.bytes + struct.pack(">I", expires_at)
-    raw = payload + _pass_tag(payload)
+    raw = payload + _pass_tag(payload, settings.SECRET_KEY)
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
@@ -173,7 +186,8 @@ def read_pass(token: object, now: datetime) -> PassClaims | None:
     if len(raw) != _PASS_PAYLOAD_BYTES + _PASS_TAG_BYTES:
         return None
     payload, tag = raw[:_PASS_PAYLOAD_BYTES], raw[_PASS_PAYLOAD_BYTES:]
-    if not hmac.compare_digest(_pass_tag(payload), tag):
+    matches = [hmac.compare_digest(_pass_tag(payload, secret), tag) for secret in _pass_secrets()]
+    if not any(matches):
         return None
     expires_at = struct.unpack(">I", payload[32:36])[0]
     if int(now.timestamp()) >= expires_at:

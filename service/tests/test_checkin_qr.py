@@ -154,6 +154,18 @@ def test_pass_token_is_refused_once_expired_or_altered() -> None:
     assert checkin.read_pass("é" * 70, START) is None
 
 
+def test_passes_survive_a_secret_key_rotation_only_while_the_old_key_is_a_fallback(
+    settings: Any,
+) -> None:
+    token = checkin.issue_pass(uuid.uuid4(), uuid.uuid4(), int(START.timestamp()) + 60)
+    old_key = settings.SECRET_KEY
+    settings.SECRET_KEY = "rotated-secret-key-for-tests"
+    settings.SECRET_KEY_FALLBACKS = [old_key]
+    assert checkin.read_pass(token, START) is not None
+    settings.SECRET_KEY_FALLBACKS = []
+    assert checkin.read_pass(token, START) is None
+
+
 # Encryption at rest
 
 
