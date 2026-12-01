@@ -31,11 +31,14 @@ test.describe("notifications", () => {
     await bell.click();
     const inbox = page.getByRole("dialog", { name: "Notifications" });
     await expect(inbox).toBeVisible();
+    // Wait for the inbox to load before deciding whether anything is unread.
+    await expect(inbox.getByText("Loading notifications")).toHaveCount(0);
     const markAll = inbox.getByRole("button", { name: "Mark all as read" });
     if (await markAll.isVisible()) {
       await markAll.click();
       await expect(markAll).toHaveCount(0);
     }
+    await expect(bell).toHaveAccessibleName("Notifications");
     await page.keyboard.press("Escape");
     await expect(inbox).toHaveCount(0);
 
@@ -54,6 +57,23 @@ test.describe("notifications", () => {
 
     await expect(bell).toHaveAccessibleName("Notifications");
     await expect(page).toHaveURL(/\/events\//);
+  });
+
+  test("the bell fits a 375px header beside the menus, with a 44px touch target", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    // The Officer persona has the Manage menu as well, so the header carries three controls.
+    await signInAs(page, "Officer", "/events");
+
+    const bell = page.getByTestId("notification-bell");
+    await expect(bell).toBeVisible();
+    const box = await bell.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
   });
 
   test("the preference switches save, survive a reload, and leave required emails on", async ({
