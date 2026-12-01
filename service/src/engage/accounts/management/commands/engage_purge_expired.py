@@ -25,7 +25,8 @@ from engage.lti.models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
-from engage.notifications.models import OutboundEmail
+from engage.notifications.models import Notification, OutboundEmail
+from engage.notifications.services import NOTIFICATION_RETENTION_DAYS
 
 BATCH_SIZE: int = 500
 
@@ -119,6 +120,9 @@ class Command(BaseCommand):
             status__in=[OutboundEmail.Status.SENT, OutboundEmail.Status.FAILED],
             updated_at__lte=retention_cutoff,
         )
+        notification_qs = Notification.objects.filter(
+            created_at__lte=now - timedelta(days=NOTIFICATION_RETENTION_DAYS),
+        )
         ext_user_delete_qs = ExternalUser.objects.filter(
             user__isnull=True,
             enrollments__isnull=True,
@@ -157,6 +161,7 @@ class Command(BaseCommand):
             ("AgsScoreJob", AgsScoreJob, ags_job_qs),
             ("Job", Job, job_qs),
             ("OutboundEmail", OutboundEmail, outbound_email_qs),
+            ("Notification", Notification, notification_qs),
             ("Enrollment", Enrollment, enrollment_qs),
             ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Course", Course, course_qs),

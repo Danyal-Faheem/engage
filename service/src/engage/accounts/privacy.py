@@ -39,7 +39,12 @@ from engage.lti.models import (
     PendingLaunch,
     RegistrationInvite,
 )
-from engage.notifications.models import OutboundEmail
+from engage.notifications.models import (
+    Notification,
+    NotificationPreference,
+    OutboundEmail,
+    ReminderDispatch,
+)
 from engage.organizations.models import ContextOrganization, Membership, Organization
 from engage.organizations.services import ensure_can_erase_account
 
@@ -85,6 +90,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("connectors.ExternalUser", "user"): "course_data.external_users",
     ("connectors.Program", "created_by"): "acted_references.programs_created",
     ("notifications.OutboundEmail", "user"): "outbound_emails",
+    ("notifications.Notification", "user"): "notifications",
+    ("notifications.NotificationPreference", "user"): "notification_preferences",
     ("audit.AuditEvent", "actor"): "audit_events",
 }
 
@@ -121,6 +128,8 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("connectors.ExternalUser", "user"): "unlinked_and_username_cleared",
     ("connectors.Program", "created_by"): "kept_anonymized_actor",
     ("notifications.OutboundEmail", "user"): "deleted",
+    ("notifications.Notification", "user"): "deleted",
+    ("notifications.NotificationPreference", "user"): "deleted",
     ("audit.AuditEvent", "actor"): "kept_anonymized_actor",
 }
 
@@ -273,6 +282,41 @@ def export_user_data(user: User) -> dict[str, Any]:
             "sent_at": _iso(mail.sent_at),
         }
         for mail in OutboundEmail.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    notifications = [
+        {
+            "id": str(note.id),
+            "kind": note.kind,
+            "title": note.title,
+            "body": note.body,
+            "url": note.url,
+            "read_at": _iso(note.read_at),
+            "created_at": _iso(note.created_at),
+        }
+        for note in Notification.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    notification_preferences = [
+        {
+            "kind": pref.kind,
+            "email": pref.email,
+            "in_app": pref.in_app,
+            "updated_at": _iso(pref.updated_at),
+        }
+        for pref in NotificationPreference.objects.filter(user=user).order_by("kind")
+    ]
+
+    reminder_dispatches = [
+        {
+            "id": str(dispatch.id),
+            "event_id": str(dispatch.registration.event_id),
+            "offset": dispatch.offset,
+            "sent_at": _iso(dispatch.sent_at),
+        }
+        for dispatch in ReminderDispatch.objects.filter(registration__user=user)
+        .select_related("registration")
+        .order_by("sent_at", "id")
     ]
 
     ext_users = list(
@@ -606,6 +650,9 @@ def export_user_data(user: User) -> dict[str, Any]:
         "registrations": registrations,
         "attendances": attendances,
         "outbound_emails": outbound_emails,
+        "notifications": notifications,
+        "notification_preferences": notification_preferences,
+        "reminder_dispatches": reminder_dispatches,
         "course_data": course_data,
         "calendar_feed_tokens": calendar_feed_tokens,
         "launch_grants": launch_grants,
@@ -856,6 +903,9 @@ def _tombstone_locked_user(
     CalendarFeedToken.objects.filter(user=locked).delete()
     CheckInAttempt.objects.filter(user=locked).delete()
     OutboundEmail.objects.filter(user=locked).delete()
+    Notification.objects.filter(user=locked).delete()
+    NotificationPreference.objects.filter(user=locked).delete()
+    ReminderDispatch.objects.filter(registration__user=locked).delete()
     ExternalUser.objects.filter(user=locked).update(user=None, username="")
     locked.groups.clear()
     locked.user_permissions.clear()
