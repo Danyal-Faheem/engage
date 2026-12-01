@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.utils import timezone
+from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
@@ -23,6 +25,7 @@ from engage.organizations.services import (
     restore_hidden_announcement,
     visible_announcements_for,
 )
+from test_api import auth_header_for_user
 
 
 @pytest.fixture
@@ -59,8 +62,15 @@ def _post(officer: User, club: Organization) -> Announcement:
 
 
 def _inbox(user: User, announcement: Announcement) -> list[Notification]:
-    """Return a user's inbox rows for one announcement."""
+    """Return a user's inbox rows for one announcement, hidden or not."""
     return list(Notification.objects.filter(user=user, announcement=announcement))
+
+
+def _listed_ids(user: User) -> set[str]:
+    """Return the ids of the inbox rows the member's inbox lists."""
+    response = APIClient().get("/api/v1/me/notifications/", **auth_header_for_user(user))
+    assert response.status_code == 200
+    return {row["id"] for row in response.json()["results"]}
 
 
 @pytest.mark.django_db
@@ -74,7 +84,8 @@ def test_hidden_update_leaves_members_and_inboxes_but_managers_still_see_it(
     hidden = hide_announcement_pending_review(announcement, open_reports=3)
 
     assert hidden.hidden_pending_review_at is not None
-    assert _inbox(member, announcement) == []
+    assert len(_inbox(member, announcement)) == 1
+    assert _listed_ids(member) == set()
     assert list(visible_announcements_for(member, club)) == []
     assert [post.pk for post in visible_announcements_for(officer, club)] == [announcement.pk]
     assert [post.pk for post in visible_announcements_for(staff, club)] == [announcement.pk]
@@ -151,13 +162,50 @@ def test_restore_requeues_the_emails_dropped_when_hidden(
     assert OutboundEmail.objects.filter(dedupe_key=dedupe_key).count() == 1
 
     hide_announcement_pending_review(announcement, open_reports=3)
-    assert not OutboundEmail.objects.filter(dedupe_key=dedupe_key).exists()
+    held = OutboundEmail.objects.get(dedupe_key=dedupe_key)
+    assert held.status == OutboundEmail.Status.HELD
 
     restore_hidden_announcement(staff, announcement)
+    held.refresh_from_db()
+    assert held.status == OutboundEmail.Status.QUEUED
     run_pending_jobs()
 
     assert OutboundEmail.objects.filter(dedupe_key=dedupe_key).count() == 1
-    assert OutboundEmail.objects.filter(kind=NotificationKind.ANNOUNCEMENT).count() >= 1
+
+
+@pytest.mark.django_db
+def test_restore_after_the_outbox_purge_sends_no_email_again(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    OutboundEmail.objects.filter(status=OutboundEmail.Status.QUEUED).update(
+        status=OutboundEmail.Status.SENT
+    )
+    # The 30-day purge removes the sent emails. The inbox rows are still there.
+    OutboundEmail.objects.filter(status=OutboundEmail.Status.SENT).delete()
+
+    hide_announcement_pending_review(announcement, open_reports=3)
+    restore_hidden_announcement(staff, announcement)
+    run_pending_jobs()
+
+    assert not OutboundEmail.objects.filter(kind=NotificationKind.ANNOUNCEMENT).exists()
+    assert Notification.objects.filter(user=member, announcement=announcement).count() == 1
+
+
+@pytest.mark.django_db
+def test_removing_a_hidden_update_deletes_its_held_emails(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    hide_announcement_pending_review(announcement, open_reports=3)
+    assert OutboundEmail.objects.filter(status=OutboundEmail.Status.HELD).exists()
+
+    remove_announcement(staff, announcement)
+
+    assert not OutboundEmail.objects.filter(kind=NotificationKind.ANNOUNCEMENT).exists()
+    assert not Notification.objects.filter(user=member, announcement=announcement).exists()
 
 
 @pytest.mark.django_db
@@ -171,3 +219,53 @@ def test_restoring_a_visible_update_changes_nothing(
     assert not AuditEvent.objects.filter(
         action="announcement.restored", object_id=str(announcement.pk)
     ).exists()
+
+
+@pytest.mark.django_db
+def test_hidden_update_keeps_its_inbox_rows_unlisted_and_restore_keeps_their_read_state(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    row = Notification.objects.get(user=member, announcement=announcement)
+    Notification.objects.filter(pk=row.pk).update(read_at=timezone.now())
+    outcome = Notification.objects.create(
+        user=member, kind=NotificationKind.REPORT_OUTCOME, title="Update on your report"
+    )
+
+    hide_announcement_pending_review(announcement, open_reports=3)
+
+    assert Notification.objects.filter(pk=row.pk).exists()
+    assert _listed_ids(member) == {str(outcome.pk)}
+    unread = (
+        APIClient().get("/api/v1/me/notifications/?unread=1", **auth_header_for_user(member)).json()
+    )
+    assert [item["id"] for item in unread["results"]] == [str(outcome.pk)]
+
+    restore_hidden_announcement(staff, announcement)
+    run_pending_jobs()
+
+    assert _listed_ids(member) == {str(row.pk), str(outcome.pk)}
+    assert Notification.objects.filter(user=member, announcement=announcement).count() == 1
+    assert Notification.objects.get(pk=row.pk).read_at is not None
+
+
+@pytest.mark.django_db
+def test_mark_all_read_while_hidden_leaves_the_hidden_row_unread(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    hide_announcement_pending_review(announcement, open_reports=3)
+
+    response = APIClient().post(
+        "/api/v1/me/notifications/read/",
+        {"all": True},
+        format="json",
+        **auth_header_for_user(member),
+    )
+    assert response.status_code == 200
+    assert response.json()["updated"] == 0
+
+    restore_hidden_announcement(staff, announcement)
+    assert Notification.objects.get(user=member, announcement=announcement).read_at is None

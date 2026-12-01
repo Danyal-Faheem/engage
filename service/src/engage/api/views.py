@@ -146,6 +146,7 @@ from engage.notifications.models import Notification
 from engage.notifications.push import push_enabled
 from engage.notifications.services import (
     device_is_subscribed,
+    inbox_rows_for,
     list_channel_preferences,
     mark_notifications_read,
     set_channel_preference,
@@ -1669,7 +1670,7 @@ class MyNotificationsView(ListAPIView):
         if getattr(self, "swagger_fake_view", False):
             return Notification.objects.none()
         user = cast(User, self.request.user)
-        queryset = Notification.objects.filter(user=user)
+        queryset = inbox_rows_for(user)
         if self.request.query_params.get("unread") in {"1", "true"}:
             queryset = queryset.filter(read_at__isnull=True)
         return queryset.order_by("-created_at", "id")

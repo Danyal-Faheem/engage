@@ -18,7 +18,7 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db import IntegrityError, connection, transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from engage.events.models import Event, Registration
@@ -678,6 +678,23 @@ def deliver_push(payload: dict[str, Any]) -> None:
     PushSubscription.objects.filter(pk=subscription.pk).update(last_success_at=timezone.now())
 
 
+def inbox_rows_for(user: User) -> QuerySet[Notification]:
+    """Return the user's inbox rows, leaving out updates that are hidden pending staff review.
+
+    A hidden update keeps its rows, so a restore shows them again with their read state. Until then
+    they are not listed, counted or marked read.
+
+    Args:
+        user: Owner of the notifications.
+
+    Returns:
+        Queryset of the rows the inbox shows.
+    """
+    return Notification.objects.filter(user=user).filter(
+        Q(announcement__isnull=True) | Q(announcement__hidden_pending_review_at__isnull=True)
+    )
+
+
 def mark_notifications_read(user: User, *, ids: list[UUID] | None) -> int:
     """Mark the user's unread notifications as read, optionally only the given ids.
 
@@ -688,7 +705,7 @@ def mark_notifications_read(user: User, *, ids: list[UUID] | None) -> int:
     Returns:
         Number of rows updated.
     """
-    qs = Notification.objects.filter(user=user, read_at__isnull=True)
+    qs = inbox_rows_for(user).filter(read_at__isnull=True)
     if ids is not None:
         qs = qs.filter(pk__in=ids)
     return qs.update(read_at=timezone.now())

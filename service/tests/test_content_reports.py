@@ -28,6 +28,7 @@ from engage.moderation.services import (
     resolve_content_reports,
 )
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
+from engage.notifications.services import inbox_rows_for
 from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     create_membership_for_staff,
@@ -256,7 +257,9 @@ def test_third_distinct_report_hides_the_update_from_members_and_their_inboxes(
 
     assert AUTO_HIDE_REPORT_THRESHOLD == 3
     assert announcement.hidden_pending_review_at is not None
-    assert not Notification.objects.filter(announcement=announcement).exists()
+    # The rows stay, but the member inbox does not list them while the update is hidden.
+    assert Notification.objects.filter(user=members[3], announcement=announcement).exists()
+    assert not inbox_rows_for(members[3]).filter(announcement=announcement).exists()
     assert list(visible_announcements_for(members[0], club)) == []
     assert [post.pk for post in visible_announcements_for(officer, club)] == [announcement.pk]
     assert [post.pk for post in visible_announcements_for(staff, club)] == [announcement.pk]

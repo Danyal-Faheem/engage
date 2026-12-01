@@ -2368,7 +2368,7 @@ def _announcement_email_subject(organization: Organization, title: str) -> str:
 
 
 def _discard_unsent_emails(announcement: Announcement) -> None:
-    """Delete the announcement's emails that are still queued, so a removed update is not sent.
+    """Delete the announcement's emails that are queued or held, so a removed update is not sent.
 
     The rows are locked before they are deleted, so the worker cannot claim one in between. An
     email already running or sent cannot be recalled.
@@ -2380,11 +2380,31 @@ def _discard_unsent_emails(announcement: Announcement) -> None:
         OutboundEmail.objects.select_for_update()
         .filter(
             dedupe_key__startswith=_announcement_email_prefix(announcement),
-            status=OutboundEmail.Status.QUEUED,
+            status__in=[OutboundEmail.Status.QUEUED, OutboundEmail.Status.HELD],
         )
         .values_list("pk", flat=True)
     )
     OutboundEmail.objects.filter(pk__in=pending).delete()
+
+
+def _hold_unsent_emails(announcement: Announcement) -> None:
+    """Hold the announcement's queued emails while it is hidden, so the worker does not send them.
+
+    The rows are locked first, as in ``_discard_unsent_emails``. A held email is released when the
+    update is restored, or deleted if it is removed.
+
+    Args:
+        announcement: The hidden announcement.
+    """
+    queued = list(
+        OutboundEmail.objects.select_for_update()
+        .filter(
+            dedupe_key__startswith=_announcement_email_prefix(announcement),
+            status=OutboundEmail.Status.QUEUED,
+        )
+        .values_list("pk", flat=True)
+    )
+    OutboundEmail.objects.filter(pk__in=queued).update(status=OutboundEmail.Status.HELD)
 
 
 def _clean_announcement_text(title: str, body: str) -> tuple[str, str]:
@@ -2740,9 +2760,10 @@ def hide_announcement_pending_review(
 ) -> Announcement:
     """Hide an update from members and their inboxes until staff review its reports.
 
-    The inbox rows it produced are deleted and queued emails are dropped, as on removal. Emails
-    already sent cannot be recalled. Campus staff and the club's officers still see the update,
-    marked as hidden. Hiding an update that is already hidden or removed changes nothing.
+    The inbox rows it produced are kept but not listed, so a restore shows them again with their
+    read state. Queued emails are held until the update is restored or removed. Emails already
+    sent cannot be recalled. Campus staff and the club's officers still see the update, marked as
+    hidden. Hiding an update that is already hidden or removed changes nothing.
 
     Args:
         announcement: The reported update.
@@ -2756,8 +2777,7 @@ def hide_announcement_pending_review(
         return locked
     locked.hidden_pending_review_at = timezone.now()
     locked.save(update_fields=["hidden_pending_review_at"])
-    Notification.objects.filter(announcement=locked).delete()
-    _discard_unsent_emails(locked)
+    _hold_unsent_emails(locked)
     record(
         "announcement.hidden_pending_review",
         locked,
@@ -2768,11 +2788,11 @@ def hide_announcement_pending_review(
 
 @transaction.atomic
 def restore_hidden_announcement(actor: User, announcement: Announcement) -> Announcement:
-    """Show a hidden update again after staff dismiss its reports, and deliver it again.
+    """Show a hidden update again after staff dismiss its reports.
 
-    The fan-out runs as a new job. Members who already have an inbox item are skipped, and each
-    recipient's email keeps its dedupe key, so an email sent before the hide is not sent twice.
-    Emails that were dropped at the hide are queued again.
+    Members keep the inbox rows and emails the update produced before the hide, so a restore does
+    not deliver it again. Emails held at the hide are released. An update hidden before its first
+    delivery ran has neither yet, so its delivery is queued once here.
 
     Args:
         actor: The campus staff member who dismissed the reports.
@@ -2787,11 +2807,20 @@ def restore_hidden_announcement(actor: User, announcement: Announcement) -> Anno
     locked.hidden_pending_review_at = None
     locked.save(update_fields=["hidden_pending_review_at"])
     record("announcement.restored", locked, actor=actor, changes={"title": locked.title})
-    enqueue(
-        ANNOUNCEMENT_FANOUT_JOB,
-        {"announcement_id": str(locked.pk)},
-        dedupe_key=f"announcement:{locked.pk}:restore:{uuid.uuid4().hex}",
+    prefix = _announcement_email_prefix(locked)
+    OutboundEmail.objects.filter(
+        dedupe_key__startswith=prefix, status=OutboundEmail.Status.HELD
+    ).update(status=OutboundEmail.Status.QUEUED)
+    delivered = (
+        Notification.objects.filter(announcement=locked).exists()
+        or OutboundEmail.objects.filter(dedupe_key__startswith=prefix).exists()
     )
+    if not delivered:
+        enqueue(
+            ANNOUNCEMENT_FANOUT_JOB,
+            {"announcement_id": str(locked.pk)},
+            dedupe_key=f"announcement:{locked.pk}:restore:{uuid.uuid4().hex}",
+        )
     return locked
 
 

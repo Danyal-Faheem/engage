@@ -46,6 +46,7 @@ class OutboundEmail(models.Model):
         """Delivery lifecycle states for an outbound email."""
 
         QUEUED = "queued", "Queued"
+        HELD = "held", "Held until staff review ends"
         RUNNING = "running", "Running"
         SENT = "sent", "Sent"
         FAILED = "failed", "Failed"
