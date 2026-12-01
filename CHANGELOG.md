@@ -43,6 +43,7 @@ Engage v0.2.0 is the first stable release. Changes are listed since the v0.1.0-r
 
 ### Changed
 
+- The Moodle plugin is now marked stable (`MATURITY_STABLE`).
 - Compose fails before any service starts when `ENGAGE_SECRETS_KEY` is unset.
 - Check-in PINs are encrypted at rest.
 - Rate limits are scoped by channel, with IPv6 /64 keys and a trusted proxy count setting (`ENGAGE_TRUSTED_PROXY_COUNT` in Tutor).
@@ -61,7 +62,8 @@ Engage v0.2.0 is the first stable release. Changes are listed since the v0.1.0-r
 
 ### Known gaps
 
-- Not yet verified: a remote HTTPS Open edX install, a live Canvas instance, an institutional SAML or OIDC provider in staging, HTTPS Moodle Deep Linking. Brightspace Dynamic Registration is untested.
+- Not yet verified: a remote HTTPS Open edX install, Canvas Dynamic Registration and a hosted (instructure.com) Canvas, an institutional SAML or OIDC provider in staging, HTTPS Moodle Deep Linking. Brightspace Dynamic Registration is untested.
+- Canvas was checked against a self-hosted Canvas (September 2022 build) with a by-hand LTI 1.3 key: teacher and student launches, Sign in with Canvas, roster sync, RSVP and check-in.
 - Course-space reports and officer appointments are available through the API only. There are no screens for them.
 - Offline viewing of events and passes is off until a shared-device design exists.
 - Search does not match accented and unaccented spellings of the same word.
