@@ -849,6 +849,27 @@ def _officer_seat_started_on(membership: Membership, today: date) -> date:
     return min(timezone.localdate(began), today) if began is not None else today
 
 
+def _record_past_seat(membership: Membership, *, today: date) -> None:
+    """Write the seat a membership holds now to ``OfficerTermRecord``, ending on ``today``.
+
+    Callers hold the membership lock and read the seat fields before they change them, because the
+    start day falls back on the role and decision dates.
+
+    Args:
+        membership: The membership whose current seat is ending.
+        today: The campus day the seat ends.
+    """
+    if membership.user_id is None or membership.organization_id is None:
+        return
+    OfficerTermRecord.objects.create(
+        user_id=membership.user_id,
+        organization_id=membership.organization_id,
+        title=membership.officer_title,
+        started_on=_officer_seat_started_on(membership, today),
+        ended_on=today,
+    )
+
+
 def clear_officer_seat(membership: Membership) -> None:
     """Empty the officer fields of a membership that is no longer an officer.
 
@@ -871,15 +892,8 @@ def clear_officer_seat(membership: Membership) -> None:
             membership.ends_on,
         )
     )
-    held_seat = membership.role == Membership.Role.OFFICER or seat_fields_set
-    if held_seat and membership.user_id is not None and membership.organization_id is not None:
-        OfficerTermRecord.objects.create(
-            user_id=membership.user_id,
-            organization_id=membership.organization_id,
-            title=membership.officer_title,
-            started_on=_officer_seat_started_on(membership, today),
-            ended_on=today,
-        )
+    if membership.role == Membership.Role.OFFICER or seat_fields_set:
+        _record_past_seat(membership, today=today)
     membership.officer_title = ""
     membership.position = None
     membership.term = None
@@ -1276,8 +1290,17 @@ def appoint_officer(
     old_role = locked.role
     old_title = locked.officer_title
     old_term_ends = locked.term_ends_on
+    new_title = seated.title if seated is not None else title
+    seat_moves = (
+        new_title != old_title
+        or (seated.pk if seated is not None else None) != locked.position_id
+        or (term.pk if term is not None else None) != locked.term_id
+    )
+    if old_role == Membership.Role.OFFICER and seat_moves:
+        # A sitting officer moved to another seat. The seat they leave is kept on the record first.
+        _record_past_seat(locked, today=today)
     locked.role = Membership.Role.OFFICER
-    locked.officer_title = seated.title if seated is not None else title
+    locked.officer_title = new_title
     locked.position = seated
     locked.term = term
     locked.starts_on = today

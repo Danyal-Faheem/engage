@@ -158,6 +158,37 @@ def test_leaving_while_an_officer_keeps_the_seat(
 
 
 @pytest.mark.django_db
+def test_reappointing_a_sitting_officer_keeps_the_seat_they_leave(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Moving a sitting officer to another seat keeps the seat they held until then."""
+    membership = _officer_membership(staff, robotics, learner, title="Treasurer")
+
+    appoint_officer(staff, Membership.objects.get(pk=membership.pk), title="President")
+
+    seats = list(
+        OfficerTermRecord.objects.filter(user=learner).values_list(
+            "title", "started_on", "ended_on"
+        )
+    )
+    assert seats == [("Treasurer", date(2026, 9, 1), timezone.localdate())]
+    membership.refresh_from_db()
+    assert membership.officer_title == "President"
+
+
+@pytest.mark.django_db
+def test_reappointing_to_the_same_seat_writes_no_past_role(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Appointing an officer to the seat they already hold writes no past role."""
+    membership = _officer_membership(staff, robotics, learner, title="Treasurer")
+
+    appoint_officer(staff, Membership.objects.get(pk=membership.pk), title="Treasurer")
+
+    assert not OfficerTermRecord.objects.filter(user=learner).exists()
+
+
+@pytest.mark.django_db
 def test_removing_an_ordinary_member_writes_no_past_role(
     staff: User, learner: User, robotics: Organization
 ) -> None:
