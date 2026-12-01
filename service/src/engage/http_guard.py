@@ -19,20 +19,25 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import certifi
 import urllib3
 from urllib3 import exceptions as urllib3_exceptions
+from urllib3.connection import HTTPConnection, HTTPSConnection
 
 DEFAULT_CONNECT_TIMEOUT = 3.0
 DEFAULT_READ_TIMEOUT = 10.0
 # A slow server can keep every individual read inside the read timeout and still drip for ever.
 TOTAL_DEADLINE_SECONDS = 20.0
-STREAM_CHUNK_SIZE = 65536
+STREAM_CHUNK_SIZE = 8192
+# urllib3 rejects a timeout of zero, so a deadline that is about to pass is given this much.
+_MIN_TOTAL_SECONDS = 0.001
 MAX_URL_LENGTH = 2048
 MAX_PINNED_ADDRESSES = 3
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -449,15 +454,153 @@ def _ca_bundle() -> str:
     )
 
 
+def _shutdown(sock: socket.socket) -> None:
+    """Shut a socket down in both directions, ignoring one that is already closed.
+
+    The base class method is called on purpose. An SSLSocket's own shutdown clears its TLS state,
+    which would race with the thread that is reading from it.
+
+    Args:
+        sock: The socket to shut down.
+    """
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        return
+
+
+class _Deadline:
+    """Wall-clock deadline for one guarded request, enforced by shutting its sockets down.
+
+    A socket timeout applies to each recv, so a receiver that sends one byte at a time never
+    trips it. When the deadline passes, a timer shuts down every socket the request has
+    connected, which unblocks whichever read is waiting. A socket connected after the deadline
+    is shut down as soon as it is registered.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        """Set the deadline, counted from now.
+
+        Args:
+            seconds: Seconds from now until the deadline.
+        """
+        self._at = time.monotonic() + seconds
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._fired = False
+        self._timer = threading.Timer(max(seconds, 0.0), self._fire)
+        self._timer.daemon = True
+
+    def arm(self) -> None:
+        """Start the timer that enforces the deadline."""
+        self._timer.start()
+
+    def disarm(self) -> None:
+        """Stop the timer once the request has finished."""
+        self._timer.cancel()
+
+    @property
+    def expired(self) -> bool:
+        """Say whether the deadline has passed.
+
+        Returns:
+            True once the timer has fired or the time is up.
+        """
+        return self._fired or time.monotonic() >= self._at
+
+    def remaining(self) -> float:
+        """Return the time left before the deadline.
+
+        Returns:
+            Seconds left, never negative.
+        """
+        return max(self._at - time.monotonic(), 0.0)
+
+    def watch(self, sock: socket.socket) -> None:
+        """Register a connected socket, so that the deadline can shut it down.
+
+        Args:
+            sock: The socket of a connection made for this request.
+        """
+        with self._lock:
+            if not self._fired:
+                self._sockets.append(sock)
+                return
+        _shutdown(sock)
+
+    def _fire(self) -> None:
+        """Shut down every registered socket. Runs on the timer thread."""
+        with self._lock:
+            self._fired = True
+            sockets = list(self._sockets)
+        for sock in sockets:
+            _shutdown(sock)
+
+
+class _DeadlineHTTPConnection(HTTPConnection):
+    """A plain connection that hands its socket to the request's deadline once connected."""
+
+    def __init__(self, *args: Any, deadline: _Deadline | None = None, **kwargs: Any) -> None:
+        """Keep the deadline that the socket is registered with.
+
+        Args:
+            *args: Positional arguments for HTTPConnection.
+            deadline: The request's deadline, or None for no watching.
+            **kwargs: Keyword arguments for HTTPConnection.
+        """
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+
+    def connect(self) -> None:
+        """Connect as usual, then register the socket with the deadline."""
+        super().connect()
+        if self._deadline is not None and self.sock is not None:
+            self._deadline.watch(self.sock)
+
+
+class _DeadlineHTTPSConnection(HTTPSConnection):
+    """A TLS connection that hands its socket to the request's deadline once connected."""
+
+    def __init__(self, *args: Any, deadline: _Deadline | None = None, **kwargs: Any) -> None:
+        """Keep the deadline that the socket is registered with.
+
+        Args:
+            *args: Positional arguments for HTTPSConnection.
+            deadline: The request's deadline, or None for no watching.
+            **kwargs: Keyword arguments for HTTPSConnection.
+        """
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+
+    def connect(self) -> None:
+        """Connect and complete the TLS handshake, then register the socket with the deadline."""
+        super().connect()
+        if self._deadline is not None and self.sock is not None:
+            self._deadline.watch(self.sock)
+
+
+class _DeadlineHTTPPool(urllib3.HTTPConnectionPool):
+    """A pool whose plain connections are watched by the request's deadline."""
+
+    ConnectionCls = _DeadlineHTTPConnection
+
+
+class _DeadlineHTTPSPool(urllib3.HTTPSConnectionPool):
+    """A pool whose TLS connections are watched by the request's deadline."""
+
+    ConnectionCls = _DeadlineHTTPSConnection
+
+
 def _connection_pool(
-    target: Target, address: str, timeout: urllib3.Timeout
+    target: Target, address: str, timeout: urllib3.Timeout, deadline: _Deadline
 ) -> urllib3.HTTPConnectionPool:
     """Build a one-connection pool that dials a vetted address for a named host.
 
     Args:
         target: The vetted request target.
         address: The vetted IP address to connect to.
-        timeout: Connect and read timeouts.
+        timeout: Connect, read and total timeouts.
+        deadline: The request's deadline, which shuts the connection down when it passes.
 
     Returns:
         A pool that connects to the address. For https, the certificate is checked against the
@@ -466,7 +609,7 @@ def _connection_pool(
     if target.scheme == "https":
         ca_bundle = _ca_bundle()
         is_directory = os.path.isdir(ca_bundle)
-        return urllib3.HTTPSConnectionPool(
+        return _DeadlineHTTPSPool(
             address,
             target.port,
             timeout=timeout,
@@ -477,8 +620,11 @@ def _connection_pool(
             assert_hostname=target.host,
             server_hostname=target.host,
             ssl_minimum_version=ssl.TLSVersion.TLSv1_2,
+            deadline=deadline,
         )
-    return urllib3.HTTPConnectionPool(address, target.port, timeout=timeout, retries=False)
+    return _DeadlineHTTPPool(
+        address, target.port, timeout=timeout, retries=False, deadline=deadline
+    )
 
 
 def _is_connect_failure(error: BaseException) -> bool:
@@ -527,8 +673,9 @@ def guarded_request(
         allow_http: Accept plain http (development only).
         allow_private: Accept loopback and private addresses (development only).
         timeout: (connect, read) timeouts in seconds.
-        total_deadline: Overall deadline in seconds for reading the response. Defaults to
-            ``TOTAL_DEADLINE_SECONDS`` when ``None``.
+        total_deadline: Overall deadline in seconds for connecting, sending and reading, counted
+            from the call. Defaults to ``TOTAL_DEADLINE_SECONDS`` when ``None``. It is enforced by
+            shutting the connection down, so a receiver that drips bytes cannot hold the call.
 
     Returns:
         The status, headers and bounded body. The body of an error status that is over
@@ -547,50 +694,62 @@ def guarded_request(
         **(headers or {}),
         "Host": target.host_header,
     }
-    effective_deadline = TOTAL_DEADLINE_SECONDS if total_deadline is None else total_deadline
-    deadline = time.monotonic() + effective_deadline
+    deadline = _Deadline(TOTAL_DEADLINE_SECONDS if total_deadline is None else total_deadline)
+    deadline.arm()
     last_error: BaseException | None = None
-    for address in addresses:
-        pool = _connection_pool(
-            target, address, urllib3.Timeout(connect=timeout[0], read=timeout[1])
-        )
-        response = None
-        try:
-            response = pool.urlopen(
-                method,
-                target.path_and_query,
-                body=body,
-                headers=request_headers,
-                redirect=False,
-                retries=False,
-                assert_same_host=False,
-                preload_content=False,
-                decode_content=False,
-            )
-            return _read_guarded(response, max_bytes, deadline)
-        except GuardError:
-            raise
-        except (urllib3_exceptions.HTTPError, OSError) as err:
-            last_error = err
-            if not _is_connect_failure(err):
+    try:
+        for address in addresses:
+            if deadline.expired:
                 break
-        finally:
-            if response is not None:
-                response.release_conn()
-                response.close()
-            pool.close()
+            pool = _connection_pool(
+                target,
+                address,
+                urllib3.Timeout(
+                    connect=timeout[0],
+                    read=timeout[1],
+                    total=max(deadline.remaining(), _MIN_TOTAL_SECONDS),
+                ),
+                deadline,
+            )
+            response = None
+            try:
+                response = pool.urlopen(
+                    method,
+                    target.path_and_query,
+                    body=body,
+                    headers=request_headers,
+                    redirect=False,
+                    retries=False,
+                    assert_same_host=False,
+                    preload_content=False,
+                    decode_content=False,
+                )
+                return _read_guarded(response, max_bytes, deadline)
+            except GuardError:
+                raise
+            except (urllib3_exceptions.HTTPError, OSError) as err:
+                last_error = err
+                if not _is_connect_failure(err) or deadline.expired:
+                    break
+            finally:
+                if response is not None:
+                    response.release_conn()
+                    response.close()
+                pool.close()
+    finally:
+        deadline.disarm()
     raise GuardError(REASON_TRANSPORT) from last_error
 
 
 def _read_guarded(
-    response: urllib3.BaseHTTPResponse, max_bytes: int, deadline: float
+    response: urllib3.BaseHTTPResponse, max_bytes: int, deadline: _Deadline
 ) -> GuardedResponse:
     """Check a response's status and encoding, then read its body within the caps.
 
     Args:
         response: A streaming urllib3 response.
         max_bytes: Maximum body size.
-        deadline: Monotonic time after which reading is abandoned.
+        deadline: The request's deadline. Reading stops once it has passed.
 
     Returns:
         The bounded response.
@@ -615,7 +774,7 @@ def _read_guarded(
 
     def chunks() -> Iterator[bytes]:
         for chunk in response.stream(STREAM_CHUNK_SIZE, decode_content=False):
-            if time.monotonic() > deadline:
+            if deadline.expired:
                 raise GuardError(REASON_TRANSPORT)
             yield chunk
 
@@ -626,4 +785,8 @@ def _read_guarded(
         if status >= 400:
             return GuardedResponse(status, b"", headers)
         raise GuardError(REASON_TOO_LARGE) from None
+    # A shut-down socket reads as the end of the body, so a body cut short by the deadline must
+    # be refused here rather than returned as if it were complete.
+    if deadline.expired:
+        raise GuardError(REASON_TRANSPORT)
     return GuardedResponse(status, body, headers)

@@ -319,7 +319,7 @@ def test_canvas_guarded_ssrf_refusal_and_debug_allow_private_hosts(
     settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
     seen_pools: list[tuple[str, int, str]] = []
 
-    def fail_pool(target: Any, address: str, _timeout: Any) -> Any:
+    def fail_pool(target: Any, address: str, _timeout: Any, _deadline: Any) -> Any:
         seen_pools.append((target.host, target.port, address))
         pool = MagicMock()
         pool.urlopen.side_effect = OSError("connection blocked in test")

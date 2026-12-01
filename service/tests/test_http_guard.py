@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable
+import ssl
+import threading
+import time
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest import mock
 
@@ -564,6 +567,114 @@ def test_total_deadline_overrides_module_default_and_preserves_monkeypatch(
     with pytest.raises(GuardError) as default_error:
         _get(server, timeout=(1.0, 2.0))
     assert default_error.value.reason == http_guard.REASON_TRANSPORT
+
+
+def _drip_one_connection(listener: socket.socket, mode: str, cert: str, key: str) -> None:
+    """Answer one request by sending a byte every half second, as a hostile receiver would.
+
+    Args:
+        listener: Listening socket that accepts the single connection.
+        mode: ``"headers"`` drips the header block and ``"body"`` drips a 20-byte body after a
+            complete header block. ``"tls-headers"`` and ``"tls-body"`` do the same inside a TLS
+            session that the server completes first, so each byte travels in its own record.
+            ``"tls-handshake"`` drips the server's side of the handshake instead.
+        cert: Certificate for the TLS modes.
+        key: Private key for the TLS modes.
+    """
+    try:
+        raw, _ = listener.accept()
+    except OSError:
+        return
+    conn: socket.socket = raw
+    try:
+        if mode == "tls-handshake":
+            # A handshake record that announces 16 KiB, then the rest one byte at a time.
+            conn.recv(65536)
+            conn.sendall(b"\x16\x03\x03\x40\x00")
+            for _ in range(16):
+                time.sleep(0.5)
+                conn.sendall(b"x")
+            return
+        if mode.startswith("tls-"):
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            conn = context.wrap_socket(raw, server_side=True)
+        conn.recv(65536)
+        if mode.endswith("headers"):
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            for _ in range(16):
+                time.sleep(0.5)
+                conn.sendall(b"X")
+            conn.sendall(b": y\r\nContent-Length: 0\r\n\r\n")
+        else:
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+            for _ in range(20):
+                time.sleep(0.5)
+                conn.sendall(b"a")
+    except OSError:
+        return
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def trickling_server() -> Iterator[Callable[[str, str, str], int]]:
+    """Start a local receiver that drips bytes on its one connection, and return its port."""
+    listeners: list[socket.socket] = []
+
+    def start(mode: str, cert: str, key: str) -> int:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listeners.append(listener)
+        threading.Thread(
+            target=_drip_one_connection, args=(listener, mode, cert, key), daemon=True
+        ).start()
+        port: int = listener.getsockname()[1]
+        return port
+
+    yield start
+    for listener in listeners:
+        listener.close()
+
+
+@pytest.mark.parametrize("mode", ["headers", "body", "tls-handshake", "tls-headers", "tls-body"])
+def test_total_deadline_bounds_a_receiver_that_drips_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+    trickling_server: Callable[[str, str, str], int],
+    self_signed_cert: Callable[..., tuple[str, str]],
+    mode: str,
+) -> None:
+    """A receiver that keeps every read inside the read timeout still runs out the total deadline.
+
+    The server takes about eight seconds. With a one-second deadline the call must give up
+    around one second, whether the trickle is in the headers or the body, plain or over TLS.
+    """
+    cert, key = self_signed_cert(HOST)
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", cert)
+    port = trickling_server(mode, cert, key)
+    _resolves_to(monkeypatch, "127.0.0.1")
+    scheme = "https" if mode.startswith("tls-") else "http"
+
+    started = time.monotonic()
+    try:
+        guarded_request(
+            "POST",
+            f"{scheme}://{HOST}:{port}/hook",
+            max_bytes=1024,
+            body=b"{}",
+            allow_http=True,
+            allow_private=True,
+            timeout=(1.0, 1.0),
+            total_deadline=1.0,
+        )
+        outcome = "returned"
+    except GuardError as error:
+        outcome = error.reason
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2.5, f"call ran {elapsed:.2f}s against a 1.0s deadline ({outcome})"
+    assert outcome == http_guard.REASON_TRANSPORT
 
 
 def test_post_sends_the_body_and_only_the_headers_it_was_given(
