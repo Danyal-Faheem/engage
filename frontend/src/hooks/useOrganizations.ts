@@ -4,6 +4,7 @@
 
 import {
   keepPreviousData,
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -135,6 +136,17 @@ export function useJoinOrganization() {
 }
 
 /**
+ * Refreshes every query a follow change touches: the club directory and profiles, and the events
+ * list, whose Following filter reads the same follows.
+ *
+ * @param queryClient - The client to invalidate queries on.
+ */
+export function invalidateFollowQueries(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: ["organizations"] });
+  queryClient.invalidateQueries({ queryKey: ["events"] });
+}
+
+/**
  * Mutation hook for following a club without joining it, or stopping a follow. Repeating a
  * request is safe, so a double tap cannot create two follows.
  */
@@ -143,9 +155,7 @@ export function useFollowOrganization() {
   return useMutation({
     mutationFn: ({ id, follow }: { id: string; follow: boolean }) =>
       api.organizations.follow(id, follow),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["organizations"] });
-    },
+    onSettled: () => invalidateFollowQueries(queryClient),
   });
 }
 
