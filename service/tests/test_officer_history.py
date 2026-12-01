@@ -188,6 +188,83 @@ def test_reappointing_to_the_same_seat_writes_no_past_role(
     assert not OfficerTermRecord.objects.filter(user=learner).exists()
 
 
+def _titleless_officer(staff: User, club: Organization, user: User) -> Membership:
+    """Make a staff-created officer with no title, position, term or end date.
+
+    Args:
+        staff: Campus staff user who creates the membership.
+        club: The club.
+        user: The student taking the seat.
+
+    Returns:
+        The officer membership, which holds no seat fields.
+    """
+    return create_membership_for_staff(staff, club, user, role=Membership.Role.OFFICER)
+
+
+@pytest.mark.django_db
+def test_staff_created_officer_is_dated_from_the_day_they_were_made_an_officer(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A staff-created officer has a start day, so a titleless seat is still dated."""
+    membership = _titleless_officer(staff, robotics, learner)
+
+    assert membership.starts_on == timezone.localdate()
+
+
+@pytest.mark.django_db
+def test_leaving_as_a_titleless_officer_keeps_the_seat(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """An officer with no title still has a past role when they leave."""
+    other = User.objects.create_user(email="hist-titleless-other@example.edu", display_name="Other")
+    _titleless_officer(staff, robotics, other)
+    membership = _titleless_officer(staff, robotics, learner)
+
+    leave_membership(learner, membership)
+
+    assert OfficerTermRecord.objects.filter(user=learner).count() == 1
+    assert len(_past_roles(build_involvement_record(learner))) == 1
+
+
+@pytest.mark.django_db
+def test_removing_a_titleless_officer_keeps_the_seat(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Staff removing an officer with no title keep that officer's past role on the record."""
+    membership = _titleless_officer(staff, robotics, learner)
+
+    remove_member(staff, membership)
+
+    assert OfficerTermRecord.objects.filter(user=learner).count() == 1
+
+
+@pytest.mark.django_db
+def test_demoting_a_titleless_officer_keeps_the_seat(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Staff demoting an officer with no title keep that officer's past role on the record."""
+    membership = _titleless_officer(staff, robotics, learner)
+
+    remove_officer_role(staff, membership)
+
+    assert OfficerTermRecord.objects.filter(user=learner).count() == 1
+
+
+@pytest.mark.django_db
+def test_erasing_a_titleless_officer_leaves_no_past_role(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Erasure deletes the past role of an officer with no title, though it writes one first."""
+    other = User.objects.create_user(email="hist-erase-titleless@example.edu", display_name="Other")
+    _titleless_officer(staff, robotics, other)
+    _titleless_officer(staff, robotics, learner)
+
+    erase_user(learner, reason="gdpr_transient")
+
+    assert not OfficerTermRecord.objects.filter(user=learner).exists()
+
+
 @pytest.mark.django_db
 def test_removing_an_ordinary_member_writes_no_past_role(
     staff: User, learner: User, robotics: Organization

@@ -660,9 +660,9 @@ def reconcile_space_memberships(
                     changes.restored += 1
                 elif m.state == Membership.State.ACTIVE:
                     if m.role != desired_role:
-                        m.role = desired_role
                         if desired_role == Membership.Role.MEMBER:
                             clear_officer_seat(m)
+                        m.role = desired_role
                         m.role_changed_at = now
                         m.updated_at = now
                         to_update.append(m)
@@ -677,9 +677,9 @@ def reconcile_space_memberships(
             if m.origin == Membership.Origin.SYNC and (
                 m.state == Membership.State.ACTIVE or m.state == Membership.State.LEFT
             ):
+                clear_officer_seat(m)
                 m.state = Membership.State.REMOVED
                 m.role = Membership.Role.MEMBER
-                clear_officer_seat(m)
                 m.removed_at = now
                 m.removed_by = None
                 m.updated_at = now
@@ -812,9 +812,9 @@ def request_membership(organization: Organization, user: User) -> Membership:
     )
     if membership is None:
         membership = Membership(organization=locked_org, user=user)
+    clear_officer_seat(membership)
     membership.role = Membership.Role.MEMBER
     membership.state = state
-    clear_officer_seat(membership)
     # An open join is the join itself, so it is dated now. A request waiting for approval is not.
     membership.decision_by = None
     membership.decision_at = timezone.now() if state == Membership.State.ACTIVE else None
@@ -876,8 +876,8 @@ def clear_officer_seat(membership: Membership) -> None:
     The caller saves the row. Every path that takes a membership out of the officer role calls
     this, so a stale title, position or end date never survives on a member row. Before the fields
     are cleared, a seat that was held is written to ``OfficerTermRecord``, so the involvement
-    record can still show the past role. Some callers have already set the role to member, so a
-    seat is also recognised by the fields it leaves behind.
+    record can still show the past role. A seat is recognised by the officer role or by the fields
+    it leaves behind, so every caller clears the seat before it changes the role to member.
 
     Args:
         membership: Membership whose officer fields are cleared in place.
@@ -1090,9 +1090,10 @@ def leave_membership(user: User, membership: Membership) -> Membership:
             raise ValidationError("Cannot leave as the last active officer.")
     old_state = locked.state
     old_role = locked.role
+    # The seat is cleared while the role still says officer, so the past role is kept.
+    clear_officer_seat(locked)
     locked.state = Membership.State.LEFT
     locked.role = Membership.Role.MEMBER
-    clear_officer_seat(locked)
     locked.role_changed_by = user
     locked.role_changed_at = timezone.now()
     locked.save()
@@ -1133,9 +1134,9 @@ def remove_member(actor: User, membership: Membership) -> Membership:
     ):
         raise PermissionDenied("Only active ordinary members can be removed.")
     old_role = locked.role
+    clear_officer_seat(locked)
     locked.state = Membership.State.REMOVED
     locked.role = Membership.Role.MEMBER
-    clear_officer_seat(locked)
     locked.removed_by = actor
     locked.removed_at = timezone.now()
     if old_role != locked.role:
@@ -1377,8 +1378,8 @@ def _demote_locked(locked: Membership, actor: User | None, *, reason: str = "") 
         The saved Membership, now a standard member.
     """
     old_title = locked.officer_title
-    locked.role = Membership.Role.MEMBER
     clear_officer_seat(locked)
+    locked.role = Membership.Role.MEMBER
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
@@ -1846,6 +1847,7 @@ def create_membership_for_staff(
         role=role,
         state=state,
         officer_title=officer_title if role == Membership.Role.OFFICER else "",
+        starts_on=timezone.localdate(now) if role == Membership.Role.OFFICER else None,
         decision_by=actor if state == Membership.State.ACTIVE else None,
         decision_at=now if state == Membership.State.ACTIVE else None,
         role_changed_by=actor if role == Membership.Role.OFFICER else None,

@@ -996,9 +996,9 @@ def _end_memberships_for_erasure(user: User, *, actor: User | None, now: datetim
     for membership in memberships:
         old_state = membership.state
         old_role = membership.role
+        clear_officer_seat(membership)
         membership.state = Membership.State.LEFT
         membership.role = Membership.Role.MEMBER
-        clear_officer_seat(membership)
         if old_role != membership.role:
             membership.role_changed_by = actor
             membership.role_changed_at = now

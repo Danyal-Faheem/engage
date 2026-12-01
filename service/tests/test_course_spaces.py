@@ -40,7 +40,7 @@ from engage.events.services import (
 )
 from engage.identity.models import LoginProvider
 from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import Membership, OfficerTermRecord, Organization
 from engage.organizations.services import (
     appoint_officer,
     archive_organization,
@@ -244,6 +244,25 @@ def test_reconcile_space_memberships_adds_linked_users(course: Course) -> None:
     assert m2.role == Membership.Role.OFFICER
     assert m2.state == Membership.State.ACTIVE
     assert m2.origin == Membership.Origin.SYNC
+
+
+@pytest.mark.django_db
+def test_sync_demotion_and_removal_keep_a_titleless_course_officer_seat(course: Course) -> None:
+    """A course officer with no title keeps a past role when sync demotes or removes them."""
+    space = ensure_space(course)
+    demoted = User.objects.create_user(email="sync-demoted@example.edu")
+    removed = User.objects.create_user(email="sync-removed@example.edu")
+    reconcile_space_memberships(
+        space, {demoted.id: Membership.Role.OFFICER, removed.id: Membership.Role.OFFICER}
+    )
+
+    reconcile_space_memberships(
+        space, {demoted.id: Membership.Role.MEMBER, removed.id: Membership.Role.OFFICER}
+    )
+    assert OfficerTermRecord.objects.filter(user=demoted, organization=space).count() == 1
+
+    reconcile_space_memberships(space, {demoted.id: Membership.Role.MEMBER})
+    assert OfficerTermRecord.objects.filter(user=removed, organization=space).count() == 1
 
 
 @pytest.mark.django_db
