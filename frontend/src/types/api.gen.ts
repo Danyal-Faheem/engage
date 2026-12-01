@@ -3221,13 +3221,14 @@ export interface components {
       readonly duration_minutes: number;
       readonly status: components["schemas"]["EventSeriesDetailStatusEnum"];
       /**
-       * @description Report whether new dates are created published.
+       * @description Report whether the series has been published, or sent for review when approval is on.
        *
        *     Args:
        *         obj: The series.
        *
        *     Returns:
-       *         True once the series has been published.
+       *         True once the series has been published. Its later dates wait for review if
+       *         ``review_new_dates`` is set.
        */
       readonly is_published: boolean;
       readonly summary: string;
