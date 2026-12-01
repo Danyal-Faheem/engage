@@ -960,8 +960,11 @@ def test_moodle_connect_push_clears_stale_connector_login_provider_after_sso_swi
     connector.full_clean()
 
 
-def _disconnect_body(base_url: str = ISSUER) -> bytes:
-    return json.dumps({"base_url": base_url}).encode()
+def _disconnect_body(base_url: str = ISSUER, action: str | None = "disconnect") -> bytes:
+    data: dict[str, Any] = {"base_url": base_url}
+    if action is not None:
+        data["action"] = action
+    return json.dumps(data).encode()
 
 
 def _disconnect(body: bytes | None = None, token: str | None = None) -> Any:
@@ -1146,6 +1149,27 @@ def test_staff_enable_then_disable_after_disconnect_stays_off_after_reconnect(
     connector.refresh_from_db()
     assert provider.enabled is False
     assert connector.enabled is False
+
+
+def test_disconnect_without_the_action_is_refused(registration: LTIRegistration) -> None:
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    unnamed = _disconnect_body(action=None)
+    response = _disconnect(unnamed)
+    assert response.status_code == 400
+    assert _error(response) == "invalid_payload"
+    assert LoginProvider.objects.get().enabled is True
+    assert Connector.objects.get().enabled is True
+
+
+def test_connect_body_that_names_an_action_is_refused(registration: LTIRegistration) -> None:
+    for action in ("disconnect", "connect"):
+        body = _body(action=action)
+        response = _post(body, _token(body))
+        assert response.status_code == 400, action
+        assert _error(response) == "invalid_payload", action
+    assert not Connector.objects.exists()
+    assert not LoginProvider.objects.exists()
 
 
 def test_disconnect_leaves_a_provider_that_another_registration_uses(

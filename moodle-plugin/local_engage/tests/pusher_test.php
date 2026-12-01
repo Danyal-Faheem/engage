@@ -46,6 +46,7 @@ final class pusher_test extends \advanced_testcase {
     public function test_build_body(): void {
         $plain = json_decode(pusher::build_body('https://moodle.example.edu', 'tok'), true);
         $this->assertSame(['base_url' => 'https://moodle.example.edu', 'ws_token' => 'tok'], $plain);
+        $this->assertArrayNotHasKey('action', $plain);
 
         $withoauth = json_decode(pusher::build_body('https://m.example.edu', 'tok', [
             'client_id' => 'engage', 'client_secret' => 'sec',
@@ -188,7 +189,8 @@ final class pusher_test extends \advanced_testcase {
     }
 
     /**
-     * The disconnect notice is signed for the site's base URL only, and needs a "disconnected" answer.
+     * The disconnect notice is signed for the site's base URL and the 'disconnect' action only.
+     * It needs a "disconnected" answer.
      */
     public function test_disconnect_sends_signed_base_url_only(): void {
         global $CFG;
@@ -202,7 +204,10 @@ final class pusher_test extends \advanced_testcase {
 
         $request = $transport->requests[0];
         $this->assertSame('https://engage.example.edu/lti/platform/disconnect/', $request['url']);
-        $this->assertSame(['base_url' => $CFG->wwwroot], json_decode($request['body'], true));
+        $this->assertSame(
+            ['base_url' => $CFG->wwwroot, 'action' => 'disconnect'],
+            json_decode($request['body'], true)
+        );
         [, $claims] = fake_http_transport::decode_assertion($request['headers']);
         $this->assertSame('cid', $claims['aud']);
         $this->assertSame(hash('sha256', $request['body']), $claims['bsh']);

@@ -456,6 +456,10 @@ def _parse_credentials(body: bytes, registration: LTIRegistration) -> _Credentia
         raise ConnectError("invalid_json") from None
     if not isinstance(data, dict):
         raise ConnectError("invalid_json")
+    # A disconnect notice is signed with "action": "disconnect". A connect push never carries it,
+    # so a signed notice cannot be used as a push, and the reverse is refused by handle_disconnect.
+    if "action" in data:
+        raise ConnectError("invalid_payload")
     base_url = _text(data.get("base_url"), max_length=500)
     ws_token = _text(data.get("ws_token"), max_length=MAX_SECRET_LENGTH)
     if base_url is None or ws_token is None:
@@ -784,7 +788,8 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
 
     Args:
         authorization: The ``Authorization`` header value.
-        body: The raw request body: a JSON object whose ``base_url`` names the platform site.
+        body: The raw request body: a JSON object with ``"action": "disconnect"`` and a
+            ``base_url`` that names the platform site.
         client_address: The caller's address, for the pre-authentication rate limit.
 
     Returns:
@@ -800,6 +805,9 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
         raise ConnectError("invalid_json") from None
     if not isinstance(data, dict):
         raise ConnectError("invalid_json")
+    # Only a notice signed for this purpose is a disconnect. A connect push is refused here.
+    if data.get("action") != "disconnect":
+        raise ConnectError("invalid_payload")
     base_url = _text(data.get("base_url"), max_length=500)
     if base_url is None:
         raise ConnectError("invalid_payload")

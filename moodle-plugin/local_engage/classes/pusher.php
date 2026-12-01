@@ -154,8 +154,10 @@ class pusher {
     /**
      * Tell Engage that this site disconnected, so it turns off the sign-in and connector it paired.
      *
-     * The request carries no secret: only the base URL, signed like a push. The caller disconnects
-     * locally whatever the answer, so this only reports whether Engage accepted the notice.
+     * The request carries no secret: the signed body holds only the base URL and the action
+     * 'disconnect'. Engage refuses a disconnect without that action, and refuses a connect body
+     * that carries it. The caller disconnects locally whatever the answer, so this only reports
+     * whether Engage accepted the notice.
      *
      * @param string $engageorigin The normalised Engage origin.
      * @param string $clientid The client id of the Engage tool registration in Moodle.
@@ -163,7 +165,8 @@ class pusher {
      */
     public function disconnect(string $engageorigin, string $clientid): bool {
         global $CFG;
-        $body = json_encode(['base_url' => $CFG->wwwroot], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $payload = ['base_url' => $CFG->wwwroot, 'action' => 'disconnect'];
+        $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         try {
             $assertion = self::sign($body, $clientid);
         } catch (\moodle_exception $exception) {
