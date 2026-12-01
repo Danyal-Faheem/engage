@@ -2457,6 +2457,65 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/reports/campus/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the campus report for a date range.
+     *
+     *     Args:
+     *         request: The incoming HTTP request. ``from`` and ``to`` are YYYY-MM-DD dates.
+     *
+     *     Returns:
+     *         The report as JSON, or one CSV table.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is not campus staff.
+     *         ValidationError: If the range or the table is invalid.
+     */
+    get: operations["reports_campus_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/reports/organizations/{id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the report for one organization and a date range.
+     *
+     *     Args:
+     *         request: The incoming HTTP request. ``from`` and ``to`` are YYYY-MM-DD dates.
+     *         pk: The organization's id.
+     *
+     *     Returns:
+     *         The report as JSON, or one CSV table.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is neither campus staff nor an officer of it.
+     *         ValidationError: If the range or the table is invalid.
+     */
+    get: operations["reports_organizations_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/terms/": {
     parameters: {
       query?: never;
@@ -2665,11 +2724,47 @@ export interface components {
       token: string | null;
       feed_path: string | null;
     };
+    /** @description Campus analytics for staff, for the requested range. */
+    CampusReport: {
+      /** Format: date */
+      start: string;
+      /** Format: date */
+      end: string;
+      granularity: components["schemas"]["GranularityEnum"];
+      /** Format: date */
+      data_through: string | null;
+      days_missing: number;
+      totals: components["schemas"]["CampusTotals"];
+      series: components["schemas"]["ReportSeriesPoint"][];
+      clubs_by_activity: components["schemas"]["ClubActivity"][];
+      events_by_category: components["schemas"]["EventCategoryCount"][];
+    };
+    /** @description Campus totals for the requested range. Totals are never small-number suppressed. */
+    CampusTotals: {
+      events_held: number;
+      rsvps: number;
+      attendances: number;
+      no_shows: number;
+      /** Format: double */
+      no_show_rate: number | null;
+      unique_attendees: number;
+      first_time_attendees: number;
+      new_members: number;
+      active_members: number | null;
+    };
     /** @description Room code, PIN and countdown an officer presents for an event. */
     CheckInDisplay: {
       readonly code: string;
       readonly pin: string;
       readonly seconds_remaining: number;
+    };
+    /** @description A club in the clubs-by-activity breakdown. Suppressed counts are null. */
+    ClubActivity: {
+      /** Format: uuid */
+      organization_id: string;
+      name: string;
+      attendances: number | null;
+      suppressed: boolean;
     };
     /** @description Read shape of a club application, with what the requesting user may do next. */
     ClubApplication: {
@@ -2966,6 +3061,13 @@ export interface components {
       can_create_lineitem: boolean;
       /** Format: date-time */
       expires_at: string;
+    };
+    /** @description One event category in the events-by-category breakdown. Suppressed counts are null. */
+    EventCategoryCount: {
+      category: string;
+      label: string;
+      events: number | null;
+      suppressed: boolean;
     };
     /**
      * @description * `workshop` - Workshop
@@ -3397,6 +3499,12 @@ export interface components {
     FollowState: {
       is_following: boolean;
     };
+    /**
+     * @description * `day` - day
+     *     * `week` - week
+     * @enum {string}
+     */
+    GranularityEnum: "day" | "week";
     /** @description Whether the signed-in student marked an event interested, after a save or clear request. */
     InterestState: {
       is_interested: boolean;
@@ -3661,6 +3769,17 @@ export interface components {
       readonly course: components["schemas"]["CourseSummary"] | null;
       readonly site_group: components["schemas"]["SiteGroupSummary"] | null;
     };
+    /** @description One recent event in an organization report. Counts are null when suppressed. */
+    OrganizationEvent: {
+      /** Format: uuid */
+      event_id: string;
+      title: string;
+      /** Format: date-time */
+      starts_at: string;
+      rsvps: number | null;
+      attendances: number | null;
+      suppressed: boolean;
+    };
     /**
      * @description * `club` - Club
      *     * `course_space` - Course Space
@@ -3722,6 +3841,21 @@ export interface components {
        */
       readonly membership_status: string | null;
     };
+    /** @description Analytics for one club or course space, for the requested range. */
+    OrganizationReport: {
+      organization: components["schemas"]["ReportOrganization"];
+      /** Format: date */
+      start: string;
+      /** Format: date */
+      end: string;
+      granularity: components["schemas"]["GranularityEnum"];
+      /** Format: date */
+      data_through: string | null;
+      days_missing: number;
+      totals: components["schemas"]["OrganizationTotals"];
+      series: components["schemas"]["ReportSeriesPoint"][];
+      events: components["schemas"]["OrganizationEvent"][];
+    };
     /** @description Compact summary serializer for nested organization references. */
     OrganizationShort: {
       /** Format: uuid */
@@ -3739,6 +3873,18 @@ export interface components {
      * @enum {string}
      */
     OrganizationStatusEnum: "active" | "inactive" | "archived";
+    /** @description Totals for one organization. ``repeat_attendees`` is null when suppressed. */
+    OrganizationTotals: {
+      events_held: number;
+      rsvps: number;
+      attendances: number;
+      no_shows: number;
+      /** Format: double */
+      no_show_rate: number | null;
+      unique_attendees: number;
+      repeat_attendees: number | null;
+      repeat_attendees_suppressed: boolean;
+    };
     /** @description Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images. */
     OrganizationUpdate: {
       slug: string;
@@ -4065,6 +4211,31 @@ export interface components {
      * @enum {string}
      */
     RegistrationStatusEnum: "registered" | "cancelled" | "waitlisted" | "offered";
+    /** @description The organization a report is about. */
+    ReportOrganization: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+      slug: string;
+      kind: string;
+    };
+    /**
+     * @description One bucket of a report series: a day, or a week starting on Monday.
+     *
+     *     Counts are null when no day in the bucket has a rollup yet. ``active_members`` is the
+     *     value on the bucket's last available day, not a sum.
+     */
+    ReportSeriesPoint: {
+      /** Format: date */
+      start: string;
+      available: boolean;
+      events_held: number | null;
+      rsvps: number | null;
+      attendances: number | null;
+      no_shows: number | null;
+      new_members: number | null;
+      active_members: number | null;
+    };
     /**
      * @description * `member` - Member
      *     * `officer` - Officer
@@ -6959,6 +7130,52 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ClubRenewal"];
+        };
+      };
+    };
+  };
+  reports_campus_retrieve: {
+    parameters: {
+      query?: {
+        format?: "csv" | "json";
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CampusReport"];
+          "text/csv": components["schemas"]["CampusReport"];
+        };
+      };
+    };
+  };
+  reports_organizations_retrieve: {
+    parameters: {
+      query?: {
+        format?: "csv" | "json";
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OrganizationReport"];
+          "text/csv": components["schemas"]["OrganizationReport"];
         };
       };
     };
