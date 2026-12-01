@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db import IntegrityError
 from pywebpush import WebPushException
 from rest_framework.test import APIClient
 
@@ -406,6 +407,53 @@ def test_unsubscribe_removes_only_the_callers_device(
     )
     assert response.status_code == 204
     assert not PushSubscription.objects.filter(pk=own.pk).exists()
+
+
+def test_a_subscribe_that_loses_an_insert_race_is_retried_once(
+    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None
+) -> None:
+    """Two requests for one new device can both insert it; the loser retries and updates the row.
+
+    Args:
+        monkeypatch: Makes the first write fail as if a concurrent request won the insert.
+        learner: The device owner.
+        vapid: Turns the configuration on.
+    """
+    real_update_or_create = PushSubscription.objects.update_or_create
+    calls: list[int] = []
+
+    def lose_the_first_race(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise IntegrityError("duplicate endpoint")
+        return real_update_or_create(*args, **kwargs)
+
+    monkeypatch.setattr(PushSubscription.objects, "update_or_create", lose_the_first_race)
+    subscription = _subscribe(learner)
+    assert len(calls) == 2
+    assert PushSubscription.objects.get().pk == subscription.pk
+
+
+def test_a_second_insert_race_is_not_hidden(
+    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None
+) -> None:
+    """Only one retry is made, so a failure that keeps happening still reaches the caller.
+
+    Args:
+        monkeypatch: Makes every write fail.
+        learner: The device owner.
+        vapid: Turns the configuration on.
+    """
+    calls: list[int] = []
+
+    def always_lose(*_args: Any, **_kwargs: Any) -> Any:
+        calls.append(1)
+        raise IntegrityError("duplicate endpoint")
+
+    monkeypatch.setattr(PushSubscription.objects, "update_or_create", always_lose)
+    with pytest.raises(IntegrityError):
+        _subscribe(learner)
+    assert len(calls) == 2
 
 
 def test_check_says_yes_only_for_the_callers_own_device(

@@ -575,23 +575,32 @@ def subscribe_device(
         validate_subscription_keys(p256dh, auth)
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
-    with transaction.atomic():
-        subscription, _created = PushSubscription.objects.update_or_create(
-            endpoint=endpoint,
-            defaults={
-                "user": user,
-                "p256dh": p256dh,
-                "auth": auth,
-                "user_agent": user_agent[:255],
-            },
-        )
-        newest = list(
-            PushSubscription.objects.filter(user=user)
-            .order_by("-created_at", "-pk")
-            .values_list("pk", flat=True)[:MAX_PUSH_DEVICES_PER_USER]
-        )
-        PushSubscription.objects.filter(user=user).exclude(pk__in=newest).delete()
-    return subscription
+
+    def store() -> PushSubscription:
+        with transaction.atomic():
+            subscription, _created = PushSubscription.objects.update_or_create(
+                endpoint=endpoint,
+                defaults={
+                    "user": user,
+                    "p256dh": p256dh,
+                    "auth": auth,
+                    "user_agent": user_agent[:255],
+                },
+            )
+            newest = list(
+                PushSubscription.objects.filter(user=user)
+                .order_by("-created_at", "-pk")
+                .values_list("pk", flat=True)[:MAX_PUSH_DEVICES_PER_USER]
+            )
+            PushSubscription.objects.filter(user=user).exclude(pk__in=newest).delete()
+            return subscription
+
+    try:
+        return store()
+    except IntegrityError:
+        # A concurrent request inserted the same endpoint first. The row exists now, so one more
+        # attempt updates it; a second failure is real and propagates.
+        return store()
 
 
 def device_is_subscribed(user: User, *, endpoint: str) -> bool:
