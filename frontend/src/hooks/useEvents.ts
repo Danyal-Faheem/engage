@@ -171,12 +171,13 @@ function invalidateSeatQueries(queryClient: ReturnType<typeof useQueryClient>): 
 
 /**
  * Mutation hook for event RSVP registration. On a full event with a waitlist, the result is a
- * waitlisted registration rather than a seat.
+ * waitlisted registration rather than a seat. Pass `answers` when the event asks questions.
  */
 export function useRsvpEvent() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (eventId: string) => api.events.rsvp(eventId),
+    mutationFn: ({ eventId, answers }: { eventId: string; answers?: Record<string, unknown> }) =>
+      api.events.rsvp(eventId, answers),
     onSuccess: () => invalidateSeatQueries(queryClient),
   });
 }

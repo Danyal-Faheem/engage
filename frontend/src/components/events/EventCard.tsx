@@ -1,6 +1,7 @@
 import { Check, Copy, Users } from "lucide-react";
 import type React from "react";
 import { useId } from "react";
+import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -8,7 +9,7 @@ import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
 import { deriveEventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventTimeRange } from "../../lib/eventTime";
 import type { CampusEvent } from "../../types";
-import { Button } from "../common/Button";
+import { Button, buttonClasses } from "../common/Button";
 import { ListRow } from "../common/ListRow";
 import { StatusBadge } from "../common/StatusBadge";
 
@@ -88,16 +89,23 @@ export const EventCard: React.FC<EventCardProps> = ({
         {state.secondary === "check_in" && checkInButton("outline")}
         {state.primary === "check_in" && checkInButton("primary")}
         {state.checkInDisabledUntil && checkInButton("outline", true)}
-        {state.primary === "rsvp" && (
-          <Button
-            size="lg"
-            isLoading={rsvpMutation.isPending}
-            onClick={() => rsvpMutation.mutate(event.id)}
-          >
-            <span>RSVP</span>
-            <span className="sr-only"> to attend {event.title}</span>
-          </Button>
-        )}
+        {state.primary === "rsvp" &&
+          (event.has_questions ? (
+            // Questions come first, so the card opens the event page instead of registering in one tap.
+            <Link to={targetPath} className={buttonClasses("primary", "lg")}>
+              <span>Answer and RSVP</span>
+              <span className="sr-only"> to attend {event.title}</span>
+            </Link>
+          ) : (
+            <Button
+              size="lg"
+              isLoading={rsvpMutation.isPending}
+              onClick={() => rsvpMutation.mutate({ eventId: event.id })}
+            >
+              <span>RSVP</span>
+              <span className="sr-only"> to attend {event.title}</span>
+            </Button>
+          ))}
       </div>
       {state.checkInDisabledUntil && (
         <p id={reasonId} className="text-small text-muted">

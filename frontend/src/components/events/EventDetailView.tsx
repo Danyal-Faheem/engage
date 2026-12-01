@@ -31,9 +31,10 @@ import {
 } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
-import { fetchEventCalendarIcs, requestErrorMessage } from "../../lib/api";
+import { ApiError, apiFormErrors, fetchEventCalendarIcs, requestErrorMessage } from "../../lib/api";
 import { saveBlob } from "../../lib/download";
 import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
+import type { RsvpAnswers } from "../../lib/eventQuestions";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
 import { pluralize } from "../../lib/utils";
@@ -43,7 +44,7 @@ import {
   waitlistAction,
   waitlistPositionText,
 } from "../../lib/waitlist";
-import type { CampusEvent } from "../../types";
+import type { CampusEvent, EventQuestion } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -55,6 +56,11 @@ import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { EventOfficerTools } from "./EventOfficerTools";
 import { MyPassDialog } from "./MyPassDialog";
+import {
+  RsvpQuestionsSheet,
+  type RsvpServerErrors,
+  type RsvpSheetAction,
+} from "./RsvpQuestionsSheet";
 
 /**
  * Whether the student has anything to do on this event (an action or a reason to show).
@@ -254,6 +260,26 @@ const EventActions: React.FC<EventActionsProps> = ({
   );
 };
 
+/**
+ * The server's refusal of an RSVP, split into one message per question and one form-level message.
+ * A refusal with no message at all, such as a 400 for a question added after the page loaded, gets
+ * a plain line instead of the bare status text.
+ *
+ * @param error - The error the RSVP mutation threw.
+ * @param questions - The event's questions, so a message keyed by question id reaches its field.
+ * @returns The messages for the RSVP sheet.
+ */
+function rsvpFailure(error: unknown, questions: readonly EventQuestion[]): RsvpServerErrors {
+  const mapped = apiFormErrors(
+    error,
+    questions.map((question) => question.id),
+  );
+  if (error instanceof ApiError && mapped.formError === `API Error ${error.status}`) {
+    return { fields: mapped.fields, formError: "Check your answers and try again." };
+  }
+  return mapped;
+}
+
 export const EventDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const contextId = useCourseContext() ?? undefined;
@@ -265,6 +291,8 @@ export const EventDetailView: React.FC = () => {
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
   const [isPassOpen, setIsPassOpen] = useState(false);
+  // The RSVP questions sheet, open for an RSVP or a waitlist join; null while closed.
+  const [sheetAction, setSheetAction] = useState<RsvpSheetAction | null>(null);
 
   const { data: event, isLoading, isError } = useEvent(id, contextId);
   const { data: involvement } = useInvolvement();
@@ -342,9 +370,32 @@ export const EventDetailView: React.FC = () => {
       ? `${event.active_registrations_count} of ${event.capacity} going`
       : `${event.active_registrations_count} going`;
 
-  // Whichever waitlist action failed last, so a failed "Give up" shows its message too.
+  // An event with questions opens the sheet for an RSVP or a waitlist join. One without questions
+  // still registers in one tap.
+  const questions = event.questions ?? [];
+  const openRsvp = (action: RsvpSheetAction) => {
+    if (questions.length === 0) {
+      rsvpMutation.mutate({ eventId: event.id });
+      return;
+    }
+    rsvpMutation.reset();
+    setSheetAction(action);
+  };
+  const closeSheet = () => {
+    setSheetAction(null);
+    rsvpMutation.reset();
+  };
+  const submitRsvp = (answers: RsvpAnswers) => {
+    rsvpMutation.mutate({ eventId: event.id, answers }, { onSuccess: () => setSheetAction(null) });
+  };
+  const rsvpServerErrors: RsvpServerErrors = rsvpMutation.isError
+    ? rsvpFailure(rsvpMutation.error, questions)
+    : { fields: {}, formError: null };
+
+  // Whichever waitlist action failed last, so a failed "Give up" shows its message too. While the
+  // sheet is open, an RSVP failure shows inside the sheet instead.
   const failedWaitlistAction = [claimMutation, cancelRsvpMutation, rsvpMutation].find(
-    (mutation) => mutation.isError,
+    (mutation) => mutation.isError && (sheetAction === null || mutation !== rsvpMutation),
   );
   const actions = waitlist ? (
     <WaitlistActions
@@ -353,7 +404,7 @@ export const EventDetailView: React.FC = () => {
       now={now}
       onClaim={() => claimMutation.mutate(event.id)}
       onGiveUp={() => cancelRsvpMutation.mutate(event.id)}
-      onJoin={() => rsvpMutation.mutate(event.id)}
+      onJoin={() => openRsvp("waitlist")}
       onLeave={() => cancelRsvpMutation.mutate(event.id)}
       isClaimPending={claimMutation.isPending}
       isCancelPending={cancelRsvpMutation.isPending}
@@ -365,11 +416,11 @@ export const EventDetailView: React.FC = () => {
       event={event}
       state={state}
       onCheckIn={() => setIsCheckInOpen(true)}
-      onRsvp={() => rsvpMutation.mutate(event.id)}
+      onRsvp={() => openRsvp("rsvp")}
       onCancelRsvp={() => cancelRsvpMutation.mutate(event.id)}
       isRsvpPending={rsvpMutation.isPending}
       isCancelPending={cancelRsvpMutation.isPending}
-      hasError={rsvpMutation.isError || cancelRsvpMutation.isError}
+      hasError={(rsvpMutation.isError && sheetAction === null) || cancelRsvpMutation.isError}
       showPass={canShowPass}
       onShowPass={() => setIsPassOpen(true)}
     />
@@ -506,6 +557,18 @@ export const EventDetailView: React.FC = () => {
 
       <CheckInModal event={event} isOpen={isCheckInOpen} onClose={() => setIsCheckInOpen(false)} />
       <MyPassDialog event={event} isOpen={isPassOpen} onClose={() => setIsPassOpen(false)} />
+      {questions.length > 0 && (
+        <RsvpQuestionsSheet
+          isOpen={sheetAction !== null}
+          action={sheetAction ?? "rsvp"}
+          eventTitle={event.title}
+          questions={questions}
+          isPending={rsvpMutation.isPending}
+          serverErrors={rsvpServerErrors}
+          onSubmit={submitRsvp}
+          onClose={closeSheet}
+        />
+      )}
     </div>
   );
 };

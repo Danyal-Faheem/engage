@@ -659,8 +659,19 @@ export const api = {
       return request<Attendance[]>(`/api/v1/events/${id}/attendances/`);
     },
 
-    rsvp: async (id: string): Promise<Registration> => {
-      return request<Registration>(`/api/v1/events/${id}/rsvp/`, { method: "POST" });
+    /**
+     * Registers the signed-in student for the event. When the event asks questions, send `answers`
+     * keyed by question id; without them the request has no body, as before.
+     *
+     * @param id - Event UUID.
+     * @param answers - Answers to the event's questions, when it asks any.
+     * @returns The registration, which is a waitlist entry when the event is full.
+     */
+    rsvp: async (id: string, answers?: Record<string, unknown>): Promise<Registration> => {
+      return request<Registration>(`/api/v1/events/${id}/rsvp/`, {
+        method: "POST",
+        ...(answers ? { body: JSON.stringify({ answers }) } : {}),
+      });
     },
 
     cancelRsvp: async (id: string): Promise<Registration> => {
