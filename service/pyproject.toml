@@ -20,6 +20,7 @@ dependencies = [
     "gunicorn>=23,<24",
     "icalendar>=6.1,<7",
     "lxml>=6.1,<7",
+    "pillow>=11,<12",
     "psycopg[binary]>=3.2,<4",
     "pyjwt>=2.9,<3",
     "redis>=5,<6",
