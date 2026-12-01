@@ -17,9 +17,11 @@ from rest_framework.throttling import (
     AnonRateThrottle,
     BaseThrottle,
     ScopedRateThrottle,
+    SimpleRateThrottle,
     UserRateThrottle,
 )
 
+from engage.integrations.models import ApiToken
 from engage.project.ratelimit import rate_limit_client_key
 
 logger = logging.getLogger(__name__)
@@ -90,3 +92,27 @@ class FailOpenAnonRateThrottle(FailOpenThrottleMixin, AnonRateThrottle):
 
 class FailOpenScopedRateThrottle(FailOpenThrottleMixin, ScopedRateThrottle):
     """Scoped throttle (``view.throttle_scope``) that fails open."""
+
+
+class ApiTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
+    """Per-token throttle (``api_token`` rate) for requests made with a public API token.
+
+    The budget belongs to the token, so one client's token cannot use up another client's.
+    """
+
+    scope = "api_token"
+
+    def get_cache_key(self, request: Request, view: object) -> str | None:
+        """Key the budget on the token row that authenticated the request.
+
+        Args:
+            request: The DRF request being throttled.
+            view: The view handling the request.
+
+        Returns:
+            The cache key, or None when the request carries no API token.
+        """
+        token = request.auth
+        if not isinstance(token, ApiToken):
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": str(token.pk)}

@@ -125,6 +125,7 @@ from engage.events.services import (
     with_viewer_state,
     withdraw_event,
 )
+from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
@@ -208,7 +209,11 @@ from engage.reports.services import (
 )
 from engage.search import SEARCH_RANK, text_search
 
-from .authentication import DeepLinkTokenAuthentication
+from .authentication import (
+    ApiTokenAuthentication,
+    ApiTokenReadMixin,
+    DeepLinkTokenAuthentication,
+)
 from .serializers import (
     SERIES_OCCURRENCE_FIELDS,
     SERIES_SCHEDULE_FIELDS,
@@ -1860,11 +1865,16 @@ def _appointment_fields(request: Request) -> dict[str, Any]:
     )
 )
 @method_decorator(ensure_csrf_cookie, name="dispatch")
-class OrganizationViewSet(viewsets.ModelViewSet):
+class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus organizations."""
 
     queryset = Organization.objects.none()
     permission_classes = [IsAuthenticated]
+    authentication_classes = [ApiTokenAuthentication, SessionAuthentication]
+    api_token_scopes = {
+        "list": ApiScope.READ_ORGANIZATIONS,
+        "retrieve": ApiScope.READ_ORGANIZATIONS,
+    }
     # Organizations are archived, never deleted: membership and history rows reference them. The
     # delete method is listed only so that destroy can refuse it; officer positions delete on
     # their own route.
@@ -3280,11 +3290,16 @@ def _instant_param(params: Mapping[str, str], name: str) -> datetime | None:
     )
 )
 @method_decorator(ensure_csrf_cookie, name="dispatch")
-class EventViewSet(viewsets.ModelViewSet):
+class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
     """List, retrieve, create, and manage campus events."""
 
     queryset = Event.objects.none()
     permission_classes = [IsAuthenticated]
+    authentication_classes = [ApiTokenAuthentication, SessionAuthentication]
+    api_token_scopes = {
+        "list": ApiScope.READ_EVENTS,
+        "retrieve": ApiScope.READ_EVENTS,
+    }
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
     filterset_fields = ["category", "audience", "status"]
     search_fields = ["title", "description", "location"]

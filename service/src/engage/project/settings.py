@@ -486,6 +486,8 @@ REST_FRAMEWORK = {
         "user": ENGAGE_THROTTLE_USER,
         "anon": ENGAGE_THROTTLE_ANON,
         "checkin": "10/minute",
+        # Public API tokens: each token gets its own budget for read requests.
+        "api_token": "120/minute",
         "calendar_feed": ENGAGE_THROTTLE_CALENDAR_FEED,
         # The public record link uses the calendar feeds' budget, in a bucket of its own.
         "public_record": ENGAGE_THROTTLE_CALENDAR_FEED,
