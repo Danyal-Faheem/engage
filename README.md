@@ -89,7 +89,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 | Elections | No | Not built. |
 | Official co-curricular transcript | No | The involvement record lists what Engage recorded: check-ins, memberships, officer seats and badges. It is not an official transcript. |
 | Offline check-in | No | Only the app shell is kept offline. Event lists and check-in passes are never stored on the device. |
-| LMS launch over LTI 1.3 | Yes, for Open edX and Moodle | Canvas is documented but not yet run against a live instance. |
+| LMS launch over LTI 1.3 | Yes, for Open edX and Moodle | Canvas: a by-hand LTI key launched Engage from a course as teacher and student on a September 2022 Canvas build. Dynamic Registration is not checked there. |
 | Waitlists | Yes | Set per event: seat the next person automatically, or offer the seat for a limited time. |
 | Club applications, renewals and event approval | Yes | Staff review, with a renewal grace period and `ENGAGE_EVENT_APPROVAL`. |
 | API and webhooks | Yes, public data only | Read-only tokens and signed webhooks for public campus events and listed clubs. |
@@ -177,7 +177,7 @@ Engage is not a hosted service, and each institution runs its own copy. You prov
 | --- | --- | --- |
 | Open edX | `tutor-contrib-engage` Tutor plugin: LTI 1.3 tool, Open edX sign-in, roster sync, demo course | Run with Tutor 22.0.2 in `tutor dev` and `tutor local`. A remote HTTPS install is not yet verified. |
 | Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Tested on Moodle 4.5 and 5.3 in moodle-docker. Plugin CI runs on 4.5, 5.2 and 5.3. |
-| Canvas | LTI 1.3 tool by Dynamic Registration or by hand; Canvas sign-in and roster connector set up by hand | Not yet run against a live Canvas instance. |
+| Canvas | LTI 1.3 tool by Dynamic Registration or by hand; Canvas sign-in and roster connector set up by hand | Checked on a live Canvas (a September 2022 build): by-hand launch, sign-in, roster sync, RSVP and check-in. Not checked: Dynamic Registration, Deep Linking, a hosted Canvas. |
 
 Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. A direct core sign-in receives no name or email, so the new account is named "Campus Member". See [Moodle](docs/lms/moodle.md#sign-in-options).
 
@@ -285,7 +285,7 @@ The full command list and the fake LMS harness are in [docs/development.md](docs
 
 Engage v0.2.0 is a stable release. The [CHANGELOG](CHANGELOG.md) lists what changed and any upgrade steps. Each `v*` tag runs the [release workflow](.github/workflows/release.yml). When its checks pass, the workflow publishes a GitHub Release with the `engage-service` and `tutor-contrib-engage` wheels and source distributions, the `local_engage-<version>.zip` Moodle plugin, and a multi-architecture container image on GHCR at `ghcr.io/danyal-faheem/engage`. The packages are not on PyPI. The workflow does not set the GHCR package's visibility, so check it on GitHub before you expect anonymous pulls. The quick starts above build from a checkout and do not need the image.
 
-- Not yet verified: a remote HTTPS Open edX install, a live Canvas instance, an institutional SAML or OIDC identity provider in staging, and HTTPS Moodle Deep Linking.
+- Not yet verified: a remote HTTPS Open edX install, Canvas Dynamic Registration and Deep Linking, an institutional SAML or OIDC identity provider in staging, and HTTPS Moodle Deep Linking.
 - Brightspace Dynamic Registration is untested.
 - Course-space reports are available through the API only. There is no screen for them.
 - Manual screen-reader audits (VoiceOver, NVDA and JAWS) are still in progress. Automated accessibility checks run on every change.
