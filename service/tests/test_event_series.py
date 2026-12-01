@@ -283,6 +283,37 @@ def test_worker_step_extends_the_horizon_and_never_duplicates(
 
 
 @pytest.mark.django_db
+def test_one_failing_series_does_not_stop_the_others_from_extending(
+    staff: User,
+    club: Organization,
+    clock: Callable[[datetime], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from engage.events import services
+
+    broken = _create(staff, club, rrule="FREQ=DAILY;COUNT=200", title="Broken")
+    healthy = _create(staff, club, rrule="FREQ=DAILY;COUNT=200", title="Healthy")
+    later = NOW + timedelta(days=39)
+    clock(later)
+    broken_before = Event.objects.filter(series=broken).count()
+    healthy_before = Event.objects.filter(series=healthy).count()
+    real_materialise = services._materialise
+
+    def fail_for_broken(series: EventSeries, now: datetime) -> int:
+        if series.pk == broken.pk:
+            raise RuntimeError("simulated failure")
+        return real_materialise(series, now)
+
+    monkeypatch.setattr(services, "_materialise", fail_for_broken)
+
+    created = extend_event_series(now=later)
+
+    assert Event.objects.filter(series=healthy).count() > healthy_before
+    assert created == Event.objects.filter(series=healthy).count() - healthy_before
+    assert Event.objects.filter(series=broken).count() == broken_before
+
+
+@pytest.mark.django_db
 def test_publishing_makes_dates_visible_and_notifies_members_once(
     staff: User,
     club: Organization,

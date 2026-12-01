@@ -295,6 +295,44 @@ def test_worker_step_expires_offers(
 
 
 @pytest.mark.django_db
+def test_one_failing_event_does_not_stop_other_offers_from_expiring(
+    staff: User, organization: Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from engage.events import services
+
+    broken = _publish(staff, organization, mode=Event.WaitlistMode.OFFER, offer_hours=1)
+    healthy = _publish(staff, organization, mode=Event.WaitlistMode.OFFER, offer_hours=1)
+    broken_seat_holder, broken_waiting = _learners(2, prefix="broken")
+    healthy_seat_holder, healthy_waiting, healthy_next = _learners(3, prefix="healthy")
+    broken_seat = register_for_event(broken, broken_seat_holder)
+    register_for_event(broken, broken_waiting)
+    healthy_seat = register_for_event(healthy, healthy_seat_holder)
+    register_for_event(healthy, healthy_waiting)
+    register_for_event(healthy, healthy_next)
+    cancel_registration(broken_seat_holder, broken_seat)
+    cancel_registration(healthy_seat_holder, healthy_seat)
+    expiry = Registration.objects.get(event=healthy, user=healthy_waiting).offer_expires_at
+    assert expiry is not None
+    _move_clock(monkeypatch, expiry + timedelta(seconds=5))
+    real_promote = services._promote_waitlist
+
+    def fail_for_broken(event: Event, *, now: datetime | None = None) -> int:
+        if event.pk == broken.pk:
+            raise RuntimeError("simulated failure")
+        return real_promote(event, now=now)
+
+    monkeypatch.setattr(services, "_promote_waitlist", fail_for_broken)
+
+    expired = expire_waitlist_offers()
+
+    assert expired == 1
+    assert _status(healthy, healthy_waiting) == CANCELLED
+    assert _status(healthy, healthy_next) == OFFERED
+    # The failing event keeps its expired offer and is retried on the next pass.
+    assert _status(broken, broken_waiting) == OFFERED
+
+
+@pytest.mark.django_db
 def test_claim_without_offer_is_refused(staff: User, organization: Organization) -> None:
     event = _publish(staff, organization)
     seated, waiting = _learners(2)

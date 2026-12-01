@@ -1281,12 +1281,27 @@ def claim_offer(user: User, event: Event) -> Registration:
     return registration
 
 
+def _log_item_failure(step: str, item: UUID, exc: Exception) -> None:
+    """Log one item a worker step could not finish, so the step carries on with the others.
+
+    As in the worker, the ERROR line names only the exception class. The traceback, which can
+    include the message, goes to DEBUG.
+
+    Args:
+        step: Worker step name for the log line.
+        item: Primary key of the series or event that failed.
+        exc: The exception that was raised.
+    """
+    logger.error("Worker %s skipped %s (%s)", step, item, type(exc).__name__)
+    logger.debug("Worker %s traceback for %s", step, item, exc_info=exc)
+
+
 def expire_waitlist_offers(*, now: datetime | None = None) -> int:
     """Expire offers whose claim window has passed, then offer the seat to the next person.
 
     Runs from the worker loop. Candidate events are found without locks. Each event is then
-    handled in its own transaction: the Event row is locked, the offers are read again under the
-    lock, and only still-expired ones are cancelled. A second run finds nothing to do.
+    handled in its own transaction by ``_expire_event_offers``. An event that fails is logged and
+    skipped, so the other events still expire, and it is retried on the next pass.
 
     Args:
         now: Optional reference time. Defaults to the current time.
@@ -1306,26 +1321,42 @@ def expire_waitlist_offers(*, now: datetime | None = None) -> int:
     )
     expired = 0
     for event_id in event_ids:
-        with transaction.atomic():
-            locked_event = Event.objects.select_for_update().get(pk=event_id)
-            stale = list(
-                Registration.objects.select_for_update(of=("self",)).filter(
-                    event=locked_event,
-                    status=Registration.Status.OFFERED,
-                    offer_expires_at__lte=current,
-                )
-            )
-            for registration in stale:
-                registration.status = Registration.Status.CANCELLED
-                registration.cancelled_at = current
-                registration.cancelled_by = None
-                registration.offer_expires_at = None
-                registration.waitlisted_at = None
-                registration.save()
-            expired += len(stale)
-            if stale:
-                _promote_waitlist(locked_event, now=current)
+        try:
+            expired += _expire_event_offers(event_id, current)
+        except Exception as exc:
+            _log_item_failure("expire_waitlist_offers", event_id, exc)
     return expired
+
+
+@transaction.atomic
+def _expire_event_offers(event_id: UUID, current: datetime) -> int:
+    """Cancel one event's lapsed offers under its lock, then offer the freed seats on.
+
+    Args:
+        event_id: Primary key of the event.
+        current: Reference time for the expiry check.
+
+    Returns:
+        Number of offers that expired.
+    """
+    locked_event = Event.objects.select_for_update().get(pk=event_id)
+    stale = list(
+        Registration.objects.select_for_update(of=("self",)).filter(
+            event=locked_event,
+            status=Registration.Status.OFFERED,
+            offer_expires_at__lte=current,
+        )
+    )
+    for registration in stale:
+        registration.status = Registration.Status.CANCELLED
+        registration.cancelled_at = current
+        registration.cancelled_by = None
+        registration.offer_expires_at = None
+        registration.waitlisted_at = None
+        registration.save()
+    if stale:
+        _promote_waitlist(locked_event, now=current)
+    return len(stale)
 
 
 def _seat_waiting_registration(actor: User, event: Event, registration: Registration) -> None:
@@ -2610,12 +2641,12 @@ def publish_event_series(actor: User, series: EventSeries) -> EventSeries:
     return locked
 
 
-@transaction.atomic
 def extend_event_series(*, now: datetime | None = None) -> int:
     """Create the dates that series need next, for the worker to run on every pass.
 
     Only series whose horizon ends within ``SERIES_HORIZON_LEAD`` are touched, so a pass usually
-    does one indexed lookup and nothing else.
+    does one indexed lookup and nothing else. Each series is extended in its own transaction. A
+    series that fails is logged and skipped, so the others still get their dates.
 
     Args:
         now: Reference time. Defaults to the current time.
@@ -2635,7 +2666,10 @@ def extend_event_series(*, now: datetime | None = None) -> int:
     )
     created = 0
     for series_pk in due:
-        created += _extend_one(series_pk, current)
+        try:
+            created += _extend_one(series_pk, current)
+        except Exception as exc:
+            _log_item_failure("extend_event_series", series_pk, exc)
     return created
 
 
