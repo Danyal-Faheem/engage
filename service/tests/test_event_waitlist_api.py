@@ -346,3 +346,21 @@ def test_remove_registration_validates_input_and_scope(
         format="json",
     )
     assert wrong_event.status_code == 404
+
+
+@pytest.mark.django_db
+def test_learner_cannot_remove_another_persons_cancelled_registration(
+    staff: User, club: Organization, learners: list[User]
+) -> None:
+    event = _event(staff, club)
+    seat = register_for_event(event, learners[0])
+    cancel_registration(learners[0], seat)
+
+    response = _client(learners[1]).post(
+        f"/api/v1/events/{event.pk}/remove-registration/",
+        {"registration_id": str(seat.pk)},
+        format="json",
+    )
+
+    assert response.status_code == 403
+    assert Registration.objects.get(pk=seat.pk).status == "cancelled"

@@ -18,7 +18,8 @@ from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, transaction
-from django.db.models import Count, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Count, F, OuterRef, Q, QuerySet, Subquery, Window
+from django.db.models.functions import RowNumber
 from django.http import Http404, HttpResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -2020,6 +2021,7 @@ class EventViewSet(viewsets.ModelViewSet):
             raise ValidationError("registration_id is required.")
         user = cast(User, request.user)
         event = self.get_object()
+        _require_event_manager(user, event)
         reg = Registration.objects.filter(pk=registration_id, event=event).first()
         if reg is None:
             raise NotFound("Registration not found.")
@@ -2222,7 +2224,13 @@ class EventViewSet(viewsets.ModelViewSet):
                 raise ValidationError("Unknown registration status.")
             regs = regs.filter(status=statuses[wanted])
         if wanted == Registration.Status.WAITLISTED:
-            regs = regs.order_by("waitlisted_at", "pk")
+            # Numbering in the database keeps the roster to one query, however long the queue.
+            regs = regs.order_by("waitlisted_at", "pk").annotate(
+                queue_position=Window(
+                    expression=RowNumber(),
+                    order_by=[F("waitlisted_at").asc(), F("pk").asc()],
+                )
+            )
         return Response(RegistrationSerializer(regs, many=True, context={"request": request}).data)
 
     @action(detail=True, methods=["get"])

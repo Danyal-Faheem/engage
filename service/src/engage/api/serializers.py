@@ -552,6 +552,7 @@ class RegistrationSerializer(serializers.ModelSerializer):
             "user",
             "status",
             "registered_at",
+            "waitlisted_at",
             "waitlist_position",
             "offer_expires_at",
         )
@@ -560,12 +561,17 @@ class RegistrationSerializer(serializers.ModelSerializer):
     def get_waitlist_position(self, obj: Registration) -> int | None:
         """Return the 1-based waitlist place of a waiting registration.
 
+        Uses the ``queue_position`` the roster query numbers in SQL when it is present.
+
         Args:
             obj: The Registration instance.
 
         Returns:
             The position, or None when the registration is not on the waitlist.
         """
+        queued = getattr(obj, "queue_position", None)
+        if queued is not None:
+            return int(queued)
         return waitlist_position(obj)
 
 
