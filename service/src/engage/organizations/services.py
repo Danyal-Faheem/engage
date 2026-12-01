@@ -23,6 +23,8 @@ from engage.audit.services import record
 from engage.badges.services import BadgeRecordItem, badge_record_items
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.events.models import Attendance, Event
+from engage.integrations.models import WebhookEventType
+from engage.integrations.services import emit_webhook_event
 from engage.jobs.services import enqueue
 from engage.lti.models import LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
@@ -750,6 +752,27 @@ def _lock_membership(membership: Membership) -> Membership:
     )
 
 
+def _announce_membership(membership: Membership) -> None:
+    """Queue the webhook for a membership change, once the change commits.
+
+    The payload carries ids, the state and the role. It never carries the member's name or email.
+
+    Args:
+        membership: The saved membership.
+    """
+    emit_webhook_event(
+        WebhookEventType.MEMBERSHIP_CHANGED,
+        object_id=str(membership.pk),
+        data={
+            "id": str(membership.pk),
+            "organization_id": str(membership.organization_id),
+            "user_id": str(membership.user_id),
+            "state": membership.state,
+            "role": membership.role,
+        },
+    )
+
+
 def _notify_membership(membership: Membership, state: str) -> None:
     """Queue an advisory email notification regarding a membership state change.
 
@@ -826,6 +849,7 @@ def request_membership(organization: Organization, user: User) -> Membership:
     membership.role_changed_at = None
     membership.save()
     _notify_membership(membership, state)
+    _announce_membership(membership)
     return membership
 
 
@@ -980,6 +1004,7 @@ def approve_membership(actor: User, membership: Membership) -> Membership:
         },
     )
     _notify_membership(locked, locked.State.ACTIVE)
+    _announce_membership(locked)
     return locked
 
 
@@ -1018,6 +1043,7 @@ def decline_membership(actor: User, membership: Membership) -> Membership:
         },
     )
     _notify_membership(locked, locked.State.DECLINED)
+    _announce_membership(locked)
     return locked
 
 
@@ -1119,6 +1145,7 @@ def leave_membership(user: User, membership: Membership) -> Membership:
         },
     )
     _notify_membership(locked, locked.State.LEFT)
+    _announce_membership(locked)
     return locked
 
 
@@ -1166,6 +1193,7 @@ def remove_member(actor: User, membership: Membership) -> Membership:
         },
     )
     _notify_membership(locked, locked.State.REMOVED)
+    _announce_membership(locked)
     return locked
 
 
@@ -1211,6 +1239,7 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
         },
     )
     _notify_membership(locked, locked.State.ACTIVE)
+    _announce_membership(locked)
     return locked
 
 
@@ -1345,6 +1374,7 @@ def appoint_officer(
         email_subject=f"{organization.name}: you are now an officer",
         email_body=text,
     )
+    _announce_membership(locked)
     return locked
 
 
@@ -1413,6 +1443,7 @@ def _demote_locked(
         organization=locked.organization,
         changes=changes,
     )
+    _announce_membership(locked)
     return locked
 
 
@@ -1880,6 +1911,7 @@ def create_membership_for_staff(
             "officer_title": membership.officer_title,
         },
     )
+    _announce_membership(membership)
     return membership
 
 

@@ -24,6 +24,8 @@ from engage import secret_store
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
+from engage.integrations.models import WebhookEventType
+from engage.integrations.services import emit_webhook_event
 from engage.jobs.services import enqueue
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
@@ -226,6 +228,96 @@ def _checkin_secret_bytes(event: Event) -> bytes:
         return base64.urlsafe_b64decode(text.encode("ascii"))
     except ValueError:
         return b""
+
+
+def _event_webhook_data(event: Event) -> dict[str, Any]:
+    """Return the public fields of an event that a webhook delivery carries.
+
+    Args:
+        event: The event that changed.
+
+    Returns:
+        JSON-serializable ids, status and schedule of the event.
+    """
+    return {
+        "id": str(event.pk),
+        "organization_id": str(event.organization_id),
+        "title": event.title,
+        "status": event.status,
+        "audience": event.audience,
+        "starts_at": event.starts_at.isoformat(),
+        "ends_at": event.ends_at.isoformat(),
+    }
+
+
+def _announce_event_change(event: Event, old_status: str, *, calendar_changed: bool) -> None:
+    """Queue the webhook for a change to an event's public state, once the change commits.
+
+    A publish, a cancellation and an edit to a live event are announced. Edits to drafts and to
+    events waiting for review are not, because nothing public has changed.
+
+    Args:
+        event: The saved event.
+        old_status: The status before this change.
+        calendar_changed: Whether a calendar field changed.
+    """
+    if event.status == Event.Status.PUBLISHED and old_status != Event.Status.PUBLISHED:
+        announced = WebhookEventType.EVENT_PUBLISHED
+    elif event.status == Event.Status.CANCELLED and old_status == Event.Status.PUBLISHED:
+        announced = WebhookEventType.EVENT_CANCELLED
+    elif event.status == Event.Status.PUBLISHED and calendar_changed:
+        announced = WebhookEventType.EVENT_UPDATED
+    else:
+        return
+    emit_webhook_event(announced, object_id=str(event.pk), data=_event_webhook_data(event))
+
+
+def _announce_registration(registration: Registration, event_type: str) -> None:
+    """Queue the webhook for a registration that was created or cancelled.
+
+    The payload carries the user id only, never the person's name or email.
+
+    Args:
+        registration: The saved registration.
+        event_type: ``registration.created`` or ``registration.cancelled``.
+    """
+    emit_webhook_event(
+        event_type,
+        object_id=str(registration.pk),
+        data={
+            "id": str(registration.pk),
+            "event_id": str(registration.event_id),
+            "user_id": str(registration.user_id),
+            "status": registration.status,
+        },
+    )
+
+
+def _announce_attendance(
+    attendance: Attendance,
+    *,
+    event_id: UUID,
+    user_id: UUID,
+    event_type: str,
+) -> None:
+    """Queue the webhook for an attendance record that was recorded or voided.
+
+    Args:
+        attendance: The saved attendance record.
+        event_id: The event the attendance belongs to.
+        user_id: The attendee's user id.
+        event_type: ``attendance.recorded`` or ``attendance.voided``.
+    """
+    emit_webhook_event(
+        event_type,
+        object_id=str(attendance.pk),
+        data={
+            "id": str(attendance.pk),
+            "event_id": str(event_id),
+            "registration_id": str(attendance.registration_id),
+            "user_id": str(user_id),
+        },
+    )
 
 
 def _enqueue_new_event_fanout(actor: User, event: Event, *, once_per_series: bool = False) -> None:
@@ -855,6 +947,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
                 "status": [old_status, locked.status],
             },
         )
+    _announce_event_change(locked, old_status, calendar_changed=calendar_changed)
     return locked
 
 
@@ -1686,6 +1779,7 @@ def register_for_event(
         registration.offer_expires_at = None
         registration.save()
         _store_answers(registration, answer_pairs)
+        _announce_registration(registration, "registration.created")
         return registration
 
     if registration is None:
@@ -1698,6 +1792,7 @@ def register_for_event(
     registration.registered_at = now
     registration.save()
     _store_answers(registration, answer_pairs)
+    _announce_registration(registration, "registration.created")
     notify_many(
         [registration.user],
         NotificationKind.REGISTRATION_CONFIRMED,
@@ -1751,6 +1846,7 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
     locked.offer_expires_at = None
     locked.save()
     ReminderDispatch.objects.filter(registration=locked).delete()
+    _announce_registration(locked, "registration.cancelled")
     if previous == Registration.Status.REGISTERED:
         notify_many(
             [locked.user],
@@ -2259,6 +2355,12 @@ def check_in_registration(
     attendance.checked_in_at = checked_in_at or now
     attendance.checked_in_by = actor
     attendance.save()
+    _announce_attendance(
+        attendance,
+        event_id=locked.event_id,
+        user_id=locked.user_id,
+        event_type="attendance.recorded",
+    )
     enqueue_attendance_score_sync(
         locked_event,
         locked.user_id,
@@ -2443,6 +2545,12 @@ def _attempt_self_check_in(
         attendance.checked_in_at = now
     attendance.checked_in_by = user
     attendance.save()
+    _announce_attendance(
+        attendance,
+        event_id=locked.pk,
+        user_id=user.pk,
+        event_type="attendance.recorded",
+    )
     enqueue_attendance_score_sync(
         locked,
         user.pk,
@@ -2631,6 +2739,12 @@ def void_attendance(actor: User, attendance: Attendance) -> Attendance:
     locked.voided_at = now
     locked.voided_by = actor
     locked.save()
+    _announce_attendance(
+        locked,
+        event_id=locked.registration.event_id,
+        user_id=locked.registration.user_id,
+        event_type="attendance.voided",
+    )
     enqueue_attendance_score_sync(
         locked_event,
         locked.registration.user_id,
@@ -2681,6 +2795,12 @@ def restore_attendance(actor: User, attendance: Attendance) -> Attendance:
     locked.restored_at = now
     locked.restored_by = actor
     locked.save()
+    _announce_attendance(
+        locked,
+        event_id=locked.registration.event_id,
+        user_id=locked.registration.user_id,
+        event_type="attendance.recorded",
+    )
     enqueue_attendance_score_sync(
         locked_event,
         locked.registration.user_id,
