@@ -215,7 +215,10 @@ jobs:
           # A hyphen marks a pre-release tag such as v0.1.0-rc.1. It must not become "Latest".
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
+          # Only the packages: uv build also writes a .gitignore into each dist folder.
           files: |
-            dist/service/*
-            dist/tutor-plugin/*
-            dist/moodle-plugin/*
+            dist/service/*.whl
+            dist/service/*.tar.gz
+            dist/tutor-plugin/*.whl
+            dist/tutor-plugin/*.tar.gz
+            dist/moodle-plugin/*.zip
