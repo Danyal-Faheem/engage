@@ -751,11 +751,22 @@ export const api = {
   },
 
   /**
-   * External calendar feed token endpoints.
+   * External calendar feed link endpoints.
    */
   calendar: {
+    /** Reads the active link, with its URL only when the server can show it again. */
+    getToken: async (): Promise<CalendarTokenResponse> => {
+      return request<CalendarTokenResponse>("/api/v1/me/calendar-token/");
+    },
+    /** Creates a new link. The previous link stops working. */
     rotateToken: async (): Promise<CalendarTokenResponse> => {
       return request<CalendarTokenResponse>("/api/v1/me/calendar-token/", { method: "POST" });
+    },
+    /** Turns the active link off without creating a new one. */
+    revokeToken: async (): Promise<CalendarTokenResponse> => {
+      return request<CalendarTokenResponse>("/api/v1/me/calendar-token/revoke/", {
+        method: "POST",
+      });
     },
   },
 

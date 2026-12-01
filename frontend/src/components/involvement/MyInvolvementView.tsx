@@ -1,10 +1,7 @@
-import { Calendar, Check, Copy, ExternalLink, RotateCw } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
-import { useRotateCalendarToken } from "../../hooks/useCalendarToken";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
@@ -20,6 +17,7 @@ import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
 import { CheckInModal } from "../events/CheckInModal";
 import { NextUpStrip } from "../events/NextUpStrip";
+import { CalendarFeedSection } from "./CalendarFeedSection";
 import { YourCoursesSection } from "./YourCoursesSection";
 
 const SUBTITLE = "Clubs you belong to and events you attended.";
@@ -53,22 +51,6 @@ export const MyInvolvementView: React.FC = () => {
   const [checkInEvent, setCheckInEvent] = useState<CampusEvent | null>(null);
   const upcoming = useEvents({ tab: "upcoming", context: contextId });
   const nextUp = pickNextUp(upcoming.data?.pages.flatMap((page) => page.results) ?? [], now);
-
-  const [calendarToken, setCalendarToken] = useState<string | null>(null);
-  const { copied: copiedCalendar, copyFailed, copy } = useCopyFeedback();
-  const rotateCalendarTokenMutation = useRotateCalendarToken();
-
-  const handleGetCalendarToken = () => {
-    rotateCalendarTokenMutation.mutate(undefined, {
-      onSuccess: (res) => {
-        setCalendarToken(res.token);
-      },
-    });
-  };
-
-  const handleCopyCalendarUrl = async (url: string) => {
-    await copy(url);
-  };
 
   const heading = (
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -127,16 +109,6 @@ export const MyInvolvementView: React.FC = () => {
     rsvps.length,
     "RSVP",
   )} · ${attendances.length} attended`;
-
-  const calendarPath = calendarToken ? `/api/v1/me/calendar.ics?token=${calendarToken}` : null;
-  const webcalUrl =
-    calendarPath && typeof window !== "undefined"
-      ? `webcal://${window.location.host}${calendarPath}`
-      : null;
-  const httpsCalendarUrl =
-    calendarPath && typeof window !== "undefined"
-      ? `${window.location.origin}${calendarPath}`
-      : null;
 
   const linkButton =
     "inline-flex min-h-(--control-height-touch) items-center justify-center gap-1.5 rounded-control border border-primary bg-surface px-4 font-semibold text-link hover:bg-surface-tint";
@@ -237,71 +209,7 @@ export const MyInvolvementView: React.FC = () => {
 
       <YourCoursesSection spaces={courseSpaces} isLoading={isLoading} />
 
-      <section aria-labelledby="calendar-heading" className="space-y-3">
-        <h2 id="calendar-heading" className="text-heading text-text">
-          Calendar
-        </h2>
-        <p className="text-body text-muted">
-          Add your RSVPs to Apple Calendar, Google Calendar or Outlook.
-        </p>
-        {!calendarToken && (
-          <Button
-            variant="secondary"
-            onClick={handleGetCalendarToken}
-            isLoading={rotateCalendarTokenMutation.isPending}
-          >
-            <Calendar className="mr-1.5 size-4" aria-hidden="true" />
-            <span>Subscribe to calendar</span>
-          </Button>
-        )}
-        {httpsCalendarUrl && webcalUrl && (
-          <div className="space-y-3">
-            <div className="select-all truncate rounded-control border border-border bg-surface-subtle p-2.5 font-mono text-small text-text">
-              {httpsCalendarUrl}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => void handleCopyCalendarUrl(httpsCalendarUrl)}
-              >
-                {copiedCalendar ? (
-                  <>
-                    <Check className="mr-1.5 size-4 text-success-text" aria-hidden="true" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="mr-1.5 size-4" aria-hidden="true" />
-                    <span>Copy link</span>
-                  </>
-                )}
-                <span className="sr-only"> to the calendar feed</span>
-              </Button>
-              <a href={webcalUrl} className={linkButton}>
-                <ExternalLink className="size-4" aria-hidden="true" />
-                <span>Open in calendar app</span>
-              </a>
-              <Button
-                variant="tertiary"
-                onClick={handleGetCalendarToken}
-                isLoading={rotateCalendarTokenMutation.isPending}
-              >
-                <RotateCw className="mr-1.5 size-4" aria-hidden="true" />
-                <span>Reset link</span>
-                <span className="sr-only"> for the calendar feed</span>
-              </Button>
-            </div>
-            {copyFailed && (
-              <p role="alert" className="text-small text-danger-text">
-                Could not copy to clipboard.
-              </p>
-            )}
-            <p className="text-small text-muted">
-              Anyone with this link can see your RSVPs. Reset it to stop the old link working.
-            </p>
-          </div>
-        )}
-      </section>
+      <CalendarFeedSection />
 
       <CheckInModal
         event={checkInEvent}

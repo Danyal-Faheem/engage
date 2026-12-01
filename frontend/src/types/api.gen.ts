@@ -29,6 +29,63 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/calendar/campus.ics": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return upcoming campus events as iCalendar, or 404 when public feeds are off.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         HttpResponse with text/calendar content and a five-minute public cache lifetime.
+     *
+     *     Raises:
+     *         NotFound: When ENGAGE_PUBLIC_CALENDAR is off.
+     */
+    get: operations["calendar_campus.ics_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/calendar/clubs/{ref}.ics": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return one club's upcoming public events as iCalendar.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         ref: The club's slug, or its id.
+     *
+     *     Returns:
+     *         HttpResponse with text/calendar content and a five-minute public cache lifetime.
+     *
+     *     Raises:
+     *         NotFound: When public feeds are off, or no listed club matches ``ref``.
+     */
+    get: operations["calendar_clubs_.ics_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/courses/{id}/attendance-summary/": {
     parameters: {
       query?: never;
@@ -794,7 +851,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get?: never;
+    /**
+     * @description Return the active feed link, with its URL when it can be shown again.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with the link state. The body holds a bearer credential, so it is not cached.
+     */
+    get: operations["me_calendar_token_retrieve"];
     put?: never;
     /**
      * @description Revoke active tokens and issue a fresh 32-byte feed bearer token.
@@ -803,9 +869,34 @@ export interface paths {
      *         request: The incoming HTTP request.
      *
      *     Returns:
-     *         Response containing raw token and feed path.
+     *         Response containing the new raw token and feed path.
      */
     post: operations["me_calendar_token_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/calendar-token/revoke/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Revoke the active feed token, so its URL returns 401.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with the link state, which is now inactive.
+     */
+    post: operations["me_calendar_token_revoke_create"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1842,10 +1933,16 @@ export interface components {
     };
     /** @enum {unknown} */
     BlankEnum: "";
-    /** @description Response payload for external calendar subscription feed token generation. */
+    /**
+     * @description State of the user's calendar feed link.
+     *
+     *     ``token`` and ``feed_path`` are null when the link is inactive, or when it is active but its
+     *     URL cannot be shown again (created before this was possible, or without ENGAGE_SECRETS_KEY).
+     */
     CalendarTokenResponse: {
-      token: string;
-      feed_path: string;
+      active: boolean;
+      token: string | null;
+      feed_path: string | null;
     };
     /** @description Room code, PIN and countdown an officer presents for an event. */
     CheckInDisplay: {
@@ -2881,6 +2978,50 @@ export interface operations {
       };
     };
   };
+  "calendar_campus.ics_retrieve": {
+    parameters: {
+      query?: {
+        format?: "ics" | "json";
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/calendar": string;
+        };
+      };
+    };
+  };
+  "calendar_clubs_.ics_retrieve": {
+    parameters: {
+      query?: {
+        format?: "ics" | "json";
+      };
+      header?: never;
+      path: {
+        ref: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/calendar": string;
+        };
+      };
+    };
+  };
   courses_attendance_summary_list: {
     parameters: {
       query?: never;
@@ -3747,7 +3888,45 @@ export interface operations {
       };
     };
   };
+  me_calendar_token_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CalendarTokenResponse"];
+        };
+      };
+    };
+  };
   me_calendar_token_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CalendarTokenResponse"];
+        };
+      };
+    };
+  };
+  me_calendar_token_revoke_create: {
     parameters: {
       query?: never;
       header?: never;

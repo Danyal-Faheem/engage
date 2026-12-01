@@ -376,12 +376,10 @@ export interface PaginatedResponse<T> {
 }
 
 /**
- * Calendar feed token response payload.
+ * State of the student's calendar feed link. `token` and `feed_path` are null when the link is
+ * inactive, or active but its URL cannot be shown again.
  */
-export interface CalendarTokenResponse {
-  token: string;
-  feed_path: string;
-}
+export type CalendarTokenResponse = components["schemas"]["CalendarTokenResponse"];
 
 /**
  * Request body for creating an organization (backend OrganizationWriteSerializer).
