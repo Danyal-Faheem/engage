@@ -56,7 +56,7 @@ describe("reviewNotice", () => {
 });
 
 describe("draftPublishAction", () => {
-  const series = { id: "s1", summary: "Every Tuesday" };
+  const series = { id: "s1", summary: "Every Tuesday", published: false };
   const sentBack = {
     decision: "changes_requested" as const,
     comment: "Fix the room.",
@@ -65,6 +65,13 @@ describe("draftPublishAction", () => {
 
   it("publishes all dates for a draft series that has not been sent back", () => {
     expect(draftPublishAction({ status: "draft", series, latest_review: null })).toBe("all-dates");
+  });
+
+  it("publishes just this date for a withdrawn date of a series that is already live", () => {
+    const liveSeries = { id: "s1", summary: "Every Tuesday", published: true };
+    expect(draftPublishAction({ status: "draft", series: liveSeries, latest_review: null })).toBe(
+      "this-date",
+    );
   });
 
   it("publishes just this date once a series date was sent back for changes", () => {

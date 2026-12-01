@@ -3299,11 +3299,25 @@ export interface components {
      * @enum {string}
      */
     EventSeriesDetailStatusEnum: "active" | "cancelled";
-    /** @description The series an event belongs to: its id and the plain-language summary of its repeat. */
+    /**
+     * @description The series an event belongs to: its id, the summary of its repeat, and whether it is live.
+     *
+     *     A date of a series that is not live publishes together with the series.
+     */
     EventSeriesRef: {
       /** Format: uuid */
       readonly id: string;
       readonly summary: string;
+      /**
+       * @description Say whether the series has been published.
+       *
+       *     Args:
+       *         obj: The EventSeries instance.
+       *
+       *     Returns:
+       *         True once the series is live.
+       */
+      readonly published: boolean;
     };
     /** @description Create request for a repeating event: first date, repeat rule and shared details. */
     EventSeriesWrite: {

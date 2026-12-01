@@ -102,7 +102,11 @@ def test_officer_creates_a_series_and_gets_its_summary(
     dates = _client(officer).get(f"/api/v1/events/?organization={club.pk}").json()
     rows = dates["results"] if isinstance(dates, dict) else dates
     assert len(rows) == 4
-    assert rows[0]["series"] == {"id": data["id"], "summary": "Every Tuesday, 6–7 pm"}
+    assert rows[0]["series"] == {
+        "id": data["id"],
+        "summary": "Every Tuesday, 6–7 pm",
+        "published": False,
+    }
 
 
 @pytest.mark.django_db
@@ -160,6 +164,22 @@ def test_bad_rules_and_times_are_field_errors(
 
 
 @pytest.mark.django_db
+def test_a_date_says_whether_its_series_is_already_live(
+    staff: User, club: Organization, officer: User, clock: None
+) -> None:
+    """A date says if its series is live, so a date withdrawn from review publishes on its own."""
+    series = _series(staff, club)
+    date = Event.objects.filter(series=series).order_by("starts_at").first()
+    assert date is not None
+
+    before = _client(officer).get(f"/api/v1/events/{date.pk}/").json()["series"]
+    assert before["published"] is False
+
+    publish_event_series(staff, series)
+    after = _client(officer).get(f"/api/v1/events/{date.pk}/").json()["series"]
+    assert after["published"] is True
+
+
 def test_detail_is_for_managers_and_events_carry_a_summary_only_when_in_a_series(
     staff: User, club: Organization, officer: User, learner: User, clock: None
 ) -> None:
@@ -174,7 +194,11 @@ def test_detail_is_for_managers_and_events_carry_a_summary_only_when_in_a_series
 
     event = _client(learner).get(f"/api/v1/events/{date.pk}/")
     assert event.status_code == 200
-    assert event.json()["series"] == {"id": str(series.pk), "summary": "Every Tuesday, 6–7 pm"}
+    assert event.json()["series"] == {
+        "id": str(series.pk),
+        "summary": "Every Tuesday, 6–7 pm",
+        "published": True,
+    }
 
     standalone = Event.objects.create(
         organization=club,
