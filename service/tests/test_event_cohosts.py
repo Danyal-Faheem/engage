@@ -342,6 +342,24 @@ def test_co_host_members_are_not_told_about_a_members_only_event(
     assert not Notification.objects.filter(user=co_member, event=event).exists()
 
 
+def test_co_host_members_are_not_told_about_a_campus_event_from_an_unlisted_host(
+    host_officer: User,
+    host_club: Organization,
+    co_club: Organization,
+    co_member: User,
+    host_member: User,
+) -> None:
+    """An unlisted host's campus event reaches its own members, not a co-host's members."""
+    Organization.objects.filter(pk=host_club.pk).update(visibility=Organization.Visibility.UNLISTED)
+    event = _live_event(host_officer, host_club, title="Quiet hack night")
+    _add(_client(host_officer), event, co_club)
+
+    deliver_new_event_fanout({"event_id": str(event.pk), "actor_id": str(host_officer.pk)})
+
+    assert not Notification.objects.filter(user=co_member, event=event).exists()
+    assert Notification.objects.filter(user=host_member, event=event).exists()
+
+
 def test_co_host_officers_hear_the_review_decision(
     settings: Any,
     staff: User,

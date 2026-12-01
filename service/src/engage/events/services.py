@@ -292,9 +292,9 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
             organization=organization, state=Membership.State.ACTIVE
         ).values("user_id")
     )
-    if event.audience == Event.Audience.CAMPUS:
-        # Members of a co-host club hear about campus events. A members-only event is visible to
-        # its hosting club's members alone, so co-host members are not told about it.
+    if _followers_hear_about(event):
+        # Co-host members hear about the event only where followers do: a campus event of a
+        # listed, active host. A members-only or unlisted host's event stays with its own members.
         co_hosts = EventHost.objects.filter(
             event=event, organization__status=Organization.Status.ACTIVE
         ).values("organization_id")
