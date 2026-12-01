@@ -649,6 +649,28 @@ def test_queue_groups_open_reports_by_item_with_reason_counts_and_newest_details
 
 
 @pytest.mark.django_db
+def test_a_hidden_update_stays_on_the_queue_when_it_is_cut_to_the_limit(
+    officer: User,
+    staff: User,
+    club: Organization,
+    members: list[User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("engage.moderation.services.REPORT_QUEUE_LIMIT", 2)
+    # Its reports are the oldest, so it would fall off a queue sorted by newest report alone.
+    hidden = _update(officer, club, title="Hidden first")
+    _report_update(members[:3], hidden)
+    for index in range(3):
+        newer = _update(officer, club, title=f"Newer {index}")
+        report_content(members[3], TargetType.ANNOUNCEMENT, newer.pk, reason=Reason.SPAM)
+
+    queue = open_report_queue(staff)
+
+    assert [item["target_title"] for item in queue] == ["Hidden first", "Newer 2"]
+    assert queue[0]["target_state"] == "hidden"
+
+
+@pytest.mark.django_db
 def test_queue_shows_hidden_and_removed_states(
     officer: User, staff: User, club: Organization, members: list[User]
 ) -> None:

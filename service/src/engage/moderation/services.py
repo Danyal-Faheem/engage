@@ -570,7 +570,18 @@ def open_report_queue(actor: User) -> list[ReportQueueItem]:
     groups: dict[tuple[str, uuid.UUID], list[_QueueRow]] = {}
     for row in rows:
         groups.setdefault((row.target_type, row.target_id), []).append(row)
-    ordered = list(groups.items())[:REPORT_QUEUE_LIMIT]
+    # Hidden updates need a decision first, so they go ahead of newer reports before the limit.
+    hidden_ids = Announcement.objects.filter(
+        pk__in=[
+            target_id
+            for target_type, target_id in groups
+            if target_type == ContentReport.TargetType.ANNOUNCEMENT
+        ],
+        hidden_pending_review_at__isnull=False,
+    ).values_list("pk", flat=True)
+    hidden_keys = {(ContentReport.TargetType.ANNOUNCEMENT, pk) for pk in hidden_ids}
+    hidden_first = sorted(groups.items(), key=lambda item: item[0] not in hidden_keys)
+    ordered = hidden_first[:REPORT_QUEUE_LIMIT]
     targets = _load_queue_targets([key for key, _ in ordered])
     items: list[ReportQueueItem] = []
     for (target_type, target_id), group in ordered:
