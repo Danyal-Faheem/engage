@@ -127,6 +127,28 @@ def test_event_admin_saves_category(admin_client: Client, admin_user: User) -> N
 
 
 @pytest.mark.django_db
+def test_event_admin_saves_the_waitlist_settings(admin_client: Client, admin_user: User) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+
+    response = admin_client.post(
+        reverse("admin:events_event_add"),
+        _event_form(
+            organization,
+            capacity="2",
+            waitlist_enabled="on",
+            waitlist_mode="offer",
+            offer_hours="6",
+        ),
+    )
+
+    assert response.status_code == 302
+    event = Event.objects.get(title="Open house")
+    assert event.waitlist_enabled is True
+    assert event.waitlist_mode == Event.WaitlistMode.OFFER
+    assert event.offer_hours == 6
+
+
+@pytest.mark.django_db
 def test_event_admin_publishing_a_new_event_shows_a_form_error(
     admin_client: Client, admin_user: User
 ) -> None:

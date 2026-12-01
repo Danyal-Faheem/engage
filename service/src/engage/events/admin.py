@@ -124,6 +124,9 @@ class EventAdmin(ServiceErrorAdminMixin):
                 location=obj.location,
                 capacity=obj.capacity,
                 category=obj.category,
+                waitlist_enabled=obj.waitlist_enabled,
+                waitlist_mode=obj.waitlist_mode,
+                offer_hours=obj.offer_hours,
             )
         else:
             updated = create_event(
@@ -139,6 +142,9 @@ class EventAdmin(ServiceErrorAdminMixin):
                 location=obj.location,
                 capacity=obj.capacity,
                 category=obj.category,
+                waitlist_enabled=obj.waitlist_enabled,
+                waitlist_mode=obj.waitlist_mode,
+                offer_hours=obj.offer_hours,
             )
         obj.__dict__.update(updated.__dict__)
 
