@@ -82,6 +82,24 @@ During initialization, Tutor automatically:
 - **Missing `engage` database on Docker Desktop.** On a fresh install the `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
 - **LTI passport JWKS warning.** Open edX's LTI passport JWKS endpoint returns HTTP 500 until an LTI block using the passport has been rendered once, so `engage_doctor` may warn about it on a new install. View the demo course unit once to clear it. The init task does not fail on this warning.
 
+#### First Engage Staff Account
+
+The install does not create an Engage user. Once `tutor dev launch` or `tutor local launch` has finished, create the first account:
+
+```bash
+# For development:
+tutor dev exec engage python service/manage.py createsuperuser
+
+# For local production:
+tutor local exec engage python service/manage.py createsuperuser
+```
+
+Enter an email address and a password when prompted. Engage uses the email as the login name. The account is a superuser and campus staff, so it can sign in at `/admin/login/` on the Engage host, and that session also signs the browser in to the Engage app. To make a learner who has already launched Engage campus staff, sign in to `/admin/` as this account, open **Users**, select the learner, tick **Staff status** and save.
+
+#### Account Linking on First Open edX Launch
+
+Open edX sends the learner's username in the launch only when the LTI block shares it, which is off by default. Without it, the first sign-in through Open edX shows an account link confirmation page. The learner confirms once and the Open edX identity is linked to their Engage account. When the username is shared, Engage checks it against the signed-in account instead, and a different account gets an "Account Linking Conflict" error.
+
 #### Importing the Showcase Demo Course
 
 Engage includes an automated demo course (`course-v1:Engage+ENG101+Demo`) demonstrating courseware LTI integration, club widgets, and event discovery.
@@ -97,6 +115,8 @@ tutor engage import-demo-course --env local
 ```
 
 The import command dynamically unpacks the course archive in memory, templates the LTI launch and OIDC URLs using the active `ENGAGE_HOST` and scheme, streams the tar archive into the CMS modulestore without temporary files, publishes the LTI consumer blocks, and auto-enrolls default student and admin users. For plain-HTTP `tutor local` testing (`ENABLE_HTTPS=false`), run `tutor config save --set ENGAGE_INSECURE_LOCAL=true` before launching (local testing only, never production).
+
+A user that does not exist yet is reported by name in the import output, with the command that creates it. The import fails only when neither `admin` nor `student` exists. Create the missing users and run the import again.
 
 #### Live Source Mounting (Development)
 
@@ -402,8 +422,9 @@ To protect user experience and prevent silent authentication failure, Engage imp
 
 1. **Presentation Target Inspection**: During the LTI 1.3 launch handshake, Engage parses the `https://purl.imsglobal.org/spec/lti/claim/launch_presentation` claim for `document_target`.
 2. **Direct Redirect for Top-Level Launches**: If `document_target == "window"`, the backend immediately issues an HTTP 303 See Other redirect to the destination URL.
-3. **Graceful Landing Card for Inline Iframes**: If the LMS forces inline presentation (`document_target != "window"`), Engage renders an accessible, high-contrast intermediate launch card (`lti/launch_landing.html`) with an explicit **"Open Engage in a new window"** button.
+3. **Graceful Landing Card for Inline Iframes**: If the LMS forces inline presentation (`document_target != "window"`), Engage renders an accessible, high-contrast intermediate launch card (`lti/launch_landing.html`) with an explicit **"Open Engage in a new tab"** button. The page opens that tab itself when the browser allows it, and then shows "Engage opened in a new tab" instead of the button, so the single-use link is never requested twice.
 4. **Cryptographic Correlation Binding**: The button link incorporates a single-use cryptographically random correlation token (`?c={correlation}`). When opened in a new tab, Engage validates this token against the browser's correlation cookie before consuming the pending launch, preventing token replay, CSRF, and launch hijacking.
+5. **Back to Course**: when a launch sends no `launch_presentation.return_url` (Open edX new-window launches do not), an Open edX registration gets a courseware link built from its issuer and the course key, `<issuer>/courses/<course key>/courseware/`. Other platforms show **Back to course** only when they send a return URL.
 
 ---
 

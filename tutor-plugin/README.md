@@ -77,6 +77,21 @@ During initialization tasks (`do init`), the plugin automatically:
 Known issues on a first install:
 - **Missing `engage` database on Docker Desktop.** The `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `tutor local launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
 - **LTI passport JWKS warning.** Open edX's LTI passport JWKS endpoint returns HTTP 500 until an LTI block using the passport has been rendered once, so `engage_doctor` may warn about it. View the demo course unit once to clear it. The init task does not fail on this warning.
+- **Account link confirmation.** Open edX sends the learner's username in the launch only when the LTI block shares it, which is off by default. Without it, the first sign-in through Open edX shows an account link confirmation page. The learner confirms once and the Open edX identity is linked. When the block does share the username, Engage checks it against the signed-in account instead, and a different account gets an "Account Linking Conflict" error.
+
+### 5. Create the First Staff Account
+
+The install does not create an Engage user. Once `tutor dev launch` or `tutor local launch` has finished, create the first account:
+
+```bash
+# Development
+tutor dev exec engage python service/manage.py createsuperuser
+
+# Local production
+tutor local exec engage python service/manage.py createsuperuser
+```
+
+Enter an email address and a password when prompted. Engage uses the email as the login name. The account is a superuser and campus staff, so it can sign in at `/admin/login/` on the Engage host, and that session also signs the browser in to the Engage app. To make a learner who has already launched Engage campus staff, sign in to `/admin/` as this account, open **Users**, select the learner, tick **Staff status** and save.
 
 ---
 
@@ -109,7 +124,7 @@ The outbox worker sends email over SMTP. In `dev` and `local`, the `engage` and 
 The plugin includes a ready-to-run demo course (`course-v1:Engage+ENG101+Demo`) pre-configured with:
 - An **Engage Community Hub** unit embedded via LTI 1.3 (`lti_consumer` XBlock).
 - Automatic parameter synchronization linking the course unit to Engage.
-- Auto-enrollment for default users (`admin` and `student`).
+- Auto-enrollment for default users (`admin` and `student`). A user that does not exist yet is reported by name, with the command that creates it (`tutor local do createuser <username> <email>`, or `tutor dev do createuser` in development). The import fails only when neither user exists. Create the users and run the import again to enrol them.
 
 To import the demo course:
 
