@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("organizations", "0012_officertermrecord"),
+        ("organizations", "0013_backfill_open_club_join_dates"),
     ]
 
     operations = [

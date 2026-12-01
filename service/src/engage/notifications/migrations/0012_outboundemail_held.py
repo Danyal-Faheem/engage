@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("notifications", "0009_report_outcome_kind"),
+        ("notifications", "0011_report_outcome_kind"),
     ]
 
     operations = [
