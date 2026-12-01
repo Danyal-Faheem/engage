@@ -1,29 +1,39 @@
-# Screenshots the README needs
+# README screenshots
 
-Every image below is referenced from the [README](../../README.md). The files are not captured yet, so the image links in the README return 404 until they are added. This is expected on this branch.
+The nine images the [README](../../README.md) links to. All nine were captured on 2026-12-01 from seeded fictional data. The README alt text describes what each image shows.
+
+## How they were made
+
+- **Open edX** (`openedx-launch-1280-light.png`): the Tutor local stack with the demo course imported. The learner is the demo `student` account.
+- **Moodle** (`moodle-connect-1280-light.png`): the site from `make moodle-dev` (Moodle 4.5), before the Connect step.
+- **Everything else:** the Playwright harness against the local dev stack, with seeded fictional people (for example Ada Learner, Omar Officer and Dana Staff).
+
+Reports use rollups from `engage_rollup_stats --from YYYY-MM-DD --to YYYY-MM-DD`. The command accepts complete days only, so the end date must be before today.
 
 ## Capture rules
 
 - Light theme (`prefers-color-scheme: light`). Dark captures are not needed for the README.
 - Viewport: 1280 pixels wide at 1x, or 375 pixels wide at 2x (750 pixels of device pixels).
-- Capture from seeded fake data only. Do not use the Playwright test baselines, and use no real names or email addresses.
+- Seeded fictional data only. Do not use the Playwright test baselines. Use no real names or email addresses.
 - Each file is at most 150 KB, and the set is at most 1 MB in total.
-- Use the file names exactly as listed here, in kebab case under `docs/images/`.
+- File names are kebab case under `docs/images/`, and the README links to them by these names.
 
-## Required images
+## Captured images
 
-| File | Screen | Route | Viewport | Persona | Seed data needed |
+| File | Bytes | Pixels | Route | Persona | What it shows |
 | --- | --- | --- | --- | --- | --- |
-| `events-list-1280-light.png` (hero) | Events list | `/events` | 1280, 1x | Learner | Demo seed with at least 8 upcoming campus events from listed clubs, some with RSVP status and some full |
-| `events-phone-375-light.png` | Events list on a phone | `/events` | 375, 2x | Learner | Same as the hero capture |
-| `event-detail-phone-375-light.png` | Event detail with RSVP and waitlist | `/events/<id>` | 375, 2x | Learner | A full event with capacity reached, so the waitlist button shows |
-| `checkin-present-1280-light.png` | Present check-in screen with room code | `/events/<id>/check-in/present` | 1280, 1x | Officer | An event that starts within the check-in window, with a room code and the PIN hidden |
-| `club-page-1280-light.png` | Club page with updates and follow button | `/clubs/<slug>` | 1280, 1x | Learner | A listed club with at least two updates and at least one member-only update |
-| `reports-1280-light.png` | Staff campus reports | `/manage/reports` | 1280, 1x | Staff | Two or more weeks of registrations and attendance, with rollups built by `engage_rollup_stats`, and at least one suppressed breakdown count |
-| `involvement-record-1280-light.png` | Involvement record | `/me/record` | 1280, 1x | Learner | Memberships in two clubs, attended events in two terms, one officer seat and one badge award |
-| `moodle-connect-1280-light.png` | Moodle "Connect to Engage" page | Moodle site admin, Server > Engage > Connect to Engage (`local/engage/connect.php` or `public/local/engage/connect.php` on Moodle 5.1+) | 1280, 1x | Moodle administrator | A Moodle site from `make moodle-dev`, before the connect step |
-| `openedx-launch-1280-light.png` | Engage opened from an Open edX course | `/c/<context id>/` after an LTI launch | 1280, 1x | Learner | The demo course from `tutor engage import-demo-course --env dev`, with an Engage account for the learner |
+| `events-list-1280-light.png` (hero) | 76,396 | 1280 x 800 | `/events` | Learner | "Next up" banner, Upcoming, My RSVPs and Past tabs, filters, and events marked Checked in or Waitlist. |
+| `events-phone-375-light.png` | 117,508 | 750 x 1624 | `/events` | Learner | The "Next up" banner, filters, and the first events of the list, one marked Checked in. |
+| `event-detail-phone-375-light.png` | 133,882 | 750 x 1624 | `/events/<id>` | Learner | A full event (4 of 4 going) with "This event is full", the Join waitlist button, and Interested and Copy link actions. |
+| `checkin-present-1280-light.png` | 34,936 | 1280 x 800 | `/events/<id>/check-in/present` | Officer | The Present screen for an event: a QR code, a room code, and a countdown to the next code. The PIN is not on screen. |
+| `club-page-1280-light.png` | 85,273 | 1280 x 800 | `/clubs/<slug>` | Learner | The member view of a club: the Member badge, Report, Leave club, and two club updates. The shot has no Follow button. |
+| `reports-1280-light.png` | 133,836 | 1280 x 1794 | `/manage/reports` | Staff | Full-page capture for 1 to 30 November 2026: summary tiles, check-ins over time, figures by day, and events by category. Counts of 1 to 4 show as `<5`. |
+| `involvement-record-1280-light.png` | 79,138 | 1280 x 800 | `/me/record` | Learner | The "Checked in at a club event" badge, and Fall 2026 with three clubs (two officer seats and one membership). The "Events attended" heading is at the bottom edge. |
+| `moodle-connect-1280-light.png` | 58,318 | 1280 x 800 | Moodle site admin, Server, Connect to Engage (`local/engage/connect.php` on Moodle 4.5) | Moodle administrator | The Connect page before the connect step: "Not connected", and an empty invite URL field with a Connect button. |
+| `openedx-launch-1280-light.png` | 58,070 | 1280 x 800 | `/c/<context id>/` after an LTI launch | Learner | The course space for the Engage demo course: the course card, "No upcoming events in this space yet", and "No clubs are linked to this course yet." |
+
+The nine files total 777,357 bytes. The largest is 133,882 bytes.
 
 ## Status
 
-All nine images are pending capture. None has been captured on this branch.
+All nine images are captured, dated 2026-12-01.

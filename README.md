@@ -25,17 +25,17 @@ Engage is at pre-release 0.1.0-rc.2. The container image and the Python packages
 Each entry describes what the code does today. The linked guides have the details.
 
 - **Clubs.** Students apply to start a club, founders confirm it, and staff review it. Clubs have officer positions with terms, and a renewal window opens each term with a grace period. Members request to join and officers approve or decline. Students can follow a club without joining.
-  ![Club page on a 1280-pixel screen in the light theme, with club updates and a follow button](docs/images/club-page-1280-light.png)
+  ![Club page on a 1280-pixel screen in the light theme, as a member sees it, with the Member badge, Leave club and club updates](docs/images/club-page-1280-light.png)
 - **Events.** Events can repeat as a series. A full event takes a waitlist, and offers expire. Officers can ask RSVP questions and agreements, add co-hosts, and send events to staff review when `ENGAGE_EVENT_APPROVAL` asks for it. Capacity changes lock the event row, so seats are not oversold.
-  ![Events list on a 375-pixel phone in the light theme, with a learner scanning upcoming events](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme, with RSVP and waitlist buttons](docs/images/event-detail-phone-375-light.png)
+  ![Events list on a 375-pixel phone in the light theme, showing the next event and the upcoming list](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme for a full event, with the Join waitlist button](docs/images/event-detail-phone-375-light.png)
 - **Check-in.** Officers check people in by hand, or run a Present screen that shows a room code (a new code every 30 seconds) and a six-digit PIN. Learners can check themselves in with the code shown at the event. Each registered learner can show a signed attendee pass that officers scan. Check-in opens 30 minutes before the start and closes when the event ends. Repeated wrong codes are limited.
-  ![Present check-in screen on a 1280-pixel screen in the light theme, where an officer shows the room code](docs/images/checkin-present-1280-light.png)
+  ![Present check-in screen on a 1280-pixel screen in the light theme, with a QR code and a room code that changes every 30 seconds](docs/images/checkin-present-1280-light.png)
 - **Announcements and notifications.** Club updates go to all members or to officers only. Learners get an inbox, email, reminders 24 hours and 1 hour before an event, and web push on up to ten devices once the VAPID keys are set. Optional emails carry a one-click unsubscribe header (`List-Unsubscribe`) when `ENGAGE_PUBLIC_BASE_URL` is set. Registration, cancellation, waitlist and event-review emails cannot be turned off.
 - **Calendars.** Each learner has a personal `.ics` feed link that can be turned off. Every event has an `.ics` download. An operator can turn on public campus and club feeds with `ENGAGE_PUBLIC_CALENDAR`.
 - **Involvement record and badges.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. Staff define badge classes and rules in the admin. A daily job awards them and tells the learner.
-  ![Involvement record on a 1280-pixel screen in the light theme, listing a learner's clubs, events and officer seats by term](docs/images/involvement-record-1280-light.png)
+  ![Involvement record on a 1280-pixel screen in the light theme, listing a badge and a learner's clubs and officer seats by term](docs/images/involvement-record-1280-light.png)
 - **Reports and exports.** Campus and club reports are built from daily rollups. Campus breakdowns hide counts from 1 to 4. Attendance can be exported as CSV.
-  ![Staff reports page on a 1280-pixel screen in the light theme, showing campus activity by day](docs/images/reports-1280-light.png)
+  ![Staff reports page on a 1280-pixel screen in the light theme, showing campus activity by day, with counts of 1 to 4 shown as fewer than 5](docs/images/reports-1280-light.png)
 - **Content reports.** Anyone signed in who can see an update, an event or a club can report it. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
 - **API tokens and webhooks.** Staff issue read-only API tokens for published campus events and listed clubs. Webhooks send signed JSON when public campus events change, when people register for or check in to them, and when memberships of listed clubs change.
 - **Installable app.** The web app installs to a home screen. Only the app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device.
@@ -105,7 +105,7 @@ tutor engage import-demo-course --env dev
 
 Full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
 
-![Engage opened in a new tab from an Open edX course on a 1280-pixel screen in the light theme, showing the learner's club and event pages](docs/images/openedx-launch-1280-light.png)
+![Engage course space opened from the Open edX demo course on a 1280-pixel screen in the light theme, showing the course card and the message "No clubs are linked to this course yet."](docs/images/openedx-launch-1280-light.png)
 
 ### Docker Compose
 
