@@ -244,6 +244,8 @@ def export_user_data(user: User) -> dict[str, Any]:
             "event_starts_at": _iso(r.event.starts_at),
             "status": r.status,
             "registered_at": _iso(r.registered_at),
+            "waitlisted_at": _iso(r.waitlisted_at),
+            "offer_expires_at": _iso(r.offer_expires_at),
             "cancelled_at": _iso(r.cancelled_at),
             "created_at": _iso(r.created_at),
             "updated_at": _iso(r.updated_at),

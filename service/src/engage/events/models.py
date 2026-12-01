@@ -187,6 +187,10 @@ class Registration(models.Model):
                 fields=("event", "status", "waitlisted_at"),
                 name="events_reg_waitlist_idx",
             ),
+            models.Index(
+                fields=("status", "offer_expires_at"),
+                name="events_reg_offer_expiry_idx",
+            ),
         ]
 
     def __str__(self) -> str:
