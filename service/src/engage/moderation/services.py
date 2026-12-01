@@ -24,7 +24,7 @@ from engage.events.models import Event
 from engage.events.services import can_view_event, cancel_event
 from engage.notifications.models import NotificationKind
 from engage.notifications.services import notify
-from engage.organizations.models import Announcement, Organization
+from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     hide_announcement_pending_review,
     organization_is_visible_to,
@@ -140,22 +140,39 @@ def _load_visible_target(user: User, target_type: str, target_id: uuid.UUID) -> 
     return organization
 
 
-def _open_report_count(target_type: str, target_id: uuid.UUID) -> int:
-    """Count the open reports on one item.
+def _auto_hide_report_count(announcement: Announcement) -> int:
+    """Count the open reports on an update that may hide it.
 
-    Each open row is one member's report, because a member has at most one open report per item.
-    An erased reporter's row keeps its place in the count with the link cleared.
+    A report counts only when its reporter is an active member of the club now, and has no report
+    on this update that staff already handled. Resolving closes every open report on the item, so
+    any open report is newer than the last review. Erased reporters, members who have left, and
+    members who were dismissed before therefore cannot hide the update again.
 
     Args:
-        target_type: A ``ContentReport.TargetType`` value.
-        target_id: Primary key of the reported item.
+        announcement: The reported update. The caller holds its lock.
 
     Returns:
-        The number of open reports.
+        The number of countable open reports.
     """
-    return ContentReport.objects.filter(
-        target_type=target_type, target_id=target_id, status=ContentReport.Status.OPEN
-    ).count()
+    target = {
+        "target_type": ContentReport.TargetType.ANNOUNCEMENT,
+        "target_id": announcement.pk,
+    }
+    handled_reporters = (
+        ContentReport.objects.filter(**target, reporter__isnull=False)
+        .exclude(status=ContentReport.Status.OPEN)
+        .values("reporter_id")
+    )
+    active_members = Membership.objects.filter(
+        organization_id=announcement.organization_id, state=Membership.State.ACTIVE
+    ).values("user_id")
+    return (
+        ContentReport.objects.filter(
+            **target, status=ContentReport.Status.OPEN, reporter_id__in=active_members
+        )
+        .exclude(reporter_id__in=handled_reporters)
+        .count()
+    )
 
 
 @transaction.atomic
@@ -169,8 +186,10 @@ def report_content(
 ) -> ContentReport:
     """File a report on an update, event or club the reporter can see.
 
-    A third open report on an update hides it from members and their inboxes until staff review
-    the reports. Events and clubs are never hidden automatically.
+    A third countable report on an update hides it from members and their inboxes until staff
+    review the reports. Only active members count, and not after staff dismissed their earlier
+    report on the update; see ``_auto_hide_report_count``. Events and clubs are never hidden
+    automatically.
 
     Args:
         reporter: The signed-in member filing the report.
@@ -220,9 +239,9 @@ def report_content(
     except IntegrityError as exc:
         raise ValidationError(DUPLICATE_REPORT_MESSAGE) from exc
     if isinstance(target, Announcement):
-        open_reports = _open_report_count(target_type, target_id)
-        if open_reports >= AUTO_HIDE_REPORT_THRESHOLD:
-            hide_announcement_pending_review(target, open_reports=open_reports)
+        countable = _auto_hide_report_count(target)
+        if countable >= AUTO_HIDE_REPORT_THRESHOLD:
+            hide_announcement_pending_review(target, open_reports=countable)
     return report
 
 

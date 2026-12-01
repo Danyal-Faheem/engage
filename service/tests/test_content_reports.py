@@ -32,6 +32,7 @@ from engage.organizations.models import Announcement, Membership, Organization
 from engage.organizations.services import (
     create_membership_for_staff,
     create_organization,
+    leave_membership,
     post_announcement,
     remove_announcement,
     visible_announcements_for,
@@ -279,6 +280,60 @@ def test_events_and_clubs_are_never_hidden_by_reports(
     assert event.status == Event.Status.PUBLISHED
     assert club.status == Organization.Status.ACTIVE
     assert ContentReport.objects.filter(status=ContentReport.Status.OPEN).count() == 8
+
+
+@pytest.mark.django_db
+def test_a_reporter_whose_report_was_dismissed_cannot_hide_the_update_again(
+    officer: User, staff: User, club: Organization, members: list[User]
+) -> None:
+    announcement = _update(officer, club)
+    reports = _report_update(members[:3], announcement)
+    resolve_content_reports(staff, reports[-1], action=Action.DISMISS)
+    assert Announcement.objects.get(pk=announcement.pk).hidden_pending_review_at is None
+
+    # The same three reporters file again. Their new reports stay open for staff, but they do not
+    # hide the update a second time.
+    again = _report_update(members[:3], announcement)
+    announcement.refresh_from_db()
+    assert announcement.hidden_pending_review_at is None
+    assert (
+        ContentReport.objects.filter(
+            pk__in=[report.pk for report in again], status=ContentReport.Status.OPEN
+        ).count()
+        == 3
+    )
+
+    # Three members who have not reported before still hide it.
+    fresh = []
+    for index in range(3):
+        user = User.objects.create_user(email=f"mod-fresh-{index}@example.edu")
+        create_membership_for_staff(staff, club, user)
+        fresh.append(user)
+    _report_update(fresh[:2], announcement)
+    announcement.refresh_from_db()
+    assert announcement.hidden_pending_review_at is None
+    _report_update(fresh[2:], announcement)
+    announcement.refresh_from_db()
+    assert announcement.hidden_pending_review_at is not None
+
+
+@pytest.mark.django_db
+def test_reports_from_members_who_have_left_the_club_do_not_count_toward_a_hide(
+    officer: User, club: Organization, members: list[User]
+) -> None:
+    announcement = _update(officer, club)
+    _report_update(members[:2], announcement)
+    leaver = Membership.objects.get(organization=club, user=members[0])
+    leave_membership(members[0], leaver)
+
+    # The leaver's open report no longer counts, so the third report is not enough on its own.
+    _report_update(members[2:3], announcement)
+    announcement.refresh_from_db()
+    assert announcement.hidden_pending_review_at is None
+
+    _report_update(members[3:4], announcement)
+    announcement.refresh_from_db()
+    assert announcement.hidden_pending_review_at is not None
 
 
 @pytest.mark.django_db
