@@ -44,6 +44,7 @@ from .models import (
     CheckInAttempt,
     ContextEvent,
     Event,
+    EventInterest,
     EventSeries,
     Registration,
 )
@@ -76,6 +77,9 @@ CALENDAR_FIELDS = {
     "status",
     "category",
 }
+
+# Refusal for an interest write from a closed account. The User row decides it, under its lock.
+_INTEREST_CLOSED_REFUSAL = "This account is closed. Erased or inactive users cannot save events."
 
 # Background job that tells a club's members about a newly published event.
 NEW_EVENT_FANOUT_JOB = "event.new_fanout"
@@ -389,7 +393,8 @@ def with_viewer_state(
         user: Viewing user.
 
     Returns:
-        Queryset whose events carry ``viewer_registration_status`` and ``viewer_is_officer``.
+        Queryset whose events carry ``viewer_registration_status``, ``viewer_is_officer`` and
+        ``viewer_is_interested``.
     """
     if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
         return queryset.annotate(
@@ -398,6 +403,7 @@ def with_viewer_state(
                 None, output_field=models.DateTimeField(null=True)
             ),
             viewer_is_officer=models.Value(False, output_field=models.BooleanField()),
+            viewer_is_interested=models.Value(False, output_field=models.BooleanField()),
         )
     own = Registration.objects.filter(event=OuterRef("pk"), user=user)
     own_status = own.values("status")[:1]
@@ -408,10 +414,12 @@ def with_viewer_state(
         state=Membership.State.ACTIVE,
         role=Membership.Role.OFFICER,
     )
+    interested = EventInterest.objects.filter(event=OuterRef("pk"), user=user)
     return queryset.annotate(
         viewer_registration_status=Subquery(own_status),
         viewer_offer_expires_at=Subquery(own_offer_expires),
         viewer_is_officer=Exists(officer),
+        viewer_is_interested=Exists(interested),
     )
 
 
@@ -454,6 +462,44 @@ def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
         user=user,
         state=Membership.State.ACTIVE,
     ).exists()
+
+
+@transaction.atomic
+def mark_event_interest(user: User, event: Event) -> EventInterest:
+    """Mark an event as interested for a student. A repeat call changes nothing.
+
+    This is a personal bookmark, not an RSVP: it holds no seat and sends no notice. The User row
+    is locked first, so an erasure cannot commit between the check and the insert.
+
+    Args:
+        user: The signed-in student.
+        event: The event the student can see.
+
+    Returns:
+        The EventInterest row, new or existing.
+
+    Raises:
+        PermissionDenied: If the account is closed or the student cannot see the event.
+    """
+    lock_user_for_write(user, _INTEREST_CLOSED_REFUSAL)
+    if not can_view_event(user, event):
+        raise PermissionDenied("You cannot save this event.")
+    interest, _ = EventInterest.objects.get_or_create(user=user, event=event)
+    return interest
+
+
+@transaction.atomic
+def clear_event_interest(user: User, event: Event) -> None:
+    """Remove a student's interested mark on an event. Removing a missing mark is a no-op.
+
+    Visibility is not checked, so a student can clear a mark on an event that is no longer
+    visible to them.
+
+    Args:
+        user: The signed-in student.
+        event: The event to clear.
+    """
+    EventInterest.objects.filter(user=user, event=event).delete()
 
 
 def _require_event_manager(actor: User, event: Event) -> None:

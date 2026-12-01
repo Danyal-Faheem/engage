@@ -606,6 +606,48 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/interest/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Mark an event as interested, or clear the mark. This is a bookmark, not an RSVP.
+     *
+     *     A repeated POST or DELETE changes nothing. DELETE works even when the event is no longer
+     *     visible to the student, so the mark can always be cleared.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response with ``is_interested`` for the caller.
+     */
+    post: operations["events_interest_create"];
+    /**
+     * @description Mark an event as interested, or clear the mark. This is a bookmark, not an RSVP.
+     *
+     *     A repeated POST or DELETE changes nothing. DELETE works even when the event is no longer
+     *     visible to the student, so the mark can always be cleared.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response with ``is_interested`` for the caller.
+     */
+    delete: operations["events_interest_destroy"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/{id}/pass/": {
     parameters: {
       query?: never;
@@ -2154,6 +2196,7 @@ export interface components {
        *         True if the registration status is active, False otherwise.
        */
       readonly is_registered: boolean;
+      readonly is_interested: boolean;
       /**
        * @description Report whether the requesting user may manage the event.
        *
@@ -2208,6 +2251,7 @@ export interface components {
        *         True if the registration status is active, False otherwise.
        */
       readonly is_registered: boolean;
+      readonly is_interested: boolean;
       /**
        * @description Report whether the requesting user may manage the event.
        *
@@ -2371,6 +2415,10 @@ export interface components {
     /** @description Whether the signed-in student follows a club, after a follow or unfollow request. */
     FollowState: {
       is_following: boolean;
+    };
+    /** @description Whether the signed-in student marked an event interested, after a save or clear request. */
+    InterestState: {
+      is_interested: boolean;
     };
     /**
      * @description * `org_logo` - Organization logo
@@ -3691,6 +3739,50 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
+  events_interest_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InterestState"];
+        };
+      };
+    };
+  };
+  events_interest_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InterestState"];
         };
       };
     };

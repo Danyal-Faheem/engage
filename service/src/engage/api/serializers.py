@@ -461,6 +461,7 @@ class EventViewerSerializer(serializers.ModelSerializer):
         source="viewer_registration_status", read_only=True, allow_null=True
     )
     is_registered = serializers.SerializerMethodField()
+    is_interested = serializers.BooleanField(source="viewer_is_interested", read_only=True)
     can_manage = serializers.SerializerMethodField()
     spots_left = serializers.SerializerMethodField()
     checkin_pin = serializers.SerializerMethodField()
@@ -561,6 +562,7 @@ class EventListSerializer(EventViewerSerializer):
             "waitlist_count",
             "registration_status",
             "is_registered",
+            "is_interested",
             "can_manage",
             "spots_left",
             "checkin_pin",
@@ -599,6 +601,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "created_at",
             "registration_status",
             "is_registered",
+            "is_interested",
             "can_manage",
             "spots_left",
             "active_registrations_count",
@@ -897,6 +900,12 @@ class AttendeePassSerializer(serializers.Serializer):
 
     token = serializers.CharField(read_only=True)
     expires_at = serializers.DateTimeField(read_only=True)
+
+
+class InterestStateSerializer(serializers.Serializer):
+    """Whether the signed-in student marked an event interested, after a save or clear request."""
+
+    is_interested = serializers.BooleanField()
 
 
 class FollowStateSerializer(serializers.Serializer):

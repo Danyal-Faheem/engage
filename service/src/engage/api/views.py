@@ -49,7 +49,13 @@ from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
 from engage.connectors.services import course_data_for
 from engage.events.calendar import event_calendar, events_calendar
-from engage.events.models import Attendance, CalendarFeedToken, Event, EventSeries, Registration
+from engage.events.models import (
+    Attendance,
+    CalendarFeedToken,
+    Event,
+    EventSeries,
+    Registration,
+)
 from engage.events.services import (
     SERIES_SCOPE_ALL,
     SERIES_SCOPE_FOLLOWING,
@@ -64,9 +70,11 @@ from engage.events.services import (
     check_in_registration,
     check_in_with_pass,
     claim_offer,
+    clear_event_interest,
     create_event,
     create_event_series,
     current_checkin_display,
+    mark_event_interest,
     pass_for_registration,
     publish_event,
     publish_event_series,
@@ -155,6 +163,7 @@ from .serializers import (
     EventSeriesWriteSerializer,
     EventWriteSerializer,
     FollowStateSerializer,
+    InterestStateSerializer,
     MediaAssetSerializer,
     MediaUploadRequestSerializer,
     MembershipSerializer,
@@ -2148,6 +2157,7 @@ class EventViewSet(viewsets.ModelViewSet):
                     None, output_field=models.DateTimeField(null=True)
                 ),
                 viewer_is_officer=models.Value(False, output_field=models.BooleanField()),
+                viewer_is_interested=models.Value(False, output_field=models.BooleanField()),
             )
         return with_viewer_state(
             with_active_registration_count(qs),
@@ -2346,6 +2356,40 @@ class EventViewSet(viewsets.ModelViewSet):
             raise NotFound("No active RSVP found for this event.")
         cancelled = cancel_registration(user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
+
+    @extend_schema(
+        request=None,
+        responses={status.HTTP_200_OK: InterestStateSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["post", "delete"],
+        http_method_names=["post", "delete", "options"],
+    )
+    def interest(self, request: Request, pk: str | None = None) -> Response:
+        """Mark an event as interested, or clear the mark. This is a bookmark, not an RSVP.
+
+        A repeated POST or DELETE changes nothing. DELETE works even when the event is no longer
+        visible to the student, so the mark can always be cleared.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response with ``is_interested`` for the caller.
+        """
+        user = cast(User, request.user)
+        if request.method == "DELETE":
+            try:
+                target = Event.objects.filter(pk=uuid.UUID(str(pk))).first()
+            except ValueError:
+                target = None
+            if target is not None:
+                clear_event_interest(user, target)
+            return Response({"is_interested": False})
+        mark_event_interest(user, self.get_object())
+        return Response({"is_interested": True})
 
     @action(detail=True, methods=["post"], url_path="claim-offer")
     def claim_offer_action(self, request: Request, pk: str | None = None) -> Response:

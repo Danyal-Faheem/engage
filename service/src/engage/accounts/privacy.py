@@ -27,6 +27,7 @@ from engage.events.models import (
     CheckInAttempt,
     ContextEvent,
     Event,
+    EventInterest,
     EventSeries,
     Registration,
 )
@@ -99,6 +100,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("events.Attendance", "voided_by"): "acted_references.attendances_voided",
     ("events.Attendance", "restored_by"): "acted_references.attendances_restored",
     ("events.CheckInAttempt", "user"): "checkin_attempts",
+    ("events.EventInterest", "user"): "event_interests",
     ("events.ContextEvent", "created_by"): "acted_references.context_events_created",
     ("events.CalendarFeedToken", "user"): "calendar_feed_tokens",
     ("connectors.ExternalUser", "user"): "course_data.external_users",
@@ -142,6 +144,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("events.Attendance", "voided_by"): "kept_anonymized_actor",
     ("events.Attendance", "restored_by"): "kept_anonymized_actor",
     ("events.CheckInAttempt", "user"): "deleted",
+    ("events.EventInterest", "user"): "deleted",
     ("events.ContextEvent", "created_by"): "kept_anonymized_actor",
     ("events.CalendarFeedToken", "user"): "deleted",
     ("connectors.ExternalUser", "user"): "unlinked_and_username_cleared",
@@ -229,6 +232,18 @@ def export_user_data(user: User) -> dict[str, Any]:
         }
         for identity in LTIIdentity.objects.filter(user=user)
         .select_related("registration")
+        .order_by("created_at", "id")
+    ]
+
+    event_interests = [
+        {
+            "id": str(interest.id),
+            "event_id": str(interest.event_id),
+            "event_title": interest.event.title,
+            "created_at": _iso(interest.created_at),
+        }
+        for interest in EventInterest.objects.filter(user=user)
+        .select_related("event")
         .order_by("created_at", "id")
     ]
 
@@ -721,6 +736,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "lti_identities": lti_identities,
         "memberships": memberships,
         "follows": follows,
+        "event_interests": event_interests,
         "registrations": registrations,
         "attendances": attendances,
         "outbound_emails": outbound_emails,
@@ -987,6 +1003,7 @@ def _tombstone_locked_user(
     CalendarFeedToken.objects.filter(user=locked).delete()
     CheckInAttempt.objects.filter(user=locked).delete()
     Follow.objects.filter(user=locked).delete()
+    EventInterest.objects.filter(user=locked).delete()
     OutboundEmail.objects.filter(user=locked).delete()
     Notification.objects.filter(user=locked).delete()
     NotificationPreference.objects.filter(user=locked).delete()

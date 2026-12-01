@@ -473,3 +473,32 @@ class CalendarFeedToken(models.Model):
             True if not revoked, False otherwise.
         """
         return self.revoked_at is None
+
+
+class EventInterest(models.Model):
+    """A student's "Interested" bookmark on an event. It is not an RSVP and sends no notices."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="event_interests",
+    )
+    event = models.ForeignKey(
+        Event,
+        on_delete=models.CASCADE,
+        related_name="interests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "event"),
+                name="events_eventinterest_user_event_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the user and the event they marked interested."""
+        return f"{self.user} is interested in {self.event}"

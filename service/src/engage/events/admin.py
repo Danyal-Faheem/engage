@@ -12,7 +12,14 @@ from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 from engage.organizations.models import Organization
 
-from .models import Attendance, ContextEvent, Event, EventSeries, Registration
+from .models import (
+    Attendance,
+    ContextEvent,
+    Event,
+    EventInterest,
+    EventSeries,
+    Registration,
+)
 from .services import (
     _active_registration_count,
     cancel_registration,
@@ -353,6 +360,38 @@ class EventSeriesAdmin(admin.ModelAdmin):
         Args:
             request: The incoming HTTP request.
             obj: Optional EventSeries instance.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(EventInterest)
+class EventInterestAdmin(admin.ModelAdmin):
+    """Read-only view of "Interested" bookmarks, for support. Students change them in the app."""
+
+    list_display = ("event", "user", "created_at")
+    search_fields = ("event__title",)
+    readonly_fields = ("event", "user", "created_at")
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding bookmarks here; the interest API is the only writer.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: EventInterest | None = None) -> bool:
+        """Keep bookmarks read-only in admin.
+
+        Args:
+            request: The admin request.
+            obj: The bookmark, if any.
 
         Returns:
             Always False.
