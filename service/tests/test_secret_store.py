@@ -177,3 +177,16 @@ def test_doctor_fails_when_stored_secret_needs_a_missing_key() -> None:
     with override_settings(ENGAGE_SECRETS_KEYS=()), pytest.raises(CommandError):
         call_command("engage_doctor", "--skip-network", stdout=out)
     assert "ENGAGE_SECRETS_KEY is not set" in out.getvalue() or "FAIL" in out.getvalue()
+
+
+@pytest.mark.django_db
+@override_settings(ENGAGE_SECRETS_KEYS=())
+def test_doctor_fails_without_a_key_even_when_nothing_is_stored() -> None:
+    # Each new event stores its check-in PIN under the key, so a missing key is a failure.
+    out = StringIO()
+    with pytest.raises(CommandError):
+        call_command("engage_doctor", "--skip-network", stdout=out)
+    text = out.getvalue()
+    assert "FAIL" in text
+    assert "ENGAGE_SECRETS_KEY is not set" in text
+    assert "Generate one with" in text

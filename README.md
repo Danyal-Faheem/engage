@@ -280,7 +280,7 @@ All settings are driven via environment variables.
 | `ENGAGE_TRUSTED_PROXY_COUNT` | Integer | `1` | Number of reverse proxies that append to `X-Forwarded-For`; must be at least `1`, validated at startup. Used only when `ENGAGE_TRUST_PROXY=1`: the client address is the entry this many places from the right. If the header has fewer entries than this count, the connection address (`REMOTE_ADDR`) is used instead. API throttles and auth rate limits use the same client resolution, so both identify a client the same way. DRF `NUM_PROXIES` is not used for this. |
 | `ENGAGE_ALLOW_INSECURE_DEV` | Boolean | `0` | Dev-only safety latch. Allows built-in placeholder secrets only when paired with `DJANGO_DEBUG=1`. Strictly blocked in production. |
 | `ENGAGE_INSECURE_LOCAL` | Boolean | `0` | Development/local-only flag letting session, CSRF, and LTI correlation cookies omit `Secure` over plain `http://` when `DJANGO_DEBUG=0` (for example, plain-HTTP local Tutor). Also adds `http://` entries to auto-generated `CSRF_TRUSTED_ORIGINS` and drops LTI correlation cookies from `SameSite=None` to `SameSite=Lax` (requiring LMS and Engage to be same-site). Refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`; warned by `engage_doctor`. |
-| `ENGAGE_SECRETS_KEY` | Fernet key(s) | `""` | Encrypts connector and login-provider secrets kept in the database (the Moodle connect wizard stores the web-service token and OAuth client secret this way) and event check-in PINs and room-code secrets. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. A comma-separated list rotates keys: the first encrypts, all decrypt. Empty disables the wizard push (`engage_doctor` reports it) and leaves new events without a check-in PIN or room code until the key is set and the PIN is generated. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up with the database**: without it the stored secrets cannot be read. |
+| `ENGAGE_SECRETS_KEY` | Fernet key(s) | none; **required** | Encrypts event check-in PINs and room-code secrets, and the connector and login-provider secrets kept in the database (the Moodle connect wizard stores its web-service token and OAuth client secret this way). `engage_doctor` fails while it is unset or invalid, and check-in refuses until it is set. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Tutor generates it on `tutor config save`. A comma-separated list rotates keys: the first encrypts, all decrypt. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up with the database**: without it the stored secrets cannot be read. |
 | `ENGAGE_CACHE_URL` | String | `""` | Optional `redis://` or `rediss://` cache URL. When set, configures Django's `RedisCache` backend (takes precedence over `ENGAGE_CACHE_DIR`). |
 | `ENGAGE_CACHE_DIR` | Path | `""` | Optional directory path for Django's `FileBasedCache` (`MAX_ENTRIES=10000`). Must be an absolute path without `..` segments, not a symlink, owned by the running UID, and restricted to mode `0700` (no group/world permissions). When neither `ENGAGE_CACHE_URL` nor `ENGAGE_CACHE_DIR` is set and `DJANGO_DEBUG=0`, Engage defaults to `DatabaseCache` (`engage_cache`, created by `manage.py createcachetable`); under `DJANGO_DEBUG=1`, it uses `LocMemCache`. |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
@@ -665,7 +665,7 @@ python service/manage.py engage_doctor
 - **Secret Entropy**: Validates `DJANGO_SECRET_KEY` length and ensures default/placeholder secrets are not deployed in production (`DJANGO_DEBUG=0`).
 - **Database Least-Privilege**: Verifies database connectivity and queries `pg_roles` to ensure the runtime application role is **not** a PostgreSQL superuser (`rolsuper = False`).
 - **Applied Migrations**: Checks Django's migration graph to confirm all database migrations are applied without unmigrated schema drift.
-- **Secrets Encryption Key**: Validates `ENGAGE_SECRETS_KEY` when set; passes if unset with no stored encrypted secrets (Moodle connect wizard disabled), and fails if malformed or missing while encrypted connector, provider or event check-in values exist in the database.
+- **Secrets Encryption Key**: Fails unless `ENGAGE_SECRETS_KEY` holds a valid Fernet key. Event check-in and the Moodle connect wizard both need it, and the check reads no database.
 - **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
 - **Insecure Local Mode**: Warns when `ENGAGE_INSECURE_LOCAL` is enabled, noting that session, CSRF, and LTI cookies omit `Secure` over plain `http://` and must only be used for local testing.
 - **Dynamic Registration**: Warns when `ENGAGE_PUBLIC_BASE_URL` is plain `http://` outside `DJANGO_DEBUG` (registration needs `https`), and whenever `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` is on.
@@ -849,8 +849,8 @@ docker compose build engage engage-init
 # docker compose pull engage engage-init
 
 # 3. Apply schema migrations via the idempotent init runner
-#    Before this step, set ENGAGE_PUBLIC_BASE_URL in .env (see Environment Setup). engage-init
-#    fails in engage_doctor until it is set.
+#    Before this step, set ENGAGE_PUBLIC_BASE_URL and ENGAGE_SECRETS_KEY in .env (see Environment
+#    Setup). engage-init fails in engage_doctor until both are set.
 docker compose run --rm engage-init
 
 # 4. Restart web service with zero-downtime recreation

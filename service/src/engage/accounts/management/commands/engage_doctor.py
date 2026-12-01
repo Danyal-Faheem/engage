@@ -22,16 +22,15 @@ from django.utils import timezone
 
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
-from engage.events.models import Event
 from engage.http_guard import GuardError, parse_target
 from engage.identity.adapters import get_adapter as get_login_adapter
-from engage.identity.models import LoginProvider, SAMLProviderConfig, is_loopback_host
+from engage.identity.models import LoginProvider, is_loopback_host
 from engage.identity.saml import build_sp_urls
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
 from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
 from engage.project.cache_health import DATABASE_CACHE_BACKEND, database_cache_status
-from engage.secret_store import CODE_KEY_MISSING, SecretStoreError, decrypt, key_problem
+from engage.secret_store import SecretStoreError, decrypt, key_problem
 
 _INSECURE_SECRET_KEYS: frozenset[str] = frozenset(
     {
@@ -333,26 +332,20 @@ class Command(BaseCommand):
             self._ok(f"{label}: secret found in the database (encrypted).")
 
     def check_secrets_key(self) -> None:
-        """Validate ENGAGE_SECRETS_KEY, which the Moodle connect wizard needs."""
+        """Validate ENGAGE_SECRETS_KEY, which event check-in and the Moodle connect wizard need.
+
+        A missing key fails rather than warns: each new event stores its check-in PIN under the key,
+        so check-in stops working until it is set. The check reads no database.
+        """
         problem = key_problem()
-        stored = (
-            Connector.objects.exclude(client_secret_encrypted="").exists()
-            or LoginProvider.objects.exclude(client_secret_encrypted="").exists()
-            or SAMLProviderConfig.objects.exclude(sp_private_key_encrypted="").exists()
-            or Event.objects.exclude(checkin_pin="", checkin_secret="").exists()
-        )
         if problem is None:
             self._ok("ENGAGE_SECRETS_KEY is valid.")
-        elif problem.code == CODE_KEY_MISSING and not stored:
-            self._ok(
-                "ENGAGE_SECRETS_KEY is not set; the Moodle connect wizard is disabled and "
-                "events get no check-in PIN or room code until it is set."
-            )
-        else:
-            self._fail(
-                f"{problem.detail} The Moodle connect wizard refuses pushes, and event check-in "
-                "PINs and room codes cannot be read, until fixed."
-            )
+            return
+        self._fail(
+            f"{problem.detail} Event check-in and the Moodle connect wizard need a valid key. "
+            "Generate one with: python -c 'from cryptography.fernet import Fernet; "
+            "print(Fernet.generate_key().decode())'"
+        )
 
     def _check_oidc_login_provider(self, provider: LoginProvider, *, skip_network: bool) -> None:
         """Validate an enabled OIDC LoginProvider's URLs, credentials, scopes, and discovery.
@@ -929,16 +922,16 @@ class Command(BaseCommand):
         # skipped, so an outage is one reported failure and not a traceback from the first query.
         database_up = self.check_database()
         self.check_secret_key()
+        self.check_secrets_key()
         if database_up:
-            self.check_secrets_key()
             self.check_migrations()
             self.check_cache_table()
             self.check_login_providers_and_lti(skip_network=skip_network)
             self.check_tool_key()
         else:
             self._info(
-                "Skipped the checks that read the database (ENGAGE_SECRETS_KEY, migrations, "
-                "cache table, login providers and LTI, LTI tool key) because it is unavailable."
+                "Skipped the checks that read the database (migrations, cache table, login "
+                "providers and LTI, LTI tool key) because it is unavailable."
             )
         self.check_rate_limit_cache()
         self.check_staticfiles()
