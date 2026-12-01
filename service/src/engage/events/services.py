@@ -778,6 +778,8 @@ def register_for_event(event: Event, user: User) -> Registration:
     if not _seat_available(locked_event):
         if not locked_event.waitlist_enabled:
             raise ValidationError("This event is full.")
+        if locked_event.ends_at <= now:
+            raise ValidationError("This event has ended.")
         if registration is None:
             registration = Registration(event=locked_event, user=user)
         registration.status = Registration.Status.WAITLISTED
@@ -918,24 +920,31 @@ def _seat_available(event: Event, *, exclude_pk: UUID | None = None) -> bool:
 
 
 def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
-    """Give free seats to the oldest waitlisted people, or offer them the spot.
+    """Give free seats to the oldest waitlisted people who can still see the event.
 
     The caller must hold the Event row lock. Rows are locked in queue order and their status is
     changed directly, so this never re-enters register_for_event, which locks the User row.
-    In ``auto`` mode the oldest waitlisted person becomes REGISTERED. In ``offer`` mode they
-    become OFFERED until ``offer_expires_at``. Nothing happens for an event that is not published,
-    has started, or has no free seat. Inactive and erased accounts are skipped.
+    A seat goes straight to REGISTERED when the mode is ``auto``, when the event has no capacity
+    limit, or when it has started. Otherwise, in ``offer`` mode, the person becomes OFFERED until
+    ``offer_expires_at``. A waitlisted person who has lost access to the event (for example a
+    members-only event after they leave the club) keeps their place but is skipped. Nothing
+    happens for an event that is not published or has ended.
 
     Args:
-        event: Locked Event, with ``organization`` loaded for the notification links.
-        now: Reference time for the start check and offer deadline. Defaults to the current time.
+        event: Locked Event, with ``organization`` loaded for the access and notification checks.
+        now: Reference time for the end check and offer deadline. Defaults to the current time.
 
     Returns:
         Number of waitlisted people promoted or offered a spot.
     """
     now = now or timezone.now()
-    if event.status != Event.Status.PUBLISHED or event.starts_at <= now:
+    if event.status != Event.Status.PUBLISHED or event.ends_at <= now:
         return 0
+    free: int | None = None
+    if event.capacity is not None:
+        free = event.capacity - _seats_held(event)
+        if free <= 0:
+            return 0
     queue = (
         Registration.objects.select_for_update(of=("self",))
         .select_related("user", "event__organization")
@@ -947,16 +956,20 @@ def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
         )
         .order_by("waitlisted_at", "pk")
     )
-    if event.capacity is None:
-        candidates = list(queue)
-    else:
-        free = event.capacity - _seats_held(event)
-        if free <= 0:
-            return 0
-        candidates = list(queue[:free])
+    candidates: list[Registration] = []
+    for registration in queue:
+        if free is not None and len(candidates) >= free:
+            break
+        if can_view_event(registration.user, event):
+            candidates.append(registration)
+    holds_offer = (
+        event.waitlist_mode == Event.WaitlistMode.OFFER
+        and event.capacity is not None
+        and event.starts_at > now
+    )
     offer_expires_at = min(now + timedelta(hours=event.offer_hours), event.starts_at)
     for registration in candidates:
-        if event.waitlist_mode == Event.WaitlistMode.OFFER:
+        if holds_offer:
             registration.status = Registration.Status.OFFERED
             registration.offer_expires_at = offer_expires_at
             registration.waitlisted_at = None
@@ -1114,11 +1127,13 @@ def claim_offer(user: User, event: Event) -> Registration:
         or locked_event.starts_at <= now
     ):
         raise ValidationError("This offer has expired. The spot has gone to the next person.")
+    if not can_view_event(user, locked_event):
+        raise ValidationError("You can no longer see this event, so the spot cannot be claimed.")
     # The claimant's own reservation is an OFFERED row, so only confirmed seats are compared.
     if locked_event.capacity is not None and (
         _active_registration_count(locked_event) >= locked_event.capacity
     ):
-        raise ValidationError("This spot is no longer available. You are still on the waitlist.")
+        raise ValidationError("This spot is no longer available.")
     registration.status = Registration.Status.REGISTERED
     registration.registered_at = now
     registration.waitlisted_at = None
@@ -1200,6 +1215,8 @@ def _seat_waiting_registration(actor: User, event: Event, registration: Registra
     Raises:
         ValidationError: If no seat is free for this person.
     """
+    if not registration.user.is_active or registration.user.deleted_at is not None:
+        raise ValidationError("This account cannot take a place.")
     if not _seat_available(event, exclude_pk=registration.pk):
         raise ValidationError("This event is full. Raise its capacity to seat this person.")
     previous = registration.status
@@ -1227,6 +1244,7 @@ def check_in_registration(
     registration: Registration,
     *,
     checked_in_at: datetime | None = None,
+    seat_waiting: bool = True,
 ) -> Attendance:
     """Mark an attendee as checked in by an event manager.
 
@@ -1234,6 +1252,7 @@ def check_in_registration(
         actor: Event manager performing check-in.
         registration: Active Registration model instance.
         checked_in_at: Optional check-in timestamp.
+        seat_waiting: Whether a waitlisted or offered person may be seated by this check-in.
 
     Returns:
         Attendance model instance.
@@ -1248,7 +1267,7 @@ def check_in_registration(
         .get(pk=registration.pk)
     )
     _require_event_manager(actor, locked.event)
-    if locked.status in Registration.WAITING_STATUSES:
+    if locked.status in Registration.WAITING_STATUSES and seat_waiting:
         _seat_waiting_registration(actor, locked_event, locked)
     elif locked.status != Registration.Status.REGISTERED:
         raise ValidationError("Only active registrations can check in.")
@@ -1585,7 +1604,7 @@ def check_in_with_pass(actor: User, event: Event, token: object) -> Attendance:
     # Only a seat can be checked in with a pass.
     if registration is None or registration.status != Registration.Status.REGISTERED:
         raise ValidationError(PASS_REFUSED)
-    return check_in_registration(actor, registration)
+    return check_in_registration(actor, registration, seat_waiting=False)
 
 
 @transaction.atomic

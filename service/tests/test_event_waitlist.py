@@ -38,7 +38,7 @@ from engage.notifications.services import (
     list_channel_preferences,
     set_channel_preference,
 )
-from engage.organizations.models import Organization
+from engage.organizations.models import Membership, Organization
 
 WAITLISTED = Registration.Status.WAITLISTED
 OFFERED = Registration.Status.OFFERED
@@ -431,16 +431,15 @@ def test_self_check_in_refuses_waiting_rows_on_a_capped_event(
 
 @pytest.mark.django_db
 def test_manager_check_in_seats_a_waiting_person_when_a_seat_is_free_and_audits(
-    staff: User, organization: Organization, monkeypatch: pytest.MonkeyPatch
+    staff: User, organization: Organization
 ) -> None:
-    event = _publish(staff, organization, starts_in=timedelta(hours=1))
+    event = _publish(staff, organization)
     seated, waiting = _learners(2)
     seat = register_for_event(event, seated)
     queued = register_for_event(event, waiting)
-    # The event has started, so promotion is paused, but a seat has been freed.
-    _move_clock(monkeypatch, event.starts_at + timedelta(minutes=5))
-    cancel_registration(seated, seat)
-    assert _status(event, waiting) == WAITLISTED
+    # Promotion normally fills a freed seat at once. Simulate a seat freed without promotion, such
+    # as an administrator edit, so the manager's check-in is the only way in.
+    Registration.objects.filter(pk=seat.pk).update(status=CANCELLED)
 
     attendance = check_in_registration(staff, queued)
 
@@ -465,6 +464,35 @@ def test_manager_check_in_refuses_to_overbook_a_full_event(
 
 
 @pytest.mark.django_db
+def test_waiting_people_are_still_seated_after_the_event_has_started(
+    staff: User, organization: Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _publish(staff, organization, starts_in=timedelta(hours=1))
+    seated, waiting = _learners(2)
+    seat = register_for_event(event, seated)
+    register_for_event(event, waiting)
+    _move_clock(monkeypatch, event.starts_at + timedelta(minutes=10))
+
+    cancel_registration(seated, seat)
+
+    assert _status(event, waiting) == REGISTERED
+
+
+@pytest.mark.django_db
+def test_joining_the_waitlist_after_the_event_has_ended_is_refused(
+    staff: User, organization: Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = _publish(staff, organization, starts_in=timedelta(hours=1))
+    seated, latecomer = _learners(2)
+    register_for_event(event, seated)
+    _move_clock(monkeypatch, event.ends_at + timedelta(minutes=1))
+
+    with pytest.raises(ValidationError, match="ended"):
+        register_for_event(event, latecomer)
+    assert not Registration.objects.filter(event=event, user=latecomer).exists()
+
+
+@pytest.mark.django_db
 def test_stale_pass_from_an_earlier_registration_cannot_promote_a_waiting_row(
     staff: User, organization: Organization
 ) -> None:
@@ -481,6 +509,127 @@ def test_stale_pass_from_an_earlier_registration_cannot_promote_a_waiting_row(
         check_in_with_pass(staff, event, token)
 
     assert _status(event, learner) == WAITLISTED
+
+
+@pytest.mark.django_db
+def test_waiting_member_who_lost_access_is_skipped_but_keeps_their_place(
+    staff: User, organization: Organization
+) -> None:
+    start = timezone.now() + timedelta(days=3)
+    event = publish_event(
+        staff,
+        create_event(
+            staff,
+            organization,
+            title="Members-only supper",
+            starts_at=start,
+            ends_at=start + timedelta(hours=2),
+            audience=Event.Audience.MEMBER,
+            capacity=1,
+            waitlist_enabled=True,
+        ),
+    )
+    seated, lapsed, still_member = _learners(3, prefix="member")
+    for member in (seated, lapsed, still_member):
+        Membership.objects.create(
+            organization=organization, user=member, state=Membership.State.ACTIVE
+        )
+    seat = register_for_event(event, seated)
+    register_for_event(event, lapsed)
+    register_for_event(event, still_member)
+    Membership.objects.filter(user=lapsed, organization=organization).update(
+        state=Membership.State.LEFT
+    )
+
+    cancel_registration(seated, seat)
+
+    assert _status(event, lapsed) == WAITLISTED
+    assert waitlist_position(Registration.objects.get(event=event, user=lapsed)) == 1
+    assert _status(event, still_member) == REGISTERED
+
+
+@pytest.mark.django_db
+def test_offer_holder_who_gives_up_passes_the_spot_to_the_next_person(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(staff, organization, mode=Event.WaitlistMode.OFFER)
+    seated, first, second = _learners(3)
+    seat = register_for_event(event, seated)
+    register_for_event(event, first)
+    register_for_event(event, second)
+    cancel_registration(seated, seat)
+    assert _status(event, first) == OFFERED
+
+    cancel_registration(first, Registration.objects.get(event=event, user=first))
+
+    assert _status(event, first) == CANCELLED
+    assert _status(event, second) == OFFERED
+
+
+@pytest.mark.django_db
+def test_erasing_an_offer_holder_passes_the_spot_to_the_next_person(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(staff, organization, mode=Event.WaitlistMode.OFFER)
+    seated, first, second = _learners(3)
+    seat = register_for_event(event, seated)
+    register_for_event(event, first)
+    register_for_event(event, second)
+    cancel_registration(seated, seat)
+
+    erase_user(first, requested_by=staff, reason="test")
+
+    assert _status(event, second) == OFFERED
+
+
+@pytest.mark.django_db
+def test_manager_check_in_of_an_offer_holder_seats_them_and_checks_them_in(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(staff, organization, mode=Event.WaitlistMode.OFFER)
+    seated, offered = _learners(2)
+    seat = register_for_event(event, seated)
+    register_for_event(event, offered)
+    cancel_registration(seated, seat)
+    offer = Registration.objects.get(event=event, user=offered)
+
+    attendance = check_in_registration(staff, offer)
+
+    assert attendance.checked_in_at is not None
+    assert _status(event, offered) == REGISTERED
+
+
+@pytest.mark.django_db
+def test_removing_the_limit_seats_the_queue_directly_even_in_offer_mode(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(staff, organization, capacity=1, mode=Event.WaitlistMode.OFFER)
+    seated, waiting = _learners(2)
+    register_for_event(event, seated)
+    register_for_event(event, waiting)
+
+    update_event(staff, event, capacity=None)
+
+    assert _status(event, waiting) == REGISTERED
+
+
+@pytest.mark.django_db
+def test_claim_refused_once_a_capacity_cut_leaves_no_seat(
+    staff: User, organization: Organization
+) -> None:
+    event = _publish(staff, organization, capacity=2, mode=Event.WaitlistMode.OFFER)
+    kept, leaving, waiting = _learners(3)
+    register_for_event(event, kept)
+    seat = register_for_event(event, leaving)
+    register_for_event(event, waiting)
+    cancel_registration(leaving, seat)
+    assert _status(event, waiting) == OFFERED
+
+    update_event(staff, event, capacity=1)
+
+    with pytest.raises(ValidationError, match="no longer available"):
+        claim_offer(waiting, event)
+    assert _status(event, waiting) == OFFERED
 
 
 @pytest.mark.django_db
