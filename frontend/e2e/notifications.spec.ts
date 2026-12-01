@@ -10,7 +10,7 @@ import { signInAs } from "./support/session";
  */
 
 const FUTURE = "Future of AI in Space Robotics";
-const PREFERENCE_SWITCH = "Email for New events from clubs you belong to";
+const PREFERENCE_SWITCH = "Email for New events from clubs you belong to or follow";
 
 test.describe("notifications", () => {
   // RSVPs and preference changes write to the seeded database, so each test reseeds.
