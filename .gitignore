@@ -29,6 +29,7 @@ skills/impeccable/scripts/bin/
 .playwright-mcp/
 service/fake_lms/
 service/fake_sso/
+service/fake_canvas/canvas_enrollment_changes.json
 
 # local Moodle + Engage dev stack
 .moodle-dev/
