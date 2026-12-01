@@ -5,9 +5,11 @@
 import type {
   AppNotification,
   Attendance,
+  AttendeePass,
   AuditEvent,
   CalendarTokenResponse,
   CampusEvent,
+  CheckInDisplay,
   CourseAttendanceSummary,
   CourseDataCourse,
   DeepLinkCandidate,
@@ -532,18 +534,34 @@ export const api = {
       return request<Registration>(`/api/v1/events/${id}/cancel-rsvp/`, { method: "POST" });
     },
 
-    selfCheckIn: async (id: string, pin: string): Promise<Attendance> => {
+    /**
+     * Check the signed-in attendee in with the event PIN or the room code on the officer's screen.
+     */
+    selfCheckIn: async (
+      id: string,
+      credential: { pin: string } | { code: string },
+    ): Promise<Attendance> => {
       return request<Attendance>(`/api/v1/events/${id}/self-check-in/`, {
         method: "POST",
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify(credential),
       });
+    },
+
+    /** The room code, PIN and seconds left on it, for an officer presenting check-in. */
+    checkinDisplay: async (id: string): Promise<CheckInDisplay> => {
+      return request<CheckInDisplay>(`/api/v1/events/${id}/checkin-display/`);
+    },
+
+    /** The signed pass the signed-in attendee shows at the door. */
+    myPass: async (id: string): Promise<AttendeePass> => {
+      return request<AttendeePass>(`/api/v1/events/${id}/pass/`);
     },
 
     managerCheckIn: async (
       id: string,
-      payload: { pin?: string; registration_id?: string; user_id?: string },
-    ): Promise<unknown> => {
-      return request<unknown>(`/api/v1/events/${id}/check-in/`, {
+      payload: { pin?: string; pass_token?: string; registration_id?: string; user_id?: string },
+    ): Promise<Attendance> => {
+      return request<Attendance>(`/api/v1/events/${id}/check-in/`, {
         method: "POST",
         body: JSON.stringify(payload),
       });

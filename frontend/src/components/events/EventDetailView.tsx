@@ -32,6 +32,7 @@ import { StickyActionBar } from "../common/StickyActionBar";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { EventOfficerTools } from "./EventOfficerTools";
+import { MyPassDialog } from "./MyPassDialog";
 
 /**
  * Whether the student has anything to do on this event (an action or a reason to show).
@@ -58,6 +59,9 @@ interface EventActionsProps {
   isRsvpPending: boolean;
   isCancelPending: boolean;
   hasError: boolean;
+  /** Whether the student can open their pass for this event right now. */
+  showPass: boolean;
+  onShowPass: () => void;
 }
 
 /**
@@ -77,12 +81,19 @@ const EventActions: React.FC<EventActionsProps> = ({
   isRsvpPending,
   isCancelPending,
   hasError,
+  showPass,
+  onShowPass,
 }) => {
   const reasonId = useId();
-  if (!hasEventActions(state)) return null;
+  if (!hasEventActions(state) && !showPass) return null;
 
   return (
     <div className="flex flex-col gap-2">
+      {showPass && (
+        <Button size="lg" variant="outline" onClick={onShowPass} className="w-full">
+          Show my pass
+        </Button>
+      )}
       {state.primary === "check_in" && (
         <Button size="lg" onClick={onCheckIn} className="w-full">
           Check in
@@ -139,6 +150,7 @@ export const EventDetailView: React.FC = () => {
   const [isDownloadingCalendar, setIsDownloadingCalendar] = useState(false);
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
+  const [isPassOpen, setIsPassOpen] = useState(false);
 
   const { data: event, isLoading, isError } = useEvent(id, contextId);
   const { data: involvement } = useInvolvement();
@@ -203,6 +215,8 @@ export const EventDetailView: React.FC = () => {
   );
   const state = deriveEventRowState(event, checkedIn, now);
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
+  const canShowPass =
+    Boolean(event.is_registered) && event.status === "published" && now < new Date(event.ends_at);
   const clubPath = contextId
     ? `/c/${contextId}/clubs/${event.organization.slug}`
     : `/clubs/${event.organization.slug}`;
@@ -221,9 +235,11 @@ export const EventDetailView: React.FC = () => {
       isRsvpPending={rsvpMutation.isPending}
       isCancelPending={cancelRsvpMutation.isPending}
       hasError={rsvpMutation.isError || cancelRsvpMutation.isError}
+      showPass={canShowPass}
+      onShowPass={() => setIsPassOpen(true)}
     />
   );
-  const hasActions = hasEventActions(state);
+  const hasActions = hasEventActions(state) || canShowPass;
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
@@ -326,6 +342,7 @@ export const EventDetailView: React.FC = () => {
       {hasActions && <StickyActionBar>{actions}</StickyActionBar>}
 
       <CheckInModal event={event} isOpen={isCheckInOpen} onClose={() => setIsCheckInOpen(false)} />
+      <MyPassDialog event={event} isOpen={isPassOpen} onClose={() => setIsPassOpen(false)} />
     </div>
   );
 };

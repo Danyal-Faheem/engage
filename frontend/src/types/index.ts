@@ -271,6 +271,16 @@ export interface Registration {
 }
 
 /**
+ * Room code, PIN and seconds left on the code, as an officer's check-in screen shows them.
+ */
+export type CheckInDisplay = components["schemas"]["CheckInDisplay"];
+
+/**
+ * Signed pass an attendee shows at the door. The token is what the QR code encodes.
+ */
+export type AttendeePass = components["schemas"]["AttendeePass"];
+
+/**
  * Verified event attendance record.
  */
 export interface Attendance {

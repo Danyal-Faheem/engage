@@ -24,6 +24,8 @@ import { NotFoundPage } from "./components/common/NotFoundPage";
 import { DeepLinkPicker, FramedDeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
 import { EventDetailView } from "./components/events/EventDetailView";
 import { EventsFeed } from "./components/events/EventsFeed";
+import { PresentCheckIn } from "./components/events/PresentCheckIn";
+import { StudentCheckIn } from "./components/events/StudentCheckIn";
 import { MyInvolvementView } from "./components/involvement/MyInvolvementView";
 import { MySettingsView } from "./components/involvement/MySettingsView";
 import { CreateClubPage } from "./components/manage/CreateClubPage";
@@ -135,6 +137,8 @@ export default function App() {
                 <Route path="/organizations/:slug" element={<LegacyOrgRedirect />} />
                 <Route path="/events" element={<EventsFeed />} />
                 <Route path="/events/:id" element={<EventDetailView />} />
+                <Route path="/events/:id/check-in" element={<StudentCheckIn />} />
+                <Route path="/events/:id/check-in/present" element={<PresentCheckIn />} />
                 <Route path="/me" element={<MyInvolvementView />} />
                 <Route path="/me/settings" element={<MySettingsView />} />
 
@@ -149,6 +153,8 @@ export default function App() {
                   <Route path="organizations/:slug" element={<LegacyOrgRedirect />} />
                   <Route path="events" element={<EventsFeed />} />
                   <Route path="events/:id" element={<EventDetailView />} />
+                  <Route path="events/:id/check-in" element={<StudentCheckIn />} />
+                  <Route path="events/:id/check-in/present" element={<PresentCheckIn />} />
                   <Route path="me" element={<MyInvolvementView />} />
                   <Route path="me/settings" element={<MySettingsView />} />
                   <Route path="*" element={<NotFoundPage />} />

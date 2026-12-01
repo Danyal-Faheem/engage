@@ -3,9 +3,21 @@
  * student's primary action: check-in code with Copy and Rotate, publish, cancel and the roster.
  */
 
-import { Ban, Check, ChevronDown, Copy, Radio, RotateCw, Users } from "lucide-react";
+import {
+  Ban,
+  Check,
+  ChevronDown,
+  Copy,
+  Presentation,
+  Radio,
+  RotateCw,
+  ScanLine,
+  Users,
+} from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useCourseContext } from "../../context/CourseContext";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCancelEvent, usePublishEvent, useRotatePin } from "../../hooks/useEvents";
 import { cn } from "../../lib/utils";
@@ -14,6 +26,7 @@ import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
 import { OfficerRosterModal } from "./OfficerRosterModal";
+import { PassScannerSheet } from "./PassScannerSheet";
 
 /** Props for {@link EventOfficerTools}. */
 export interface EventOfficerToolsProps {
@@ -33,6 +46,9 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const navigate = useNavigate();
+  const contextId = useCourseContext();
 
   const rotatePinMutation = useRotatePin();
   const publishMutation = usePublishEvent();
@@ -105,6 +121,11 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                 Could not copy to clipboard.
               </p>
             )}
+            {rotatePinMutation.isError && (
+              <p role="alert" className="mt-1 text-small text-danger-text">
+                {rotatePinMutation.error.message}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -117,6 +138,25 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                 <Radio className="size-4" aria-hidden="true" />
                 <span>Publish Event</span>
               </Button>
+            )}
+            {event.status === "published" && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    navigate(
+                      `${contextId ? `/c/${contextId}` : ""}/events/${event.id}/check-in/present`,
+                    )
+                  }
+                >
+                  <Presentation className="size-4" aria-hidden="true" />
+                  <span>Present check-in</span>
+                </Button>
+                <Button variant="outline" onClick={() => setIsScannerOpen(true)}>
+                  <ScanLine className="size-4" aria-hidden="true" />
+                  <span>Scan passes</span>
+                </Button>
+              </>
             )}
             <Button variant="outline" onClick={() => setIsRosterOpen(true)}>
               <Users className="size-4" aria-hidden="true" />
@@ -139,6 +179,12 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
         event={event}
         isOpen={isRosterOpen}
         onClose={() => setIsRosterOpen(false)}
+      />
+
+      <PassScannerSheet
+        event={event}
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
       />
 
       <Modal

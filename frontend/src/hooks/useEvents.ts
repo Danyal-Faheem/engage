@@ -10,9 +10,12 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { refreshDelayMs } from "../lib/checkinCode";
 import type {
   Attendance,
+  AttendeePass,
   CampusEvent,
+  CheckInDisplay,
   EventAudience,
   EventCategory,
   EventWrite,
@@ -161,13 +164,14 @@ export function useCancelRsvpEvent() {
 export const useCancelRsvpMutation = useCancelRsvpEvent;
 
 /**
- * Mutation hook for self-check-in with a numeric PIN code (CHECKIN_PIN_LENGTH digits).
+ * Mutation hook for self-check-in with the event PIN (CHECKIN_PIN_LENGTH digits) or a room code
+ * from the officer's screen. Pass `code` to use the room code; otherwise `pin` is sent.
  */
 export function useCheckInEvent() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ eventId, pin }: { eventId: string; pin: string }) =>
-      api.events.selfCheckIn(eventId, pin),
+    mutationFn: ({ eventId, pin, code }: { eventId: string; pin?: string; code?: string }) =>
+      api.events.selfCheckIn(eventId, code !== undefined ? { code } : { pin: pin ?? "" }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
@@ -182,7 +186,7 @@ export function useCheckInEvent() {
 export const useSelfCheckInMutation = useCheckInEvent;
 
 /**
- * Mutation hook for manager check-in / attendee override.
+ * Mutation hook for manager check-in: a scanned attendee pass, a PIN or an attendee override.
  */
 export function useManagerCheckIn() {
   const queryClient = useQueryClient();
@@ -190,16 +194,19 @@ export function useManagerCheckIn() {
     mutationFn: ({
       eventId,
       pin,
+      passToken,
       registrationId,
       userId,
     }: {
       eventId: string;
       pin?: string;
+      passToken?: string;
       registrationId?: string;
       userId?: string;
     }) =>
       api.events.managerCheckIn(eventId, {
         pin,
+        pass_token: passToken,
         registration_id: registrationId,
         user_id: userId,
       }),
@@ -208,6 +215,45 @@ export function useManagerCheckIn() {
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
       queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
     },
+  });
+}
+
+/**
+ * The room code and PIN an officer presents, refreshed just after each 30-second window ends.
+ * Refetching stops while the server refuses the request, so a forbidden screen does not poll.
+ *
+ * @param eventId - Event UUID.
+ */
+export function useCheckInDisplay(eventId?: string | null) {
+  return useQuery<CheckInDisplay>({
+    queryKey: ["events", "checkin-display", eventId],
+    queryFn: () =>
+      eventId ? api.events.checkinDisplay(eventId) : Promise.reject(new Error("Event ID required")),
+    enabled: Boolean(eventId),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    // The officer's screen may sit in a background window, so keep rotating the code there too.
+    refetchIntervalInBackground: true,
+    refetchInterval: (query) =>
+      query.state.data ? refreshDelayMs(query.state.data.seconds_remaining) : false,
+  });
+}
+
+/**
+ * The signed pass for the signed-in attendee's registration.
+ *
+ * @param eventId - Event UUID.
+ * @param enabled - Set false until the pass is shown, so nothing is fetched early.
+ */
+export function useAttendeePass(eventId?: string | null, enabled = true) {
+  return useQuery<AttendeePass>({
+    queryKey: ["events", "pass", eventId],
+    queryFn: () =>
+      eventId ? api.events.myPass(eventId) : Promise.reject(new Error("Event ID required")),
+    enabled: Boolean(eventId) && enabled,
+    retry: false,
+    staleTime: 60_000,
   });
 }
 

@@ -60,6 +60,9 @@
   /* Overlays: scrim behind dialogs and on photos, and the text drawn on it */
   --color-scrim: rgb(0 0 0 / 0.5);
   --color-on-scrim: #ffffff;
+  /* QR codes stay dark on light in both themes, so phone cameras read them. */
+  --color-qr-light: #ffffff;
+  --color-qr-dark: #1b1f24;
 
   /* Shape */
   --radius-control: 0.5rem;
