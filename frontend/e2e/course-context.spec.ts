@@ -84,6 +84,17 @@ test.describe("course context home", () => {
     await context.close();
   });
 
+  test("a course with no linked clubs says so and browses to all clubs", async ({ browser }) => {
+    const context = await browser.newContext();
+    const tab = await launchUnmirroredCourseAsLearner(context);
+
+    await expect(tab.getByText("No clubs are linked to this course yet.")).toBeVisible();
+    await tab.getByRole("link", { name: "Browse all clubs" }).click();
+    await expect(tab.getByText("No clubs are linked to this course yet.")).toHaveCount(0);
+    await expect(tab).toHaveURL(/\/$/);
+    await context.close();
+  });
+
   test.describe("multi-context", () => {
     test.beforeAll(() => {
       reseedDemoData({ multiContextCourse: true });

@@ -4,6 +4,7 @@
 
 import type React from "react";
 import { useEffect, useId, useState } from "react";
+import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useOrganizations } from "../../hooks/useOrganizations";
 import { ORGANIZATION_CATEGORY_LABELS } from "../../lib/labels";
@@ -149,6 +150,19 @@ export const ClubDirectory: React.FC = () => {
             >
               Clear search and filter
             </Button>
+          }
+        />
+      ) : contextId ? (
+        <EmptyState
+          title="No clubs are linked to this course yet."
+          description="You can still find clubs across campus."
+          action={
+            <Link
+              to="/"
+              className="inline-flex min-h-(--control-height) pointer-coarse:min-h-(--control-height-touch) items-center rounded-control border border-control bg-surface px-4 text-body font-semibold text-text transition-colors hover:bg-surface-subtle"
+            >
+              Browse all clubs
+            </Link>
           }
         />
       ) : (
