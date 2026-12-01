@@ -243,7 +243,10 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
     Args:
         payload: ``event_id`` and ``actor_id`` strings written by ``_enqueue_new_event_fanout``.
     """
-    event = Event.objects.select_related("organization").filter(pk=payload.get("event_id")).first()
+    raw_id = payload.get("event_id")
+    if not isinstance(raw_id, str):
+        return
+    event = Event.objects.select_related("organization").filter(pk=raw_id).first()
     if event is None or event.status != Event.Status.PUBLISHED:
         return
     organization = event.organization
