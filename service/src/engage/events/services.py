@@ -6,7 +6,7 @@ import base64
 import hashlib
 import logging
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -43,7 +43,18 @@ from .models import (
     CheckInAttempt,
     ContextEvent,
     Event,
+    EventSeries,
     Registration,
+)
+from .recurrence import (
+    RecurrenceError,
+    SeriesRule,
+    check_start,
+    local_occurrences,
+    parse_rule,
+    to_instant,
+    to_local,
+    upcoming_horizon,
 )
 
 if TYPE_CHECKING:
@@ -469,12 +480,7 @@ def create_event(
         raise ValidationError("Archived organizations cannot create events.")
     if not can_manage_organization(actor, organization):
         raise PermissionDenied("You cannot create events for this organization.")
-    if audience is None:
-        audience = (
-            Event.Audience.MEMBER
-            if organization.kind == Organization.Kind.COURSE_SPACE
-            else Event.Audience.CAMPUS
-        )
+    audience = _audience_for(organization, audience)
     if status != Event.Status.DRAFT:
         raise ValidationError("New events must start as drafts.")
     event = Event(
@@ -1872,3 +1878,802 @@ def rotate_calendar_feed_token(user: User) -> tuple[str, CalendarFeedToken]:
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     feed_token = CalendarFeedToken.objects.create(user=user, token_hash=token_hash)
     return raw_token, feed_token
+
+
+# Repeating events. A series holds the rule and the shared details; every date is an Event row, so
+# RSVP, capacity, check-in, the attendance export and the calendar feed all see plain events.
+
+SERIES_SCOPE_THIS = "this"
+SERIES_SCOPE_FOLLOWING = "following"
+SERIES_SCOPE_ALL = "all"
+SERIES_SCOPES: frozenset[str] = frozenset(
+    {SERIES_SCOPE_THIS, SERIES_SCOPE_FOLLOWING, SERIES_SCOPE_ALL}
+)
+# Shared details. They change for every date only under the "all" scope.
+SERIES_TEMPLATE_FIELDS = frozenset(
+    {
+        "title",
+        "description",
+        "category",
+        "audience",
+        "location",
+        "capacity",
+        "waitlist_enabled",
+        "waitlist_mode",
+        "offer_hours",
+    }
+)
+# The worker creates new dates once fewer than this many days of dates are left.
+SERIES_HORIZON_LEAD = timedelta(days=14)
+SERIES_EXTEND_BATCH = 100
+
+
+def _zone_for(name: str) -> ZoneInfo:
+    """Return the zone for an IANA name, or raise a field error.
+
+    Args:
+        name: IANA time zone name.
+
+    Returns:
+        The ``ZoneInfo``.
+
+    Raises:
+        ValidationError: If the name is not a known zone.
+    """
+    try:
+        return ZoneInfo(name)
+    except (ValueError, KeyError, OSError):
+        raise ValidationError({"timezone": "Use a valid IANA timezone name."}) from None
+
+
+def _parsed_rule(text: str) -> SeriesRule:
+    """Parse a repeat rule, turning a refusal into a field error on ``rrule``.
+
+    Args:
+        text: Rule string from a request or the stored series.
+
+    Returns:
+        The validated rule.
+
+    Raises:
+        ValidationError: If the rule is outside the supported subset.
+    """
+    try:
+        return parse_rule(text)
+    except RecurrenceError as exc:
+        raise ValidationError({"rrule": str(exc)}) from exc
+
+
+def _series_instants(series: EventSeries, rule: SeriesRule | None = None) -> list[datetime]:
+    """List every UTC instant a series produces, in order, within the hard cap.
+
+    Args:
+        series: The series whose ``dtstart_local`` and zone anchor the rule.
+        rule: The parsed rule. Parsed from the stored string when omitted.
+
+    Returns:
+        The instants, oldest first.
+
+    Raises:
+        ValidationError: If the rule produces more than the cap of occurrences.
+    """
+    parsed = rule or _parsed_rule(series.rrule)
+    zone = ZoneInfo(series.timezone)
+    start = to_local(series.dtstart_local, zone)
+    try:
+        locals_ = local_occurrences(parsed, start)
+    except RecurrenceError as exc:
+        raise ValidationError({"rrule": str(exc)}) from exc
+    return [to_instant(local, zone) for local in locals_]
+
+
+def _audience_for(organization: Organization, audience: str | None) -> str:
+    """Pick the audience an event gets when the caller did not choose one.
+
+    Args:
+        organization: Hosting organization.
+        audience: Requested audience, or None for the default.
+
+    Returns:
+        The audience value to store.
+    """
+    if audience is not None:
+        return audience
+    if organization.kind == Organization.Kind.COURSE_SPACE:
+        return Event.Audience.MEMBER
+    return Event.Audience.CAMPUS
+
+
+def _new_occurrence(series: EventSeries, instant: datetime) -> Event:
+    """Build one occurrence row from the series template, published when the series is.
+
+    Args:
+        series: The series, with ``organization`` and ``created_by`` available.
+        instant: The occurrence's start, which is also its identity.
+
+    Returns:
+        The saved Event row.
+    """
+    status = Event.Status.PUBLISHED if series.published_at else Event.Status.DRAFT
+    return Event.objects.create(
+        organization=series.organization,
+        creator=series.created_by,
+        title=series.title,
+        description=series.description,
+        category=series.category,
+        status=status,
+        audience=series.audience,
+        starts_at=instant,
+        ends_at=instant + series.duration,
+        timezone=series.timezone,
+        location=series.location,
+        capacity=series.capacity,
+        waitlist_enabled=series.waitlist_enabled,
+        waitlist_mode=series.waitlist_mode,
+        offer_hours=series.offer_hours,
+        checkin_pin=_seal_checkin_value(_new_checkin_pin()),
+        checkin_secret=_seal_checkin_value(_new_checkin_secret()),
+        series=series,
+        series_original_start=instant,
+    )
+
+
+def _materialise(series: EventSeries, now: datetime) -> int:
+    """Create the date rows inside the horizon that do not exist yet, and move the horizon on.
+
+    Only dates after ``generated_until`` are created, so a date whose row was removed by a split
+    or a cancel is never recreated. A series whose rule has nothing left stores None.
+
+    Args:
+        series: The series. The caller holds its row lock, or the series is new to this request.
+        now: Current time. Dates that started before it are never created.
+
+    Returns:
+        Number of occurrence rows created.
+    """
+    instants = _series_instants(series)
+    limit = upcoming_horizon(instants, now)
+    floor = series.generated_until
+    if limit is None:
+        series.generated_until = None
+        series.save(update_fields=["generated_until", "updated_at"])
+        return 0
+    existing = set(
+        Event.objects.filter(series=series).values_list("series_original_start", flat=True)
+    )
+    created = 0
+    for instant in instants:
+        if instant < now or instant > limit or (floor is not None and instant <= floor):
+            continue
+        if instant in existing:
+            continue
+        _new_occurrence(series, instant)
+        created += 1
+    if instants[-1] <= limit:
+        series.generated_until = None
+    elif floor is None or limit > floor:
+        series.generated_until = limit
+    series.save(update_fields=["generated_until", "updated_at"])
+    return created
+
+
+def _lock_series(actor: User, series_pk: UUID, *, active: bool) -> EventSeries:
+    """Lock a series row for a change, after checking the actor may manage its club.
+
+    The series row is locked before any event row. It is locked alone (``of=("self",)``), so the
+    organization is not locked ahead of the events, which ``update_event`` locks after the event.
+
+    Args:
+        actor: Acting user.
+        series_pk: Primary key of the series.
+        active: When True, a cancelled series is refused.
+
+    Returns:
+        The locked EventSeries.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the series' club.
+        ValidationError: If ``active`` and the series is cancelled.
+    """
+    locked = EventSeries.objects.select_for_update(of=("self",)).get(pk=series_pk)
+    if not can_manage_organization(actor, locked.organization):
+        raise PermissionDenied("You cannot change this series.")
+    if active and locked.status == EventSeries.Status.CANCELLED:
+        raise ValidationError("This series is cancelled.")
+    return locked
+
+
+def _series_occurrence(series: EventSeries, occurrence_id: UUID | None) -> Event:
+    """Fetch one date of a series, refusing a date from another series.
+
+    Args:
+        series: The series the date must belong to.
+        occurrence_id: The event primary key sent by the caller.
+
+    Returns:
+        The occurrence Event.
+
+    Raises:
+        ValidationError: If the id is missing or is not a date of this series.
+    """
+    occurrence = None
+    if occurrence_id is not None:
+        occurrence = Event.objects.filter(pk=occurrence_id, series=series).first()
+    if occurrence is None:
+        raise ValidationError({"occurrence": "Choose a date that belongs to this series."})
+    return occurrence
+
+
+def _series_rows(
+    series: EventSeries,
+    *,
+    from_original: datetime | None = None,
+    starts_after: datetime | None = None,
+    pk: UUID | None = None,
+) -> list[Event]:
+    """Lock and list the live (not cancelled) dates of a series that match a filter.
+
+    Args:
+        series: The locked series.
+        from_original: Keep dates whose original start is at or after this instant.
+        starts_after: Keep dates that start after this instant.
+        pk: Keep only the date with this primary key.
+
+    Returns:
+        The locked rows, oldest original start first.
+    """
+    rows = (
+        Event.objects.select_for_update(of=("self",))
+        .filter(series=series)
+        .exclude(status=Event.Status.CANCELLED)
+    )
+    if from_original is not None:
+        rows = rows.filter(series_original_start__gte=from_original)
+    if starts_after is not None:
+        rows = rows.filter(starts_at__gt=starts_after)
+    if pk is not None:
+        rows = rows.filter(pk=pk)
+    return list(rows.order_by("series_original_start", "pk"))
+
+
+def _is_referenced(event: Event) -> bool:
+    """Tell whether anything still points at an event, so it cannot be deleted.
+
+    Args:
+        event: The Event to check.
+
+    Returns:
+        True when it has registrations (any status), discovery links, or LTI line items.
+    """
+    return (
+        event.registrations.exists()
+        or event.context_associations.exists()
+        or event.lti_line_items.exists()
+    )
+
+
+def _remove_draft(event: Event) -> bool:
+    """Delete a draft date that nobody has seen, unless a registration or LTI item points at it.
+
+    Args:
+        event: A locked draft Event.
+
+    Returns:
+        True when the row was deleted.
+    """
+    if event.registrations.exists() or event.lti_line_items.exists():
+        return False
+    event.context_associations.all().delete()
+    event.delete()
+    return True
+
+
+def _record_series(action: str, series: EventSeries, actor: User, changes: dict[str, Any]) -> None:
+    """Write the audit row for a series action.
+
+    Args:
+        action: Dotted action slug such as ``event_series.updated``.
+        series: The series the action changed.
+        actor: Acting user.
+        changes: Sanitized change summary.
+    """
+    record(
+        action,
+        series,
+        actor=actor,
+        organization=series.organization,
+        changes=changes,
+    )
+
+
+@transaction.atomic
+def create_event_series(
+    actor: User,
+    organization: Organization,
+    *,
+    rrule: str,
+    starts_at: datetime,
+    ends_at: datetime,
+    title: str,
+    event_timezone: str,
+    description: str = "",
+    category: str = Event.Category.WORKSHOP,
+    audience: str | None = None,
+    location: str = "",
+    capacity: int | None = None,
+    waitlist_enabled: bool = False,
+    waitlist_mode: str = Event.WaitlistMode.AUTO,
+    offer_hours: int = 24,
+) -> EventSeries:
+    """Create a repeating event: a series and its first dates, as drafts.
+
+    Args:
+        actor: Acting manager of the organization.
+        organization: Hosting organization.
+        rrule: Repeat rule in the supported subset.
+        starts_at: Start of the first date, with a timezone.
+        ends_at: End of the first date.
+        title: Shared title.
+        event_timezone: IANA zone the wall-clock times are read in.
+        description: Shared description.
+        category: Shared category.
+        audience: Shared audience, or None for the organization default.
+        location: Shared location.
+        capacity: Shared capacity, or None for no limit.
+        waitlist_enabled: Whether a full date takes a waitlist.
+        waitlist_mode: ``auto`` or ``offer`` for seats that open.
+        offer_hours: Hours to claim an offered seat.
+
+    Returns:
+        The new EventSeries, with its dates created.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If the organization is archived, or the rule, times or zone are unusable.
+    """
+    if organization.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived organizations cannot create events.")
+    if not can_manage_organization(actor, organization):
+        raise PermissionDenied("You cannot create events for this organization.")
+    zone = _zone_for(event_timezone)
+    parsed = _parsed_rule(rrule)
+    if ends_at <= starts_at:
+        raise ValidationError({"ends_at": "The event must end after it starts."})
+    now = timezone.now()
+    if starts_at <= now:
+        raise ValidationError({"starts_at": "The first date must be in the future."})
+    try:
+        check_start(parsed, to_local(starts_at, zone))
+    except RecurrenceError as exc:
+        raise ValidationError({"rrule": str(exc)}) from exc
+    series = EventSeries(
+        organization=organization,
+        created_by=actor,
+        rrule=str(parsed),
+        timezone=event_timezone,
+        dtstart_local=starts_at,
+        duration=ends_at - starts_at,
+        title=title,
+        description=description,
+        category=category,
+        audience=_audience_for(organization, audience),
+        location=location,
+        capacity=capacity,
+        waitlist_enabled=waitlist_enabled,
+        waitlist_mode=waitlist_mode,
+        offer_hours=offer_hours,
+    )
+    series.full_clean()
+    series.save()
+    if not _series_instants(series, parsed):
+        raise ValidationError({"rrule": "This repeat has no dates. Check the end date."})
+    _materialise(series, now)
+    _record_series(
+        "event_series.created",
+        series,
+        actor,
+        {
+            "title": title,
+            "rrule": str(parsed),
+            "occurrences": Event.objects.filter(series=series).count(),
+        },
+    )
+    return series
+
+
+@transaction.atomic
+def publish_event_series(actor: User, series: EventSeries) -> EventSeries:
+    """Publish a series: its upcoming draft dates go live and members hear about it once.
+
+    Later dates are created published. Publishing an already published series changes nothing.
+
+    Args:
+        actor: Acting manager of the organization.
+        series: The series to publish.
+
+    Returns:
+        The published EventSeries.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If the series is cancelled.
+    """
+    locked = _lock_series(actor, series.pk, active=False)
+    if locked.status == EventSeries.Status.CANCELLED:
+        raise ValidationError("Cancelled series cannot be published.")
+    if locked.published_at is not None:
+        return locked
+    now = timezone.now()
+    locked.published_at = now
+    locked.save(update_fields=["published_at", "updated_at"])
+    count = Event.objects.filter(
+        series=locked, status=Event.Status.DRAFT, starts_at__gt=now
+    ).update(
+        status=Event.Status.PUBLISHED,
+        calendar_sequence=models.F("calendar_sequence") + 1,
+        updated_at=now,
+    )
+    if count:
+        first = (
+            Event.objects.select_related("organization")
+            .filter(series=locked, status=Event.Status.PUBLISHED, starts_at__gt=now)
+            .order_by("starts_at", "pk")
+            .first()
+        )
+        if first is not None:
+            _notify_new_event(actor, first)
+    _record_series(
+        "event_series.published",
+        locked,
+        actor,
+        {"title": locked.title, "occurrences": count},
+    )
+    return locked
+
+
+@transaction.atomic
+def extend_event_series(*, now: datetime | None = None) -> int:
+    """Create the dates that series need next, for the worker to run on every pass.
+
+    Only series whose horizon ends within ``SERIES_HORIZON_LEAD`` are touched, so a pass usually
+    does one indexed lookup and nothing else.
+
+    Args:
+        now: Reference time. Defaults to the current time.
+
+    Returns:
+        Number of occurrence rows created.
+    """
+    current = now or timezone.now()
+    due = list(
+        EventSeries.objects.filter(
+            status=EventSeries.Status.ACTIVE,
+            generated_until__isnull=False,
+            generated_until__lt=current + SERIES_HORIZON_LEAD,
+        )
+        .order_by("generated_until", "pk")
+        .values_list("pk", flat=True)[:SERIES_EXTEND_BATCH]
+    )
+    created = 0
+    for series_pk in due:
+        created += _extend_one(series_pk, current)
+    return created
+
+
+@transaction.atomic
+def _extend_one(series_pk: UUID, now: datetime) -> int:
+    """Recheck one series under its lock, then create its missing dates.
+
+    Args:
+        series_pk: Primary key of the series.
+        now: Reference time.
+
+    Returns:
+        Number of occurrence rows created.
+    """
+    series = EventSeries.objects.select_for_update(of=("self",)).get(pk=series_pk)
+    if (
+        series.status != EventSeries.Status.ACTIVE
+        or series.generated_until is None
+        or series.generated_until >= now + SERIES_HORIZON_LEAD
+    ):
+        return 0
+    return _materialise(series, now)
+
+
+@transaction.atomic
+def update_event_series_occurrence(
+    actor: User, series: EventSeries, occurrence_id: UUID | None, **changes: Any
+) -> Event:
+    """Change one date only ("this event"), which detaches it from the series.
+
+    Args:
+        actor: Acting manager of the organization.
+        series: The series the date belongs to.
+        occurrence_id: Primary key of the date.
+        **changes: Event fields to change, as ``update_event`` accepts them.
+
+    Returns:
+        The updated, detached Event.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If the date is not in the series or the change is refused.
+    """
+    locked = _lock_series(actor, series.pk, active=True)
+    occurrence = _series_occurrence(locked, occurrence_id)
+    updated = update_event(actor, occurrence, **changes)
+    Event.objects.filter(pk=updated.pk).update(series_detached=True)
+    updated.series_detached = True
+    _record_series(
+        "event_series.updated",
+        locked,
+        actor,
+        {"scope": SERIES_SCOPE_THIS, "occurrence": str(updated.pk), "fields": sorted(changes)},
+    )
+    return updated
+
+
+@transaction.atomic
+def update_event_series_template(actor: User, series: EventSeries, **changes: Any) -> EventSeries:
+    """Change the shared details of every upcoming, non-detached date ("all events").
+
+    Dates that have started, cancelled dates and detached dates are not changed.
+
+    Args:
+        actor: Acting manager of the organization.
+        series: The series to change.
+        **changes: Shared fields, from ``SERIES_TEMPLATE_FIELDS``.
+
+    Returns:
+        The updated series.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If a field is not shared, a value is invalid, or a date refuses it.
+    """
+    unknown = sorted(set(changes) - SERIES_TEMPLATE_FIELDS)
+    if unknown:
+        raise ValidationError(
+            {name: "Only the shared details change for all events." for name in unknown}
+        )
+    locked = _lock_series(actor, series.pk, active=True)
+    for field, value in changes.items():
+        setattr(locked, field, value)
+    locked.full_clean()
+    locked.save()
+    updated = 0
+    if changes:
+        now = timezone.now()
+        rows = (
+            Event.objects.filter(series=locked, series_detached=False, starts_at__gt=now)
+            .exclude(status=Event.Status.CANCELLED)
+            .order_by("starts_at", "pk")
+        )
+        for row in rows:
+            update_event(actor, row, **changes)
+            updated += 1
+    _record_series(
+        "event_series.updated",
+        locked,
+        actor,
+        {"scope": SERIES_SCOPE_ALL, "fields": sorted(changes), "occurrences": updated},
+    )
+    return locked
+
+
+@transaction.atomic
+def split_event_series(
+    actor: User,
+    series: EventSeries,
+    occurrence_id: UUID | None,
+    *,
+    rrule: str | None = None,
+    starts_at: datetime | None = None,
+    ends_at: datetime | None = None,
+    event_timezone: str | None = None,
+) -> EventSeries:
+    """Change this date and every date after it by starting a new series from this date.
+
+    The old series keeps the dates before this one. The new series starts at this date's new time
+    and produces the dates after it. A later date that has registrations stays where it is when the
+    new rule does not produce a date on its day. Otherwise it moves into the new series with its
+    registrations, so no day has two events. Later dates with no registrations are deleted.
+
+    Args:
+        actor: Acting manager of the organization.
+        series: The series the date belongs to.
+        occurrence_id: Primary key of the date the change starts from. It must not have started.
+        rrule: Replacement repeat rule for the new series, or None to keep the pattern.
+        starts_at: New start for this date and the new series, or None to keep it.
+        ends_at: New end for this date, or None to keep it.
+        event_timezone: New zone for this date and the new series, or None to keep it.
+
+    Returns:
+        The new EventSeries.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If the date has started or is cancelled, or the new rule has no dates.
+    """
+    locked = _lock_series(actor, series.pk, active=True)
+    occurrence = _series_occurrence(locked, occurrence_id)
+    now = timezone.now()
+    if occurrence.status == Event.Status.CANCELLED:
+        raise ValidationError("Cancelled events are immutable.")
+    if occurrence.starts_at <= now:
+        raise ValidationError({"occurrence": "Choose a date that has not started yet."})
+    old_zone = ZoneInfo(locked.timezone)
+    old_rule = _parsed_rule(locked.rrule)
+    old_instants = _series_instants(locked, old_rule)
+    pivot = occurrence.series_original_start
+    if pivot is None:
+        raise ValidationError({"occurrence": "Choose a date that belongs to this series."})
+
+    schedule: dict[str, Any] = {}
+    if starts_at is not None:
+        schedule["starts_at"] = starts_at
+    if ends_at is not None:
+        schedule["ends_at"] = ends_at
+    if event_timezone is not None:
+        schedule["timezone"] = event_timezone
+    if schedule:
+        occurrence = update_event(actor, occurrence, **schedule)
+
+    new_zone_name = event_timezone or locked.timezone
+    new_zone = _zone_for(new_zone_name)
+    new_start = occurrence.starts_at
+    new_duration = occurrence.ends_at - occurrence.starts_at
+    if rrule is not None:
+        new_rule = _parsed_rule(rrule)
+    elif old_rule.count is not None:
+        remaining = [instant for instant in old_instants if instant >= pivot]
+        if not remaining:
+            raise ValidationError(
+                {"occurrence": "No dates follow this one. Change this event instead."}
+            )
+        new_rule = replace(old_rule, count=len(remaining))
+    else:
+        new_rule = old_rule
+    try:
+        check_start(new_rule, to_local(new_start, new_zone))
+    except RecurrenceError as exc:
+        raise ValidationError({"rrule": str(exc)}) from exc
+
+    new_series = EventSeries(
+        organization=locked.organization,
+        created_by=actor,
+        rrule=str(new_rule),
+        timezone=new_zone_name,
+        dtstart_local=new_start,
+        duration=new_duration,
+        title=locked.title,
+        description=locked.description,
+        category=locked.category,
+        audience=locked.audience,
+        location=locked.location,
+        capacity=locked.capacity,
+        waitlist_enabled=locked.waitlist_enabled,
+        waitlist_mode=locked.waitlist_mode,
+        offer_hours=locked.offer_hours,
+        published_at=locked.published_at,
+    )
+    new_series.save()
+    new_instants = _series_instants(new_series, new_rule)
+    if not new_instants:
+        raise ValidationError({"rrule": "This repeat has no dates from this one onwards."})
+
+    locked.rrule = str(
+        replace(old_rule, count=None, until=to_local(pivot, old_zone) - timedelta(seconds=1))
+    )
+    locked.generated_until = None
+    locked.save(update_fields=["rrule", "generated_until", "updated_at"])
+
+    dates = {to_local(instant, new_zone).date(): instant for instant in new_instants}
+    for row in _series_rows(locked, from_original=pivot):
+        target = dates.get(to_local(row.series_original_start, old_zone).date())
+        if target is None:
+            if row.pk == occurrence.pk or _is_referenced(row):
+                Event.objects.filter(pk=row.pk).update(series_detached=True)
+            else:
+                row.delete()
+            continue
+        target_end = target + new_duration
+        if row.starts_at != target or row.ends_at != target_end or row.timezone != new_zone_name:
+            update_event(actor, row, starts_at=target, ends_at=target_end, timezone=new_zone_name)
+        Event.objects.filter(pk=row.pk).update(
+            series=new_series,
+            series_original_start=target,
+            series_detached=False,
+        )
+
+    _materialise(new_series, now)
+    _record_series(
+        "event_series.updated",
+        locked,
+        actor,
+        {
+            "scope": SERIES_SCOPE_FOLLOWING,
+            "occurrence": str(occurrence.pk),
+            "new_series": str(new_series.pk),
+            "rrule": str(new_rule),
+        },
+    )
+    return new_series
+
+
+@transaction.atomic
+def cancel_event_series(
+    actor: User,
+    series: EventSeries,
+    *,
+    scope: str,
+    occurrence_id: UUID | None = None,
+) -> EventSeries:
+    """Cancel one date, this date and later ones, or the whole series.
+
+    Published dates are cancelled through ``cancel_event``, so registrants are notified. Draft dates
+    have no audience yet, so they are deleted. Dates that started before the cut are not touched.
+
+    Args:
+        actor: Acting manager of the organization.
+        series: The series to cancel from.
+        scope: ``this``, ``following`` or ``all``.
+        occurrence_id: Primary key of the date for ``this`` and ``following``.
+
+    Returns:
+        The series after the cancel.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the organization.
+        ValidationError: If the scope or date is invalid.
+    """
+    if scope not in SERIES_SCOPES:
+        raise ValidationError({"scope": "Choose this event, this and following, or all events."})
+    locked = _lock_series(actor, series.pk, active=False)
+    now = timezone.now()
+    if scope == SERIES_SCOPE_ALL:
+        if locked.status == EventSeries.Status.CANCELLED:
+            return locked
+        rows = _series_rows(locked, starts_after=now)
+        locked.status = EventSeries.Status.CANCELLED
+        locked.generated_until = None
+        locked.save(update_fields=["status", "generated_until", "updated_at"])
+    else:
+        occurrence = _series_occurrence(locked, occurrence_id)
+        if scope == SERIES_SCOPE_THIS:
+            rows = _series_rows(locked, pk=occurrence.pk)
+        else:
+            pivot = occurrence.series_original_start
+            old_zone = ZoneInfo(locked.timezone)
+            old_rule = _parsed_rule(locked.rrule)
+            locked.rrule = str(
+                replace(
+                    old_rule, count=None, until=to_local(pivot, old_zone) - timedelta(seconds=1)
+                )
+            )
+            locked.generated_until = None
+            locked.save(update_fields=["rrule", "generated_until", "updated_at"])
+            rows = _series_rows(locked, from_original=pivot)
+
+    cancelled = 0
+    removed = 0
+    for row in rows:
+        if row.status == Event.Status.DRAFT:
+            if _remove_draft(row):
+                removed += 1
+        else:
+            cancel_event(actor, row)
+            cancelled += 1
+    _record_series(
+        "event_series.cancelled",
+        locked,
+        actor,
+        {
+            "scope": scope,
+            "occurrence": str(occurrence_id) if occurrence_id else "",
+            "cancelled": cancelled,
+            "removed": removed,
+        },
+    )
+    return locked
