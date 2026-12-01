@@ -51,6 +51,7 @@ from engage.organizations.models import (
     Announcement,
     ContextOrganization,
     Membership,
+    OfficerPosition,
     Organization,
 )
 
@@ -252,6 +253,15 @@ class Command(BaseCommand):
                     "created_by": officer,
                 },
             )
+            president, _ = OfficerPosition.objects.update_or_create(
+                organization=robotics,
+                title="President",
+                defaults={
+                    "sort": 1,
+                    "is_primary_contact": True,
+                    "handover_notes": "Book the rover field day with facilities two weeks ahead.",
+                },
+            )
             Membership.objects.update_or_create(
                 organization=robotics,
                 user=officer,
@@ -259,6 +269,7 @@ class Command(BaseCommand):
                     "role": Membership.Role.OFFICER,
                     "state": Membership.State.ACTIVE,
                     "officer_title": "President",
+                    "position": president,
                 },
             )
 
@@ -535,6 +546,7 @@ class Command(BaseCommand):
         # a pointer that the club's delete clears.
         Announcement.objects.filter(organization__in=demo_org_pks).delete()
         MediaAsset.objects.filter(organization__in=demo_org_pks).delete()
+        OfficerPosition.objects.filter(organization__in=demo_org_pks).delete()
         # Clubs and program spaces go after everything they protect. A real member, event,
         # registration or association still attached to one raises ProtectedError here.
         Organization.objects.filter(pk__in=demo_org_pks).delete()
