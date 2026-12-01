@@ -34,7 +34,7 @@ make demo-down
 ```
 
 This is `docker compose -f compose.demo.yml down -v`. It stops the containers and deletes the demo
-database, the uploaded images, and the generated keys. The next `make demo` starts from fresh data.
+database, the uploaded images, and the generated keys. The next `make demo` starts from fresh data. The demo dates are set when the data is first created, so a reset also brings the upcoming events up to date.
 
 ## How it works
 
