@@ -587,12 +587,17 @@ def subscribe_device(
                     "user_agent": user_agent[:255],
                 },
             )
-            newest = list(
+            # The device just stored always stays. Its row can be old when it moved from another
+            # learner, so it is kept by pk rather than ranked by created_at.
+            newest_others = list(
                 PushSubscription.objects.filter(user=user)
+                .exclude(pk=subscription.pk)
                 .order_by("-created_at", "-pk")
-                .values_list("pk", flat=True)[:MAX_PUSH_DEVICES_PER_USER]
+                .values_list("pk", flat=True)[: MAX_PUSH_DEVICES_PER_USER - 1]
             )
-            PushSubscription.objects.filter(user=user).exclude(pk__in=newest).delete()
+            PushSubscription.objects.filter(user=user).exclude(
+                pk__in=[subscription.pk, *newest_others]
+            ).delete()
             return subscription
 
     try:

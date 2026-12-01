@@ -496,6 +496,27 @@ def test_a_learner_keeps_at_most_ten_devices_and_the_oldest_is_evicted(
     assert PushSubscription.objects.filter(user=other_learner).count() == 3
 
 
+def test_a_device_moved_to_a_learner_with_a_full_list_is_kept(
+    learner: User, other_learner: User, vapid: None
+) -> None:
+    """The device just subscribed survives the cap, even when its row is the oldest in the table.
+
+    Args:
+        learner: The learner whose device list is full.
+        other_learner: The learner who first subscribed the shared device.
+        vapid: Turns the configuration on.
+    """
+    shared = "https://fcm.googleapis.com/fcm/send/shared"
+    _subscribe(other_learner, shared)
+    for index in range(10):
+        _subscribe(learner, f"https://fcm.googleapis.com/fcm/send/mine-{index}")
+    _subscribe(learner, shared)
+    kept = set(PushSubscription.objects.filter(user=learner).values_list("endpoint", flat=True))
+    assert shared in kept
+    assert len(kept) == 10
+    assert "https://fcm.googleapis.com/fcm/send/mine-0" not in kept
+
+
 def test_a_device_that_signs_in_as_someone_else_moves_to_that_learner(
     learner: User, other_learner: User, vapid: None
 ) -> None:
