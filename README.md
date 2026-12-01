@@ -280,7 +280,8 @@ All settings are driven via environment variables.
 | `ENGAGE_TRUSTED_PROXY_COUNT` | Integer | `1` | Number of reverse proxies that append to `X-Forwarded-For`; must be at least `1`, validated at startup. Used only when `ENGAGE_TRUST_PROXY=1`: the client address is the entry this many places from the right. If the header has fewer entries than this count, the connection address (`REMOTE_ADDR`) is used instead. API throttles and auth rate limits use the same client resolution, so both identify a client the same way. DRF `NUM_PROXIES` is not used for this. |
 | `ENGAGE_ALLOW_INSECURE_DEV` | Boolean | `0` | Dev-only safety latch. Allows built-in placeholder secrets only when paired with `DJANGO_DEBUG=1`. Strictly blocked in production. |
 | `ENGAGE_INSECURE_LOCAL` | Boolean | `0` | Development/local-only flag letting session, CSRF, and LTI correlation cookies omit `Secure` over plain `http://` when `DJANGO_DEBUG=0` (for example, plain-HTTP local Tutor). Also adds `http://` entries to auto-generated `CSRF_TRUSTED_ORIGINS` and drops LTI correlation cookies from `SameSite=None` to `SameSite=Lax` (requiring LMS and Engage to be same-site). Refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`; warned by `engage_doctor`. |
-| `ENGAGE_SECRETS_KEY` | Fernet key(s) | none; **required** | Encrypts event check-in PINs and room-code secrets, and the connector and login-provider secrets kept in the database (the Moodle connect wizard stores its web-service token and OAuth client secret this way). `engage_doctor` fails while it is unset or invalid, and check-in refuses until it is set. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Tutor generates it on `tutor config save`. A comma-separated list rotates keys: the first encrypts, all decrypt. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up with the database**: without it the stored secrets cannot be read. |
+| `ENGAGE_SECRETS_KEY` | Fernet key(s) | none; **required** | Encrypts event check-in PINs and room-code secrets, and the connector and login-provider secrets kept in the database (the Moodle connect wizard stores its web-service token and OAuth client secret this way). Personal calendar feed links are kept encrypted too, so My activity can show them again; without the key, a new link is shown once only. `engage_doctor` fails while it is unset or invalid, and check-in refuses until it is set. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Tutor generates it on `tutor config save`. A comma-separated list rotates keys: the first encrypts, all decrypt. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up with the database**: without it the stored secrets cannot be read. |
+| `ENGAGE_PUBLIC_CALENDAR` | Boolean | `0` | Serves campus-wide and per-club calendar feeds with no sign-in: `GET /api/v1/calendar/campus.ics` and `GET /api/v1/calendar/clubs/<slug or id>.ics`. They list only published, campus-audience events of listed clubs that have not ended, and cache for five minutes. Off returns `404`. Anyone with a URL can read these events, so enable it only when the institution wants them public. |
 | `ENGAGE_CACHE_URL` | String | `""` | Optional `redis://` or `rediss://` cache URL. When set, configures Django's `RedisCache` backend (takes precedence over `ENGAGE_CACHE_DIR`). |
 | `ENGAGE_CACHE_DIR` | Path | `""` | Optional directory path for Django's `FileBasedCache` (`MAX_ENTRIES=10000`). Must be an absolute path without `..` segments, not a symlink, owned by the running UID, and restricted to mode `0700` (no group/world permissions). When neither `ENGAGE_CACHE_URL` nor `ENGAGE_CACHE_DIR` is set and `DJANGO_DEBUG=0`, Engage defaults to `DatabaseCache` (`engage_cache`, created by `manage.py createcachetable`); under `DJANGO_DEBUG=1`, it uses `LocMemCache`. |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
@@ -358,7 +359,7 @@ Login providers configured via Django admin, `engage_seed`, or the Moodle Connec
 | `ENGAGE_THROTTLE_AUTH_LOGIN` | String | `300/min` | Per-client limit on every `GET /auth/login/<provider_id>/` request. The client is the IPv4 address or the IPv6 /64 prefix (see `ENGAGE_TRUSTED_PROXY_COUNT`). |
 | `ENGAGE_THROTTLE_AUTH_CALLBACK` | String | `60/min` | Per-client budget of **failed** `GET /auth/callback/<provider_id>/` attempts. A sign-in that completes does not count. A 4xx response or an unhandled exception counts; a 5xx does not. Once the budget is spent, callbacks from that client get `429` with `Retry-After` until the window resets, except a callback whose `state` belongs to a live sign-in attempt that this browser started. Such a callback is admitted at most twice per attempt, and its failures still count. An IdP cancellation (`?error=`) on that attempt does not count and consumes the attempt. |
 | `ENGAGE_THROTTLE_SAML_ACS` | String | `60/min` | Per-client budget of **failed** `POST /auth/saml/acs/<provider_id>/` attempts, counted the same way as `ENGAGE_THROTTLE_AUTH_CALLBACK`, including the exception for a live sign-in attempt bound to this browser's flow cookie. |
-| `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. |
+| `ENGAGE_THROTTLE_CALENDAR_FEED` | String | `60/min` | Per-token (SHA-256 of `?token=`, or IP fallback) rate limit on `GET /api/v1/me/calendar.ics`. The public feeds (`ENGAGE_PUBLIC_CALENDAR`) use the same budget per client IP. |
 | `ENGAGE_THROTTLE_EXPORT` | String | `5/hour` | Rate limit for attendance CSV exports (`GET /api/v1/events/<id>/attendance.csv`) and personal data exports (`GET /api/v1/me/export/`). |
 
 Image uploads (`POST /api/v1/media/`) use a fixed scope, `media_upload`, of `20/hour` per client, set in `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]`.
@@ -648,6 +649,39 @@ display_name,registration_status,checked_in_at,voided
 `GET /api/v1/courses/<course-id>/attendance-summary/` returns registered and attended counts for each event in the course space. It is open to global staff and officers of the course space. Group and program space events are not included.
 
 ---
+
+### Calendar feeds and access logs
+
+Students subscribe with a personal link, `GET /api/v1/me/calendar.ics?token=...`. The token is a bearer credential. My activity shows the link to its owner, resets it, and turns it off with `POST /api/v1/me/calendar-token/revoke/`; the old URL then returns `401`. Google Calendar and Outlook fetch subscribed feeds from their own servers, so they see the token too, and turning the link off stops them.
+
+With `ENGAGE_PUBLIC_CALENDAR=1`, `GET /api/v1/calendar/campus.ics` and `GET /api/v1/calendar/clubs/<slug or id>.ics` serve public events without a sign-in. Drafts, cancelled events, members-only events and events of unlisted clubs never appear there.
+
+Reverse proxies log the full request URL by default, which writes the token into access logs. Redact the query string for Engage. With Caddy, filter `token` out of the log:
+
+```caddyfile
+engage.example.edu {
+    log {
+        output file /var/log/caddy/engage-access.log
+        format filter {
+            request>uri query {
+                replace token REDACTED
+            }
+            wrap json
+        }
+    }
+    reverse_proxy engage:8000
+}
+```
+
+With nginx, log the path (`$uri`) instead of the request line, which has no query string:
+
+```nginx
+log_format engage_redacted '$remote_addr - [$time_local] "$request_method $uri $server_protocol" '
+                           '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+access_log /var/log/nginx/engage-access.log engage_redacted;
+```
+
+The nginx format drops query strings from every request, not only the feed. The error log can still show a request line for some errors, so review it too. The Tutor plugin does not change Tutor's Caddy proxy, so a Tutor install needs the same filter added to its Caddy configuration.
 
 ## Operations & Maintenance Runbook
 
