@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -127,6 +128,9 @@ def enqueue(
 def recover_hung_jobs(*, now: datetime | None = None) -> int:
     """Requeue or fail ``Job`` rows stuck in ``RUNNING`` for at least 30 minutes.
 
+    A job that is failed here for good runs its kind's final-failure hook once the change commits,
+    exactly as a job that fails in the worker does.
+
     Args:
         now: Optional reference timestamp.
 
@@ -163,6 +167,11 @@ def recover_hung_jobs(*, now: datetime | None = None) -> int:
                         "claimed_by",
                         "updated_at",
                     ]
+                )
+                transaction.on_commit(
+                    functools.partial(
+                        _run_final_failure_hook, hung_job.kind, dict(hung_job.payload)
+                    )
                 )
             else:
                 hung_job.status = Job.Status.QUEUED

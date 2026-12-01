@@ -202,6 +202,56 @@ def test_job_exponential_backoff_and_max_attempts() -> None:
 
 
 @pytest.mark.django_db
+def test_recover_hung_jobs_runs_the_final_failure_hook_for_each_job_it_fails(
+    django_capture_on_commit_callbacks: Any,
+) -> None:
+    """A hung job with no attempts left is failed for good, so its kind's final-failure hook runs.
+
+    A job it only requeues does not run the hook. Each hook gets its own job's payload.
+    """
+    kind = "test.hung_final_hook"
+    hooked: list[dict[str, Any]] = []
+    register_handler(kind, lambda _payload: None, on_final_failure=hooked.append)
+    try:
+        now = timezone.now()
+        Job.objects.create(
+            kind=kind,
+            payload={"n": 1},
+            status=Job.Status.RUNNING,
+            attempts=4,
+            max_attempts=5,
+            claimed_at=now - timedelta(minutes=31),
+            claimed_by="w1",
+        )
+        Job.objects.create(
+            kind=kind,
+            payload={"n": 2},
+            status=Job.Status.RUNNING,
+            attempts=4,
+            max_attempts=5,
+            claimed_at=now - timedelta(minutes=32),
+            claimed_by="w2",
+        )
+        Job.objects.create(
+            kind=kind,
+            payload={"n": 3},
+            status=Job.Status.RUNNING,
+            attempts=1,
+            max_attempts=5,
+            claimed_at=now - timedelta(minutes=33),
+            claimed_by="w3",
+        )
+
+        with django_capture_on_commit_callbacks(execute=True):
+            recovered = recover_hung_jobs(now=now)
+
+        assert recovered == 3
+        assert hooked == [{"n": 2}, {"n": 1}]
+    finally:
+        unregister_handler(kind)
+
+
+@pytest.mark.django_db
 def test_recover_hung_jobs() -> None:
     now = timezone.now()
     fresh = Job.objects.create(
