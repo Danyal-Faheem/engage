@@ -3119,6 +3119,72 @@ Tests and tooling:
 
 ---
 
+## Phase D (post-implementation) — BUILT on local branch `phase-d` (2026-12-01)
+
+**Goal:** Ship the post-Phase-C club governance and event approval features on a local branch. Not
+pushed; no CI run and no tags. Code at `da7e278` (75 commits on top of phase C `44f523c`).
+
+### Features
+
+- **D1 Terms:** academic terms with inclusive dates, managed in admin.
+- **D2 Club registration and renewal:** students apply to start a club, founders confirm, staff review; renewal windows and a grace period, after which a club goes inactive with its data kept.
+- **D3 Officer positions and terms:** positions with unique titles; officers appointed to terms through the appoint-officer API; term end demotes officers and digests clubs with no officers to staff.
+- **D4 Event questions and waivers:** RSVP questions (text, choices, agreements with waiver text) answered at RSVP and shown on the roster; answers purged after `ENGAGE_EVENT_ANSWER_RETENTION_DAYS`.
+- **D5 Event approval and co-hosting:** `ENGAGE_EVENT_APPROVAL` sends officer-published events to a staff review queue; an active listed club can co-host an event.
+
+### Decisions (owner can veto)
+
+- Approval mode is `none`, `campus_audience` or `all`. Staff publishing always skips review, and a mode change applies to later publishes only. Series dates are reviewed per date, with one notice per series.
+- A review carries the reviewer's `expected_updated_at`. Co-host and question edits count as event edits, so an older queue stamp is refused.
+- Co-host officers can edit, publish, check in, see the roster and export. Only the hosting club's officers cancel, change co-hosts or run series operations. There is no accept step for co-hosts (cut).
+- Renewal grace counts from the later of the term start and the window opening. A club created during a term counts as registered for it.
+- Founders are added by exact email, so the lookup reveals whether an account exists. Adds are limited to 30 per hour per user (`club_founder` scope, `service/src/engage/project/settings.py`).
+- Term overlap is checked in `Term.clean` (admin only, no database exclusion constraint). Positions are for clubs only, and titles are unique case-insensitively.
+- After anyone answers a question, only `sort` and `required` can change, and deletes are refused.
+- Staff can seat officers and members in an inactive club and reactivate it, which writes an approved renewal for the current term.
+
+### Review fixes (club lane, before the gate)
+
+- Late renewal no longer re-lapses. The founder minimum is rechecked at approval. Erasure declines pending applications. Club term rules skip course spaces.
+
+### Upgrade caveat
+
+- `organizations/0010` adds partial unique constraints on open application names and slugs (statuses `draft`, `submitted`, `changes_requested`). It fails if duplicates already exist. The feature is unreleased, so none are expected, but check before upgrading any install that ran this branch.
+
+### Verification receipts (2026-12-01, at `da7e278`)
+
+- Fix `da7e278` (`fix: count co-host and question changes as event edits for review`): the two new regression tests in `test_event_review.py` failed before the fix (the stale approval returned 200) and pass after it.
+- `make lint` exit 0; `make typecheck` exit 0 (244 files); `make test` (SQLite) exit 0: `2605 passed, 51 skipped`.
+- `make test-postgres` on a fresh PostgreSQL 16 container: first run failed (`make` Error 1), `1 failed, 2655 passed`. The failure was `test_authenticated_pushes_are_rate_limited` (see follow-ups). Identical rerun exit 0: `2656 passed`.
+- `make frontend-qa` exit 0 (Biome, `tsc`, Vitest `414` tests in 28 files, `vite build`); `make frontend-api-check` exit 0; `uv lock --check` exit 0; `makemigrations --check --dry-run` exit 0 (`No changes detected`); `make tutor-plugin` exit 0.
+- Upgrade from release candidate `2b6efcb` to HEAD on a fresh PostgreSQL 16 database, through the wrapper pointed at the phase D worktree: every seeded count unchanged (users 8, organizations 4, memberships 17, events 7, registrations 2, attendance 1) and `migrate --check` passed.
+- Playwright Chromium, four shards: `236 passed`, `2 skipped` (the two approval-only tests, which run only with approval on), no failures. Approval spec with `ENGAGE_E2E_EVENT_APPROVAL=all`: `3 passed`. No snapshot was regenerated.
+- WebKit, four shards (report only): `175 passed`, `63 skipped` by design (visual baselines 56, approval 3, waitlist 2, questions 1, series 1), no failures.
+
+### Follow-ups (not fixed)
+
+Events and questions:
+- A required question added after RSVPs is not asked of existing registrants. Owner decision pending.
+- Question validation errors on event create come back as flat keys without the question index. `EventQuestion.options` is typed `unknown` in the OpenAPI schema. The roster endpoint is annotated with `EventDetail`, and the frontend hand-types the answers.
+- No browser test covers waitlist-with-questions or per-question server errors. The visual and axe runs never render the question editor, the RSVP sheet or roster answers.
+- Co-host officers of members-only events can RSVP and self check in, a side effect of manager visibility. Decide whether that is intended.
+- Cut: re-review of time or place after approval; staff are not notified of new submissions.
+- A worker crash between demotion and the digest loses the staff notice. The privacy export omits seat fields.
+- `test_course_space_constant_queries` seeds 40 rows for course 2, not 50, to stay within SQLite's 999-parameter cap. A per-row query would still show as 30 extra queries.
+
+Clubs:
+- No browser appointment UI. Positions and terms are set only through the appoint-officer API.
+- No guard against staff approving their own application. No founder removal. No staff notice on new submissions. The founder lookup still reveals account existence, within its 30-per-hour limit.
+- No constitution upload, no pre-grace reminders, and "officers confirmed" appears only in the audit log. There is no successor or handover flow. Inactive clubs are not told when the next window opens.
+- Club visual baselines include a "1 new" bell badge from the seed `new_event` notice (seed drift).
+
+Tests and tooling:
+- `test_authenticated_pushes_are_rate_limited` (LTI connect, not phase D code) failed once in the first PostgreSQL run, at `service/tests/test_platform_connect.py:364`, with `assert 401 == 200` on the third authenticated push. It passed on an identical rerun and in 30 of 30 isolated runs. The cause is not found. The test patches the process-wide `time.time`; the next step is to log the `ConnectError` code when it fails.
+- `npm install` reports one moderate npm audit finding. It is not triaged in this gate.
+- `service/scripts/verify_upgrade.py` still defaults to a pre-Stage-6 baseline (phase C follow-up).
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
 **R1 — Course-aware layer.** DONE as **Stage 6** above.
