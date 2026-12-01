@@ -2,9 +2,10 @@
  * The single "Manage club" menu on a club profile: Edit club for officers, Archive club for staff.
  */
 
-import { Archive, ChevronDown, Pencil, Settings2 } from "lucide-react";
+import { Archive, ChartNoAxesColumn, ChevronDown, Pencil, Settings2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type React from "react";
+import { Link } from "react-router-dom";
 import { quickSpring, tapScale } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 import { useMenu } from "../shell/useMenu";
@@ -15,6 +16,8 @@ export interface ClubManageMenuProps {
   canEdit: boolean;
   /** Show Archive club (staff only). */
   canArchive: boolean;
+  /** Link to the club's reports. Omit it when the viewer may not read them. */
+  reportsHref?: string;
   onEdit: () => void;
   onArchive: () => void;
 }
@@ -32,11 +35,12 @@ const ITEM =
 export const ClubManageMenu: React.FC<ClubManageMenuProps> = ({
   canEdit,
   canArchive,
+  reportsHref,
   onEdit,
   onArchive,
 }) => {
   const menu = useMenu();
-  if (!canEdit && !canArchive) return null;
+  if (!canEdit && !canArchive && !reportsHref) return null;
 
   const choose = (action: () => void) => () => {
     menu.close();
@@ -81,6 +85,17 @@ export const ClubManageMenu: React.FC<ClubManageMenuProps> = ({
             transition={quickSpring}
             className="absolute right-0 top-full z-40 mt-2 w-52 origin-top-right rounded-card border border-border bg-surface-raised p-1.5 shadow-2"
           >
+            {reportsHref && (
+              <Link
+                to={reportsHref}
+                role="menuitem"
+                onClick={menu.close}
+                className={cn(ITEM, "text-text")}
+              >
+                <ChartNoAxesColumn className="size-4" aria-hidden="true" />
+                Reports
+              </Link>
+            )}
             {canEdit && (
               <button
                 type="button"

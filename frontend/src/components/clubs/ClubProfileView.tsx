@@ -211,6 +211,7 @@ export const ClubProfileView: React.FC = () => {
             <ClubManageMenu
               canEdit={isOfficer}
               canArchive={isStaff}
+              reportsHref={isOfficer ? `/clubs/${organization.slug}/reports` : undefined}
               onEdit={() => setEditingOrg(organization)}
               onArchive={() => setIsArchiveModalOpen(true)}
             />

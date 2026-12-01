@@ -17,6 +17,7 @@ import {
 import { LoginPage } from "./components/auth/LoginPage";
 import { ClubDirectory } from "./components/clubs/ClubDirectory";
 import { ClubProfileView } from "./components/clubs/ClubProfileView";
+import { ClubReportsPage } from "./components/clubs/ClubReportsPage";
 import { CourseContextHome } from "./components/clubs/CourseContextHome";
 import { StartClubPage } from "./components/clubs/StartClubPage";
 import { AccessibilityPage } from "./components/common/AccessibilityPage";
@@ -34,6 +35,7 @@ import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
 import { EventReviewPage } from "./components/manage/EventReviewPage";
 import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
+import { ReportsPage } from "./components/manage/ReportsPage";
 import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
 import { useAuth } from "./hooks/useAuth";
@@ -120,6 +122,7 @@ export default function App() {
                 {/* Global Campus Directory & Events */}
                 <Route path="/" element={<ClubDirectory />} />
                 <Route path="/clubs/:slug" element={<ClubProfileView />} />
+                <Route path="/clubs/:slug/reports" element={<ClubReportsPage />} />
                 <Route path="/club-applications/new" element={<StartClubPage />} />
                 <Route path="/club-applications/:applicationId" element={<StartClubPage />} />
                 <Route
@@ -151,6 +154,14 @@ export default function App() {
                   element={
                     <RequireStaff>
                       <EventReviewPage />
+                    </RequireStaff>
+                  }
+                />
+                <Route
+                  path="/manage/reports"
+                  element={
+                    <RequireStaff>
+                      <ReportsPage />
                     </RequireStaff>
                   }
                 />
