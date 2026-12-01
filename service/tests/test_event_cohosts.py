@@ -413,9 +413,10 @@ def test_co_host_officers_hear_the_review_decision(
     publish_event(host_officer, event)
     _add(_client(host_officer), event, co_club)
 
+    event.refresh_from_db()
     _client(staff).post(
         f"/api/v1/events/{event.pk}/review/",
-        {"decision": "approved"},
+        {"decision": "approved", "expected_updated_at": event.updated_at.isoformat()},
         format="json",
     )
 

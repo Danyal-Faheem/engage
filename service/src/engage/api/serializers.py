@@ -710,6 +710,10 @@ class EventReviewRequestSerializer(serializers.Serializer[dict[str, Any]]):
     comment = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=REVIEW_COMMENT_MAX
     )
+    expected_updated_at = serializers.DateTimeField(
+        help_text="The event's updated_at as the review queue showed it, so the reviewer "
+        "decides only on what they saw."
+    )
 
 
 class EventDetailSerializer(EventViewerSerializer):

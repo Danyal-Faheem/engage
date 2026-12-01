@@ -38,8 +38,12 @@ export const EventReviewPage: React.FC = () => {
     setCommentError(null);
   };
 
+  // Each decision carries the version the row showed, so the server refuses one made on stale data.
   const approve = (item: EventReviewQueueItem) => {
-    review.mutate({ eventId: item.id, body: { decision: "approved", comment: "" } });
+    review.mutate({
+      eventId: item.id,
+      body: { decision: "approved", comment: "", expected_updated_at: item.updated_at },
+    });
   };
 
   const sendBack = () => {
@@ -50,7 +54,14 @@ export const EventReviewPage: React.FC = () => {
       return;
     }
     review.mutate(
-      { eventId: changing.id, body: { decision: "changes_requested", comment: text } },
+      {
+        eventId: changing.id,
+        body: {
+          decision: "changes_requested",
+          comment: text,
+          expected_updated_at: changing.updated_at,
+        },
+      },
       { onSuccess: closeChanges },
     );
   };

@@ -3254,6 +3254,7 @@ class EventViewSet(viewsets.ModelViewSet):
             event,
             decision=body.validated_data["decision"],
             comment=body.validated_data["comment"],
+            expected_updated_at=body.validated_data["expected_updated_at"],
         )
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data

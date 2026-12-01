@@ -3229,6 +3229,11 @@ export interface components {
       decision: components["schemas"]["EventReviewDecisionEnum"];
       /** @default  */
       comment: string;
+      /**
+       * Format: date-time
+       * @description The event's updated_at as the review queue showed it, so the reviewer decides only on what they saw.
+       */
+      expected_updated_at: string;
     };
     /** @description A reviewer's decision as the officers who run the event see it. The reviewer is not named. */
     EventReviewSummary: {

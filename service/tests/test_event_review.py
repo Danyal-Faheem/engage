@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -106,11 +106,21 @@ def _client(user: User) -> APIClient:
     return client
 
 
+def _seen_at(event: Event) -> datetime:
+    """Return the event's current ``updated_at``, as a reviewer who has just loaded it sees it."""
+    event.refresh_from_db()
+    return event.updated_at
+
+
 def _review(client: APIClient, event: Event, decision: str, comment: str = "") -> Any:
-    """Post a review decision for ``event``."""
+    """Post a review decision for ``event``, on the version the reviewer currently sees."""
     return client.post(
         f"/api/v1/events/{event.pk}/review/",
-        {"decision": decision, "comment": comment},
+        {
+            "decision": decision,
+            "comment": comment,
+            "expected_updated_at": _seen_at(event).isoformat(),
+        },
         format="json",
     )
 
@@ -118,6 +128,21 @@ def _review(client: APIClient, event: Event, decision: str, comment: str = "") -
 def _fanout_jobs() -> int:
     """Count queued new-event notices."""
     return Job.objects.filter(kind=NEW_EVENT_FANOUT_JOB).count()
+
+
+def _queue_stamp(client: APIClient, event: Event) -> str:
+    """Return the ``updated_at`` the review queue shows for ``event``, as the reviewer saw it."""
+    rows = client.get(QUEUE).json()
+    return next(row["updated_at"] for row in rows if row["id"] == str(event.pk))
+
+
+def _review_as_seen(client: APIClient, event: Event, decision: str, seen: str) -> Any:
+    """Post a decision made from a queue row whose ``updated_at`` was ``seen``."""
+    return client.post(
+        f"/api/v1/events/{event.pk}/review/",
+        {"decision": decision, "comment": "", "expected_updated_at": seen},
+        format="json",
+    )
 
 
 def _review_notices(user: User) -> list[Notification]:
@@ -179,12 +204,56 @@ def test_only_a_waiting_event_can_be_withdrawn(
     """Members never see a waiting event, and a published or draft one cannot be withdrawn."""
     assert _client(member).post(f"/api/v1/events/{waiting.pk}/withdraw/").status_code == 404
 
-    review_event(staff, waiting, decision=EventReview.Decision.APPROVED)
+    review_event(
+        staff,
+        waiting,
+        decision=EventReview.Decision.APPROVED,
+        expected_updated_at=_seen_at(waiting),
+    )
     refused = _client(officer).post(f"/api/v1/events/{waiting.pk}/withdraw/")
     assert refused.status_code == 400
     assert "waiting for review" in str(refused.json())
     waiting.refresh_from_db()
     assert waiting.status == Event.Status.PUBLISHED
+
+
+def test_an_edit_made_after_the_queue_loaded_blocks_the_approval(
+    staff: User, officer: User, waiting: Event
+) -> None:
+    """Staff approve what they saw. An officer's edit since the queue loaded must be reloaded."""
+    seen = _queue_stamp(_client(staff), waiting)
+    edit = _client(officer).patch(
+        f"/api/v1/events/{waiting.pk}/", {"title": "Something else"}, format="json"
+    )
+    assert edit.status_code == 200
+
+    stale = _review_as_seen(_client(staff), waiting, "approved", seen)
+
+    assert stale.status_code == 400
+    assert "This event changed since you opened it. Reload the queue." in str(stale.json())
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PENDING_REVIEW
+    assert waiting.title == "Something else"
+    assert EventReview.objects.count() == 0
+
+    fresh = _queue_stamp(_client(staff), waiting)
+    approved = _review_as_seen(_client(staff), waiting, "approved", fresh)
+    assert approved.status_code == 200
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PUBLISHED
+
+
+def test_a_review_must_say_which_version_was_seen(staff: User, waiting: Event) -> None:
+    """Without the queue's stamp the decision is refused, so nothing is approved blind."""
+    response = _client(staff).post(
+        f"/api/v1/events/{waiting.pk}/review/",
+        {"decision": "approved", "comment": ""},
+        format="json",
+    )
+
+    assert response.status_code == 400
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PENDING_REVIEW
 
 
 def test_queue_lists_only_events_waiting_for_review(
@@ -293,12 +362,19 @@ def test_a_published_event_cannot_be_reviewed(staff: User, club: Organization) -
     )
 
     with pytest.raises(ValidationError, match="not waiting for review"):
-        review_event(staff, live, decision=EventReview.Decision.APPROVED)
+        review_event(
+            staff, live, decision=EventReview.Decision.APPROVED, expected_updated_at=_seen_at(live)
+        )
 
 
 def test_the_reviewer_is_part_of_the_privacy_export(staff: User, waiting: Event) -> None:
     """A reviewer's decisions appear in their own personal data export."""
-    review = review_event(staff, waiting, decision=EventReview.Decision.APPROVED)
+    review = review_event(
+        staff,
+        waiting,
+        decision=EventReview.Decision.APPROVED,
+        expected_updated_at=_seen_at(waiting),
+    )
 
     exported = export_user_data(staff)
 
@@ -313,9 +389,22 @@ def test_concurrent_approvals_record_one_decision_and_queue_one_notice(
     if connection.vendor != "postgresql":
         pytest.skip("requires PostgreSQL row-lock semantics")
 
+    seen = _seen_at(waiting)
     outcomes = race(
-        partial(review_event, staff, waiting, decision=EventReview.Decision.APPROVED),
-        partial(review_event, other_staff, waiting, decision=EventReview.Decision.APPROVED),
+        partial(
+            review_event,
+            staff,
+            waiting,
+            decision=EventReview.Decision.APPROVED,
+            expected_updated_at=seen,
+        ),
+        partial(
+            review_event,
+            other_staff,
+            waiting,
+            decision=EventReview.Decision.APPROVED,
+            expected_updated_at=seen,
+        ),
     )
 
     assert sum(outcome is None for outcome in outcomes) == 1
@@ -358,7 +447,11 @@ def test_a_series_date_sent_back_is_resubmitted_on_its_own(
     first = Event.objects.filter(series=waiting_series).order_by("starts_at").first()
     assert first is not None
     review_event(
-        staff, first, decision=EventReview.Decision.CHANGES_REQUESTED, comment="Fix the room."
+        staff,
+        first,
+        decision=EventReview.Decision.CHANGES_REQUESTED,
+        comment="Fix the room.",
+        expected_updated_at=_seen_at(first),
     )
     first.refresh_from_db()
     assert first.status == Event.Status.DRAFT
@@ -378,8 +471,12 @@ def test_approving_several_dates_of_a_series_queues_one_notice(
     """Members hear about a series once, from the first date approved, not once per date."""
     first, second, *_ = Event.objects.filter(series=waiting_series).order_by("starts_at")
 
-    review_event(staff, first, decision=EventReview.Decision.APPROVED)
-    review_event(staff, second, decision=EventReview.Decision.APPROVED)
+    review_event(
+        staff, first, decision=EventReview.Decision.APPROVED, expected_updated_at=_seen_at(first)
+    )
+    review_event(
+        staff, second, decision=EventReview.Decision.APPROVED, expected_updated_at=_seen_at(second)
+    )
 
     for date in (first, second):
         date.refresh_from_db()

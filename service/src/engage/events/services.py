@@ -938,18 +938,27 @@ def _managing_officers(event: Event) -> QuerySet[User]:
 
 
 @transaction.atomic
-def review_event(actor: User, event: Event, *, decision: str, comment: str = "") -> EventReview:
+def review_event(
+    actor: User,
+    event: Event,
+    *,
+    decision: str,
+    expected_updated_at: datetime,
+    comment: str = "",
+) -> EventReview:
     """Record a staff decision on an event that is waiting for review.
 
     Approval publishes the event through ``update_event``, so the new-event notice is queued in
     the same transaction as the decision. Requesting changes sends the event back to draft with
     the reviewer's comment. Either way the officers who run the event are told, and the decision
-    is audited.
+    is audited. The decision applies only to the version the reviewer saw: if the officers changed
+    the event since the queue was loaded, nothing is decided and the reviewer reloads the queue.
 
     Args:
         actor: The reviewer. Must be campus staff.
         event: The event, waiting for review.
         decision: ``approved`` or ``changes_requested``.
+        expected_updated_at: The event's ``updated_at`` as the reviewer's queue showed it.
         comment: Reviewer's note. Required when changes are requested.
 
     Returns:
@@ -957,7 +966,8 @@ def review_event(actor: User, event: Event, *, decision: str, comment: str = "")
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the decision or comment is invalid, or the event is not waiting.
+        ValidationError: If the decision or comment is invalid, the event is not waiting, or it
+            changed since the reviewer saw it.
     """
     if not _is_staff(actor):
         raise PermissionDenied("Only campus staff can review events.")
@@ -973,6 +983,8 @@ def review_event(actor: User, event: Event, *, decision: str, comment: str = "")
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if locked.status != Event.Status.PENDING_REVIEW:
         raise ValidationError("This event is not waiting for review.")
+    if locked.updated_at != expected_updated_at:
+        raise ValidationError("This event changed since you opened it. Reload the queue.")
     review = EventReview.objects.create(
         event=locked, reviewer=actor, decision=decision, comment=text
     )
