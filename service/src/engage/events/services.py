@@ -2606,11 +2606,13 @@ def publish_event_series(actor: User, series: EventSeries) -> EventSeries:
 
     Raises:
         PermissionDenied: If the actor cannot manage the organization.
-        ValidationError: If the series is cancelled.
+        ValidationError: If the series is cancelled or its organization is archived.
     """
     locked = _lock_series(actor, series.pk, active=False)
     if locked.status == EventSeries.Status.CANCELLED:
         raise ValidationError("Cancelled series cannot be published.")
+    if locked.organization.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived organizations cannot change events.")
     if locked.published_at is not None:
         return locked
     now = timezone.now()
@@ -2658,6 +2660,7 @@ def extend_event_series(*, now: datetime | None = None) -> int:
     due = list(
         EventSeries.objects.filter(
             status=EventSeries.Status.ACTIVE,
+            organization__status=Organization.Status.ACTIVE,
             generated_until__isnull=False,
             generated_until__lt=current + SERIES_HORIZON_LEAD,
         )
@@ -2684,9 +2687,14 @@ def _extend_one(series_pk: UUID, now: datetime) -> int:
     Returns:
         Number of occurrence rows created.
     """
-    series = EventSeries.objects.select_for_update(of=("self",)).get(pk=series_pk)
+    series = (
+        EventSeries.objects.select_for_update(of=("self",))
+        .select_related("organization")
+        .get(pk=series_pk)
+    )
     if (
         series.status != EventSeries.Status.ACTIVE
+        or series.organization.status != Organization.Status.ACTIVE
         or series.generated_until is None
         or series.generated_until >= now + SERIES_HORIZON_LEAD
     ):
@@ -2812,9 +2820,11 @@ def split_event_series(
     Raises:
         PermissionDenied: If the actor cannot manage the organization.
         ValidationError: If the date has started or is cancelled, is not part of the series rule,
-            or the new rule has no dates.
+            the organization is archived, or the new rule has no dates.
     """
     locked = _lock_series(actor, series.pk, active=True)
+    if locked.organization.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived organizations cannot change events.")
     occurrence = _series_occurrence(locked, occurrence_id)
     now = timezone.now()
     if occurrence.status == Event.Status.CANCELLED:

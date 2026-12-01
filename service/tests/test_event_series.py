@@ -336,6 +336,31 @@ def test_publishing_makes_dates_visible_and_notifies_members_once(
 
 
 @pytest.mark.django_db
+def test_archived_club_series_are_not_published_split_or_extended(
+    staff: User, club: Organization, clock: Callable[[datetime], None]
+) -> None:
+    series = _create(staff, club, rrule="FREQ=DAILY;COUNT=200")
+    dates = _dates(series)
+    generated_until = series.generated_until
+    count = len(dates)
+    later = NOW + timedelta(days=39)
+    clock(later)
+    club.status = Organization.Status.ARCHIVED
+    club.save()
+
+    with pytest.raises(ValidationError):
+        publish_event_series(staff, series)
+    with pytest.raises(ValidationError):
+        split_event_series(staff, series, dates[1].pk)
+    assert extend_event_series(now=later) == 0
+
+    series.refresh_from_db()
+    assert series.published_at is None
+    assert series.generated_until == generated_until
+    assert Event.objects.filter(series=series).count() == count
+
+
+@pytest.mark.django_db
 def test_dates_created_after_publishing_start_published(
     staff: User, club: Organization, clock: Callable[[datetime], None]
 ) -> None:
