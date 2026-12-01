@@ -117,6 +117,9 @@ python service/manage.py engage_sync --discover --connector <connector-uuid>
 - **Size cap:** a roster larger than `ENGAGE_SYNC_MAX_ENROLLMENTS` (50000 by default) fails with `too_large` and is not retried. Raising the cap is the only way to sync such a course.
 - **Other errors** are retried after a delay of 2 to the power of the attempt number, in minutes, capped at 360. The job fails after five attempts.
 - **Worker placement:** Docker Compose (`compose.yml` / `compose.dev.yml`) runs `engage-worker` (`engage_worker --loop --interval ${ENGAGE_WORKER_INTERVAL:-30}`), and Tutor runs `engage-worker` controlled by `ENGAGE_SYNC_ENABLED` (true by default) and `ENGAGE_WORKER_INTERVAL` (30 by default). Standalone installs should run `engage_worker --loop` as a managed long-running process or container.
+- **Nudges:** a Moodle change nudge queues its sync one minute later. A queued sync that is due later than that, including a queued retry, is pulled forward to one minute from the nudge.
+- **Cohort nudges:** a catalogue sync is not queued while one runs or within 10 minutes of one ending. Cohort changes in that window wait for the next scheduled catalogue sync.
+
 
 ### Deleting Mirror Data
 
@@ -178,6 +181,13 @@ The bullets describe the Open edX credential. For Moodle and Canvas, see [Moodle
 - Tutor keeps the secret in its configuration as `ENGAGE_CONNECTOR_CLIENT_SECRET` and renders it into the LMS init script. Treat the Tutor configuration and the rendered scripts as sensitive, and rotate the secret if either is shared.
 - To rotate, run `tutor config save --set ENGAGE_CONNECTOR_CLIENT_SECRET=<new-secret>`, then `tutor local do init`. The LMS application is created with `update=True`, so init updates its secret. Then restart the web service and the worker, because each reads its environment only at startup.
 - `engage_doctor` warns when the connector's client ID is the same as the login provider's client ID. Use separate credentials.
+
+
+## Web Push and Hidden Updates
+
+- A hidden or removed update's queued pushes are skipped when they run. Removing an update also deletes its queued pushes.
+- A push that is already running or has been sent cannot be recalled.
+- Restoring a hidden update does not send its push again. Members keep the inbox rows and emails from before the hide, and emails held at the hide are sent.
 
 
 ## Upgrade Policy from v0.1

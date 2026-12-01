@@ -57,7 +57,7 @@ Sign-in can also use an institutional OIDC or SAML 2.0 identity provider, tested
 - **One institution per installation.** Installs are not shared. Each one has its own database, secrets and sign-in settings.
 - **LTI launches are tied to the LMS account.** A launch links to the LMS user that sent it. If the Engage account signed in is a different person, Engage shows an account-linking error instead of merging them.
 - **Engage opens in its own tab.** A course link opens Engage in a new top-level window, not inside an LMS frame. The session cookie is `SameSite=Lax`, so the browser does not send it inside a cross-site frame. See [LMS placement](docs/lms-placement.md).
-- **Storage is yours to choose.** Uploaded club images can be kept on disk or in an S3-compatible bucket (`ENGAGE_MEDIA_BACKEND`).
+- **Storage is yours to choose.** Uploaded club images can be kept on disk or in an S3-compatible bucket (`ENGAGE_MEDIA_BACKEND`). The S3 backend is not covered by automated tests.
 
 ## What it does not do
 
@@ -89,7 +89,7 @@ tutor dev launch
 tutor dev exec engage python service/manage.py createsuperuser
 ```
 
-Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in with the account you created.
+Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in at `/admin/login/` with the account you created; that session also signs you in to the app.
 
 For the demo course, first create the Open edX users `admin` and `student`. The import needs at least one of them.
 
@@ -117,7 +117,7 @@ docker compose exec engage python service/manage.py createsuperuser
 
 Before the third command, paste the two generated values into `.env` and fill in `POSTGRES_ADMIN_PASSWORD`, `ENGAGE_DB_PASSWORD`, `APP_PUBLIC_HOSTS` (the host name users type) and `ENGAGE_PUBLIC_BASE_URL` (the public `https://` address). Compose refuses to run until `DJANGO_SECRET_KEY`, `ENGAGE_SECRETS_KEY`, `POSTGRES_ADMIN_PASSWORD` and `ENGAGE_DB_PASSWORD` are set, and `engage-init` fails until `ENGAGE_PUBLIC_BASE_URL` is set. The second line produces a Fernet key in the same format as `Fernet.generate_key()`.
 
-Expected result: `docker compose ps` shows `engage` as healthy, and `curl http://127.0.0.1:8000/healthz` returns `{"status": "ok"}` (set `ENGAGE_PORT` to change the port). Users reach Engage through your HTTPS proxy. Full guide: [Docker Compose](docs/install/docker-compose.md).
+Expected result: `docker compose ps` shows `engage` as healthy, and `curl http://127.0.0.1:8000/healthz` returns `{"status": "ok"}` (set `ENGAGE_PORT` to change the port). Sign in at `/admin/login/` with the account you created. Learners can sign in only after you add a login provider or connect an LMS. Users reach Engage through your HTTPS proxy. Full guide: [Docker Compose](docs/install/docker-compose.md).
 
 ### Standalone Python
 
@@ -133,7 +133,7 @@ python service/manage.py engage_rotate_tool_key --if-missing && python service/m
 gunicorn --bind 127.0.0.1:8000 --workers 3 --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger engage.project.wsgi:application
 ```
 
-Expected result: `engage_doctor` reports no failures (warnings are listed), and Gunicorn serves on `127.0.0.1:8000` for a reverse proxy on the same host. Start the worker as well, as described in the guide, and create the first staff account with `python service/manage.py createsuperuser`. Full guide: [Standalone Python](docs/install/standalone.md).
+Expected result: `engage_doctor` reports no failures (warnings are listed), and Gunicorn serves on `127.0.0.1:8000` for a reverse proxy on the same host. Start the worker as well, as described in the guide, and create the first staff account with `python service/manage.py createsuperuser`. Sign in at `/admin/login/` with that account. Learners can sign in only after you add a login provider or connect an LMS. Full guide: [Standalone Python](docs/install/standalone.md).
 
 ### Moodle (local development stack)
 
@@ -172,7 +172,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 | `DATABASE_URL` | PostgreSQL URL for the runtime role. Required when `DJANGO_DEBUG=0`. |
 | `APP_PUBLIC_HOSTS` | Host names Engage answers to. |
 | `ENGAGE_PUBLIC_BASE_URL` | Public `https://` address. Launch and registration URLs are built from it. |
-| `ENGAGE_SECRETS_KEY` | Fernet key that encrypts check-in PINs, calendar feed links and stored connector secrets. Back it up with the database. |
+| `ENGAGE_SECRETS_KEY` | Fernet key that encrypts check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and stored connector and sign-in provider secrets. Back it up separately from the database. |
 | `ENGAGE_TRUST_PROXY` | `1` when Engage runs behind a TLS reverse proxy. |
 | `EMAIL_HOST` | SMTP server for outbound email. |
 
@@ -188,12 +188,15 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 - **Campus records.** Learner accounts, club memberships, event registrations and attendance. Erasing an account keeps these as institutional history under the name "Former member".
 - **LMS roster copies.** For tracked courses only: the LMS account ID, username, enrolment role and dates, and group memberships. Nothing is copied for untracked courses. See [privacy](docs/privacy.md#2-what-is-copied-from-the-lms-per-user).
 - **Event answers.** RSVP answers are kept until `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` (90 days by default) after the event ends.
+- **Notifications.** Inbox items are kept for 180 days. Email copies are kept for 30 days after they are sent or fail. Web push subscriptions are kept per device, up to ten per user.
+- **Uploaded images.** Club logos and covers, kept on disk or in S3. Images that no club uses are deleted 30 days after they are replaced or, if never used, 30 days after upload.
+- **Moodle cohorts.** Cohort memberships, for tracked cohorts only.
 - **Audit events.** Append-only, kept for `ENGAGE_AUDIT_RETENTION_DAYS` (730 days by default).
 - **Sync records.** Sync jobs store counters and error codes, not learner data.
 
 ## Security and privacy
 
-- Check-in PINs, calendar feed links and stored connector secrets are encrypted with `ENGAGE_SECRETS_KEY`.
+- Check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and stored connector and sign-in provider secrets are encrypted with `ENGAGE_SECRETS_KEY`.
 - PIN, feed-token and metrics-token checks use constant-time comparison (`secrets.compare_digest`).
 - API tokens are stored as SHA-256 digests, and record-share links are stored as hashes.
 - The web service connects with a non-superuser database role, which `engage_doctor` checks. The container runs as UID 999.
@@ -210,6 +213,7 @@ Operators: read [docs/privacy.md](docs/privacy.md) for what is copied from the L
 make sync          # install the locked workspace and development tools
 make test          # backend and tutor-plugin tests (SQLite)
 make qa            # lint, typecheck, tests, API drift check and frontend checks
+make frontend-install && (cd frontend && npx playwright install)   # once, before the end-to-end tests
 make frontend-e2e  # Playwright end-to-end tests in Chromium, Firefox and WebKit
 ```
 

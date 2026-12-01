@@ -12,7 +12,7 @@ make check
 # Run full backend test suite (SQLite)
 make test
 
-# Run PostgreSQL-specific concurrency and row-lock tests
+# Run the full suite against PostgreSQL
 DATABASE_URL="postgresql://postgres:postgres@localhost:5433/engage" make test-postgres
 
 # Run backend Ruff linting and formatting
@@ -25,9 +25,11 @@ make typecheck
 # Run frontend Biome lint and format check, TypeScript check, unit tests and production build
 make frontend-qa
 
-# Run the Playwright end-to-end suite in Chromium, Firefox and WebKit (CI runs Chromium, Firefox and WebKit)
+# Run the Playwright end-to-end suite in Chromium, Firefox and WebKit. First run only:
+# make frontend-install, then (cd frontend && npx playwright install).
 # (starts the backend with the four test flags ENGAGE_TEST_FAKE_OAUTH=1, ENGAGE_TEST_FAKE_LMS=1,
-# ENGAGE_TEST_FAKE_CANVAS=1 and ENGAGE_TEST_FAKE_SSO=1, plus DJANGO_DEBUG=1 only)
+# ENGAGE_TEST_FAKE_CANVAS=1 and ENGAGE_TEST_FAKE_SSO=1, plus DJANGO_DEBUG=1, ENGAGE_DR_ALLOW_PRIVATE_HOSTS=1,
+# a secrets key, VAPID keys and raised throttle limits)
 # Ports 5173 (frontend) and 8002 (backend, ENGAGE_BACKEND_PORT) must be free; no server is reused.
 make frontend-e2e
 

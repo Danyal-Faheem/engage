@@ -16,7 +16,7 @@ All settings are driven via environment variables.
 | `ENGAGE_TRUSTED_PROXY_COUNT` | Integer | `1` | Number of reverse proxies that append to `X-Forwarded-For`; must be at least `1`, validated at startup. Used only when `ENGAGE_TRUST_PROXY=1`: the client address is the entry this many places from the right. If the header has fewer entries than this count, the connection address (`REMOTE_ADDR`) is used instead. API throttles and auth rate limits use the same client resolution, so both identify a client the same way. DRF `NUM_PROXIES` is not used for this. |
 | `ENGAGE_ALLOW_INSECURE_DEV` | Boolean | `0` | Dev-only safety latch. Allows built-in placeholder secrets only when paired with `DJANGO_DEBUG=1`. Strictly blocked in production. |
 | `ENGAGE_INSECURE_LOCAL` | Boolean | `0` | Development/local-only flag letting session, CSRF, and LTI correlation cookies omit `Secure` over plain `http://` when `DJANGO_DEBUG=0` (for example, plain-HTTP local Tutor). Also adds `http://` entries to auto-generated `CSRF_TRUSTED_ORIGINS` and drops LTI correlation cookies from `SameSite=None` to `SameSite=Lax` (requiring LMS and Engage to be same-site). Refused at startup if `ENGAGE_PUBLIC_BASE_URL` uses `https://`, or if its host is not loopback, private or link-local, `localhost`, `*.localhost`, `*.local` or `local.openedx.io`. `engage_doctor` warns when it is enabled. |
-| `ENGAGE_SECRETS_KEY` | Fernet key(s) | none; **required** | Encrypts event check-in PINs and room-code secrets, and the connector and login-provider secrets kept in the database (the Moodle connect wizard stores its web-service token and OAuth client secret this way). Personal calendar feed links are kept encrypted too, so My activity can show them again; without the key, a new link is shown once only. `engage_doctor` fails while it is unset or invalid, and check-in refuses until it is set. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Tutor generates it on `tutor config save`. A comma-separated list rotates keys: the first encrypts, all decrypt. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up with the database**: without it the stored secrets cannot be read. |
+| `ENGAGE_SECRETS_KEY` | Fernet key(s) | none; **required** | Encrypts check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and the connector and sign-in provider secrets kept in the database (the Moodle connect wizard stores its web-service token and OAuth client secret this way). Personal calendar feed links are kept encrypted too, so My activity can show them again; without the key, a new link is shown once only. `engage_doctor` fails while it is unset or invalid, and check-in refuses until it is set. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Tutor generates it on `tutor config save`. A comma-separated list rotates keys: the first encrypts, all decrypt. Upgrading to a release that encrypts check-in PINs needs the key set before `migrate` when any event has a PIN. **Back it up separately from the database**: without it the stored secrets cannot be read. |
 | `ENGAGE_PUBLIC_CALENDAR` | Boolean | `0` | Serves campus-wide and per-club calendar feeds with no sign-in: `GET /api/v1/calendar/campus.ics` and `GET /api/v1/calendar/clubs/<slug or id>.ics`. They list only published, campus-audience events of listed clubs that have not ended, and cache for five minutes. Off returns `404`. Anyone with a URL can read these events, so enable it only when the institution wants them public. |
 | `ENGAGE_CLUB_APPLICATIONS` | String | `open` | Who may start a club application. `open` lets any active user start one; `staff_only` lets only campus staff apply, and the `Start a club` entry then shows only to staff. Any other value stops the app from starting. |
 | `ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS` | Integer | `3` | Confirmed founders a club application needs before it can be sent for review. The submitter counts as one, and each other founder confirms on their own account. |
@@ -35,6 +35,7 @@ All settings are driven via environment variables.
 | `ENGAGE_BRAND_PRIMARY_COLOR` | Hex color | `""` | Optional `#RRGGBB` primary brand color override (checked for contrast at startup/resolve). |
 | `ENGAGE_BRAND_LOGO_URL` | URL/Path | `""` | Optional `https://` URL or `/static/...` path to an institution logo displayed in the header. |
 | `ENGAGE_LTI_VALIDATOR` | String | `pyjwt` | Inbound LTI 1.3 `id_token` validator mode: `pyjwt` (native PyJWT validator, default), `dual` (validates with PyJWT and shadow-logs any PyLTI1p3 discrepancies), or `pylti1p3` (legacy rollback). |
+| `LTI_FRAME_ANCESTORS` | Comma-list | empty | Extra origins that may frame LTI launch responses, added to the origins of the registered LMS. Empty means only the registered LMS origins. |
 
 ## Web Server & Concurrency
 
@@ -86,6 +87,9 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
 | `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses and every URL sent during Dynamic Registration. Set it to the public HTTPS address of Engage. It must be an origin: no path, query, fragment or credentials, or the process refuses to start. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking and a `not_configured` error for registration, and `engage_doctor` fails. |
 | `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
+| `ENGAGE_MOODLE_STAFF_ROLES` | Comma-list | `editingteacher,teacher` | Moodle role shortnames that count as staff in a roster. |
+| `ENGAGE_MOODLE_LEARNER_ROLES` | Comma-list | `student` | Moodle role shortnames that count as learners in a roster. |
+| `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path | certifi bundle | CA bundle file or directory for HTTPS calls to LMS servers, used by connectors and Dynamic Registration. `REQUESTS_CA_BUNDLE` is read first. |
 
 ## Audit, Observability & Rate Limiting
 
@@ -114,3 +118,18 @@ Image uploads (`POST /api/v1/media/`) use a fixed scope, `media_upload`, of `20/
   - **Fail open:** if the cache raises, the request is allowed and a warning with only the exception class name is logged. This applies to the auth limits and the API throttles. A cache outage therefore disables these limits; it does not lock users out. Configuration and programming errors, such as an unknown throttle scope, still raise.
   - **API throttles on `DatabaseCache`:** the global user and anonymous API throttles add several database queries to every API request, so they are disabled when `DatabaseCache` is the default cache. The scoped throttles (attendance and personal data exports, self check-in PIN, calendar feed) stay on. Set `ENGAGE_CACHE_URL` or `ENGAGE_CACHE_DIR` to enable the global throttles.
   - **Soft limits on `DatabaseCache` and `FileBasedCache`:** these backends have no atomic increment, so counters are read, incremented and written back. Concurrent requests can overshoot a limit by a small margin. Redis and locmem increment atomically.
+
+## Docker Compose Variables
+
+Compose reads these from `.env` and uses them to build the service settings. `POSTGRES_ADMIN_PASSWORD` and `ENGAGE_DB_PASSWORD` are required, and Compose refuses to run without them.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ENGAGE_IMAGE` | `engage:local` | Image name that Compose builds and runs. |
+| `ENGAGE_PORT` | `8000` | Host port for Engage, bound to `127.0.0.1`. |
+| `ENGAGE_WORKER_INTERVAL` | `30` | Seconds between worker polls. |
+| `POSTGRES_DB` | `engage` | Database name. |
+| `POSTGRES_ADMIN_USER` | `engage_admin` | PostgreSQL superuser that `engage-init` uses. |
+| `POSTGRES_ADMIN_PASSWORD` | required | Password for the superuser. |
+| `ENGAGE_DB_USER` | `engage_app` | Runtime role that the web service and worker connect as. |
+| `ENGAGE_DB_PASSWORD` | required | Password for the runtime role. |
