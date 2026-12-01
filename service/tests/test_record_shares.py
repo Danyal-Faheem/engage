@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import connection
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -235,6 +237,42 @@ def test_public_view_opens_only_while_the_link_is_live(
         assert refused.status_code == 404
         assert refused.json() == {"detail": "Not found."}
         assert refused.content == not_found.content
+
+
+@pytest.mark.django_db
+def test_purge_removes_record_links_thirty_days_after_they_end(learner: User) -> None:
+    """A revoked or expired link is purged once it has been off for 30 days. Others are kept."""
+    now = timezone.now()
+
+    def share(label: str, *, expires_at: Any, revoked_at: Any = None) -> RecordShare:
+        return RecordShare.objects.create(
+            user=learner,
+            token_hash=hashlib.sha256(label.encode()).hexdigest(),
+            expires_at=expires_at,
+            revoked_at=revoked_at,
+        )
+
+    # The revoked link expires in a year, so only its revocation can make it purgeable.
+    old_revoked = share(
+        "old-revoked", expires_at=now + timedelta(days=365), revoked_at=now - timedelta(days=31)
+    )
+    old_expired = share("old-expired", expires_at=now - timedelta(days=31))
+    recent_revoked = share(
+        "recent-revoked", expires_at=now + timedelta(days=30), revoked_at=now - timedelta(days=29)
+    )
+    recent_expired = share("recent-expired", expires_at=now - timedelta(days=29))
+    live = share("live", expires_at=now + timedelta(days=30))
+
+    out = io.StringIO()
+    call_command("engage_purge_expired", stdout=out)
+
+    assert not RecordShare.objects.filter(pk__in=[old_revoked.pk, old_expired.pk]).exists()
+    assert set(RecordShare.objects.values_list("pk", flat=True)) == {
+        recent_revoked.pk,
+        recent_expired.pk,
+        live.pk,
+    }
+    assert "RecordShare: 2 row(s) purged." in out.getvalue()
 
 
 @pytest.mark.django_db

@@ -28,8 +28,11 @@ from engage.lti.models import (
 from engage.media.services import purge_unreferenced_media
 from engage.notifications.models import Notification, OutboundEmail
 from engage.notifications.services import NOTIFICATION_RETENTION_DAYS
+from engage.organizations.models import RecordShare
 
 BATCH_SIZE: int = 500
+# Days a record link stays after it is revoked or expires, before it is purged.
+RECORD_SHARE_RETENTION_DAYS: int = 30
 
 
 class Command(BaseCommand):
@@ -149,6 +152,10 @@ class Command(BaseCommand):
             status=Course.Status.ARCHIVED,
             updated_at__lte=retention_cutoff,
         )
+        record_share_cutoff = now - timedelta(days=RECORD_SHARE_RETENTION_DAYS)
+        record_share_qs = RecordShare.objects.filter(
+            Q(revoked_at__lte=record_share_cutoff) | Q(expires_at__lte=record_share_cutoff),
+        )
         audit_qs = AuditEvent.objects.filter(at__lte=audit_cutoff)
         session_qs = Session.objects.filter(expire_date__lt=now)
         answer_qs = RegistrationAnswer.objects.filter(
@@ -175,6 +182,7 @@ class Command(BaseCommand):
             ("Enrollment", Enrollment, enrollment_qs),
             ("ExternalUser", ExternalUser, ext_user_delete_qs),
             ("Course", Course, course_qs),
+            ("RecordShare", RecordShare, record_share_qs),
             ("AuditEvent", AuditEvent, audit_qs),
         ]
 

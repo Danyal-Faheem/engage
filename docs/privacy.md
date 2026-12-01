@@ -130,6 +130,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | Badge award (`BadgeAward`) | The badge a student earned, when, the ids of the check-ins, terms or memberships the rule counted (`evidence`), and the revocation time if staff revoked it. Kept until the student's account is erased, which deletes it; revoked awards are kept as rows so they are never given again. Badge classes keep their creator as a former member after erasure. | Kept with the account |
 | Erasure request (`ErasureRequest`) | Audit/tracking rows recording user anonymization requests (`status`, `reason`, `requested_at`, `completed_at`). Kept with the tombstoned `User` (`PROTECT`). | None |
 | Deep Linking session | Deleted one day after it expires. | Fixed in code |
+| Record link (`RecordShare`) | A live link is kept until it expires or the student revokes it. A revoked or expired link is deleted 30 days after that, by `engage_purge_expired`. | Fixed in code (30 days) |
 | Django session (`django.contrib.sessions`) | Expired rows deleted by `engage_purge_expired`. An erased user's sessions stop authenticating at once, before any purge. | `SESSION_COOKIE_AGE` (8 hours) |
 | Active enrolments of an untracked course, or under a disabled connector | No rule. No sync deactivates them, so they stay active until a purge command removes them. | None |
 | Catalogue rows that were never tracked | No rule. | None |
