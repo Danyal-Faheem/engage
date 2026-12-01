@@ -2342,6 +2342,18 @@ def _series_occurrence(series: EventSeries, occurrence_id: UUID | None) -> Event
     return occurrence
 
 
+def _lock_dates(dates: QuerySet[Event]) -> None:
+    """Lock the dates of a series change in primary key order, before any ``update_event`` call.
+
+    ``update_event`` locks a date and then its organization. Locking every date a change touches
+    first, in one order, means no transaction holds the organization while it waits for a date.
+
+    Args:
+        dates: The dates to lock. Only the event rows are locked, not their organization.
+    """
+    list(dates.select_for_update(of=("self",)).order_by("pk").values_list("pk", flat=True))
+
+
 def _series_rows(
     series: EventSeries,
     *,
@@ -2700,12 +2712,11 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
     updated = 0
     if changes:
         now = timezone.now()
-        rows = (
-            Event.objects.filter(series=locked, series_detached=False, starts_at__gt=now)
-            .exclude(status=Event.Status.CANCELLED)
-            .order_by("starts_at", "pk")
-        )
-        for row in rows:
+        dates = Event.objects.filter(
+            series=locked, series_detached=False, starts_at__gt=now
+        ).exclude(status=Event.Status.CANCELLED)
+        _lock_dates(dates)
+        for row in dates.order_by("starts_at", "pk"):
             update_event(actor, row, **changes)
             updated += 1
     _record_series(
@@ -2772,6 +2783,7 @@ def split_event_series(
     pivot_place = place.get(pivot)
     if pivot_place is None:
         raise ValidationError({"occurrence": "Choose a date that belongs to this series."})
+    _lock_dates(Event.objects.filter(series=locked, series_original_start__gte=pivot))
 
     schedule: dict[str, Any] = {}
     if starts_at is not None:

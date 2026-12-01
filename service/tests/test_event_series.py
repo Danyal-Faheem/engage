@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import close_old_connections, connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -784,6 +785,66 @@ def test_postgres_extend_racing_cancel_all_leaves_no_live_dates_behind(
         Event.objects.filter(series=series).values_list("series_original_start", flat=True)
     )
     assert len(starts) == len(set(starts))
+
+
+def _lock_order_positions(sql: list[str]) -> tuple[list[int], list[int]]:
+    """Find where a series change locks its event rows and its organization row.
+
+    Args:
+        sql: The SQL statements the change ran, in order.
+
+    Returns:
+        The positions of the statements that lock event rows only, and of the statements that lock
+        the organization row (update_event's lookup, which joins the organization). The first
+        event lock must come before the first organization lock.
+    """
+    event_table = f'"{Event._meta.db_table}"'
+    org_table = f'"{Organization._meta.db_table}"'
+    event_locks = [
+        index
+        for index, text in enumerate(sql)
+        if "FOR UPDATE OF" in text and event_table in text and org_table not in text
+    ]
+    org_locks = [
+        index
+        for index, text in enumerate(sql)
+        if "FOR UPDATE" in text and "FOR UPDATE OF" not in text and org_table in text
+    ]
+    return event_locks, org_locks
+
+
+@pytest.mark.django_db
+def test_postgres_series_changes_lock_every_date_before_the_organization(
+    staff: User, club: Organization, clock: Callable[[datetime], None]
+) -> None:
+    # update_event locks an event and then its organization. A change that locks dates one at a
+    # time can hold the organization while a registration waits on a later date, which deadlocks.
+    # Every date a series change touches must be locked before the first organization lock.
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=4")
+    _publish_all(staff, series)
+    _, second, *_ = _dates(series)
+    moved = second.starts_at + timedelta(minutes=30)
+    clock(second.starts_at - timedelta(days=1))
+
+    with CaptureQueriesContext(connection) as template_queries:
+        update_event_series_template(staff, series, title="Renamed")
+    event_locks, org_locks = _lock_order_positions(
+        [query["sql"] for query in template_queries.captured_queries]
+    )
+    assert event_locks and org_locks
+    assert min(event_locks) < min(org_locks)
+
+    with CaptureQueriesContext(connection) as split_queries:
+        split_event_series(
+            staff, series, second.pk, starts_at=moved, ends_at=moved + timedelta(hours=1)
+        )
+    event_locks, org_locks = _lock_order_positions(
+        [query["sql"] for query in split_queries.captured_queries]
+    )
+    assert event_locks and org_locks
+    assert min(event_locks) < min(org_locks)
 
 
 @pytest.mark.django_db
