@@ -7,8 +7,10 @@ import hmac
 import json
 import re
 import socket
+import time
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -432,3 +434,69 @@ def test_signature_helper_is_hmac_sha256_over_timestamp_and_body() -> None:
     """The signature is HMAC-SHA256 of ``<t>.<body>`` keyed by the secret, in hex."""
     expected = hmac.new(b"s3cret", b'1700000000.{"a":1}', hashlib.sha256).hexdigest()
     assert sign_webhook_body("s3cret", b'{"a":1}', 1700000000) == expected
+
+
+README_PATH = Path(__file__).resolve().parents[2] / "README.md"
+
+
+def _readme_section() -> str:
+    """Return the README section that documents API tokens and webhooks.
+
+    Returns:
+        The Markdown of that section.
+    """
+    text = README_PATH.read_text(encoding="utf-8")
+    start = text.index("## API tokens and webhooks")
+    return text[start : text.index("## Operations & Maintenance Runbook", start)]
+
+
+def _readme_verifier() -> Callable[[str, str, bytes], bool]:
+    """Load ``verify_engage_signature`` exactly as the README gives it.
+
+    Returns:
+        The verification function from the README's Python block.
+    """
+    block = re.search(r"```python\n(.*?)```", _readme_section(), re.DOTALL)
+    assert block is not None
+    namespace: dict[str, Any] = {}
+    exec(compile(block.group(1), str(README_PATH), "exec"), namespace)  # noqa: S102
+    verifier: Callable[[str, str, bytes], bool] = namespace["verify_engage_signature"]
+    return verifier
+
+
+@pytest.mark.django_db
+def test_readme_snippet_verifies_a_real_delivery_and_rejects_forgeries(
+    staff: User,
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Any,
+) -> None:
+    """The README's verifier accepts the signed delivery, and refuses tampering and stale stamps."""
+    verify = _readme_verifier()
+    _, secret = _endpoint(staff)
+    calls = _capture_guarded(monkeypatch)
+    with django_capture_on_commit_callbacks(execute=True):
+        emit_webhook_event(
+            WebhookEventType.EVENT_PUBLISHED, object_id="sig-1", data={"id": "sig-1"}
+        )
+    process_next_job("webhook-test")
+    body = calls[0]["body"]
+    header = calls[0]["headers"]["Engage-Signature"]
+
+    assert verify(secret, header, body) is True
+    assert verify(secret, header, body + b" ") is False
+    assert verify("another-secret", header, body) is False
+    assert verify(secret, header.replace("v1=", "v1=00"), body) is False
+    assert verify(secret, "garbage", body) is False
+    assert verify(secret, "", body) is False
+
+    stale = int(time.time()) - 3600
+    stale_header = f"t={stale},v1={sign_webhook_body(secret, body, stale)}"
+    assert verify(secret, stale_header, body) is False
+
+
+def test_readme_documents_every_event_type() -> None:
+    """Each subscribable event type appears by name in the README section."""
+    section = _readme_section()
+
+    for event_type in WebhookEventType.values:
+        assert f"`{event_type}`" in section
