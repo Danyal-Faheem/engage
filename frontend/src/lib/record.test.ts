@@ -80,24 +80,48 @@ describe("clubSpanLabel", () => {
 });
 
 describe("termSummaryLabel", () => {
-  it("counts clubs and events with plural forms", () => {
-    const club = {
-      organization_name: "Robotics",
-      organization_slug: "robotics",
-      role: "member",
-      position_title: "",
-      status: "active",
-      joined_on: "2026-09-10",
-    };
-    const event = {
-      title: "Build night",
-      club_name: "Robotics",
-      club_slug: "robotics",
-      starts_on: "2026-10-05",
-    };
+  const club = {
+    organization_name: "Robotics",
+    organization_slug: "robotics",
+    role: "member",
+    position_title: "",
+    status: "active",
+    joined_on: "2026-09-10",
+  };
+  const event = {
+    title: "Build night",
+    club_name: "Robotics",
+    club_slug: "robotics",
+    starts_on: "2026-10-05",
+  };
+  const role = {
+    organization_name: "Robotics",
+    organization_slug: "robotics",
+    position_title: "Treasurer",
+    started_on: "2026-09-01",
+    ended_on: "2026-12-18",
+  };
 
-    expect(termSummaryLabel({ clubs: [club], events: [event] })).toBe("1 club · 1 event");
-    expect(termSummaryLabel({ clubs: [club, club], events: [] })).toBe("2 clubs · 0 events");
+  it("counts clubs and events with plural forms", () => {
+    expect(termSummaryLabel({ clubs: [club], events: [event], officer_roles: [] })).toBe(
+      "1 club · 1 event",
+    );
+    expect(termSummaryLabel({ clubs: [club, club], events: [], officer_roles: [] })).toBe(
+      "2 clubs",
+    );
+  });
+
+  it("leaves out the parts that are zero", () => {
+    expect(termSummaryLabel({ clubs: [], events: [event], officer_roles: [] })).toBe("1 event");
+  });
+
+  it("names a term that holds only a past officer role", () => {
+    expect(termSummaryLabel({ clubs: [], events: [], officer_roles: [role] })).toBe(
+      "1 past officer role",
+    );
+    expect(termSummaryLabel({ clubs: [club], events: [], officer_roles: [role, role] })).toBe(
+      "1 club · 2 past officer roles",
+    );
   });
 });
 

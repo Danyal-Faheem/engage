@@ -88,15 +88,23 @@ export function clubSpanLabel(
 }
 
 /**
- * Summarises a term's contents for its heading, such as "2 clubs · 1 event".
+ * Summarises a term's contents for its heading, such as "2 clubs · 1 event". Parts that are
+ * zero are left out, so a term that holds only a past officer role reads "1 past officer role".
  *
  * @param term - The term group.
  * @returns The summary line.
  */
-export function termSummaryLabel(term: Pick<InvolvementTerm, "clubs" | "events">): string {
+export function termSummaryLabel(
+  term: Pick<InvolvementTerm, "clubs" | "events" | "officer_roles">,
+): string {
+  const parts: string[] = [];
   const clubs = term.clubs.length;
   const events = term.events.length;
-  return `${clubs} ${pluralize(clubs, "club")} · ${events} ${pluralize(events, "event")}`;
+  const roles = term.officer_roles.length;
+  if (clubs > 0) parts.push(`${clubs} ${pluralize(clubs, "club")}`);
+  if (events > 0) parts.push(`${events} ${pluralize(events, "event")}`);
+  if (roles > 0) parts.push(`${roles} past ${pluralize(roles, "officer role")}`);
+  return parts.join(" · ");
 }
 
 /**
