@@ -783,8 +783,9 @@ def set_event_capacity(actor: User, event: Event, capacity: int | None) -> Event
 def rotate_checkin_pin(actor: User, event: Event) -> Event:
     """Replace the self-check-in PIN and room-code secret of an event with fresh random ones.
 
-    Rotating the secret retires every room code already on screen, so a photographed code stops
-    working with the PIN.
+    Both are replaced at once, so every room code already on screen and the PIN shown before stop
+    working. Between rotations the PIN does not change, so the Present screen keeps it hidden until
+    an officer asks to see it.
 
     Args:
         actor: Acting manager user.

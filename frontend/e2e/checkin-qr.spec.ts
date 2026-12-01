@@ -88,6 +88,9 @@ test("officers can present a rotating QR code, its countdown and the PIN", async
   await expect(page.getByRole("heading", { level: 1, name: ROVER_TITLE })).toBeVisible();
   await expect(page.getByRole("img", { name: "Check-in code" })).toBeVisible();
   await expect(page.getByText(/^Code changes in \d+ seconds?$/)).toBeVisible();
+  // The static PIN stays hidden beside the rotating code until the officer asks for it.
+  await expect(page.getByText(ROVER_PIN)).toHaveCount(0);
+  await page.getByRole("button", { name: "Show PIN" }).click();
   await expect(page.getByText(ROVER_PIN)).toBeVisible();
   expect(await presentedCode(page)).toMatch(/^[A-Z2-7]{8}$/);
   await expectNoSeriousViolations(page, "present check-in");

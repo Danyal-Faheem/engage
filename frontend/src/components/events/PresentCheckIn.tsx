@@ -1,12 +1,14 @@
 /**
- * Full-screen check-in for officers: a large QR code that changes every 30 seconds, a countdown
- * and the six-digit PIN for people without a camera. It works in a laptop or projector window and
- * covers the app shell. The countdown only changes text and ring length once a second, with no
- * transitions, so reduced-motion settings need no extra handling.
+ * Full-screen check-in for officers: a large QR code that changes every 30 seconds and a countdown.
+ * The six-digit PIN for people without a camera is hidden until the officer shows it, because a
+ * photo of a screen that shows both would let someone check in later with the static PIN. It works
+ * in a laptop or projector window and covers the app shell. The countdown only changes text and
+ * ring length once a second, with no transitions, so reduced-motion settings need no extra
+ * handling.
  */
 
 import type React from "react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useCheckInDisplay, useEvent } from "../../hooks/useEvents";
@@ -87,6 +89,7 @@ export const PresentCheckIn: React.FC = () => {
   const { data: event } = useEvent(id, contextId);
   const display = useCheckInDisplay(id);
   const now = useNow(1000);
+  const [isPinShown, setIsPinShown] = useState(false);
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -147,12 +150,28 @@ export const PresentCheckIn: React.FC = () => {
             </div>
 
             <div className="w-full max-w-md border-t border-border pt-6">
-              <p className="text-body text-muted">
-                No camera? Enter this PIN on the check-in page.
-              </p>
-              <p className="mt-2 font-mono text-[clamp(2rem,5vw,3rem)] font-semibold tracking-[0.2em] tabular-nums text-text">
-                {data.pin.slice(0, 3)} {data.pin.slice(3)}
-              </p>
+              {isPinShown ? (
+                <>
+                  <p className="text-body text-muted">
+                    No camera? Enter this PIN on the check-in page.
+                  </p>
+                  <p className="mt-2 font-mono text-[clamp(2rem,5vw,3rem)] font-semibold tracking-[0.2em] tabular-nums text-text">
+                    {data.pin.slice(0, 3)} {data.pin.slice(3)}
+                  </p>
+                </>
+              ) : (
+                <p className="text-body text-muted">
+                  Only for people without a camera. Show the PIN when they need it.
+                </p>
+              )}
+              <Button
+                variant="outline"
+                className="mt-4"
+                aria-expanded={isPinShown}
+                onClick={() => setIsPinShown((shown) => !shown)}
+              >
+                {isPinShown ? "Hide PIN" : "Show PIN"}
+              </Button>
             </div>
           </>
         )}
