@@ -27,7 +27,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
@@ -49,25 +49,35 @@ from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
 from engage.connectors.services import course_data_for
 from engage.events.calendar import event_calendar, events_calendar
-from engage.events.models import Attendance, CalendarFeedToken, Event, Registration
+from engage.events.models import Attendance, CalendarFeedToken, Event, EventSeries, Registration
 from engage.events.services import (
+    SERIES_SCOPE_ALL,
+    SERIES_SCOPE_FOLLOWING,
+    SERIES_SCOPE_THIS,
+    SERIES_SCOPES,
     _require_event_manager,
     associate_event,
     cancel_event,
+    cancel_event_series,
     cancel_registration,
     check_in_registration,
     check_in_with_pass,
     claim_offer,
     create_event,
+    create_event_series,
     current_checkin_display,
     pass_for_registration,
     publish_event,
+    publish_event_series,
     register_for_event,
     restore_attendance,
     rotate_calendar_feed_token,
     rotate_checkin_pin,
     self_check_in,
+    split_event_series,
     update_event,
+    update_event_series_occurrence,
+    update_event_series_template,
     visible_events_for,
     void_attendance,
     with_active_registration_count,
@@ -108,6 +118,9 @@ from engage.organizations.services import (
 
 from .authentication import DeepLinkTokenAuthentication
 from .serializers import (
+    SERIES_OCCURRENCE_FIELDS,
+    SERIES_SCHEDULE_FIELDS,
+    SERIES_TEMPLATE_API_FIELDS,
     AttendanceSerializer,
     AttendeePassSerializer,
     AuditEventSerializer,
@@ -122,6 +135,11 @@ from .serializers import (
     DeepLinkSessionSerializer,
     EventDetailSerializer,
     EventListSerializer,
+    EventSeriesDetailSerializer,
+    EventSeriesOccurrenceSerializer,
+    EventSeriesScheduleSerializer,
+    EventSeriesTemplateSerializer,
+    EventSeriesWriteSerializer,
     EventWriteSerializer,
     MediaAssetSerializer,
     MediaUploadRequestSerializer,
@@ -1728,7 +1746,9 @@ class EventViewSet(viewsets.ModelViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Event.objects.none()
         user = cast(User, self.request.user)
-        qs = visible_events_for(user).select_related("organization__logo", "organization__cover")
+        qs = visible_events_for(user).select_related(
+            "organization__logo", "organization__cover", "series"
+        )
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -1815,7 +1835,9 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         return with_viewer_state(
             with_active_registration_count(
-                Event.objects.select_related("organization__logo", "organization__cover")
+                Event.objects.select_related(
+                    "organization__logo", "organization__cover", "series"
+                )
             ),
             cast(User, self.request.user),
         ).get(pk=event.pk)
@@ -2347,6 +2369,278 @@ class EventViewSet(viewsets.ModelViewSet):
         response["Content-Disposition"] = f'attachment; filename="event-{event.pk}.ics"'
         response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
         return response
+
+
+def _series_scope(request: Request) -> tuple[str, uuid.UUID | None]:
+    """Read the ``scope`` and ``occurrence`` query parameters of a series change.
+
+    Args:
+        request: The incoming request.
+
+    Returns:
+        The scope, and the date the change starts from (None for the all-events scope).
+
+    Raises:
+        ValidationError: If the scope is unknown, or the date is missing, malformed or unexpected.
+    """
+    scope = request.query_params.get("scope", "")
+    if scope not in SERIES_SCOPES:
+        raise ValidationError({"scope": "Choose this event, this and following, or all events."})
+    raw = request.query_params.get("occurrence", "")
+    if scope == SERIES_SCOPE_ALL:
+        if raw:
+            raise ValidationError({"occurrence": "The all-events scope does not take a date."})
+        return scope, None
+    try:
+        return scope, uuid.UUID(raw)
+    except ValueError:
+        raise ValidationError({"occurrence": "Choose the date this change starts from."}) from None
+
+
+def _refuse_unlisted_fields(body: Mapping[str, Any], allowed: tuple[str, ...]) -> None:
+    """Refuse request fields that the current scope does not change.
+
+    Args:
+        body: Parsed request body.
+        allowed: Field names the scope accepts.
+
+    Raises:
+        ValidationError: Naming each field the scope does not accept.
+    """
+    unexpected = [key for key in body if key not in allowed]
+    if unexpected:
+        raise ValidationError(
+            {key: "This field does not change for this scope." for key in unexpected}
+        )
+
+
+_SERIES_SCOPE_PARAMETERS = [
+    OpenApiParameter(
+        "scope",
+        OpenApiTypes.STR,
+        enum=["this", "following", "all"],
+        description=(
+            "this: one date. following: this date and later ones. all: every upcoming date."
+        ),
+    ),
+    OpenApiParameter(
+        "occurrence",
+        OpenApiTypes.UUID,
+        required=False,
+        description="Event id of the date the change starts from. Not used with scope=all.",
+    ),
+]
+
+
+class EventSeriesViewSet(
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Create, read and change repeating events. Only managers of the hosting club may use them."""
+
+    queryset = EventSeries.objects.none()
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "post", "patch", "head", "options"]
+
+    def get_queryset(self) -> QuerySet[EventSeries]:
+        """Return series with their club loaded.
+
+        Returns:
+            QuerySet of EventSeries.
+        """
+        if getattr(self, "swagger_fake_view", False):
+            return EventSeries.objects.none()
+        return EventSeries.objects.select_related("organization")
+
+    def get_serializer_class(self) -> type:
+        """Select the serializer for the current action.
+
+        Returns:
+            The serializer class used for the request or the response.
+        """
+        if self.action == "create":
+            return EventSeriesWriteSerializer
+        if self.action == "partial_update":
+            return EventSeriesTemplateSerializer
+        return EventSeriesDetailSerializer
+
+    def _series_response(
+        self, series: EventSeries, status_code: int = status.HTTP_200_OK
+    ) -> Response:
+        """Serialize a series for its managers.
+
+        Args:
+            series: The series to return.
+            status_code: HTTP status to send.
+
+        Returns:
+            The response.
+        """
+        return Response(
+            EventSeriesDetailSerializer(series, context={"request": self.request}).data,
+            status=status_code,
+        )
+
+    def _event_response(self, event: Event) -> Response:
+        """Serialize one date with the viewer's annotations, as the event endpoints do.
+
+        Args:
+            event: The date that was changed.
+
+        Returns:
+            The response.
+        """
+        reloaded = with_viewer_state(
+            with_active_registration_count(Event.objects.select_related("organization", "series")),
+            cast(User, self.request.user),
+        ).get(pk=event.pk)
+        return Response(EventDetailSerializer(reloaded, context={"request": self.request}).data)
+
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Create a repeating event and its first dates, as drafts.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            The new series, with status 201.
+        """
+        user = cast(User, request.user)
+        serializer = EventSeriesWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        series = create_event_series(
+            user,
+            data["organization"],
+            rrule=data["rrule"],
+            starts_at=data["starts_at"],
+            ends_at=data["ends_at"],
+            title=data["title"],
+            event_timezone=data["timezone"],
+            description=data["description"],
+            category=data["category"],
+            audience=data["audience"],
+            location=data["location"],
+            capacity=data["capacity"],
+            waitlist_enabled=data["waitlist_enabled"],
+            waitlist_mode=data["waitlist_mode"],
+            offer_hours=data["offer_hours"],
+        )
+        return self._series_response(series, status.HTTP_201_CREATED)
+
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Return a series to a manager of its club.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            The series.
+
+        Raises:
+            PermissionDenied: If the caller cannot manage the club.
+        """
+        series = self.get_object()
+        if not can_manage_organization(cast(User, request.user), series.organization):
+            raise PermissionDenied("You cannot manage this series.")
+        return self._series_response(series)
+
+    @extend_schema(
+        parameters=_SERIES_SCOPE_PARAMETERS,
+        request=EventSeriesTemplateSerializer,
+        responses={200: EventSeriesDetailSerializer, 201: OpenApiTypes.OBJECT},
+    )
+    def partial_update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Change a series for one date, this and later dates, or every upcoming date.
+
+        The fields accepted depend on ``scope``. Anything else is refused.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            The changed date for ``this``, or the series (the new one for ``following``).
+        """
+        user = cast(User, request.user)
+        series = self.get_object()
+        scope, occurrence_id = _series_scope(request)
+        body = request.data
+        if not isinstance(body, dict):
+            raise ValidationError("Expected a JSON object in request body.")
+        if scope == SERIES_SCOPE_THIS:
+            _refuse_unlisted_fields(body, SERIES_OCCURRENCE_FIELDS)
+            occurrence_serializer = EventSeriesOccurrenceSerializer(data=body, partial=True)
+            occurrence_serializer.is_valid(raise_exception=True)
+            changed = update_event_series_occurrence(
+                user, series, occurrence_id, **occurrence_serializer.validated_data
+            )
+            return self._event_response(changed)
+        if scope == SERIES_SCOPE_FOLLOWING:
+            _refuse_unlisted_fields(body, SERIES_SCHEDULE_FIELDS)
+            schedule = EventSeriesScheduleSerializer(data=body, partial=True)
+            schedule.is_valid(raise_exception=True)
+            values = schedule.validated_data
+            new_series = split_event_series(
+                user,
+                series,
+                occurrence_id,
+                rrule=values.get("rrule"),
+                starts_at=values.get("starts_at"),
+                ends_at=values.get("ends_at"),
+                event_timezone=values.get("timezone"),
+            )
+            return self._series_response(new_series)
+        _refuse_unlisted_fields(body, SERIES_TEMPLATE_API_FIELDS)
+        template = EventSeriesTemplateSerializer(series, data=body, partial=True)
+        template.is_valid(raise_exception=True)
+        return self._series_response(
+            update_event_series_template(user, series, **template.validated_data)
+        )
+
+    @extend_schema(
+        parameters=_SERIES_SCOPE_PARAMETERS,
+        request=None,
+        responses=EventSeriesDetailSerializer,
+    )
+    @action(detail=True, methods=["post"])
+    def cancel(self, request: Request, pk: str | None = None) -> Response:
+        """Cancel one date, this date and later ones, or the whole series.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Series primary key.
+
+        Returns:
+            The series after the cancel.
+        """
+        user = cast(User, request.user)
+        series = self.get_object()
+        scope, occurrence_id = _series_scope(request)
+        return self._series_response(
+            cancel_event_series(user, series, scope=scope, occurrence_id=occurrence_id)
+        )
+
+    @extend_schema(request=None, responses=EventSeriesDetailSerializer)
+    @action(detail=True, methods=["post"])
+    def publish(self, request: Request, pk: str | None = None) -> Response:
+        """Publish a series: its upcoming draft dates go live, and members hear about it once.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Series primary key.
+
+        Returns:
+            The published series.
+        """
+        user = cast(User, request.user)
+        return self._series_response(publish_event_series(user, self.get_object()))
 
 
 class DeepLinkUnavailable(APIException):

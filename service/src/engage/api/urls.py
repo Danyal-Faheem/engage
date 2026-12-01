@@ -12,6 +12,7 @@ from .views import (
     CourseAttendanceSummaryView,
     DeepLinkViewSet,
     EventAttendanceCsvView,
+    EventSeriesViewSet,
     EventViewSet,
     MediaUploadView,
     MembershipViewSet,
@@ -34,6 +35,7 @@ router = DefaultRouter()
 router.register(r"organizations", OrganizationViewSet, basename="organization")
 router.register(r"memberships", MembershipViewSet, basename="membership")
 router.register(r"events", EventViewSet, basename="event")
+router.register(r"event-series", EventSeriesViewSet, basename="event-series")
 router.register(r"deep-links", DeepLinkViewSet, basename="deep-link")
 
 urlpatterns = [

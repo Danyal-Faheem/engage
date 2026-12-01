@@ -12,7 +12,8 @@ from engage.accounts.models import User
 from engage.audit.models import AuditEvent
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
-from engage.events.models import Attendance, Event, Registration
+from engage.events.models import Attendance, Event, EventSeries, Registration
+from engage.events.recurrence import RecurrenceError, parse_rule
 from engage.events.services import revealed_checkin_pin, viewer_waitlist_position, waitlist_position
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind
@@ -410,6 +411,17 @@ class EventSummarySerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class EventSeriesRefSerializer(serializers.ModelSerializer):
+    """The series an event belongs to: its id and the plain-language summary of its repeat."""
+
+    summary = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = EventSeries
+        fields = ("id", "summary")
+        read_only_fields = fields
+
+
 def _annotation(obj: Event, name: str) -> Any:
     """Read a queryset annotation, raising AttributeError if the queryset did not add it.
 
@@ -526,6 +538,8 @@ class EventViewerSerializer(serializers.ModelSerializer):
 class EventListSerializer(EventViewerSerializer):
     """Serializer for listing campus events with per-viewer registration flags."""
 
+    series = EventSeriesRefSerializer(read_only=True)
+
     class Meta:
         model = Event
         fields = (
@@ -538,12 +552,15 @@ class EventListSerializer(EventViewerSerializer):
             "can_manage",
             "spots_left",
             "checkin_pin",
+            "series",
         )
         read_only_fields = fields
 
 
 class EventDetailSerializer(EventViewerSerializer):
     """Detailed serializer for campus event with caller registration state and PIN."""
+
+    series = EventSeriesRefSerializer(read_only=True)
 
     class Meta:
         model = Event
@@ -573,6 +590,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "can_manage",
             "spots_left",
             "active_registrations_count",
+            "series",
         )
         read_only_fields = fields
 
@@ -601,6 +619,199 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "offer_hours",
         )
         read_only_fields = ("status",)
+
+
+# Fields each edit scope may change. Anything else in a series PATCH is refused, not ignored.
+SERIES_OCCURRENCE_FIELDS = (
+    "title",
+    "description",
+    "category",
+    "audience",
+    "starts_at",
+    "ends_at",
+    "timezone",
+    "location",
+    "capacity",
+    "waitlist_enabled",
+    "waitlist_mode",
+    "offer_hours",
+)
+SERIES_SCHEDULE_FIELDS = ("rrule", "starts_at", "ends_at", "timezone")
+SERIES_TEMPLATE_API_FIELDS = (
+    "title",
+    "description",
+    "category",
+    "audience",
+    "location",
+    "capacity",
+    "waitlist_enabled",
+    "waitlist_mode",
+    "offer_hours",
+)
+
+
+class EventSeriesDetailSerializer(serializers.ModelSerializer):
+    """A repeating event as its managers see it: the rule, the shared details and the summary."""
+
+    organization = OrganizationShortSerializer(read_only=True)
+    starts_at = serializers.DateTimeField(source="dtstart_local", read_only=True)
+    duration_minutes = serializers.SerializerMethodField()
+    summary = serializers.CharField(read_only=True)
+    is_published = serializers.SerializerMethodField()
+
+    class Meta:
+        model = EventSeries
+        fields = (
+            "id",
+            "organization",
+            "title",
+            "description",
+            "category",
+            "audience",
+            "location",
+            "capacity",
+            "waitlist_enabled",
+            "waitlist_mode",
+            "offer_hours",
+            "rrule",
+            "timezone",
+            "starts_at",
+            "duration_minutes",
+            "status",
+            "is_published",
+            "summary",
+            "created_at",
+        )
+        read_only_fields = fields
+
+    def get_duration_minutes(self, obj: EventSeries) -> int:
+        """Return the length of one date in whole minutes.
+
+        Args:
+            obj: The series.
+
+        Returns:
+            Minutes between the start and end of one date.
+        """
+        return int(obj.duration.total_seconds() // 60)
+
+    def get_is_published(self, obj: EventSeries) -> bool:
+        """Report whether new dates are created published.
+
+        Args:
+            obj: The series.
+
+        Returns:
+            True once the series has been published.
+        """
+        return obj.published_at is not None
+
+
+def _check_rrule(value: str) -> str:
+    """Check that a repeat rule is inside the supported subset.
+
+    Args:
+        value: Rule text from the request.
+
+    Returns:
+        The rule, unchanged, when it is valid.
+
+    Raises:
+        serializers.ValidationError: If the rule is outside the subset.
+    """
+    try:
+        parse_rule(value)
+    except RecurrenceError as exc:
+        raise serializers.ValidationError(str(exc)) from exc
+    return value
+
+
+class EventSeriesWriteSerializer(serializers.Serializer[dict[str, Any]]):
+    """Create request for a repeating event: first date, repeat rule and shared details."""
+
+    organization = serializers.PrimaryKeyRelatedField(queryset=Organization.objects.all())
+    rrule = serializers.CharField(max_length=255)
+    title = serializers.CharField(max_length=255)
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+    category = serializers.ChoiceField(
+        choices=Event.Category.choices, required=False, default=Event.Category.WORKSHOP
+    )
+    audience = serializers.ChoiceField(
+        choices=Event.Audience.choices, required=False, allow_null=True, default=None
+    )
+    starts_at = serializers.DateTimeField()
+    ends_at = serializers.DateTimeField()
+    timezone = serializers.CharField(max_length=64, required=False, default="UTC")
+    location = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    capacity = serializers.IntegerField(min_value=0, required=False, allow_null=True, default=None)
+    waitlist_enabled = serializers.BooleanField(required=False, default=False)
+    waitlist_mode = serializers.ChoiceField(
+        choices=Event.WaitlistMode.choices, required=False, default=Event.WaitlistMode.AUTO
+    )
+    offer_hours = serializers.IntegerField(min_value=1, max_value=168, required=False, default=24)
+
+    def validate_rrule(self, value: str) -> str:
+        """Check the repeat rule is in the supported subset.
+
+        Args:
+            value: Rule text from the request.
+
+        Returns:
+            The rule, unchanged, when it is valid.
+        """
+        return _check_rrule(value)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """Check the first date ends after it starts.
+
+        Args:
+            attrs: Validated field values.
+
+        Returns:
+            The attributes, unchanged.
+
+        Raises:
+            serializers.ValidationError: If the end is not after the start.
+        """
+        if attrs["ends_at"] <= attrs["starts_at"]:
+            raise serializers.ValidationError({"ends_at": "The event must end after it starts."})
+        return attrs
+
+
+class EventSeriesOccurrenceSerializer(serializers.ModelSerializer):
+    """Fields one date can change on its own, under the "this event" scope."""
+
+    class Meta:
+        model = Event
+        fields = SERIES_OCCURRENCE_FIELDS
+
+
+class EventSeriesScheduleSerializer(serializers.Serializer[dict[str, Any]]):
+    """Schedule and repeat changes, under the "this and following" scope."""
+
+    rrule = serializers.CharField(max_length=255, required=False)
+    starts_at = serializers.DateTimeField(required=False)
+    ends_at = serializers.DateTimeField(required=False)
+    timezone = serializers.CharField(max_length=64, required=False)
+
+    def validate_rrule(self, value: str) -> str:
+        """Check the repeat rule is in the supported subset.
+
+        Args:
+            value: Rule text from the request.
+
+        Returns:
+            The rule, unchanged, when it is valid.
+        """
+        return _check_rrule(value)
+
+
+class EventSeriesTemplateSerializer(serializers.ModelSerializer):
+    """Shared details, under the "all events" scope."""
+
+    class Meta:
+        model = EventSeries
+        fields = SERIES_TEMPLATE_API_FIELDS
 
 
 class RegistrationSerializer(serializers.ModelSerializer):
