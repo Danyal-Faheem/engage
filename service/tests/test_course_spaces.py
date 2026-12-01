@@ -737,8 +737,10 @@ def test_course_space_constant_queries(connector: Connector) -> None:
             course=c1, external_user=eu, role=Enrollment.Role.LEARNER, is_active=True
         )
 
-    # Course 2: 50 enrollments
-    for i in range(50):
+    # Course 2: 40 enrollments. SQLite caps a bulk insert at 999 parameters, and Membership has 21
+    # columns, so 50 rows would take two INSERT statements there. 40 rows stay in one batch on
+    # SQLite, and a per-row query would still show up as 30 extra queries.
+    for i in range(40):
         u = User.objects.create_user(email=f"perf2_{i}@example.edu")
         eu = ExternalUser.objects.create(
             connector=connector, external_user_id=f"perf2_eu_{i}", user=u
