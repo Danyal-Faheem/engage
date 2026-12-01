@@ -14,6 +14,7 @@ from rest_framework import serializers
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
+from engage.badges.models import BadgeAward
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import (
@@ -1284,11 +1285,22 @@ class InvolvementTermSerializer(serializers.Serializer):
     officer_roles = InvolvementOfficerRoleSerializer(many=True)
 
 
+class InvolvementBadgeSerializer(serializers.Serializer):
+    """One earned badge on an involvement record. ``image_url`` is null when there is no image."""
+
+    name = serializers.CharField()
+    description = serializers.CharField()
+    image_url = serializers.CharField(allow_null=True)
+    issuer_name = serializers.CharField()
+    awarded_on = serializers.DateField()
+
+
 class InvolvementRecordSerializer(serializers.Serializer):
-    """A student's involvement record, grouped by term."""
+    """A student's involvement record: badges, then the clubs and events grouped by term."""
 
     display_name = serializers.CharField()
     campus_name = serializers.SerializerMethodField()
+    badges = InvolvementBadgeSerializer(many=True)
     terms = InvolvementTermSerializer(many=True)
 
     @extend_schema_field(str)
@@ -1308,6 +1320,30 @@ class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
     """A shared record, with the day its link stops working."""
 
     expires_on = serializers.DateField()
+
+
+class MyBadgeSerializer(serializers.Serializer):
+    """One badge the signed-in student has earned and that has not been revoked."""
+
+    id = serializers.UUIDField(source="pk", read_only=True)
+    name = serializers.CharField(source="badge.name", read_only=True)
+    description = serializers.CharField(source="badge.description", read_only=True)
+    image_url = serializers.CharField(source="badge.image.url", read_only=True, allow_null=True)
+    issuer_name = serializers.SerializerMethodField()
+    awarded_at = serializers.DateTimeField(read_only=True)
+
+    @extend_schema_field(str)
+    def get_issuer_name(self, obj: BadgeAward) -> str:
+        """Return the club that issued the badge, or the campus name for a campus-wide badge.
+
+        Args:
+            obj: The award being serialized.
+
+        Returns:
+            The issuing club's name, or the brand name.
+        """
+        issuer = obj.badge.issuer
+        return issuer.name if issuer is not None else str(settings.ENGAGE_BRAND_NAME)
 
 
 class RecordShareSerializer(serializers.Serializer):

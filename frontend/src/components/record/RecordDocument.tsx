@@ -6,6 +6,7 @@
 
 import type React from "react";
 import {
+  badgeIssuedLabel,
   clubRoleLabel,
   clubSpanLabel,
   formatRecordDay,
@@ -14,36 +15,87 @@ import {
   officerRoleSpanLabel,
   termSummaryLabel,
 } from "../../lib/record";
-import type { InvolvementRecord, InvolvementTerm } from "../../types";
+import { safeAssetUrl } from "../../lib/url";
+import type { InvolvementBadge, InvolvementRecord, InvolvementTerm } from "../../types";
 import { EmptyState } from "../common/EmptyState";
 
 /** Props for {@link RecordDocument}. */
 export interface RecordDocumentProps {
-  /** The record to show, grouped by term. */
-  record: Pick<InvolvementRecord, "terms">;
+  /** The record to show: its badges, then its terms. */
+  record: Pick<InvolvementRecord, "badges" | "terms">;
 }
 
 /**
- * Lists a record's terms, or an empty state when there is nothing on it yet.
+ * Lists a record's badges and terms, or an empty state when there is nothing on it yet.
  *
  * @param props - The record to show.
  * @returns The record body.
  */
 export const RecordDocument: React.FC<RecordDocumentProps> = ({ record }) => {
-  if (record.terms.length === 0) {
+  if (record.terms.length === 0 && record.badges.length === 0) {
     return (
       <EmptyState
         title="Nothing on the record yet"
-        description="Clubs you join and events you check in to will appear here."
+        description="Clubs you join, events you check in to and badges you earn will appear here."
       />
     );
   }
   return (
     <div className="space-y-8">
+      {record.badges.length > 0 && <RecordBadgesSection badges={record.badges} />}
       {record.terms.map((term) => (
         <RecordTermSection key={term.id ?? "other"} term={term} />
       ))}
     </div>
+  );
+};
+
+/** Props for {@link RecordBadgesSection}. */
+interface RecordBadgesSectionProps {
+  badges: InvolvementBadge[];
+}
+
+/**
+ * The badges a student has earned. An image is shown when the badge has one, and the name and
+ * issuer are always shown in text, so a badge without an image still reads plainly.
+ *
+ * @param props - The badges to list, oldest first.
+ * @returns The badges section.
+ */
+const RecordBadgesSection: React.FC<RecordBadgesSectionProps> = ({ badges }) => {
+  return (
+    <section aria-labelledby="record-badges" className="space-y-4">
+      <h2 id="record-badges" className="text-heading text-text">
+        Badges
+      </h2>
+      <ul className="divide-y divide-border border-y border-border">
+        {badges.map((badge) => {
+          const imageUrl = safeAssetUrl(badge.image_url);
+          return (
+            <li
+              key={`${badge.issuer_name}-${badge.name}-${badge.awarded_on}`}
+              className="flex items-start gap-3 py-2.5"
+            >
+              {imageUrl && (
+                <img
+                  src={imageUrl}
+                  alt=""
+                  width={40}
+                  height={40}
+                  loading="lazy"
+                  className="size-10 shrink-0 rounded-control object-contain"
+                />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-body font-semibold text-text">{badge.name}</p>
+                <p className="text-small text-muted">{badgeIssuedLabel(badge)}</p>
+                {badge.description && <p className="text-small text-muted">{badge.description}</p>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 };
 

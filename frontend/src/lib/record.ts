@@ -5,6 +5,7 @@
  */
 
 import type {
+  InvolvementBadge,
   InvolvementClub,
   InvolvementOfficerRole,
   InvolvementTerm,
@@ -43,6 +44,20 @@ export function formatRecordDay(value: string, locale?: string): string {
     month: "short",
     year: "numeric",
   });
+}
+
+/**
+ * Describes who issued a badge and when, such as "Issued by Robotics · 1 Sep 2026".
+ *
+ * @param badge - The badge on the record. The issuer is a club, or the campus name.
+ * @param locale - Locale for the month name. Defaults to the browser's.
+ * @returns The issuer and date line.
+ */
+export function badgeIssuedLabel(
+  badge: Pick<InvolvementBadge, "issuer_name" | "awarded_on">,
+  locale?: string,
+): string {
+  return `Issued by ${badge.issuer_name} · ${formatRecordDay(badge.awarded_on, locale)}`;
 }
 
 /**

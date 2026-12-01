@@ -1256,6 +1256,31 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/me/badges/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the live awards. Revoked awards are never listed.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response with the badges, each with its name, description, image URL, issuer and date.
+     */
+    get: operations["me_badges_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me/calendar-token/": {
     parameters: {
       query?: never;
@@ -3630,6 +3655,15 @@ export interface components {
     InterestState: {
       is_interested: boolean;
     };
+    /** @description One earned badge on an involvement record. ``image_url`` is null when there is no image. */
+    InvolvementBadge: {
+      name: string;
+      description: string;
+      image_url: string | null;
+      issuer_name: string;
+      /** Format: date */
+      awarded_on: string;
+    };
     /** @description One club row on an involvement record. */
     InvolvementClub: {
       organization_name: string;
@@ -3658,7 +3692,7 @@ export interface components {
       /** Format: date */
       ended_on: string;
     };
-    /** @description A student's involvement record, grouped by term. */
+    /** @description A student's involvement record: badges, then the clubs and events grouped by term. */
     InvolvementRecord: {
       display_name: string;
       /**
@@ -3671,6 +3705,7 @@ export interface components {
        *         The brand name, which is the campus name.
        */
       readonly campus_name: string;
+      badges: components["schemas"]["InvolvementBadge"][];
       terms: components["schemas"]["InvolvementTerm"][];
     };
     /** @description One term group on an involvement record. ``id`` and the dates are null for "Other". */
@@ -3752,6 +3787,26 @@ export interface components {
      * @enum {string}
      */
     MembershipPolicyEnum: "open" | "approval" | "closed";
+    /** @description One badge the signed-in student has earned and that has not been revoked. */
+    MyBadge: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly name: string;
+      readonly description: string;
+      readonly image_url: string | null;
+      /**
+       * @description Return the club that issued the badge, or the campus name for a campus-wide badge.
+       *
+       *     Args:
+       *         obj: The award being serialized.
+       *
+       *     Returns:
+       *         The issuing club's name, or the brand name.
+       */
+      readonly issuer_name: string;
+      /** Format: date-time */
+      readonly awarded_at: string;
+    };
     /** @description Response payload for current user involvements. */
     MyInvolvement: {
       memberships: components["schemas"]["Membership"][];
@@ -3788,6 +3843,7 @@ export interface components {
      *     * `announcement` - Updates from clubs and course spaces you belong to
      *     * `club_application` - Club applications, founder requests and their decisions
      *     * `club_renewal` - Club renewal openings and decisions
+     *     * `badge_awarded` - Badges you earn
      * @enum {string}
      */
     NotificationKindEnum:
@@ -3806,7 +3862,8 @@ export interface components {
       | "waitlist_offer"
       | "announcement"
       | "club_application"
-      | "club_renewal";
+      | "club_renewal"
+      | "badge_awarded";
     /** @description One kind's channel settings as shown in the preferences table. */
     NotificationPreference: {
       readonly kind: components["schemas"]["NotificationKindEnum"];
@@ -4361,6 +4418,7 @@ export interface components {
        *         The brand name, which is the campus name.
        */
       readonly campus_name: string;
+      badges: components["schemas"]["InvolvementBadge"][];
       terms: components["schemas"]["InvolvementTerm"][];
       /** Format: date */
       expires_on: string;
@@ -5964,6 +6022,25 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["EventReviewQueue"][];
+        };
+      };
+    };
+  };
+  me_badges_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["MyBadge"][];
         };
       };
     };

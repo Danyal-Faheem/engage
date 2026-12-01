@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { InvolvementTerm } from "../types";
 import {
+  badgeIssuedLabel,
   clubRoleLabel,
   clubSpanLabel,
   formatRecordDay,
@@ -158,5 +159,22 @@ describe("past officer roles", () => {
     expect(
       officerRoleSpanLabel({ started_on: "2026-09-01", ended_on: "2026-12-18" }, "en-GB"),
     ).toMatch(/^Served 1 Sept? 2026 to 18 Dec 2026$/);
+  });
+});
+
+describe("badgeIssuedLabel", () => {
+  it("names the issuer and the day the badge was awarded", () => {
+    const label = badgeIssuedLabel({ issuer_name: "Robotics", awarded_on: "2026-03-01" }, "en-GB");
+
+    expect(label).toBe("Issued by Robotics · 1 Mar 2026");
+  });
+
+  it("keeps the campus name for a campus-wide badge", () => {
+    const label = badgeIssuedLabel(
+      { issuer_name: "Campus Engage", awarded_on: "2027-03-02" },
+      "en-GB",
+    );
+
+    expect(label).toBe("Issued by Campus Engage · 2 Mar 2027");
   });
 });

@@ -20,6 +20,7 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
+from engage.badges.services import BadgeRecordItem, badge_record_items
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.events.models import Attendance
 from engage.jobs.services import enqueue
@@ -4040,9 +4041,10 @@ class InvolvementTerm(TypedDict):
 
 
 class InvolvementRecord(TypedDict):
-    """A student's involvement record, grouped by term."""
+    """A student's involvement record: badges, then the clubs and events grouped by term."""
 
     display_name: str
+    badges: list[BadgeRecordItem]
     terms: list[InvolvementTerm]
 
 
@@ -4099,6 +4101,9 @@ def build_involvement_record(user: User) -> InvolvementRecord:
 
     Each item goes under the term that holds its date. An active officer goes under the term of
     its seat when the seat has one. Items outside every term go under "Other", which comes last.
+
+    Badges: the student's awards that have not been revoked, oldest first. They sit outside the
+    terms, so a badge never depends on which term it was earned in.
 
     Args:
         user: The student whose record is built.
@@ -4198,7 +4203,11 @@ def build_involvement_record(user: User) -> InvolvementRecord:
         ordered.append(groups[None])
     for group in ordered:
         group["clubs"].sort(key=lambda club: (club["joined_on"], club["organization_name"]))
-    return InvolvementRecord(display_name=_shared_display_name(user), terms=ordered)
+    return InvolvementRecord(
+        display_name=_shared_display_name(user),
+        badges=badge_record_items(user),
+        terms=ordered,
+    )
 
 
 @transaction.atomic

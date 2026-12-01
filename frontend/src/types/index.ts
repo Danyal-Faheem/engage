@@ -449,6 +449,9 @@ export type InvolvementClub = components["schemas"]["InvolvementClub"];
 /** One checked-in club event on an involvement record. */
 export type InvolvementEvent = components["schemas"]["InvolvementEvent"];
 
+/** One earned badge on an involvement record. `image_url` is null when the badge has no image. */
+export type InvolvementBadge = components["schemas"]["InvolvementBadge"];
+
 /** One past officer seat on an involvement record, shown with the dates it was held. */
 export type InvolvementOfficerRole = components["schemas"]["InvolvementOfficerRole"];
 

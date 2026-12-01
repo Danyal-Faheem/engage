@@ -22,6 +22,7 @@ from .views import (
     EventViewSet,
     MediaUploadView,
     MembershipViewSet,
+    MyBadgesView,
     MyCourseDataView,
     MyInvolvementView,
     MyNotificationPreferencesView,
@@ -64,6 +65,7 @@ urlpatterns = [
         CalendarTokenRevokeView.as_view(),
         name="calendar-token-revoke",
     ),
+    path("me/badges/", MyBadgesView.as_view(), name="my-badges"),
     path("me/record/", MyRecordView.as_view(), name="my-record"),
     path("me/record/shares/", MyRecordSharesView.as_view(), name="my-record-shares"),
     path(

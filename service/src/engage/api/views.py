@@ -63,6 +63,7 @@ from engage.accounts.privacy import erase_own_account, export_user_data
 from engage.api.throttling import FailOpenScopedRateThrottle, FailOpenThrottleMixin
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
+from engage.badges.services import active_awards_for
 from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
 from engage.connectors.services import course_data_for
@@ -257,6 +258,7 @@ from .serializers import (
     MediaAssetSerializer,
     MediaUploadRequestSerializer,
     MembershipSerializer,
+    MyBadgeSerializer,
     MyInvolvementSerializer,
     NotificationPreferencesResponseSerializer,
     NotificationPreferenceUpdateSerializer,
@@ -658,6 +660,30 @@ class MyRecordView(APIView):
         return response
 
 
+class MyBadgesView(APIView):
+    """List the signed-in student's badges that have not been revoked, oldest first."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={status.HTTP_200_OK: MyBadgeSerializer(many=True)})
+    def get(self, request: Request) -> Response:
+        """Return the live awards. Revoked awards are never listed.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with the badges, each with its name, description, image URL, issuer and date.
+        """
+        user = cast(User, request.user)
+        response = Response(
+            MyBadgeSerializer(active_awards_for(user), many=True).data,
+            status=status.HTTP_200_OK,
+        )
+        response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        return response
+
+
 class MyRecordSharesView(APIView):
     """List the student's live record links, or create a new one."""
 
@@ -780,6 +806,7 @@ class PublicRecordView(APIView):
             body = PublicInvolvementRecordSerializer(
                 {
                     "display_name": record_data["display_name"],
+                    "badges": record_data["badges"],
                     "terms": record_data["terms"],
                     "expires_on": share.expires_on,
                 }
