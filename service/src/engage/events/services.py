@@ -6,6 +6,7 @@ import base64
 import hashlib
 import logging
 import secrets
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -15,7 +16,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
-from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
+from django.db.models import Count, Exists, Max, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -45,8 +46,10 @@ from .models import (
     ContextEvent,
     Event,
     EventInterest,
+    EventQuestion,
     EventSeries,
     Registration,
+    RegistrationAnswer,
 )
 from .recurrence import (
     RecurrenceError,
@@ -555,6 +558,7 @@ def create_event(
     waitlist_enabled: bool = False,
     waitlist_mode: str = Event.WaitlistMode.AUTO,
     offer_hours: int = 24,
+    questions: Sequence[Mapping[str, Any]] = (),
 ) -> Event:
     """Create a new event in draft status for an organization.
 
@@ -576,6 +580,7 @@ def create_event(
         waitlist_enabled: Whether a full event takes waitlist sign-ups.
         waitlist_mode: ``auto`` or ``offer`` for seats that open up.
         offer_hours: Hours a waitlisted person has to claim an offered spot.
+        questions: RSVP questions to add, in order. They are saved with the event or not at all.
 
     Returns:
         Created Event model instance.
@@ -612,6 +617,15 @@ def create_event(
     )
     event.full_clean()
     event.save()
+    for question in questions:
+        _append_question(
+            event,
+            kind=question["kind"],
+            label=question["label"],
+            help_text=question.get("help_text", ""),
+            options=question.get("options", []),
+            required=question.get("required", False),
+        )
     return event
 
 
@@ -857,8 +871,399 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
     )
 
 
+# Event questions and waivers (D4). Officers add questions up to a cap. Once any attendee has
+# answered for an event, its existing questions cannot change or be removed, so an answer keeps the
+# meaning it was given under.
+EVENT_QUESTION_LIMIT = 20
+QUESTION_LABEL_MAX = 300
+QUESTION_HELP_MAX = 2000
+QUESTION_OPTION_MAX = 200
+QUESTION_OPTIONS_LIMIT = 20
+ANSWER_SHORT_MAX = 500
+ANSWER_LONG_MAX = 4000
+# Fields that cannot change once an attendee has answered for the event. Sort and required may.
+QUESTION_FIXED_AFTER_ANSWERS = frozenset({"kind", "label", "help_text", "options"})
+ANSWERS_LOCKED_MESSAGE = (
+    "Attendees have already answered this event's questions. You can add new questions, "
+    "but not change or remove existing ones."
+)
+
+
+def _clean_question(
+    *,
+    kind: str,
+    label: str,
+    help_text: str,
+    options: Sequence[str],
+    required: bool,
+) -> dict[str, Any]:
+    """Check one question's fields and return them in the form the model stores.
+
+    Args:
+        kind: One of EventQuestion.Kind.
+        label: The question, or the agreement's checkbox text.
+        help_text: Optional explanation, or the full waiver text for an agreement.
+        options: Choices for single and multi choice questions; empty for every other kind.
+        required: Whether an RSVP must answer the question.
+
+    Returns:
+        Keyword values for an EventQuestion row, with whitespace trimmed.
+
+    Raises:
+        ValidationError: Keyed by field name, when any field is out of range.
+    """
+    errors: dict[str, str] = {}
+    if kind not in EventQuestion.Kind.values:
+        errors["kind"] = "Choose a question type."
+    clean_label = str(label or "").strip()
+    if not clean_label:
+        errors["label"] = "Write the question attendees will answer."
+    elif len(clean_label) > QUESTION_LABEL_MAX:
+        errors["label"] = f"Keep the question under {QUESTION_LABEL_MAX} characters."
+    clean_help = str(help_text or "").strip()
+    if len(clean_help) > QUESTION_HELP_MAX:
+        errors["help_text"] = f"Keep the text under {QUESTION_HELP_MAX} characters."
+    clean_options = [str(option).strip() for option in options]
+    if kind in EventQuestion.CHOICE_KINDS:
+        if len(clean_options) < 2:
+            errors["options"] = "Add at least two options."
+        elif len(clean_options) > QUESTION_OPTIONS_LIMIT:
+            errors["options"] = f"Use at most {QUESTION_OPTIONS_LIMIT} options."
+        elif any(not option for option in clean_options):
+            errors["options"] = "Options cannot be blank."
+        elif any(len(option) > QUESTION_OPTION_MAX for option in clean_options):
+            errors["options"] = f"Keep each option under {QUESTION_OPTION_MAX} characters."
+        elif len(set(clean_options)) != len(clean_options):
+            errors["options"] = "Each option must be different."
+    elif clean_options:
+        errors["options"] = "Only choice questions take options."
+    if errors:
+        raise ValidationError(errors)
+    return {
+        "kind": kind,
+        "label": clean_label,
+        "help_text": clean_help,
+        "options": clean_options if kind in EventQuestion.CHOICE_KINDS else [],
+        "required": bool(required),
+    }
+
+
+def _append_question(
+    event: Event,
+    *,
+    kind: str,
+    label: str,
+    help_text: str = "",
+    options: Sequence[str] = (),
+    required: bool = False,
+) -> EventQuestion:
+    """Add a question at the end of an event's list. The caller holds the Event row lock.
+
+    Args:
+        event: The event the question belongs to.
+        kind: One of EventQuestion.Kind.
+        label: The question, or the agreement's checkbox text.
+        help_text: Optional explanation, or the full waiver text.
+        options: Choices for choice kinds.
+        required: Whether an RSVP must answer the question.
+
+    Returns:
+        The saved EventQuestion.
+
+    Raises:
+        ValidationError: If the event is at its question limit, or a field is invalid.
+    """
+    if event.questions.count() >= EVENT_QUESTION_LIMIT:
+        raise ValidationError(f"An event can have at most {EVENT_QUESTION_LIMIT} questions.")
+    cleaned = _clean_question(
+        kind=kind,
+        label=label,
+        help_text=help_text,
+        options=list(options),
+        required=required,
+    )
+    top = event.questions.aggregate(top=Max("sort"))["top"] or 0
+    return EventQuestion.objects.create(event=event, sort=top + 1, **cleaned)
+
+
+def _lock_event_for_questions(actor: User, event_pk: UUID) -> Event:
+    """Lock an event for a question change and check that the actor may change it.
+
+    Args:
+        actor: The user changing the questions.
+        event_pk: Primary key of the event.
+
+    Returns:
+        The locked Event, with its organization loaded.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the event's organization.
+        ValidationError: If the event is cancelled or its organization is archived.
+    """
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event_pk)
+    _require_event_manager(actor, locked)
+    if locked.status == Event.Status.CANCELLED:
+        raise ValidationError("Cancelled events are immutable.")
+    if locked.organization.status != Organization.Status.ACTIVE:
+        raise ValidationError("Archived organizations cannot change events.")
+    return locked
+
+
+def _answers_exist(event: Event) -> bool:
+    """Return whether any attendee has answered a question for the event.
+
+    Args:
+        event: The event to check.
+
+    Returns:
+        True once at least one answer row exists for the event.
+    """
+    return RegistrationAnswer.objects.filter(registration__event=event).exists()
+
+
 @transaction.atomic
-def register_for_event(event: Event, user: User) -> Registration:
+def add_event_question(
+    actor: User,
+    event: Event,
+    *,
+    kind: str,
+    label: str,
+    help_text: str = "",
+    options: Sequence[str] = (),
+    required: bool = False,
+) -> EventQuestion:
+    """Add a question to an event's RSVP form. Allowed at any time, even after answers exist.
+
+    Args:
+        actor: The event manager adding the question.
+        event: The event the question belongs to.
+        kind: One of EventQuestion.Kind.
+        label: The question, or the agreement's checkbox text.
+        help_text: Optional explanation, or the full waiver text.
+        options: Choices for choice kinds.
+        required: Whether an RSVP must answer the question.
+
+    Returns:
+        The saved EventQuestion.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the event.
+        ValidationError: If the event is cancelled, at its limit, or a field is invalid.
+    """
+    locked = _lock_event_for_questions(actor, event.pk)
+    question = _append_question(
+        locked,
+        kind=kind,
+        label=label,
+        help_text=help_text,
+        options=options,
+        required=required,
+    )
+    record(
+        "event.question_added",
+        question,
+        actor=actor,
+        organization=locked.organization,
+        changes={"event_title": locked.title, "kind": question.kind, "label": question.label},
+    )
+    return question
+
+
+@transaction.atomic
+def update_event_question(actor: User, question: EventQuestion, **changes: Any) -> EventQuestion:
+    """Change a question. Once anyone has answered, only sort and required may change.
+
+    Args:
+        actor: The event manager changing the question.
+        question: The question to change.
+        **changes: Any of kind, label, help_text, options, required and sort.
+
+    Returns:
+        The saved EventQuestion.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the event.
+        ValidationError: If a field is invalid, the question is gone, or a fixed field would
+            change after answers exist.
+    """
+    locked_event = _lock_event_for_questions(actor, question.event_id)
+    locked = EventQuestion.objects.filter(pk=question.pk, event=locked_event).first()
+    if locked is None:
+        raise ValidationError("This question no longer exists. Reload the event and try again.")
+    kind = str(changes.get("kind", locked.kind))
+    options = changes.get("options", locked.options if kind in EventQuestion.CHOICE_KINDS else [])
+    cleaned = _clean_question(
+        kind=kind,
+        label=str(changes.get("label", locked.label)),
+        help_text=str(changes.get("help_text", locked.help_text)),
+        options=list(options),
+        required=bool(changes.get("required", locked.required)),
+    )
+    changed = sorted(name for name, value in cleaned.items() if getattr(locked, name) != value)
+    if _answers_exist(locked_event) and QUESTION_FIXED_AFTER_ANSWERS.intersection(changed):
+        raise ValidationError(ANSWERS_LOCKED_MESSAGE)
+    for name, value in cleaned.items():
+        setattr(locked, name, value)
+    if "sort" in changes and int(changes["sort"]) != locked.sort:
+        locked.sort = int(changes["sort"])
+        changed.append("sort")
+    locked.save()
+    if changed:
+        record(
+            "event.question_updated",
+            locked,
+            actor=actor,
+            organization=locked_event.organization,
+            changes={"event_title": locked_event.title, "fields": changed},
+        )
+    return locked
+
+
+@transaction.atomic
+def delete_event_question(actor: User, question: EventQuestion) -> None:
+    """Remove a question. Refused once anyone has answered for the event.
+
+    Args:
+        actor: The event manager removing the question.
+        question: The question to remove.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the event.
+        ValidationError: If anyone has answered for the event, or the question is gone.
+    """
+    locked_event = _lock_event_for_questions(actor, question.event_id)
+    locked = EventQuestion.objects.filter(pk=question.pk, event=locked_event).first()
+    if locked is None:
+        raise ValidationError("This question no longer exists. Reload the event and try again.")
+    if _answers_exist(locked_event):
+        raise ValidationError(ANSWERS_LOCKED_MESSAGE)
+    record(
+        "event.question_removed",
+        locked,
+        actor=actor,
+        organization=locked_event.organization,
+        changes={"event_title": locked_event.title, "label": locked.label},
+    )
+    locked.delete()
+
+
+def _is_blank(value: Any) -> bool:
+    """Return whether an answer carries nothing: no value, empty text or an empty list.
+
+    Args:
+        value: The answer as sent.
+
+    Returns:
+        True when the answer is empty.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    return isinstance(value, list) and not value
+
+
+def _checked_answer(question: EventQuestion, value: Any) -> tuple[str | None, Any]:
+    """Check one answer against its question.
+
+    Args:
+        question: The question being answered.
+        value: The answer as sent.
+
+    Returns:
+        The error message (None when valid), and the value to store (None when nothing is stored).
+    """
+    kind = question.kind
+    if kind == EventQuestion.Kind.CHECKBOX_ACK:
+        if value is True:
+            return None, True
+        if value is None or value is False:
+            return ("Tick the box to agree." if question.required else None), None
+        return "Tick the box, or leave it empty.", None
+    if _is_blank(value):
+        return ("This question is required." if question.required else None), None
+    if kind in (EventQuestion.Kind.SHORT_TEXT, EventQuestion.Kind.LONG_TEXT):
+        if not isinstance(value, str):
+            return "Answer with text.", None
+        limit = ANSWER_SHORT_MAX if kind == EventQuestion.Kind.SHORT_TEXT else ANSWER_LONG_MAX
+        text = value.strip()
+        if len(text) > limit:
+            return f"Keep your answer under {limit} characters.", None
+        return None, text
+    allowed = set(question.options)
+    if kind == EventQuestion.Kind.SINGLE_CHOICE:
+        if not isinstance(value, str) or value.strip() not in allowed:
+            return "Choose one of the options.", None
+        return None, value.strip()
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or item.strip() not in allowed for item in value
+    ):
+        return "Choose from the options.", None
+    chosen = [item.strip() for item in value]
+    if len(set(chosen)) != len(chosen):
+        return "Choose each option once.", None
+    return None, chosen
+
+
+def _checked_answers(
+    questions: Sequence[EventQuestion],
+    raw: Any,
+) -> list[tuple[EventQuestion, Any]]:
+    """Check an RSVP's answers against every question the event asks.
+
+    Args:
+        questions: The event's questions, in display order.
+        raw: The answers as sent: a mapping of question id to value, or None for none.
+
+    Returns:
+        The (question, value) pairs to store. Blank optional answers are left out.
+
+    Raises:
+        ValidationError: Keyed by question id, with one message per problem.
+    """
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, Mapping):
+        raise ValidationError({"answers": "Send answers as an object keyed by question id."})
+    known = {str(question.pk) for question in questions}
+    errors: dict[str, str] = {
+        str(key): "This question does not belong to this event."
+        for key in raw
+        if str(key) not in known
+    }
+    pairs: list[tuple[EventQuestion, Any]] = []
+    for question in questions:
+        message, value = _checked_answer(question, raw.get(str(question.pk)))
+        if message:
+            errors[str(question.pk)] = message
+        elif value is not None:
+            pairs.append((question, value))
+    if errors:
+        raise ValidationError(errors)
+    return pairs
+
+
+def _store_answers(registration: Registration, pairs: Sequence[tuple[EventQuestion, Any]]) -> None:
+    """Replace a registration's answers. The caller holds the registration's row lock.
+
+    Args:
+        registration: The registration the answers belong to.
+        pairs: The checked (question, value) pairs to store.
+    """
+    RegistrationAnswer.objects.filter(registration=registration).delete()
+    RegistrationAnswer.objects.bulk_create(
+        RegistrationAnswer(registration=registration, question=question, value=value)
+        for question, value in pairs
+    )
+
+
+@transaction.atomic
+def register_for_event(
+    event: Event,
+    user: User,
+    *,
+    answers: Mapping[str, Any] | None = None,
+) -> Registration:
     """Register a user for an event, or put them on its waitlist when it is full.
 
     A seat is taken by REGISTERED and OFFERED rows. Waitlisted people are promoted before a new
@@ -867,13 +1272,16 @@ def register_for_event(event: Event, user: User) -> Registration:
     Args:
         event: Target Event to register for.
         user: Active User attending the event.
+        answers: Answers keyed by question id. Every required question must be answered. A
+            re-registration after a cancellation replaces the earlier answers.
 
     Returns:
         The user's Registration, in REGISTERED, WAITLISTED or OFFERED status.
 
     Raises:
         PermissionDenied: If user is inactive or erased, or cannot view the event.
-        ValidationError: If the event is not published, or it is full and has no waitlist.
+        ValidationError: If the event is not published, or it is full and has no waitlist, or
+            an answer is missing or invalid (keyed by question id).
     """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot register for events.")
@@ -894,6 +1302,8 @@ def register_for_event(event: Event, user: User) -> Registration:
         return registration
     if locked_event.status != Event.Status.PUBLISHED:
         raise ValidationError("This event is not open for registration.")
+    # Answers are checked before any seat or reminder changes, so a refused RSVP changes nothing.
+    answer_pairs = _checked_answers(list(locked_event.questions.all()), answers)
     if registration is not None:
         # A row coming back from CANCELLED keeps the reminders of its earlier registration. Drop
         # them, so this registration gets its own reminders.
@@ -914,6 +1324,7 @@ def register_for_event(event: Event, user: User) -> Registration:
         registration.cancelled_at = None
         registration.offer_expires_at = None
         registration.save()
+        _store_answers(registration, answer_pairs)
         return registration
 
     if registration is None:
@@ -925,6 +1336,7 @@ def register_for_event(event: Event, user: User) -> Registration:
     registration.offer_expires_at = None
     registration.registered_at = now
     registration.save()
+    _store_answers(registration, answer_pairs)
     notify_many(
         [registration.user],
         NotificationKind.REGISTRATION_CONFIRMED,
