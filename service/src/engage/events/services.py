@@ -68,6 +68,12 @@ SCHEDULE_OR_PLACE_FIELDS = frozenset({"starts_at", "ends_at", "timezone", "locat
 # Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
 CHECKIN_PIN_LENGTH = 6
 
+# What an officer sees when no usable ENGAGE_SECRETS_KEY is set on the server.
+CHECKIN_KEY_NEEDS_ADMIN = (
+    "Check-in codes cannot be made yet. An administrator must set a valid ENGAGE_SECRETS_KEY "
+    "on the server, then try again."
+)
+
 
 def _new_checkin_pin() -> str:
     """Generate a random check-in PIN of CHECKIN_PIN_LENGTH digits.
@@ -132,8 +138,8 @@ def seal_checkin_value(plain: str) -> str:
     """
     try:
         return secret_store.encrypt(plain)
-    except SecretStoreError as err:
-        raise ValidationError(err.detail) from None
+    except SecretStoreError:
+        raise ValidationError(CHECKIN_KEY_NEEDS_ADMIN) from None
 
 
 def _open_checkin_value(event: Event, token: str) -> str:

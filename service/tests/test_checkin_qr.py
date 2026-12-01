@@ -587,6 +587,18 @@ def test_api_detail_shows_the_decrypted_pin_only_to_managers(
     assert learner_view["checkin_pin"] == ""
 
 
+@pytest.mark.django_db
+@override_settings(ENGAGE_SECRETS_KEYS=())
+def test_officer_generate_pin_without_a_key_asks_an_administrator(
+    api: APIClient, live_event: Event, staff: User
+) -> None:
+    response = api.post(
+        f"/api/v1/events/{live_event.pk}/rotate-pin/", **auth_header_for_user(staff)
+    )
+    assert response.status_code == 400
+    assert "An administrator must set a valid ENGAGE_SECRETS_KEY" in response.json()[0]
+
+
 # Migration and key rotation
 
 
