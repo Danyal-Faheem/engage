@@ -36,6 +36,7 @@ from engage.events.models import (
 )
 from engage.events.services import _promote_waitlist
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
+from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.lti.models import (
     AgsScoreJob,
     DeepLinkSession,
@@ -130,6 +131,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("notifications.Notification", "user"): "notifications",
     ("notifications.NotificationPreference", "user"): "notification_preferences",
     ("audit.AuditEvent", "actor"): "audit_events",
+    ("integrations.ApiToken", "created_by"): "acted_references.api_tokens_created",
+    ("integrations.WebhookEndpoint", "created_by"): ("acted_references.webhook_endpoints_created"),
 }
 
 ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
@@ -186,6 +189,8 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("notifications.Notification", "user"): "deleted",
     ("notifications.NotificationPreference", "user"): "deleted",
     ("audit.AuditEvent", "actor"): "kept_anonymized_actor",
+    ("integrations.ApiToken", "created_by"): "kept_anonymized_actor",
+    ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
 }
 
 
@@ -675,6 +680,18 @@ def export_user_data(user: User) -> dict[str, Any]:
             str(pk)
             for pk in BadgeClass.objects.filter(created_by=user)
             .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "api_tokens_created": [
+            str(pk)
+            for pk in ApiToken.objects.filter(created_by=user)
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
+        ],
+        "webhook_endpoints_created": [
+            str(pk)
+            for pk in WebhookEndpoint.objects.filter(created_by=user)
+            .order_by("created_at", "id")
             .values_list("id", flat=True)
         ],
         "organizations_created": [
