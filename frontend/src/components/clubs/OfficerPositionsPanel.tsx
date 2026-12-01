@@ -59,7 +59,7 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [notesDrafts, setNotesDrafts] = useState<Record<string, string>>({});
   const [notesSavedId, setNotesSavedId] = useState<string | null>(null);
-  const [notesError, setNotesError] = useState<string | null>(null);
+  const [notesError, setNotesError] = useState<{ id: string; message: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -128,7 +128,10 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
           setNotesSavedId(position.id);
         },
         onError: (error) =>
-          setNotesError(requestErrorMessage(error, "The notes were not saved. Try again.")),
+          setNotesError({
+            id: position.id,
+            message: requestErrorMessage(error, "The notes were not saved. Try again."),
+          }),
       },
     );
   };
@@ -337,9 +340,9 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
                               Saved
                             </span>
                           )}
-                          {notesError && notesSavedId !== position.id && (
+                          {notesError?.id === position.id && (
                             <span role="alert" className="text-small text-danger-text">
-                              {notesError}
+                              {notesError.message}
                             </span>
                           )}
                         </div>
