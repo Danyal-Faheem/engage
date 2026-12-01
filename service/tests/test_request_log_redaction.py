@@ -31,6 +31,12 @@ ACCESS_FORMAT = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(a)s"
         (f"/api/v1/record/{SECRET}/", f"/api/v1/record/{REDACTED_TOKEN}/"),
         (f"/record/{SECRET}", f"/record/{REDACTED_TOKEN}"),
         (f"GET /record/{SECRET} HTTP/1.1", f"GET /record/{REDACTED_TOKEN} HTTP/1.1"),
+        # A mounted prefix or an absolute URL in a log line still carries the token.
+        (f"/engage/record/{SECRET}", f"/engage/record/{REDACTED_TOKEN}"),
+        (
+            f"https://engage.example.edu/record/{SECRET}",
+            f"https://engage.example.edu/record/{REDACTED_TOKEN}",
+        ),
     ],
 )
 def test_each_secret_route_redacts_its_token_segment(path: str, expected: str) -> None:
