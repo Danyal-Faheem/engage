@@ -372,6 +372,7 @@ class EventInterestAdmin(admin.ModelAdmin):
     """Read-only view of "Interested" bookmarks, for support. Students change them in the app."""
 
     list_display = ("event", "user", "created_at")
+    list_select_related = ("event", "user")
     search_fields = ("event__title",)
     readonly_fields = ("event", "user", "created_at")
 

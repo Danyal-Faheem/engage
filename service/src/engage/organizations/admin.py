@@ -324,6 +324,7 @@ class FollowAdmin(admin.ModelAdmin):
     """Read-only view of club follows, for support. Students follow and unfollow in the app."""
 
     list_display = ("organization", "user", "created_at")
+    list_select_related = ("organization", "user")
     search_fields = ("organization__name",)
     readonly_fields = ("organization", "user", "created_at")
 
