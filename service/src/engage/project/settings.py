@@ -150,6 +150,14 @@ if ENABLE_FAKE_SSO:
         raise ImproperlyConfigured("ENGAGE_TEST_FAKE_SSO requires DJANGO_DEBUG=1")
     INSTALLED_APPS.append("engage.fake_sso")
 
+# Demo mode: one-click sign-in as seeded demo people, for a local trial (compose.demo.yml). It
+# signs in without a password, so it is refused outside DEBUG, which no production install uses.
+ENGAGE_DEMO_MODE = _env_bool("ENGAGE_DEMO_MODE", False)
+if ENGAGE_DEMO_MODE:
+    if not DEBUG:
+        raise ImproperlyConfigured("ENGAGE_DEMO_MODE requires DJANGO_DEBUG=1")
+    INSTALLED_APPS.append("engage.demo")
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "engage.project.middleware.RequestObservabilityMiddleware",

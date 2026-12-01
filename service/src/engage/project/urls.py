@@ -47,8 +47,13 @@ def _inline_theme(response: Any) -> None:
         return f"<html{attrs}{attribute}>"
 
     html = _HTML_TAG.sub(set_attribute, html, count=1)
-    block = json_script(dict(theme), "engage-theme")
-    html = re.sub(r"</head>", lambda _m: f"{block}\n</head>", html, count=1, flags=re.IGNORECASE)
+    blocks = [json_script(dict(theme), "engage-theme")]
+    if getattr(settings, "ENGAGE_DEMO_MODE", False):
+        # Read before the first render, so the demo banner is there from the first paint.
+        blocks.append(json_script({"enabled": True}, "engage-demo"))
+    html = re.sub(
+        r"</head>", lambda _m: "\n".join(blocks) + "\n</head>", html, count=1, flags=re.IGNORECASE
+    )
     response.content = html.encode("utf-8")
 
 
@@ -185,6 +190,12 @@ if getattr(settings, "ENABLE_FAKE_SSO", False):
     urlpatterns.insert(
         0,
         path("fake_sso/", include("engage.fake_sso.urls", namespace="fake_sso")),
+    )
+
+if getattr(settings, "ENGAGE_DEMO_MODE", False):
+    urlpatterns.insert(
+        0,
+        path("auth/demo/", include("engage.demo.urls", namespace="demo")),
     )
 
 urlpatterns.append(
