@@ -742,7 +742,7 @@ Payload:
 
 Event deliveries carry `id`, `organization_id`, `title`, `status`, `audience`, `starts_at` and `ends_at`. Registration, attendance and membership deliveries carry ids and status fields only, and never a name or an email. Look up a person through the signed-in API if you need their details.
 
-Not announced in v1: waitlist promotions and seat offers, bulk publishing or cancelling of repeating-event dates, registrations cancelled as a side effect of an event's cancellation or an account erasure (the `event.cancelled` delivery covers the event), memberships created by a bulk space sync, and memberships set to "left" by account erasure.
+Not announced in v1: waitlist promotions and seat offers, bulk publishing or cancelling of repeating-event dates, registrations cancelled as a side effect of an event's cancellation or an account erasure (the `event.cancelled` delivery covers the event), memberships created by a bulk space sync, and memberships that account erasure ends (set to "left", or an officer seat cleared).
 
 ### Verifying a signature
 
