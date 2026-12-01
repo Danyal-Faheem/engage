@@ -21,7 +21,17 @@ and per-stage open items; this file records where work currently stands and how 
   local `phase-e` branch** (code at `b113ca3`, not pushed; branched from `phase-d`). Its release gate
   passed on 2026-12-01 (Chromium, WebKit, both PostgreSQL and SQLite suites, upgrade check) with timing
   flakes noted in follow-ups. Receipts and follow-ups are in `IMPLEMENTATION_PLAN.md` under "Phase E".
-  **Phase F is next.**
+- **Phase F (installable app and web push, API tokens and webhooks, Moodle follow-ups, content
+  reports and moderation) is built on the local `phase-f` branch** (code at `6366641`, not pushed;
+  branched from `phase-e`). Its release gate passed on 2026-12-01: Moodle plugin PHPUnit on 4.5 and
+  5.3 (100 tests each), Chromium and WebKit suites, both PostgreSQL and SQLite suites, and the upgrade
+  check. Built: F1, F3, F4, F6. Not built by owner decision: F2 (i18n), F5 (Brightspace and
+  Blackboard), F7 (Kubernetes), F8 (LMS calendar sync). Receipts and follow-ups are in
+  `IMPLEMENTATION_PLAN.md` under "Phase F".
+- **Phases C–F are local branches (`phase-c` … `phase-f`), none pushed.** The README rewrite is on the
+  local `readme` branch, which this work does not touch.
+- **Next:** final verification of `phase-f`, then merge to `main` by the owner. No push, CI run or tag
+  has happened for C–F yet.
 - **Stages 0, 1, 2, 4, 6, 8, 9, and 10 are DONE. Stages 3, 5, and 7 remain PARTIAL** until
   live external staging tests, HTTPS remote install, and `v0.1.0` final release gates close.
 - **Preparing pre-release `v0.1.0-rc.2` (version bumped from `0.1.0-rc.1` to `0.1.0-rc.2`):**

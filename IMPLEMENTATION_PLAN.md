@@ -3284,6 +3284,105 @@ phase 1 on a local branch on top of phase D. Not pushed; no CI run and no tags. 
 
 ---
 
+## Phase F (post-implementation) — BUILT on local branch `phase-f` (2026-12-01)
+
+**Goal:** Ship the platform-reach slice of `POST_IMPLEMENTATION_PLAN.md` section 7 on a local branch,
+on top of phase E. Not pushed; no CI run and no tags. Code at `6366641` (the phase F base `890b0be`
+plus one gate fix). Built: F1, F3, F4, F6. Not built, by owner decision: F2 (i18n and RTL), F5
+(Brightspace and Blackboard), F7 (Kubernetes), F8 (LMS calendar sync).
+
+### Features
+
+- **F1 Installable app and web push:** the manifest comes from branding. The service worker caches the
+  app shell only. Web push uses VAPID with a `PushSubscription` model (10 devices per user; the oldest
+  is removed) and a `push` preference channel. Each device is checked for ownership. On iOS, push works
+  only for an installed app (16.4+), and settings says so.
+- **F3 API tokens and webhooks:** staff create `ApiToken`s with read-only public scopes; only the hash
+  is stored. `WebhookEndpoint` deliveries run as jobs with HMAC-SHA256 signatures. The job queue
+  retries them with exponential backoff, and an endpoint is auto-disabled after 10 failed deliveries.
+  Their URLs go through `http_guard`, with a hard wall-clock deadline.
+- **F4 Moodle follow-ups:** Moodle observers send signed change nudges to `POST /lti/platform/nudge/`,
+  which queue deduplicated, rate-limited NUDGE sync jobs. A `moodle_core` login provider kind uses
+  Moodle 5.3+ core OAuth 2 on new sites, so `local_oauth2` is not needed there. The plugin's privacy
+  surface is unchanged: it stores no personal data.
+- **F6 Content reports and moderation:** members report updates, events, and clubs or course spaces.
+  An update with 3 open reports from current active members is hidden pending review. Its queued
+  emails are held, though emails already sent cannot be recalled. Staff work a queue, the reporter is
+  notified of the outcome, and each action is audited. Staff notes stay out of the club audit log.
+
+### Decisions (owner can veto)
+
+- API tokens and webhooks carry public data only. `read:attendance` and the write scopes are cut.
+- Offline caching of events and passes is dropped, because it would show them on shared devices. The
+  offline cache is the app shell only.
+- `moodle_core` applies to new Moodle 5.3+ sites only. There is no account migration tool.
+- Disconnecting leaves the `moodle_core` provider enabled, because the Moodle admin owns the OAuth client.
+
+### Review fixes and gate fix
+
+- Pushes for hidden or removed updates are skipped. A `moodle_core` OAuth block is ignored on connect.
+  Disconnect leaves `moodle_core` on. Catalogue nudges are rate-limited. A far-future queued sync is
+  pulled forward on a nudge.
+- Gate fix `6366641`: a cohort nudge that arrived during a catalogue run, or within 10 minutes of one
+  finishing, was dropped until the next scheduled sync. It now defers the catalogue job to the rerun
+  window, and a running catalogue job still blocks a second concurrent run.
+
+### Follow-ups (not fixed)
+
+- Push: an edited update does not rewrite its queued push titles; a restored update does not resend
+  its push; a push misconfiguration (keys that pass the check but are rejected by the push service)
+  removes subscriptions.
+- `http_guard` bounds the request but not DNS resolution.
+- Iframe anonymous cleanup can clear a same-profile shell.
+- `moodle_core` gives no name or email. `user_enrolment_updated` and role changes are not nudged.
+- `Connector.clean` has no same-site check.
+- Offline event and pass viewing needs a shared-device design before it returns.
+- `scripts/moodle-dev.sh` installs Moodle 5.x with `composer install --no-dev` and Moodle 4.5 with no
+  composer step, so PHPUnit is absent until dev dependencies are installed by hand. A `phpunit` path
+  in the tooling is a follow-up.
+- `scripts/moodle-dev.sh up --branch MOODLE_503_STABLE` failed once at the headless Dynamic
+  Registration step (60 s `waitForFunction` timeout). The cause was not found. The same command passed
+  on rerun (212 s), so it is classed as a flake. The failed stack was reset without reading its
+  artifacts, so there is no screenshot.
+- A queued catalogue job that was already due is not pushed back by a nudge. It can therefore start
+  right after a running catalogue ends, inside the rerun window. That keeps the data fresh but is not
+  rate-limited. This is consistent with the dedupe rule, so it is recorded here, not changed.
+- Not covered by the phase notes and not verified in this gate: the F4 PHPMD TODO, HTTPS Deep Linking
+  acceptance, and two consecutive nightly Moodle e2e runs.
+
+### Verification receipts (2026-12-01, at `6366641`)
+
+- Moodle plugin PHPUnit, `vendor/bin/phpunit --fail-on-warning --testsuite local_engage_testsuite`
+  in the moodle-dev containers: Moodle 4.5.16 (PHPUnit 9.6.34) `OK (100 tests, 455 assertions)`;
+  Moodle 5.3.1 (PHPUnit 11.5.56) `OK (100 tests, 455 assertions)`. Both runs exit 0. Both stacks were
+  removed with their volumes.
+- `make lint`: exit 0. `make typecheck`: exit 0 (296 files). `make test` (SQLite): exit 0,
+  `3006 passed, 56 skipped`.
+- `make frontend-qa`: exit 0 (Biome on 192 files, `tsc`, Vitest `498` tests in 37 files, build).
+  `make frontend-api-check`: exit 0. `uv lock --check`: exit 0. `makemigrations --check --dry-run`: exit
+  0 (`No changes detected`). `make tutor-plugin`: exit 0. Tutor plugin tests: exit 0, `161 passed`.
+  Each component of `make qa` ran and exited 0; the single `make qa` target was not run.
+- `make test-postgres` on a fresh `postgres:16-alpine` (PostgreSQL 16.15): exit 0, `3062 passed`, none
+  skipped.
+- Upgrade from `2b6efcb` to HEAD on a fresh PostgreSQL 16 database, through the wrapper pointed at the
+  phase F worktree: every seeded count unchanged (users 8, organizations 4, memberships 17, events 7,
+  registrations 2, attendance 1), and `migrate --check` passed. The check exits 0.
+- Playwright Chromium, 8 shards (shards 6 and 7 hold no tests): exit 0 on every non-empty shard,
+  `252 passed`, `2 skipped` (approval-only), 0 failed. `event-approval.spec.ts` with
+  `ENGAGE_E2E_EVENT_APPROVAL=all`: exit 0, `3 passed`.
+- WebKit, 8 shards (report only): exit 0 on every non-empty shard, `184 passed`, 0 failed, `70 skipped`
+  by design (visual baselines 60, Chromium-only specs 10).
+- Harness incidents, not test failures: Chromium shard 5's first attempt was stopped by its own 190 s
+  `timeout` (exit 124), and its rerun with a longer timeout passed (`121 passed`). Shard 6's first
+  attempt did not start, because the stopped backend still held port 8002 (`already used`). Its rerun
+  ran no tests, because that shard holds none. The reruns overwrote the first attempts' logs, so these
+  incidents are recorded only here.
+- Moodle `moodle-dev up` on 5.3: one failure at the registration step, then a passing rerun (see
+  follow-ups).
+- Visual baselines: no snapshot changed, so none was regenerated.
+
+---
+
 ## Roadmap (re-plan in detail before starting)
 
 **R1 — Course-aware layer.** DONE as **Stage 6** above.
