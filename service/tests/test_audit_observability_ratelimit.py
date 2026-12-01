@@ -51,6 +51,7 @@ from engage.events.services import (
     publish_event,
     register_for_event,
     restore_attendance,
+    revealed_checkin_pin,
     rotate_calendar_feed_token,
     rotate_checkin_pin,
     self_check_in,
@@ -262,7 +263,7 @@ def test_wired_org_and_event_services_write_exact_audit_events() -> None:
         "event.status_changed",
     ]
     pin_evt = AuditEvent.objects.get(organization=org, action="event.pin_rotated")
-    assert rotated.checkin_pin not in json.dumps(pin_evt.changes)
+    assert revealed_checkin_pin(rotated) not in json.dumps(pin_evt.changes)
 
 
 @pytest.mark.django_db
@@ -717,13 +718,13 @@ def test_end_to_end_logs_contain_no_secrets_over_oauth_connect_and_checkin(
             ends_at=now + timedelta(hours=1),
         )
         publish_event(staff, event)
-        self_check_in(attendee, event, event.checkin_pin)
+        self_check_in(attendee, event, revealed_checkin_pin(event))
 
         # Log an artificial line containing sensitive patterns through the filtered logger
         logging.getLogger("engage.test").info(
             "debug code=%s pin=%s Authorization: Bearer %s token=%s",
             oauth_code,
-            event.checkin_pin,
+            revealed_checkin_pin(event),
             oauth_secret_token,
             ws_tok,
         )
@@ -735,7 +736,7 @@ def test_end_to_end_logs_contain_no_secrets_over_oauth_connect_and_checkin(
             ws_tok,
             oa_sec,
             assertion,
-            event.checkin_pin,
+            revealed_checkin_pin(event),
         ):
             assert sensitive not in combined
     finally:
@@ -933,7 +934,7 @@ def test_audit_event_force_update_rejected_and_pin_rotate_not_redacted() -> None
     rotated = rotate_checkin_pin(staff, event)
     pin_evt = AuditEvent.objects.get(organization=org, action="event.pin_rotated")
     assert pin_evt.changes == {"title": "Force Event", "rotated": True}
-    assert rotated.checkin_pin not in json.dumps(pin_evt.changes)
+    assert revealed_checkin_pin(rotated) not in json.dumps(pin_evt.changes)
 
     with pytest.raises(ValueError, match="append-only"):
         AuditEvent(
@@ -1471,7 +1472,7 @@ def test_export_throttle_and_single_user_throttle_on_pin_checkin(
     # PIN check-in via /check-in/ must deduct only 1 UserRateThrottle unit (3 allowed, 4th 429).
     att_client = APIClient()
     att_client.force_authenticate(user=attendee)
-    wrong = "000000" if event.checkin_pin != "000000" else "999999"
+    wrong = "000000" if revealed_checkin_pin(event) != "000000" else "999999"
     statuses = [
         att_client.post(
             f"/api/v1/events/{event.id}/check-in/", {"pin": wrong}, format="json"
@@ -1655,14 +1656,14 @@ def test_http_lti_launch_continue_and_self_checkin_logs_contain_no_secrets(
         api.force_authenticate(user=lti_user)
         checkin_res = api.post(
             f"/api/v1/events/{event.pk}/self-check-in/",
-            {"pin": event.checkin_pin},
+            {"pin": revealed_checkin_pin(event)},
             format="json",
         )
         assert checkin_res.status_code == 200
 
         combined = "\n".join(caplog.messages)
         assert id_token not in combined
-        assert event.checkin_pin not in combined
+        assert revealed_checkin_pin(event) not in combined
         assert continue_url not in combined
     finally:
         caplog.handler.filters.clear()

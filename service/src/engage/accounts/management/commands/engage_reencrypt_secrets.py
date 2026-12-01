@@ -8,12 +8,13 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
 
 from engage.connectors.models import Connector
+from engage.events.models import Event
 from engage.identity.models import LoginProvider, SAMLProviderConfig
 from engage.secret_store import SecretStoreError, key_problem, reencrypt
 
 
 class Command(BaseCommand):
-    """Re-encrypt every stored secret under the first key in ENGAGE_SECRETS_KEY."""
+    """Re-encrypt every stored secret, including event check-in PINs, under the first key."""
 
     help = (
         "Re-encrypt stored connector and login-provider secrets under the first key of "
@@ -67,6 +68,15 @@ class Command(BaseCommand):
                     if not dry_run:
                         saml_row.save(update_fields=["sp_private_key_encrypted", "updated_at"])
                     count += 1
+                event_rows = Event.objects.exclude(checkin_pin="", checkin_secret="")
+                for event in event_rows.select_for_update():
+                    for field in ("checkin_pin", "checkin_secret"):
+                        token = getattr(event, field)
+                        if token:
+                            setattr(event, field, reencrypt(token))
+                            count += 1
+                    if not dry_run:
+                        event.save(update_fields=["checkin_pin", "checkin_secret"])
         except SecretStoreError as err:
             raise CommandError(f"{err.detail} Nothing was changed.") from None
         verb = "would re-encrypt" if dry_run else "re-encrypted"

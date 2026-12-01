@@ -54,7 +54,10 @@ from engage.events.services import (
     cancel_event,
     cancel_registration,
     check_in_registration,
+    check_in_with_pass,
     create_event,
+    current_checkin_display,
+    pass_for_registration,
     publish_event,
     register_for_event,
     restore_attendance,
@@ -102,9 +105,11 @@ from engage.organizations.services import (
 from .authentication import DeepLinkTokenAuthentication
 from .serializers import (
     AttendanceSerializer,
+    AttendeePassSerializer,
     AuditEventSerializer,
     AuthMeSerializer,
     CalendarTokenResponseSerializer,
+    CheckInDisplaySerializer,
     CourseAttendanceSummarySerializer,
     CourseDataCourseSerializer,
     DeepLinkCandidateSerializer,
@@ -1892,10 +1897,10 @@ class EventViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="self-check-in", throttle_scope="checkin")
     def self_check_in_action(self, request: Request, pk: str | None = None) -> Response:
-        """Self-check-in as an attendee using the event PIN.
+        """Self-check-in as an attendee using the event PIN or the room code on screen.
 
         Args:
-            request: The incoming HTTP request.
+            request: The incoming HTTP request; body carries ``pin`` or ``code``.
             pk: Event primary key.
 
         Returns:
@@ -1905,13 +1910,17 @@ class EventViewSet(viewsets.ModelViewSet):
             raise ValidationError("Expected a JSON object in request body.")
         user = cast(User, request.user)
         event = self.get_object()
-        pin = request.data.get("pin", "")
-        attendance = self_check_in(user, event, pin)
+        attendance = self_check_in(
+            user,
+            event,
+            request.data.get("pin"),
+            code=request.data.get("code"),
+        )
         return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="check-in")
     def check_in(self, request: Request, pk: str | None = None) -> Response:
-        """Perform attendee check-in using either PIN code or officer override.
+        """Perform attendee check-in with a PIN, a scanned pass or an officer override.
 
         Args:
             request: The incoming HTTP request.
@@ -1921,13 +1930,16 @@ class EventViewSet(viewsets.ModelViewSet):
             Response containing attendance record.
 
         Raises:
-            ValidationError: If neither pin, registration_id, nor user_id is provided.
+            ValidationError: If no credential is given, or a pass and a PIN are both sent.
             NotFound: If specified registration cannot be found.
         """
         if not isinstance(request.data, dict):
             raise ValidationError("Expected a JSON object in request body.")
         user = cast(User, request.user)
         pin = request.data.get("pin")
+        pass_token = request.data.get("pass_token")
+        if pin is not None and pass_token is not None:
+            raise ValidationError("Send either a pass or a PIN, not both.")
         if pin is not None:
             # Only PIN guesses are rate limited; officer overrides below must not be throttled.
             # Run the scoped throttle directly so UserRateThrottle is not deducted a second time.
@@ -1939,6 +1951,9 @@ class EventViewSet(viewsets.ModelViewSet):
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
         event = self.get_object()
+        if pass_token is not None:
+            attendance = check_in_with_pass(user, event, pass_token)
+            return Response(AttendanceSerializer(attendance, context={"request": request}).data)
         reg_id = request.data.get("registration_id")
         user_id = request.data.get("user_id")
         if reg_id:
@@ -2015,6 +2030,38 @@ class EventViewSet(viewsets.ModelViewSet):
         if attendance is None:
             raise NotFound("Attendance not found.")
         return attendance
+
+    @extend_schema(responses=CheckInDisplaySerializer)
+    @action(detail=True, methods=["get"], url_path="checkin-display")
+    def checkin_display(self, request: Request, pk: str | None = None) -> Response:
+        """Return the current room code, PIN and countdown for the officer's screen.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response with the code, the PIN and the seconds until the code rotates.
+        """
+        user = cast(User, request.user)
+        display = current_checkin_display(user, self.get_object())
+        return Response(CheckInDisplaySerializer(display).data)
+
+    @extend_schema(responses=AttendeePassSerializer)
+    @action(detail=True, methods=["get"], url_path="pass")
+    def my_pass(self, request: Request, pk: str | None = None) -> Response:
+        """Return the signed pass for the caller's registration to show at the door.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response with the pass token and its expiry.
+        """
+        user = cast(User, request.user)
+        issued = pass_for_registration(user, self.get_object())
+        return Response(AttendeePassSerializer(issued).data)
 
     @action(detail=True, methods=["post"], url_path="rotate-pin")
     def rotate_pin(self, request: Request, pk: str | None = None) -> Response:

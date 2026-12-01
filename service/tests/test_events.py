@@ -25,6 +25,7 @@ from engage.events.services import (
     publish_event,
     register_for_event,
     restore_attendance,
+    revealed_checkin_pin,
     self_check_in,
     visible_events_for,
     void_attendance,
@@ -275,18 +276,16 @@ def test_course_association_does_not_change_listed_org_event_visibility(staff, o
 def test_generated_checkin_pins_are_six_digits(draft_event, staff, monkeypatch):
     # The Engage keypad (frontend/src/lib/checkin.ts) is built for exactly this length.
     assert CHECKIN_PIN_LENGTH == 6
-    assert re.fullmatch(r"\d{6}", draft_event.checkin_pin)
+    assert re.fullmatch(r"\d{6}", revealed_checkin_pin(draft_event))
     monkeypatch.setattr("engage.events.services.secrets.randbelow", lambda _bound: 42)
-    assert (
-        create_event(
-            staff,
-            draft_event.organization,
-            title="Zero padded",
-            starts_at=draft_event.starts_at,
-            ends_at=draft_event.ends_at,
-        ).checkin_pin
-        == "000042"
+    padded = create_event(
+        staff,
+        draft_event.organization,
+        title="Zero padded",
+        starts_at=draft_event.starts_at,
+        ends_at=draft_event.ends_at,
     )
+    assert revealed_checkin_pin(padded) == "000042"
 
 
 def _publish_checkin_event(staff, organization, *, starts_at, capacity=None, audience=None):
@@ -311,16 +310,16 @@ def test_self_check_in_window_runs_from_thirty_minutes_before_start_until_end(
     early = User.objects.create_user(email="early@example.edu")
     monkeypatch.setattr(timezone, "now", lambda: starts_at - timedelta(minutes=31))
     with pytest.raises(ValidationError, match="opens 30 minutes before"):
-        self_check_in(early, event, event.checkin_pin)
+        self_check_in(early, event, revealed_checkin_pin(event))
 
     monkeypatch.setattr(timezone, "now", lambda: starts_at - timedelta(minutes=30))
-    attendance = self_check_in(early, event, event.checkin_pin)
+    attendance = self_check_in(early, event, revealed_checkin_pin(event))
     assert attendance.checked_in_at == starts_at - timedelta(minutes=30)
 
     late = User.objects.create_user(email="late@example.edu")
     monkeypatch.setattr(timezone, "now", lambda: event.ends_at)
     with pytest.raises(ValidationError, match="opens 30 minutes before"):
-        self_check_in(late, event, event.checkin_pin)
+        self_check_in(late, event, revealed_checkin_pin(event))
 
 
 @pytest.mark.django_db
@@ -335,7 +334,7 @@ def test_self_check_in_refusals_are_indistinguishable(staff, organization, monke
     )
     outsider = User.objects.create_user(email="outsider@example.edu")
     monkeypatch.setattr(timezone, "now", lambda: starts_at)
-    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    wrong_pin = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
 
     def refusal(user: User, pin: str) -> list[str]:
         with pytest.raises(ValidationError) as excinfo:
@@ -343,14 +342,12 @@ def test_self_check_in_refusals_are_indistinguishable(staff, organization, monke
         return excinfo.value.messages
 
     assert refusal(insider, wrong_pin) == [CHECKIN_REFUSED]
-    assert refusal(outsider, event.checkin_pin) == [CHECKIN_REFUSED]
+    assert refusal(outsider, revealed_checkin_pin(event)) == [CHECKIN_REFUSED]
     assert not Registration.objects.filter(user=outsider).exists()
 
 
 @pytest.mark.django_db
-def test_unpublished_events_refuse_registration_and_self_check_in(
-    staff, organization, monkeypatch
-):
+def test_unpublished_events_refuse_registration_and_self_check_in(staff, organization, monkeypatch):
     starts_at = timezone.now() + timedelta(hours=1)
     monkeypatch.setattr(timezone, "now", lambda: starts_at)
     draft = create_event(
@@ -364,7 +361,7 @@ def test_unpublished_events_refuse_registration_and_self_check_in(
     with pytest.raises(ValidationError, match="not open for registration"):
         register_for_event(draft, staff)
     with pytest.raises(ValidationError) as excinfo:
-        self_check_in(staff, draft, draft.checkin_pin)
+        self_check_in(staff, draft, revealed_checkin_pin(draft))
     assert excinfo.value.messages == [CHECKIN_REFUSED]
     assert not Attendance.objects.filter(registration__event=draft).exists()
 
@@ -373,7 +370,7 @@ def test_unpublished_events_refuse_registration_and_self_check_in(
     register_for_event(published, learner)
     cancel_event(staff, published)
     with pytest.raises(ValidationError) as excinfo:
-        self_check_in(learner, published, published.checkin_pin)
+        self_check_in(learner, published, revealed_checkin_pin(published))
     assert excinfo.value.messages == [CHECKIN_REFUSED]
     assert not Attendance.objects.filter(registration__event=published).exists()
 
@@ -387,15 +384,15 @@ def test_capped_event_needs_an_active_registration_but_uncapped_allows_walk_ins(
     capped = _publish_checkin_event(staff, organization, starts_at=starts_at, capacity=5)
     walk_in = User.objects.create_user(email="walk-in@example.edu")
     with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
-        self_check_in(walk_in, capped, capped.checkin_pin)
+        self_check_in(walk_in, capped, revealed_checkin_pin(capped))
     assert not Registration.objects.filter(user=walk_in).exists()
     rsvp = User.objects.create_user(email="rsvp@example.edu")
     register_for_event(capped, rsvp)
-    assert self_check_in(rsvp, capped, capped.checkin_pin).checked_in_at == starts_at
+    assert self_check_in(rsvp, capped, revealed_checkin_pin(capped)).checked_in_at == starts_at
 
     uncapped = _publish_checkin_event(staff, organization, starts_at=starts_at)
     open_walk_in = User.objects.create_user(email="open@example.edu")
-    self_check_in(open_walk_in, uncapped, uncapped.checkin_pin)
+    self_check_in(open_walk_in, uncapped, revealed_checkin_pin(uncapped))
     registration = Registration.objects.get(event=uncapped, user=open_walk_in)
     assert registration.status == Registration.Status.REGISTERED
 
@@ -406,7 +403,7 @@ def test_pin_input_is_normalised_before_comparison(staff, organization, monkeypa
     starts_at = timezone.now() + timedelta(hours=1)
     monkeypatch.setattr(timezone, "now", lambda: starts_at)
     event = _publish_checkin_event(staff, organization, starts_at=starts_at)
-    assert event.checkin_pin == "000042"
+    assert revealed_checkin_pin(event) == "000042"
     for index, pin in enumerate((" 000042 ", 42)):
         user = User.objects.create_user(email=f"ok-{index}@example.edu")
         assert self_check_in(user, event, pin).checked_in_at == starts_at
@@ -422,7 +419,7 @@ def test_wrong_pins_lock_the_attendee_out_for_ten_minutes(staff, organization, m
     monkeypatch.setattr(timezone, "now", lambda: starts_at)
     event = _publish_checkin_event(staff, organization, starts_at=starts_at)
     learner = User.objects.create_user(email="guesser@example.edu")
-    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    wrong_pin = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
 
     for _ in range(5):
         with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
@@ -430,17 +427,17 @@ def test_wrong_pins_lock_the_attendee_out_for_ten_minutes(staff, organization, m
     assert CheckInAttempt.objects.get(event=event, user=learner).failed_count == 5
 
     with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
-        self_check_in(learner, event, event.checkin_pin)
+        self_check_in(learner, event, revealed_checkin_pin(event))
 
     monkeypatch.setattr(timezone, "now", lambda: starts_at + timedelta(minutes=10))
-    assert self_check_in(learner, event, event.checkin_pin).checked_in_at is not None
+    assert self_check_in(learner, event, revealed_checkin_pin(event)).checked_in_at is not None
 
 
 @pytest.mark.django_db
 def test_check_in_attempts_do_not_block_deleting_users_or_events(staff, organization):
     starts_at = timezone.now() + timedelta(minutes=10)
     event = _publish_checkin_event(staff, organization, starts_at=starts_at)
-    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    wrong_pin = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
     guesser = User.objects.create_user(email="guesser-deleted@example.edu")
     with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
         self_check_in(guesser, event, wrong_pin)
@@ -460,7 +457,7 @@ def test_failed_pins_are_capped_per_event_across_accounts(staff, organization, m
     starts_at = timezone.now() + timedelta(hours=1)
     monkeypatch.setattr(timezone, "now", lambda: starts_at)
     event = _publish_checkin_event(staff, organization, starts_at=starts_at)
-    wrong_pin = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    wrong_pin = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
 
     # Eleven accounts with five wrong PINs each pass the 50-failure event cap.
     for index in range(11):
@@ -471,10 +468,10 @@ def test_failed_pins_are_capped_per_event_across_accounts(staff, organization, m
 
     honest = User.objects.create_user(email="honest@example.edu")
     with pytest.raises(ValidationError, match=CHECKIN_REFUSED):
-        self_check_in(honest, event, event.checkin_pin)
+        self_check_in(honest, event, revealed_checkin_pin(event))
 
     monkeypatch.setattr(timezone, "now", lambda: starts_at + timedelta(minutes=10))
-    assert self_check_in(honest, event, event.checkin_pin).checked_in_at is not None
+    assert self_check_in(honest, event, revealed_checkin_pin(event)).checked_in_at is not None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -490,7 +487,7 @@ def test_concurrent_self_check_in_and_cancellation_do_not_deadlock(
         learner = User.objects.create_user(email=f"race-learner-{index}@example.edu")
         registration = register_for_event(event, learner)
         outcomes = race(
-            partial(self_check_in, learner, event, event.checkin_pin),
+            partial(self_check_in, learner, event, revealed_checkin_pin(event)),
             partial(cancel_registration, learner, registration),
         )
         assert all(o is None or isinstance(o, ValidationError) for o in outcomes), outcomes
@@ -541,7 +538,7 @@ def test_self_check_in_and_check_in_lock_the_event_before_registrations(
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(QuerySet, "select_for_update", record)
-    self_check_in(learner, event, event.checkin_pin)
+    self_check_in(learner, event, revealed_checkin_pin(event))
     # The user row is locked first, so a self check-in that may create a seat follows the
     # User, Event, Registration order that erasure uses.
     assert locked[:3] == ["User", "Event", "Registration"]

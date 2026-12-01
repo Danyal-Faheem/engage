@@ -12,6 +12,7 @@ from engage.audit.models import AuditEvent
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
+from engage.events.services import revealed_checkin_pin
 from engage.notifications.models import Notification, NotificationKind
 from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import Membership, Organization
@@ -381,7 +382,7 @@ class EventViewerSerializer(serializers.ModelSerializer):
         Returns:
             PIN code string if authorized, otherwise empty string.
         """
-        return obj.checkin_pin if self.get_can_manage(obj) else ""
+        return revealed_checkin_pin(obj) if self.get_can_manage(obj) else ""
 
     def get_is_registered(self, obj: Event) -> bool:
         """Report whether the requesting user holds an active registration.
@@ -521,6 +522,21 @@ class AttendanceSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = fields
+
+
+class CheckInDisplaySerializer(serializers.Serializer):
+    """Room code, PIN and countdown an officer presents for an event."""
+
+    code = serializers.CharField(read_only=True)
+    pin = serializers.CharField(read_only=True)
+    seconds_remaining = serializers.IntegerField(read_only=True)
+
+
+class AttendeePassSerializer(serializers.Serializer):
+    """Signed pass token an attendee shows at the door, with its expiry."""
+
+    token = serializers.CharField(read_only=True)
+    expires_at = serializers.DateTimeField(read_only=True)
 
 
 class CalendarTokenResponseSerializer(serializers.Serializer):

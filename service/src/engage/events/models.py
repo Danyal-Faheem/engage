@@ -58,7 +58,10 @@ class Event(models.Model):
     timezone = models.CharField(max_length=64, default="UTC")
     location = models.CharField(max_length=255, blank=True)
     capacity = models.PositiveIntegerField(null=True, blank=True)
-    checkin_pin = models.CharField(max_length=10, blank=True)
+    # Check-in PIN and room-code secret are Fernet tokens from engage.secret_store, blank when no
+    # ENGAGE_SECRETS_KEY is configured. Read them through events.services, never directly.
+    checkin_pin = models.CharField(max_length=255, blank=True)
+    checkin_secret = models.CharField(max_length=255, blank=True)
     calendar_sequence = models.PositiveIntegerField(default=0)
     creator = models.ForeignKey(
         settings.AUTH_USER_MODEL,

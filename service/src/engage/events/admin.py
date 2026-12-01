@@ -18,6 +18,7 @@ from .services import (
     cancel_registration,
     create_event,
     register_for_event,
+    revealed_checkin_pin,
     update_event,
 )
 
@@ -75,15 +76,28 @@ class EventAdmin(ServiceErrorAdminMixin):
     list_display = ("title", "organization", "starts_at", "status", "capacity")
     list_filter = ("status", "audience", "organization")
     search_fields = ("title", "organization__name")
+    exclude = ("checkin_pin", "checkin_secret")
     readonly_fields = (
         "creator",
-        "checkin_pin",
+        "checkin_pin_display",
         "cancelled_by",
         "cancelled_at",
         "calendar_sequence",
         "created_at",
         "updated_at",
     )
+
+    @admin.display(description="Check-in PIN")
+    def checkin_pin_display(self, obj: Event) -> str:
+        """Show the decrypted check-in PIN to staff, or a hint when it is not available.
+
+        Args:
+            obj: The Event being viewed.
+
+        Returns:
+            The six-digit PIN, or a note when none is stored or the key cannot decrypt it.
+        """
+        return revealed_checkin_pin(obj) or "Not available: generate it from the event page."
 
     def save_model(self, request: HttpRequest, obj: Event, form: Any, change: bool) -> None:
         """Save event through service layer preserving validation and sequence logic.

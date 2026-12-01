@@ -15,10 +15,23 @@ from cryptography.x509.oid import NameOID
 from django.core.cache import cache
 from django.db import connection
 
+from engage.secret_store import generate_key
 from local_server import LocalServer
 
 os.environ.setdefault("DJANGO_DEBUG", "1")
 os.environ.setdefault("DJANGO_SECRET_KEY", "test-only-secret-key")
+
+
+@pytest.fixture(autouse=True)
+def _secrets_key(settings: Any) -> None:
+    """Give every test a usable ENGAGE_SECRETS_KEY, so events can hold encrypted check-in values.
+
+    Tests that need the key missing or invalid override ENGAGE_SECRETS_KEYS themselves.
+
+    Args:
+        settings: pytest-django settings fixture, restored after each test.
+    """
+    settings.ENGAGE_SECRETS_KEYS = (generate_key(),)
 
 
 @pytest.fixture(autouse=True)

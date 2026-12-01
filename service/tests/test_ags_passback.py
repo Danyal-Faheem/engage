@@ -27,6 +27,7 @@ from engage.events.services import (
     check_in_registration,
     register_for_event,
     restore_attendance,
+    seal_checkin_value,
     self_check_in,
     void_attendance,
 )
@@ -165,7 +166,7 @@ def event(club: Organization, instructor: User) -> Event:
         audience=Event.Audience.CAMPUS,
         starts_at=now - timedelta(minutes=10),
         ends_at=now + timedelta(hours=2),
-        checkin_pin="123456",
+        checkin_pin=seal_checkin_value("123456"),
     )
 
 
@@ -181,7 +182,7 @@ def second_event(club: Organization, instructor: User) -> Event:
         audience=Event.Audience.CAMPUS,
         starts_at=now - timedelta(minutes=10),
         ends_at=now + timedelta(hours=2),
-        checkin_pin="654321",
+        checkin_pin=seal_checkin_value("654321"),
     )
 
 

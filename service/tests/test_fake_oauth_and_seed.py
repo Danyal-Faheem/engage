@@ -44,7 +44,7 @@ from engage.events.models import (
     Event,
     Registration,
 )
-from engage.events.services import rotate_calendar_feed_token
+from engage.events.services import revealed_checkin_pin, rotate_calendar_feed_token
 from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
@@ -97,7 +97,7 @@ def test_engage_seed_demo_command_idempotence() -> None:
 
     # Validate Events
     rover_event = Event.objects.get(organization=robotics, title="Autonomous Rover Showcase")
-    assert rover_event.checkin_pin == "482913"
+    assert revealed_checkin_pin(rover_event) == "482913"
     reg1 = Registration.objects.get(event=rover_event, user=learner)
     assert reg1.status == Registration.Status.REGISTERED
     assert not Attendance.objects.filter(registration=reg1).exists()

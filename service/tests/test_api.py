@@ -27,6 +27,7 @@ from engage.events.services import (
     create_event,
     publish_event,
     register_for_event,
+    revealed_checkin_pin,
     rotate_calendar_feed_token,
 )
 from engage.lti.models import LaunchGrant, LTIContext, LTIDeployment, LTIRegistration
@@ -374,7 +375,7 @@ def test_event_rsvp_capacity_hard_cap_and_checkin(
     # 6. PIN self-check-in with correct PIN -> succeeds
     good_pin_res = api_client.post(
         f"/api/v1/events/{event.pk}/self-check-in/",
-        {"pin": event.checkin_pin},
+        {"pin": revealed_checkin_pin(event)},
         format="json",
         **learner2_headers,
     )
@@ -1295,7 +1296,7 @@ def test_event_list_shows_checkin_pin_to_managers_without_extra_queries(
         return res
 
     rows = {row["id"]: row for row in list_events(manager_headers).json()["results"]}
-    assert rows[str(event.pk)]["checkin_pin"] == event.checkin_pin
+    assert rows[str(event.pk)]["checkin_pin"] == revealed_checkin_pin(event)
     learner_rows = list_events(auth_header_for_user(learner_user)).json()["results"]
     assert {row["checkin_pin"] for row in learner_rows} == {""}
 
@@ -1325,12 +1326,15 @@ def test_self_check_in_api_accepts_json_numbers_and_refuses_non_ascii_pins(
     )
     url = f"/api/v1/events/{event.pk}/self-check-in/"
     numeric = api_client.post(
-        url, {"pin": int(event.checkin_pin)}, format="json", **auth_header_for_user(learner_user)
+        url,
+        {"pin": int(revealed_checkin_pin(event))},
+        format="json",
+        **auth_header_for_user(learner_user),
     )
     assert numeric.status_code == 200
 
-    fullwidth = "".join(chr(ord(digit) + 0xFEE0) for digit in event.checkin_pin)
-    wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    fullwidth = "".join(chr(ord(digit) + 0xFEE0) for digit in revealed_checkin_pin(event))
+    wrong = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
     other = User.objects.create_user(email="other@example.edu")
     headers = auth_header_for_user(other)
     refused_non_ascii = api_client.post(url, {"pin": fullwidth}, format="json", **headers)
@@ -1382,7 +1386,7 @@ def test_check_in_pin_guesses_stay_throttled(
             ends_at=now + timedelta(hours=2),
         ),
     )
-    wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    wrong = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
     headers = auth_header_for_user(learner_user)
     statuses = [
         api_client.post(
@@ -1688,7 +1692,7 @@ def test_event_payloads_carry_per_viewer_flags(
     assert detail["checkin_pin"] == ""
     officer_view = api_client.get(f"/api/v1/events/{capped.pk}/", **officer_headers).json()
     assert officer_view["can_manage"] is True
-    assert officer_view["checkin_pin"] == capped.checkin_pin
+    assert officer_view["checkin_pin"] == revealed_checkin_pin(capped)
 
     cancel_registration(learner_user, registration)
     cancelled = api_client.get(f"/api/v1/events/{capped.pk}/", **learner_headers).json()
@@ -2270,7 +2274,7 @@ def test_self_check_in_action_rate_throttled_at_limit(
             ends_at=now + timedelta(hours=2),
         ),
     )
-    wrong = "1" * 6 if event.checkin_pin != "1" * 6 else "2" * 6
+    wrong = "1" * 6 if revealed_checkin_pin(event) != "1" * 6 else "2" * 6
     headers = auth_header_for_user(learner_user)
     statuses = [
         api_client.post(

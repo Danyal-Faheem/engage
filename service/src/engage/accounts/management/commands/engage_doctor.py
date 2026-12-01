@@ -22,6 +22,7 @@ from django.utils import timezone
 
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
+from engage.events.models import Event
 from engage.http_guard import GuardError, parse_target
 from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.models import LoginProvider, SAMLProviderConfig, is_loopback_host
@@ -338,13 +339,20 @@ class Command(BaseCommand):
             Connector.objects.exclude(client_secret_encrypted="").exists()
             or LoginProvider.objects.exclude(client_secret_encrypted="").exists()
             or SAMLProviderConfig.objects.exclude(sp_private_key_encrypted="").exists()
+            or Event.objects.exclude(checkin_pin="", checkin_secret="").exists()
         )
         if problem is None:
             self._ok("ENGAGE_SECRETS_KEY is valid.")
         elif problem.code == CODE_KEY_MISSING and not stored:
-            self._ok("ENGAGE_SECRETS_KEY is not set; the Moodle connect wizard is disabled.")
+            self._ok(
+                "ENGAGE_SECRETS_KEY is not set; the Moodle connect wizard is disabled and "
+                "events get no check-in PIN or room code until it is set."
+            )
         else:
-            self._fail(f"{problem.detail} The Moodle connect wizard refuses pushes until fixed.")
+            self._fail(
+                f"{problem.detail} The Moodle connect wizard refuses pushes, and event check-in "
+                "PINs and room codes cannot be read, until fixed."
+            )
 
     def _check_oidc_login_provider(self, provider: LoginProvider, *, skip_network: bool) -> None:
         """Validate an enabled OIDC LoginProvider's URLs, credentials, scopes, and discovery.

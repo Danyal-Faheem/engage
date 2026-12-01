@@ -355,7 +355,7 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * @description Perform attendee check-in using either PIN code or officer override.
+     * @description Perform attendee check-in with a PIN, a scanned pass or an officer override.
      *
      *     Args:
      *         request: The incoming HTTP request.
@@ -365,10 +365,62 @@ export interface paths {
      *         Response containing attendance record.
      *
      *     Raises:
-     *         ValidationError: If neither pin, registration_id, nor user_id is provided.
+     *         ValidationError: If no credential is given, or a pass and a PIN are both sent.
      *         NotFound: If specified registration cannot be found.
      */
     post: operations["events_check_in_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/{id}/checkin-display/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the current room code, PIN and countdown for the officer's screen.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response with the code, the PIN and the seconds until the code rotates.
+     */
+    get: operations["events_checkin_display_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/{id}/pass/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the signed pass for the caller's registration to show at the door.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response with the pass token and its expiry.
+     */
+    get: operations["events_pass_retrieve"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -515,10 +567,10 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * @description Self-check-in as an attendee using the event PIN.
+     * @description Self-check-in as an attendee using the event PIN or the room code on screen.
      *
      *     Args:
-     *         request: The incoming HTTP request.
+     *         request: The incoming HTTP request; body carries ``pin`` or ``code``.
      *         pk: Event primary key.
      *
      *     Returns:
@@ -1387,6 +1439,12 @@ export interface components {
       /** Format: date-time */
       readonly created_at: string;
     };
+    /** @description Signed pass token an attendee shows at the door, with its expiry. */
+    AttendeePass: {
+      readonly token: string;
+      /** Format: date-time */
+      readonly expires_at: string;
+    };
     /**
      * @description * `campus` - Campus
      *     * `member` - Organization members
@@ -1430,6 +1488,12 @@ export interface components {
     CalendarTokenResponse: {
       token: string;
       feed_path: string;
+    };
+    /** @description Room code, PIN and countdown an officer presents for an event. */
+    CheckInDisplay: {
+      readonly code: string;
+      readonly pin: string;
+      readonly seconds_remaining: number;
     };
     /** @description Serializer for course event attendance summary metrics. */
     CourseAttendanceSummary: {
@@ -2659,6 +2723,50 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
+  events_checkin_display_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CheckInDisplay"];
+        };
+      };
+    };
+  };
+  events_pass_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AttendeePass"];
         };
       };
     };

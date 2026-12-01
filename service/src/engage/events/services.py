@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import logging
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +16,7 @@ from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from engage import secret_store
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
@@ -27,7 +31,9 @@ from engage.organizations.services import (
     can_manage_organization,
     organization_is_visible_to,
 )
+from engage.secret_store import SecretStoreError
 
+from . import checkin
 from .models import (
     Attendance,
     CalendarFeedToken,
@@ -39,6 +45,8 @@ from .models import (
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
+
+logger = logging.getLogger(__name__)
 
 CALENDAR_FIELDS = {
     "title",
@@ -68,6 +76,113 @@ def _new_checkin_pin() -> str:
         Zero-padded PIN string.
     """
     return f"{secrets.randbelow(10**CHECKIN_PIN_LENGTH):0{CHECKIN_PIN_LENGTH}d}"
+
+
+def _new_checkin_secret() -> str:
+    """Generate a room-code secret, base64-encoded so it can be encrypted as text.
+
+    Returns:
+        URL-safe base64 of random bytes.
+    """
+    return base64.urlsafe_b64encode(checkin.new_secret()).decode("ascii")
+
+
+def _seal_checkin_value(plain: str) -> str:
+    """Encrypt a check-in value for a new event, or leave it blank when no usable key is set.
+
+    Plaintext is never stored as a fallback. An event created without a key has a blank PIN and
+    secret, which refuses check-in until an officer generates them with the key in place.
+
+    Args:
+        plain: The value to encrypt.
+
+    Returns:
+        The Fernet token, or "" when ENGAGE_SECRETS_KEY is missing or invalid.
+    """
+    try:
+        return secret_store.encrypt(plain)
+    except SecretStoreError as err:
+        logger.warning("Check-in PIN and code secret left blank for a new event: %s", err.code)
+        return ""
+
+
+def new_checkin_secret_token() -> str:
+    """Create an encrypted room-code secret that must be stored, for seed data and rotation.
+
+    Returns:
+        The Fernet token of a new random secret.
+
+    Raises:
+        ValidationError: If ENGAGE_SECRETS_KEY is missing or invalid.
+    """
+    return seal_checkin_value(_new_checkin_secret())
+
+
+def seal_checkin_value(plain: str) -> str:
+    """Encrypt a PIN or room-code secret that the event must keep.
+
+    Args:
+        plain: The value to encrypt.
+
+    Returns:
+        The Fernet token.
+
+    Raises:
+        ValidationError: If ENGAGE_SECRETS_KEY is missing or invalid.
+    """
+    try:
+        return secret_store.encrypt(plain)
+    except SecretStoreError as err:
+        raise ValidationError(err.detail) from None
+
+
+def _open_checkin_value(event: Event, token: str) -> str:
+    """Decrypt a stored check-in value, returning "" when it is absent or unreadable.
+
+    Args:
+        event: Event the value belongs to; only its id is logged.
+        token: Stored Fernet token, possibly blank.
+
+    Returns:
+        The plaintext, or "" so the caller refuses instead of failing.
+    """
+    if not token:
+        return ""
+    try:
+        return secret_store.decrypt(token)
+    except SecretStoreError as err:
+        logger.warning("Check-in value unavailable for event %s: %s", event.pk, err.code)
+        return ""
+
+
+def revealed_checkin_pin(event: Event) -> str:
+    """Return an event's check-in PIN for a manager to display.
+
+    Args:
+        event: Target Event.
+
+    Returns:
+        The six-digit PIN, or "" when none is stored or it cannot be decrypted.
+    """
+    return _open_checkin_value(event, event.checkin_pin)
+
+
+def _checkin_secret_bytes(event: Event) -> bytes:
+    """Return an event's decrypted room-code secret.
+
+    Args:
+        event: Target Event.
+
+    Returns:
+        The secret bytes, or b"" when none is stored or it cannot be decrypted.
+    """
+    text = _open_checkin_value(event, event.checkin_secret)
+    if not text:
+        return b""
+    try:
+        return base64.urlsafe_b64decode(text.encode("ascii"))
+    except ValueError:
+        return b""
 
 
 def _notify_new_event(actor: User, event: Event) -> None:
@@ -328,7 +443,8 @@ def create_event(
         timezone=event_timezone if timezone is None else timezone,
         location=location,
         capacity=capacity,
-        checkin_pin=_new_checkin_pin(),
+        checkin_pin=_seal_checkin_value(_new_checkin_pin()),
+        checkin_secret=_seal_checkin_value(_new_checkin_secret()),
     )
     event.full_clean()
     event.save()
@@ -491,7 +607,10 @@ def set_event_capacity(actor: User, event: Event, capacity: int | None) -> Event
 
 @transaction.atomic
 def rotate_checkin_pin(actor: User, event: Event) -> Event:
-    """Replace the self-check-in PIN of an event with a fresh random one.
+    """Replace the self-check-in PIN and room-code secret of an event with fresh random ones.
+
+    Rotating the secret retires every room code already on screen, so a photographed code stops
+    working with the PIN.
 
     Args:
         actor: Acting manager user.
@@ -502,14 +621,15 @@ def rotate_checkin_pin(actor: User, event: Event) -> Event:
 
     Raises:
         PermissionDenied: If actor cannot manage the event organization.
-        ValidationError: If the event is cancelled.
+        ValidationError: If the event is cancelled or ENGAGE_SECRETS_KEY is not usable.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     _require_event_manager(actor, locked)
     if locked.status == Event.Status.CANCELLED:
         raise ValidationError("Cancelled events are immutable.")
-    locked.checkin_pin = _new_checkin_pin()
-    locked.save(update_fields=["checkin_pin", "updated_at"])
+    locked.checkin_pin = seal_checkin_value(_new_checkin_pin())
+    locked.checkin_secret = new_checkin_secret_token()
+    locked.save(update_fields=["checkin_pin", "checkin_secret", "updated_at"])
     record(
         "event.pin_rotated",
         locked,
@@ -711,6 +831,9 @@ def check_in_registration(
 
 
 CHECKIN_REFUSED = "Invalid check-in PIN."
+CHECKIN_CODE_REFUSED = "This code has expired or is not valid. Scan the screen again."
+CHECKIN_NOT_GENERATED = "Generate the check-in PIN and code for this event first."
+PASS_REFUSED = "This pass is not valid for this event. Ask the attendee to open their pass again."
 CHECKIN_OPENS_BEFORE_START = timedelta(minutes=30)
 CHECKIN_MAX_FAILURES = 5
 CHECKIN_EVENT_MAX_FAILURES = 50
@@ -736,7 +859,7 @@ def _pin_matches(expected: str, value: object) -> bool:
     """Compare a submitted PIN against the event PIN in constant time.
 
     Args:
-        expected: Stored event PIN.
+        expected: Decrypted event PIN.
         value: Raw submitted PIN.
 
     Returns:
@@ -746,17 +869,61 @@ def _pin_matches(expected: str, value: object) -> bool:
     return bool(expected and given) and secrets.compare_digest(expected.encode(), given.encode())
 
 
-def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance | None:
-    """Attempt a PIN self-check-in under row locks, returning None when refused.
+def _code_matches(event: Event, code: object, now: datetime) -> bool:
+    """Compare a submitted room code with the codes of the current and previous window.
 
-    Failed PINs are counted per attendee and event and persisted by the caller before the
-    refusal is raised, so repeated guesses cannot roll their own counter back. A per-event
-    cap across all attendees stops many accounts from jointly guessing the PIN.
+    Both candidates are always compared, so the answer does not depend on which one matched.
+
+    Args:
+        event: Target Event; its secret is decrypted here.
+        code: Raw submitted code.
+        now: Aware instant of the attempt.
+
+    Returns:
+        True only when the code is well formed and equals an accepted code.
+    """
+    given = checkin.normalise_code(code)
+    secret = _checkin_secret_bytes(event)
+    if not given or not secret:
+        return False
+    matches = [
+        secrets.compare_digest(candidate.encode(), given.encode())
+        for candidate in checkin.accepted_codes(secret, now)
+    ]
+    return any(matches)
+
+
+def _credential_matches(event: Event, *, pin: object, code: object | None, now: datetime) -> bool:
+    """Check the submitted credential: a room code when one is sent, otherwise the PIN.
+
+    Args:
+        event: Target Event.
+        pin: Raw submitted PIN, used when no code is sent.
+        code: Raw submitted room code, or None.
+        now: Aware instant of the attempt.
+
+    Returns:
+        True when the credential matches the event.
+    """
+    if code is not None:
+        return _code_matches(event, code, now)
+    return _pin_matches(revealed_checkin_pin(event), pin)
+
+
+def _attempt_self_check_in(
+    user: User, event: Event, *, pin: object, code: object | None
+) -> Attendance | None:
+    """Attempt a self-check-in under row locks, returning None when refused.
+
+    Failed PINs and codes are counted per attendee and event and persisted by the caller before
+    the refusal is raised, so repeated guesses cannot roll their own counter back. A per-event
+    cap across all attendees stops many accounts from jointly guessing the PIN or code.
 
     Args:
         user: Authenticated attendee User.
         event: Target Event.
-        pin: Submitted PIN.
+        pin: Submitted PIN, used when no code is sent.
+        code: Submitted room code, or None.
 
     Returns:
         Attendance record on success, or None for any refusal the caller must report generically.
@@ -799,7 +966,7 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
     )
     if in_failure_window and attempt.failed_count >= CHECKIN_MAX_FAILURES:
         return None
-    if not _pin_matches(locked.checkin_pin, pin):
+    if not _credential_matches(locked, pin=pin, code=code, now=now):
         if not in_failure_window:
             attempt.window_start = now
             attempt.failed_count = 0
@@ -827,34 +994,153 @@ def _attempt_self_check_in(user: User, event: Event, pin: object) -> Attendance 
     return attendance
 
 
-def self_check_in(user: User, event: Event, pin: object) -> Attendance:
-    """Allow an attendee to self-check-in using the event PIN code.
+def self_check_in(
+    user: User, event: Event, pin: object = None, *, code: object = None
+) -> Attendance:
+    """Allow an attendee to self-check-in with the event PIN or the room code on screen.
 
-    Authorization runs before the PIN is compared, and every refusal raises the same
-    generic error, so responses do not reveal whether the PIN or the access rule failed.
+    Authorization runs before the credential is compared, and every refusal raises the same
+    generic error, so responses do not reveal whether the credential or the access rule failed.
 
     Args:
         user: Authenticated attendee User.
         event: Target Event.
-        pin: Submitted PIN (string or JSON number).
+        pin: Submitted PIN (string or JSON number), used when no code is given.
+        code: Submitted room code from the event's QR screen, in place of the PIN.
 
     Returns:
         Attendance record with check-in timestamp.
 
     Raises:
         PermissionDenied: If user is unauthenticated, inactive, or erased.
-        ValidationError: If the check-in is refused or the window is closed.
+        ValidationError: If both a PIN and a code are sent, or the check-in is refused or closed.
     """
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         raise PermissionDenied("Authentication required to check in.")
+    if pin is not None and code is not None:
+        raise ValidationError("Send either a check-in code or a PIN, not both.")
     with transaction.atomic():
         # Self check-in can create a seat through register_for_event, and it locks the event
         # before that call. Taking the user row first keeps the User, Event order for it too.
         lock_user_for_write(user, "Authentication required to check in.")
-        attendance = _attempt_self_check_in(user, event, pin)
+        attendance = _attempt_self_check_in(user, event, pin=pin, code=code)
     if attendance is None:
-        raise ValidationError(CHECKIN_REFUSED)
+        raise ValidationError(CHECKIN_REFUSED if code is None else CHECKIN_CODE_REFUSED)
     return attendance
+
+
+@dataclass(frozen=True)
+class CheckInDisplay:
+    """The room code and PIN an officer presents on screen.
+
+    Attributes:
+        code: Current room code.
+        pin: Six-digit self-check-in PIN.
+        seconds_remaining: Seconds until the room code rotates.
+    """
+
+    code: str
+    pin: str
+    seconds_remaining: int
+
+
+def current_checkin_display(actor: User, event: Event) -> CheckInDisplay:
+    """Return the room code and PIN to present for an event (event managers only).
+
+    Args:
+        actor: Acting manager user.
+        event: Target Event.
+
+    Returns:
+        The current code, the PIN and the seconds until the code rotates.
+
+    Raises:
+        PermissionDenied: If actor cannot manage the event organization.
+        ValidationError: If the event is not published, or no PIN or secret is stored yet.
+    """
+    _require_event_manager(actor, event)
+    if event.status != Event.Status.PUBLISHED:
+        raise ValidationError("Check-in codes are shown for published events only.")
+    secret = _checkin_secret_bytes(event)
+    pin = revealed_checkin_pin(event)
+    if not secret or not pin:
+        raise ValidationError(CHECKIN_NOT_GENERATED)
+    now = timezone.now()
+    code = checkin.code_for_window(secret, checkin.window_index(now))
+    return CheckInDisplay(
+        code=code,
+        pin=pin,
+        seconds_remaining=checkin.seconds_remaining(now),
+    )
+
+
+@dataclass(frozen=True)
+class AttendeePass:
+    """A signed pass an attendee shows at the door.
+
+    Attributes:
+        token: Signed pass token to render as a QR code.
+        expires_at: Instant the pass stops being accepted (the event end).
+    """
+
+    token: str
+    expires_at: datetime
+
+
+def pass_for_registration(user: User, event: Event) -> AttendeePass:
+    """Issue the pass for the caller's active registration.
+
+    Args:
+        user: Authenticated attendee User.
+        event: Target Event.
+
+    Returns:
+        The pass token and when it expires.
+
+    Raises:
+        PermissionDenied: If the user has no active registration for the event.
+        ValidationError: If the event is not published or has already ended.
+    """
+    registration = Registration.objects.filter(
+        event=event, user=user, status=Registration.Status.REGISTERED
+    ).first()
+    if registration is None:
+        raise PermissionDenied("Only registered attendees have a pass for this event.")
+    if event.status != Event.Status.PUBLISHED:
+        raise ValidationError("Passes are shown for published events only.")
+    if timezone.now() >= event.ends_at:
+        raise ValidationError("This event has ended, so its pass has expired.")
+    token = checkin.issue_pass(registration.pk, event.pk, expires_at=int(event.ends_at.timestamp()))
+    return AttendeePass(token=token, expires_at=event.ends_at)
+
+
+def check_in_with_pass(actor: User, event: Event, token: object) -> Attendance:
+    """Check in the attendee a scanned pass belongs to (event managers only).
+
+    The pass must be signed, unexpired and issued for this event, and its registration must
+    belong to the event. A voided attendance refuses the pass until it is restored, so a
+    replayed pass cannot undo a void.
+
+    Args:
+        actor: Acting manager user.
+        event: Event the officer is checking people in to.
+        token: Raw pass token from the scanner.
+
+    Returns:
+        Attendance record with check-in timestamp.
+
+    Raises:
+        PermissionDenied: If actor cannot manage the event organization.
+        ValidationError: If the pass is refused or the check-in itself is refused.
+    """
+    _require_event_manager(actor, event)
+    claims = checkin.read_pass(token, timezone.now())
+    if claims is None or claims.event_id != event.pk or timezone.now() >= event.ends_at:
+        raise ValidationError(PASS_REFUSED)
+    registration = Registration.objects.filter(pk=claims.registration_id, event=event).first()
+    if registration is None:
+        raise ValidationError(PASS_REFUSED)
+    return check_in_registration(actor, registration)
 
 
 @transaction.atomic

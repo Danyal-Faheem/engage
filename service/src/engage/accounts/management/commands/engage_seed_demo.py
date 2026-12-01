@@ -26,7 +26,13 @@ from engage.connectors.models import (
 )
 from engage.connectors.services import link_external_users_for, reconcile_spaces
 from engage.events.models import Attendance, CalendarFeedToken, ContextEvent, Event, Registration
-from engage.events.services import create_event, publish_event, rotate_calendar_feed_token
+from engage.events.services import (
+    create_event,
+    new_checkin_secret_token,
+    publish_event,
+    rotate_calendar_feed_token,
+    seal_checkin_value,
+)
 from engage.fake_lms.openedx import CONNECTOR_CLIENT_ID, reset_roster
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.lti.models import (
@@ -299,7 +305,8 @@ class Command(BaseCommand):
                     "timezone": "UTC",
                     "location": "Engineering Quad Lab 101",
                     "capacity": 50,
-                    "checkin_pin": "482913",
+                    "checkin_pin": seal_checkin_value("482913"),
+                    "checkin_secret": new_checkin_secret_token(),
                     "creator": officer,
                     "description": "Live demonstration of student-built autonomous rovers.",
                 },
@@ -322,7 +329,7 @@ class Command(BaseCommand):
                     "timezone": "UTC",
                     "location": "Auditorium B",
                     "capacity": 100,
-                    "checkin_pin": "123456",
+                    "checkin_pin": seal_checkin_value("123456"),
                     "creator": officer,
                     "description": (
                         "Guest speaker talk exploring deep learning algorithms "
@@ -387,7 +394,7 @@ class Command(BaseCommand):
                     "ends_at": now + timedelta(days=14, hours=4),
                     "timezone": "UTC",
                     "location": "Engineering Quad Lab 101",
-                    "checkin_pin": "735091",
+                    "checkin_pin": seal_checkin_value("735091"),
                     "creator": officer,
                     "description": "Planning session for the spring hackathon. Not yet published.",
                 },
@@ -405,7 +412,7 @@ class Command(BaseCommand):
                     "ends_at": now + timedelta(hours=2),
                     "timezone": "UTC",
                     "location": "Engineering Quad Lab 101",
-                    "checkin_pin": "246810",
+                    "checkin_pin": seal_checkin_value("246810"),
                     "creator": officer,
                     "description": "Seeded for check-in error handling tests.",
                 },
