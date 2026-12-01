@@ -35,6 +35,9 @@ class pusher {
     /** @var string Path of the push endpoint on the Engage origin. */
     public const ENDPOINT_PATH = '/lti/platform/connect/';
 
+    /** @var string Path of the disconnect endpoint on the Engage origin. */
+    public const DISCONNECT_PATH = '/lti/platform/disconnect/';
+
     /** @var int Lifetime of the signed assertion in seconds (Engage accepts at most 300). */
     public const ASSERTION_LIFETIME = 120;
 
@@ -146,6 +149,34 @@ class pusher {
             'Accept: application/json',
         ]);
         return self::interpret($response['status'], $response['body'], $response['error']);
+    }
+
+    /**
+     * Tell Engage that this site disconnected, so it turns off the sign-in and connector it paired.
+     *
+     * The request carries no secret: only the base URL, signed like a push. The caller disconnects
+     * locally whatever the answer, so this only reports whether Engage accepted the notice.
+     *
+     * @param string $engageorigin The normalised Engage origin.
+     * @param string $clientid The client id of the Engage tool registration in Moodle.
+     * @return bool True only when Engage answered 2xx with status "disconnected".
+     */
+    public function disconnect(string $engageorigin, string $clientid): bool {
+        global $CFG;
+        $body = json_encode(['base_url' => $CFG->wwwroot], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        try {
+            $assertion = self::sign($body, $clientid);
+        } catch (\moodle_exception $exception) {
+            return false;
+        }
+        $response = $this->transport->post_json($engageorigin . self::DISCONNECT_PATH, $body, [
+            'Authorization: Bearer ' . $assertion,
+            'Content-Type: application/json',
+            'Accept: application/json',
+        ]);
+        $data = json_decode($response['body'], true);
+        return $response['status'] >= 200 && $response['status'] < 300
+            && is_array($data) && ($data['status'] ?? null) === 'disconnected';
     }
 
     /**

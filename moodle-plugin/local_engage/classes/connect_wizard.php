@@ -57,6 +57,9 @@ class connect_wizard {
     /** @var \core\lock\lock_factory|null Optional lock factory override (defaults lazily to core lock config). */
     private ?\core\lock\lock_factory $lockfactory;
 
+    /** @var bool Whether the last disconnect reached Engage, see disconnect_notified_engage(). */
+    private bool $notifiedengage = false;
+
     /**
      * Create the wizard.
      *
@@ -204,16 +207,20 @@ class connect_wizard {
     }
 
     /**
-     * Revoke the connector token and forget the connection.
+     * Tell Engage, revoke the connector token and forget the connection.
      *
-     * Engage keeps its registration: the administrator must disable it there.
+     * Engage is told first, on a best-effort basis. When it accepts, it turns off this site's
+     * sign-in provider and connector, and it keeps its registration. A failed notice never stops
+     * the local disconnect; disconnect_notified_engage() reports which case happened.
      *
      * @return int The number of tokens revoked.
      * @throws \moodle_exception When another wizard operation holds the lock.
      */
     public function disconnect(): int {
         $this->require_admin();
+        $this->notifiedengage = false;
         return $this->with_wizard_lock(function (): int {
+            $this->notifiedengage = $this->notify_engage_disconnect();
             $count = provisioner::revoke_token();
             oauth_client_manager::delete_client();
             set_config('loginproviderid', '', 'local_engage');
@@ -222,6 +229,31 @@ class connect_wizard {
             set_config('lasterrordetail', '', 'local_engage');
             return $count;
         });
+    }
+
+    /**
+     * Whether the last disconnect told Engage, which then turned off this site's sign-in and connector.
+     *
+     * @return bool
+     */
+    public function disconnect_notified_engage(): bool {
+        return $this->notifiedengage;
+    }
+
+    /**
+     * Tell Engage about a disconnect. Any failure is reported as "not notified", never thrown.
+     *
+     * @return bool True only when Engage accepted the notice.
+     */
+    private function notify_engage_disconnect(): bool {
+        try {
+            $origin = engage_config::get_base_url();
+            $type = $origin !== null ? lti_tool_manager::find_type($origin) : null;
+            return $type !== null && $this->pusher->disconnect((string) $origin, (string) $type->clientid);
+        } catch (\Throwable $exception) {
+            debugging('Could not tell Engage about the disconnect: ' . $exception->getMessage(), DEBUG_DEVELOPER);
+            return false;
+        }
     }
 
     /**

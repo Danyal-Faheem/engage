@@ -178,6 +178,50 @@ final class connect_wizard_rotation_test extends \advanced_testcase {
     }
 
     /**
+     * A disconnect tells Engage, and reports that Engage accepted the notice.
+     */
+    public function test_disconnect_notifies_engage(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        set_config('baseurl', self::ORIGIN, 'local_engage');
+        $this->register_tool();
+        [$wizard, $transport] = $this->wizard([
+            self::response('connected'),
+            ['status' => 200, 'body' => json_encode(['status' => 'disconnected'])],
+        ]);
+        $wizard->finish_setup();
+
+        $wizard->disconnect();
+
+        $this->assertTrue($wizard->disconnect_notified_engage());
+        $this->assertStringEndsWith('/lti/platform/disconnect/', $transport->requests[1]['url']);
+    }
+
+    /**
+     * An unreachable Engage does not stop the local disconnect, and is reported as not notified.
+     */
+    public function test_disconnect_still_clears_locally_when_engage_is_unreachable(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        set_config('baseurl', self::ORIGIN, 'local_engage');
+        $this->register_tool();
+        [$wizard] = $this->wizard([
+            self::response('connected'),
+            ['status' => 0, 'body' => '', 'error' => 'timeout'],
+        ]);
+        $wizard->finish_setup();
+        $token = provisioner::get_token();
+
+        $wizard->disconnect();
+
+        $this->assertFalse($wizard->disconnect_notified_engage());
+        $this->assertNull(provisioner::get_token());
+        $this->assertFalse($DB->record_exists('external_tokens', ['token' => $token]));
+        $this->assertSame(connect_wizard::STATE_READY, $wizard->get_state());
+    }
+
+    /**
      * A reported login provider id is remembered.
      */
     public function test_login_provider_id_is_saved(): void {

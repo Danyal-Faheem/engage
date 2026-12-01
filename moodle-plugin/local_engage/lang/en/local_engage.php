@@ -38,7 +38,8 @@ $string['connectoruserexists'] = 'A user named "engage_connector" already exists
 $string['connectoruserhasroles'] = 'The existing "engage_connector" user holds other role assignments, so it cannot be adopted. Remove them or delete the account.';
 $string['connecttitle'] = 'Connect to Engage';
 $string['disconnect'] = 'Disconnect';
-$string['disconnected'] = 'The connector web service token was revoked. Engage still holds its registration: ask Engage staff to disable it there.';
+$string['disconnected'] = 'The connector web service token was revoked, but Engage could not be told. Ask Engage staff to disable the sign-in provider and connector for this site there.';
+$string['disconnected_notified'] = 'Disconnected. Engage turned off the sign-in provider and connector for this site. Engage still holds the registration.';
 $string['finalizecommand'] = 'php local/engage/cli/finalize_registration.php --engage-url=https://engage.example.edu --activate';
 $string['finishsetup'] = 'Finish setup';
 $string['invalidinvite'] = 'That is not a valid Engage registration invite address. It must be an https address whose path starts with /lti/register/.';

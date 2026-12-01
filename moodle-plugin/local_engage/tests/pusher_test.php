@@ -186,4 +186,41 @@ final class pusher_test extends \advanced_testcase {
 
         $this->assertSame('push_unknown', (new push_result('invented'))->get_string_identifier());
     }
+
+    /**
+     * The disconnect notice is signed for the site's base URL only, and needs a "disconnected" answer.
+     */
+    public function test_disconnect_sends_signed_base_url_only(): void {
+        global $CFG;
+        $this->resetAfterTest();
+        $transport = new fake_http_transport([[
+            'status' => 200,
+            'body' => json_encode(['status' => 'disconnected']),
+        ]]);
+
+        $this->assertTrue((new pusher($transport))->disconnect('https://engage.example.edu', 'cid'));
+
+        $request = $transport->requests[0];
+        $this->assertSame('https://engage.example.edu/lti/platform/disconnect/', $request['url']);
+        $this->assertSame(['base_url' => $CFG->wwwroot], json_decode($request['body'], true));
+        [, $claims] = fake_http_transport::decode_assertion($request['headers']);
+        $this->assertSame('cid', $claims['aud']);
+        $this->assertSame(hash('sha256', $request['body']), $claims['bsh']);
+    }
+
+    /**
+     * Anything other than a 2xx "disconnected" answer is reported as not notified.
+     */
+    public function test_disconnect_reports_only_an_accepted_notice(): void {
+        $this->resetAfterTest();
+        $answers = [
+            ['status' => 200, 'body' => json_encode(['status' => 'connected'])],
+            ['status' => 401, 'body' => json_encode(['error' => 'replayed', 'detail' => 'used'])],
+            ['status' => 0, 'body' => '', 'error' => 'timeout'],
+        ];
+        foreach ($answers as $answer) {
+            $pusher = new pusher(new fake_http_transport([$answer]));
+            $this->assertFalse($pusher->disconnect('https://engage.example.edu', 'cid'));
+        }
+    }
 }
