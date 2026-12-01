@@ -4289,9 +4289,9 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
             return Response(candidates_list)
 
         if cand_type == "event":
-            events_qs = visible_events_for(user).select_related(
-                "organization__logo", "organization__cover"
-            )
+            # Only published events can join a course, so the picker offers only those.
+            events_qs = visible_events_for(user).filter(status=Event.Status.PUBLISHED)
+            events_qs = events_qs.select_related("organization__logo", "organization__cover")
             if search:
                 events_qs = events_qs.filter(
                     Q(title__icontains=search)
@@ -4387,7 +4387,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                     ev = (
                         visible_events_for(user)
                         .select_related("organization__logo", "organization__cover")
-                        .filter(pk=item_id)
+                        .filter(pk=item_id, status=Event.Status.PUBLISHED)
                         .first()
                     )
                     if ev is None:

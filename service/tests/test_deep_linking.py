@@ -15,7 +15,7 @@ from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
 
 from engage.accounts.models import User
-from engage.events.models import Event
+from engage.events.models import ContextEvent, Event
 from engage.events.services import associate_event
 from engage.lti.models import (
     DeepLinkSession,
@@ -45,7 +45,7 @@ from engage.lti.services import (
     validate_launch_claims,
 )
 from engage.lti.tool_keys import rotate_tool_key
-from engage.organizations.models import ContextOrganization, Organization
+from engage.organizations.models import ContextOrganization, Membership, Organization
 from engage.organizations.services import associate_organization
 
 
@@ -886,6 +886,50 @@ def test_deep_link_respond_visibility_revalidated_and_multiple_rejected(
 
 
 @pytest.mark.django_db
+def test_deep_link_event_picker_offers_only_published_events(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+    club_event: Event,
+) -> None:
+    """The picker lists published events only, even for an officer who can see a draft."""
+    Membership.objects.create(
+        organization=club,
+        user=instructor,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    draft = Event.objects.create(
+        organization=club,
+        creator=instructor,
+        title="Draft workshop",
+        status=Event.Status.DRAFT,
+        audience=Event.Audience.CAMPUS,
+        starts_at=club_event.starts_at,
+        ends_at=club_event.ends_at,
+    )
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    _elevated_grant(client, instructor, context)
+
+    response = client.get(f"/api/v1/deep-links/{session.id}/candidates/?type=event")
+
+    assert response.status_code == 200
+    listed = {row["id"] for row in response.json()["results"]}
+    assert str(club_event.id) in listed
+    assert str(draft.id) not in listed
+
+
+@pytest.mark.django_db
 def test_deep_link_viewset_requires_elevated_launch_grant(
     client: Client,
     instructor: User,
@@ -1139,6 +1183,81 @@ def test_associate_organization_and_event_consumed_deep_link_session(
         PermissionDenied, match="A valid unexpired deep linking session is required"
     ):
         associate_event(instructor, context, club_event, deep_link_session=session)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [Event.Status.DRAFT, Event.Status.PENDING_REVIEW])
+def test_unpublished_events_cannot_be_linked_into_a_course(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+    club_event: Event,
+    status: str,
+) -> None:
+    """An officer may see a draft or waiting event, but it never reaches the course's LMS."""
+    Membership.objects.create(
+        organization=club,
+        user=instructor,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    rotate_tool_key()
+    club_event.status = status
+    club_event.save(update_fields=["status"])
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        accept_multiple=False,
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    _elevated_grant(client, instructor, context)
+
+    response = client.post(
+        f"/api/v1/deep-links/{session.id}/respond/",
+        {"items": [{"type": "event", "id": str(club_event.id)}]},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 403
+    assert not ContextEvent.objects.filter(context=context, event=club_event).exists()
+
+
+@pytest.mark.django_db
+def test_associate_event_refuses_an_unpublished_event(
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club: Organization,
+    club_event: Event,
+) -> None:
+    """Associating a draft is refused even for its officer, with a valid deep linking session."""
+    Membership.objects.create(
+        organization=club,
+        user=instructor,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    club_event.status = Event.Status.DRAFT
+    club_event.save(update_fields=["status"])
+
+    with pytest.raises(PermissionDenied, match="published events can be associated"):
+        associate_event(instructor, context, club_event, deep_link_session=session)
+    assert not ContextEvent.objects.filter(context=context, event=club_event).exists()
 
 
 @pytest.mark.django_db

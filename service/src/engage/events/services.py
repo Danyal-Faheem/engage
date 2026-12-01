@@ -2792,7 +2792,7 @@ def associate_event(
         PermissionDenied: If event is not visible or actor lacks instructor authority.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
-    if not can_view_event(actor, locked):
+    if locked.status != Event.Status.PUBLISHED or not can_view_event(actor, locked):
         raise PermissionDenied("Only currently visible published events can be associated.")
     if deep_link_session is not None:
         if (
