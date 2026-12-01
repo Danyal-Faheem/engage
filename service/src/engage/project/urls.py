@@ -18,6 +18,7 @@ from django.views.generic import TemplateView
 
 from engage.branding import resolve_theme
 from engage.jobs.health import get_queue_health
+from engage.notifications.views import NotificationUnsubscribeView
 from engage.project.cache_health import database_cache_status
 from engage.project.observability import render_metrics_text
 
@@ -143,6 +144,11 @@ def metrics_view(request: HttpRequest) -> HttpResponse:
 
 urlpatterns = [
     path("", home_view, name="home"),
+    path(
+        "unsubscribe/<str:token>/",
+        NotificationUnsubscribeView.as_view(),
+        name="notification-unsubscribe",
+    ),
     path("admin/", admin.site.urls),
     path("auth/", include("engage.identity.urls")),
     path("api/v1/", include("engage.api.urls")),
