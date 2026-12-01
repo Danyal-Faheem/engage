@@ -46,7 +46,13 @@ from engage.lti.models import (
     OIDCLoginAttempt,
 )
 from engage.lti.tool_keys import rotate_tool_key
-from engage.organizations.models import ContextOrganization, Membership, Organization
+from engage.media.models import MediaAsset
+from engage.organizations.models import (
+    Announcement,
+    ContextOrganization,
+    Membership,
+    Organization,
+)
 
 # The demo LMS host is reserved (.invalid) and never answers. The long sync interval stops
 # scheduled syncs only: a learner's first sign-in after the course goes stale still queues a
@@ -524,11 +530,14 @@ class Command(BaseCommand):
         Program.objects.filter(pk__in=program_pks).delete()
         # A course and its groups protect their space, so the course goes before the spaces.
         Course.objects.filter(connector__in=connectors).delete()
+        demo_org_pks = [*course_space_pks, *club_pks, *program_space_pks]
+        # Updates and images protect their club, so they go first. A club's logo or cover is only
+        # a pointer that the club's delete clears.
+        Announcement.objects.filter(organization__in=demo_org_pks).delete()
+        MediaAsset.objects.filter(organization__in=demo_org_pks).delete()
         # Clubs and program spaces go after everything they protect. A real member, event,
         # registration or association still attached to one raises ProtectedError here.
-        Organization.objects.filter(
-            pk__in=[*course_space_pks, *club_pks, *program_space_pks]
-        ).delete()
+        Organization.objects.filter(pk__in=demo_org_pks).delete()
         CalendarFeedToken.objects.filter(user__in=user_pks).delete()
         ProviderAccount.objects.filter(user__in=user_pks).delete()
         ExternalUser.objects.filter(connector__in=connectors).delete()

@@ -49,8 +49,14 @@ from engage.identity.adapters.base import Profile
 from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
 from engage.identity.models import LoginProvider
 from engage.lti.models import DeepLinkSession, LTIContext
-from engage.organizations.models import ContextOrganization, Membership, Organization
-from engage.organizations.services import create_organization
+from engage.media.models import MediaAsset
+from engage.organizations.models import (
+    Announcement,
+    ContextOrganization,
+    Membership,
+    Organization,
+)
+from engage.organizations.services import create_organization, post_announcement
 from test_api import auth_header_for_user
 
 # The fake provider is opt-in and its routes are fixed at URLconf import time, so these
@@ -140,6 +146,34 @@ def test_engage_seed_demo_multi_context_course() -> None:
         call_command("engage_seed_demo", multi_context_course=True, untracked_course=True)
 
     assert Course.objects.filter(pk=course.pk).exists()
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_flush_removes_demo_club_updates_and_images_instead_of_refusing() -> None:
+    """After e2e runs the club has updates and images. A flush deletes them with the club."""
+    call_command("engage_seed_demo", flush=True)
+    robotics = Organization.objects.get(slug="robotics-society")
+    officer = User.objects.get(email="officer@campus.edu")
+    post_announcement(officer, robotics, title="Demo update", body="Hello from the demo.")
+    logo = MediaAsset.objects.create(
+        kind=MediaAsset.Kind.ORG_LOGO,
+        organization=robotics,
+        file="demo-logo.png",
+        content_type="image/png",
+        width=1,
+        height=1,
+        bytes=1,
+        sha256="0" * 64,
+        uploaded_by=officer,
+    )
+    robotics.logo = logo
+    robotics.save(update_fields=["logo"])
+
+    call_command("engage_seed_demo", flush=True)
+
+    assert not Announcement.objects.filter(title="Demo update").exists()
+    assert not MediaAsset.objects.filter(pk=logo.pk).exists()
 
 
 @pytest.mark.django_db
