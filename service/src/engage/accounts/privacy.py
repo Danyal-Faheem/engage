@@ -131,7 +131,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("notifications.OutboundEmail", "user"): "outbound_emails",
     ("notifications.Notification", "user"): "notifications",
     ("notifications.NotificationPreference", "user"): "notification_preferences",
-    # Dates only: the endpoint lets anyone push to the device, so it is never exported.
+    # Browser and dates only. The endpoint lets anyone push to the device, so it is never exported.
     ("notifications.PushSubscription", "user"): "push_subscriptions",
     ("audit.AuditEvent", "actor"): "audit_events",
     ("integrations.ApiToken", "created_by"): "acted_references.api_tokens_created",
@@ -417,6 +417,7 @@ def export_user_data(user: User) -> dict[str, Any]:
     push_subscriptions = [
         {
             "id": str(sub.id),
+            "user_agent": sub.user_agent,
             "created_at": _iso(sub.created_at),
             "last_success_at": _iso(sub.last_success_at),
         }

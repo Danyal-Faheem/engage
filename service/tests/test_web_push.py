@@ -776,7 +776,7 @@ def test_a_job_queued_while_push_was_on_is_a_no_op_once_push_is_off(
 
 
 def test_export_lists_device_dates_but_never_the_endpoint(learner: User, vapid: None) -> None:
-    """The personal-data export has dates for each device and no endpoint or keys.
+    """The personal-data export has the dates and browser of each device, but no endpoint or keys.
 
     Args:
         learner: The device owner.
@@ -785,7 +785,8 @@ def test_export_lists_device_dates_but_never_the_endpoint(learner: User, vapid: 
     _subscribe(learner)
     exported = export_user_data(learner)
     (device,) = exported["push_subscriptions"]
-    assert set(device) == {"id", "created_at", "last_success_at"}
+    assert set(device) == {"id", "created_at", "last_success_at", "user_agent"}
+    assert device["user_agent"] == "test-agent"
     assert FCM_ENDPOINT not in json.dumps(exported)
     assert P256DH not in json.dumps(exported)
 
