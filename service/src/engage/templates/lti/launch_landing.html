@@ -108,17 +108,23 @@
     </p>
     <a id="open-link" href="{{ continue_url }}" class="btn" target="_blank" rel="noopener">Open Engage in a new tab</a>
     <p id="opened-note" role="status" hidden>Engage opened in a new tab. Switch to that tab to continue.</p>
+    <p id="relaunch-hint" hidden>Closed the tab? Launch again from your course.</p>
   </main>
   <script>
     (function() {
       var link = document.getElementById("open-link");
       var note = document.getElementById("opened-note");
+      var hint = document.getElementById("relaunch-hint");
       // The continue link is single-use, so once it has been followed or opened it is replaced.
       function markOpened() {
         link.hidden = true;
         note.hidden = false;
+        hint.hidden = false;
       }
       link.addEventListener("click", markOpened);
+      // A middle click opens the link in a new tab without a click event. Any other button is
+      // hidden too, because a context menu can open the link in a new tab the same way.
+      link.addEventListener("auxclick", markOpened);
       var opened = null;
       try {
         // Do not pass "noopener": window.open then always returns null, even when the tab opens.
