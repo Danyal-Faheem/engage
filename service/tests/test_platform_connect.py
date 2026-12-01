@@ -1136,6 +1136,19 @@ def test_disconnect_leaves_institutional_sso_enabled(registration: LTIRegistrati
     assert sso.enabled is True
 
 
+def test_disconnect_leaves_a_moodle_core_provider_enabled(registration: LTIRegistration) -> None:
+    """A Moodle 5.3+ core provider is not turned off by a disconnect, though a moodle one is.
+
+    The core OAuth client is managed by the Moodle site admin, so the plugin's notice does not
+    switch it off. This pins that choice; the moodle_core kind is out of scope for disconnect.
+    """
+    core = _pair_moodle_core(registration)
+    assert _disconnect().status_code == 200
+    core.refresh_from_db()
+    assert core.enabled is True
+    assert core.disabled_by_platform_at is None
+
+
 def test_reconnect_after_disconnect_enables_the_pair_again(registration: LTIRegistration) -> None:
     body = _body()
     assert _post(body, _token(body)).status_code == 200

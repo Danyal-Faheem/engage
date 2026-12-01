@@ -851,7 +851,9 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
             raise ConnectError("not_dynamic")
         provider_ids: list[str] = []
         provider = locked.login_provider
-        # Only a Moodle provider is turned off. An institutional SSO paired with the same
+        # Only the legacy "moodle" provider is turned off. A "moodle_core" provider is not: its
+        # OAuth client is created and managed by the Moodle site admin, not pushed by the plugin,
+        # so a disconnect notice does not own it. An institutional SSO paired with the same
         # registration must keep working for everyone who signs in with it.
         if (
             locked.enabled
