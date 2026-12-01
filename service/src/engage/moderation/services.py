@@ -316,13 +316,15 @@ def _target_links(target: Target | None) -> tuple[Organization | None, Event | N
     return None, None, "/"
 
 
-def _outcome_text(target_type: str, action: str, *, restored: bool) -> tuple[str, str]:
+def _outcome_text(target_type: str, action: str, *, restored: bool, gone: bool) -> tuple[str, str]:
     """Return the plain-language outcome for a reporter. It never names the staff member.
 
     Args:
         target_type: A ``ContentReport.TargetType`` value.
         action: A ``ContentReport.ResolveAction`` value.
         restored: True when this resolution actually showed a hidden update again.
+        gone: True when the item was removed before this resolution, so a dismissal changed
+            nothing the reporter can see.
 
     Returns:
         ``(title, body)`` for the notification.
@@ -337,6 +339,8 @@ def _outcome_text(target_type: str, action: str, *, restored: bool) -> tuple[str
         return title, f"Campus staff reviewed the {noun} you reported and took action."
     if restored:
         return title, f"Campus staff reviewed the {noun} you reported, and it is visible again."
+    if gone:
+        return title, "This content is no longer available."
     return title, f"Campus staff reviewed the {noun} you reported and took no action."
 
 
@@ -362,8 +366,9 @@ def _tell_reporters(
     reporter_ids = {report.reporter_id for report in reports if report.reporter_id is not None}
     if not reporter_ids:
         return
+    gone = target is None or (isinstance(target, Announcement) and target.removed_at is not None)
     organization, event, path = _target_links(target)
-    title, body = _outcome_text(target_type, action, restored=restored)
+    title, body = _outcome_text(target_type, action, restored=restored, gone=gone)
     for reporter in User.objects.filter(pk__in=reporter_ids).order_by("pk"):
         notify(
             reporter,

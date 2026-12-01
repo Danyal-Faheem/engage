@@ -408,7 +408,7 @@ def test_dismissing_reports_on_an_update_removed_while_hidden_does_not_restore_i
         action="announcement.restored", object_id=str(announcement.pk)
     ).exists()
     [notice] = _inbox(members[0])
-    assert notice.body == "Campus staff reviewed the update you reported and took no action."
+    assert notice.body == "This content is no longer available."
 
 
 @pytest.mark.django_db
