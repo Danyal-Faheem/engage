@@ -9,7 +9,10 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
@@ -24,7 +27,7 @@ from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.notifications.models import NotificationKind
-from engage.notifications.services import notify_many
+from engage.notifications.services import notify, notify_many
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     _is_staff,
@@ -46,6 +49,7 @@ from .models import (
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
 
+
 logger = logging.getLogger(__name__)
 
 CALENDAR_FIELDS = {
@@ -63,6 +67,14 @@ CALENDAR_FIELDS = {
 
 # Changes attendees need to act on. Only these notify registrants. Other calendar fields do not.
 SCHEDULE_OR_PLACE_FIELDS = frozenset({"starts_at", "ends_at", "timezone", "location"})
+
+# Waitlist settings. Editing them does not change what attendees see in the calendar.
+WAITLIST_FIELDS = frozenset({"waitlist_enabled", "waitlist_mode", "offer_hours"})
+WAITLIST_OFFER_BATCH_SIZE = 200
+_LIVE_STATUSES: tuple[str, ...] = (
+    Registration.Status.REGISTERED,
+    *Registration.WAITING_STATUSES,
+)
 
 
 # Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
@@ -262,26 +274,43 @@ def _active_registration_count(event: Event) -> int:
     ).count()
 
 
-def with_active_registration_count(queryset: QuerySet[Event]) -> QuerySet[Event]:
-    """Annotate events with their active registration count.
+def _registration_count_subquery(status: str) -> Coalesce:
+    """Build a correlated count of one registration status for each event row.
 
-    A correlated subquery keeps the count exact when the caller joins memberships or
+    Args:
+        status: A ``Registration.Status`` value.
+
+    Returns:
+        Expression that yields the count, or 0 when there are none.
+    """
+    counted = (
+        Registration.objects.filter(event=OuterRef("pk"), status=status)
+        .order_by()
+        .values("event")
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
+    return Coalesce(Subquery(counted), 0)
+
+
+def with_active_registration_count(queryset: QuerySet[Event]) -> QuerySet[Event]:
+    """Annotate events with their registration counts.
+
+    A correlated subquery keeps the counts exact when the caller joins memberships or
     associations, which would otherwise multiply registration rows.
 
     Args:
         queryset: Event queryset to annotate.
 
     Returns:
-        Queryset whose events carry an ``active_reg_count`` integer.
+        Queryset whose events carry ``active_reg_count`` (registered), ``offered_reg_count``
+        (spots offered and not yet claimed) and ``waitlist_count`` integers.
     """
-    active = (
-        Registration.objects.filter(event=OuterRef("pk"), status=Registration.Status.REGISTERED)
-        .order_by()
-        .values("event")
-        .annotate(total=Count("pk"))
-        .values("total")
+    return queryset.annotate(
+        active_reg_count=_registration_count_subquery(Registration.Status.REGISTERED),
+        offered_reg_count=_registration_count_subquery(Registration.Status.OFFERED),
+        waitlist_count=_registration_count_subquery(Registration.Status.WAITLISTED),
     )
-    return queryset.annotate(active_reg_count=Coalesce(Subquery(active), 0))
 
 
 def with_viewer_state(
@@ -299,9 +328,14 @@ def with_viewer_state(
     if not getattr(user, "is_authenticated", False) or not isinstance(user, User):
         return queryset.annotate(
             viewer_registration_status=models.Value(None, output_field=models.CharField(null=True)),
+            viewer_offer_expires_at=models.Value(
+                None, output_field=models.DateTimeField(null=True)
+            ),
             viewer_is_officer=models.Value(False, output_field=models.BooleanField()),
         )
-    own_status = Registration.objects.filter(event=OuterRef("pk"), user=user).values("status")[:1]
+    own = Registration.objects.filter(event=OuterRef("pk"), user=user)
+    own_status = own.values("status")[:1]
+    own_offer_expires = own.values("offer_expires_at")[:1]
     officer = Membership.objects.filter(
         organization=OuterRef("organization"),
         user=user,
@@ -310,6 +344,7 @@ def with_viewer_state(
     )
     return queryset.annotate(
         viewer_registration_status=Subquery(own_status),
+        viewer_offer_expires_at=Subquery(own_offer_expires),
         viewer_is_officer=Exists(officer),
     )
 
@@ -398,6 +433,9 @@ def create_event(
     location: str = "",
     capacity: int | None = None,
     timezone: str | None = None,
+    waitlist_enabled: bool = False,
+    waitlist_mode: str = Event.WaitlistMode.AUTO,
+    offer_hours: int = 24,
 ) -> Event:
     """Create a new event in draft status for an organization.
 
@@ -416,6 +454,9 @@ def create_event(
         location: Venue or online meeting details.
         capacity: Maximum attendee capacity.
         timezone: Optional alias for event_timezone.
+        waitlist_enabled: Whether a full event takes waitlist sign-ups.
+        waitlist_mode: ``auto`` or ``offer`` for seats that open up.
+        offer_hours: Hours a waitlisted person has to claim an offered spot.
 
     Returns:
         Created Event model instance.
@@ -449,6 +490,9 @@ def create_event(
         timezone=event_timezone if timezone is None else timezone,
         location=location,
         capacity=capacity,
+        waitlist_enabled=waitlist_enabled,
+        waitlist_mode=waitlist_mode,
+        offer_hours=offer_hours,
         checkin_pin=_seal_checkin_value(_new_checkin_pin()),
         checkin_secret=_seal_checkin_value(_new_checkin_secret()),
     )
@@ -532,12 +576,18 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
             calendar_changed = calendar_changed or old_value != value
             if field in SCHEDULE_OR_PLACE_FIELDS and old_value != value:
                 schedule_or_place_changed = True
+        elif field in WAITLIST_FIELDS:
+            setattr(locked, field, value)
     locked.full_clean()
     if locked.capacity is not None:
         _check_capacity(locked)
     if calendar_changed and requested_status != Event.Status.CANCELLED:
         locked.calendar_sequence += 1
     locked.save()
+    if locked.status == Event.Status.PUBLISHED:
+        # A larger capacity, or a waitlist turned on, can open seats. Promotion is a no-op when no
+        # seat is free, so a capacity decrease never moves anyone off the waitlist.
+        _promote_waitlist(locked)
     if old_status == Event.Status.DRAFT and locked.status == Event.Status.PUBLISHED:
         _notify_new_event(actor, locked)
     elif (
@@ -647,7 +697,9 @@ def rotate_checkin_pin(actor: User, event: Event) -> Event:
 
 
 def _cancel_active_registrations(actor: User, event: Event) -> None:
-    """Cancel every active registration of an event being cancelled and notify attendees.
+    """Cancel every live registration of an event being cancelled and notify attendees.
+
+    Live means registered, waitlisted or offered a spot. Each attendee gets the same notice.
 
     Args:
         actor: Acting manager user.
@@ -659,13 +711,15 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
     registrations = (
         Registration.objects.select_for_update(of=("self",))
         .select_related("user")
-        .filter(event=event, status=Registration.Status.REGISTERED)
+        .filter(event=event, status__in=_LIVE_STATUSES)
     )
     users: list[User] = []
     for registration in registrations:
         registration.status = Registration.Status.CANCELLED
         registration.cancelled_by = actor
         registration.cancelled_at = now
+        registration.waitlisted_at = None
+        registration.offer_expires_at = None
         registration.save()
         users.append(registration.user)
     notify_many(
@@ -683,18 +737,21 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
 
 @transaction.atomic
 def register_for_event(event: Event, user: User) -> Registration:
-    """Register a user for an event.
+    """Register a user for an event, or put them on its waitlist when it is full.
+
+    A seat is taken by REGISTERED and OFFERED rows. Waitlisted people are promoted before a new
+    registration is judged, so a newcomer cannot take a seat that a waiting person is owed.
 
     Args:
         event: Target Event to register for.
         user: Active User attending the event.
 
     Returns:
-        Active Registration model instance.
+        The user's Registration, in REGISTERED, WAITLISTED or OFFERED status.
 
     Raises:
         PermissionDenied: If user is inactive or erased, or cannot view the event.
-        ValidationError: If the event is not published or its capacity is exhausted.
+        ValidationError: If the event is not published, or it is full and has no waitlist.
     """
     if not getattr(user, "is_active", True):
         raise PermissionDenied("Inactive users cannot register for events.")
@@ -710,22 +767,35 @@ def register_for_event(event: Event, user: User) -> Registration:
         .filter(event=locked_event, user=user)
         .first()
     )
-    if registration and registration.status == Registration.Status.REGISTERED:
+    if registration and registration.status in _LIVE_STATUSES:
+        # Sending the request again never moves a waiting person to the back of the queue.
         return registration
     if locked_event.status != Event.Status.PUBLISHED:
         raise ValidationError("This event is not open for registration.")
-    if (
-        locked_event.capacity is not None
-        and _active_registration_count(locked_event) >= locked_event.capacity
-    ):
-        raise ValidationError("This event is full.")
+
+    now = timezone.now()
+    _promote_waitlist(locked_event)
+    if not _seat_available(locked_event):
+        if not locked_event.waitlist_enabled:
+            raise ValidationError("This event is full.")
+        if registration is None:
+            registration = Registration(event=locked_event, user=user)
+        registration.status = Registration.Status.WAITLISTED
+        registration.waitlisted_at = now
+        registration.cancelled_by = None
+        registration.cancelled_at = None
+        registration.offer_expires_at = None
+        registration.save()
+        return registration
 
     if registration is None:
         registration = Registration(event=locked_event, user=user)
     registration.status = Registration.Status.REGISTERED
     registration.cancelled_by = None
     registration.cancelled_at = None
-    registration.registered_at = timezone.now()
+    registration.waitlisted_at = None
+    registration.offer_expires_at = None
+    registration.registered_at = now
     registration.save()
     notify_many(
         [registration.user],
@@ -744,7 +814,10 @@ def register_for_event(event: Event, user: User) -> Registration:
 
 @transaction.atomic
 def cancel_registration(actor: User, registration: Registration) -> Registration:
-    """Cancel an active registration.
+    """Cancel a live registration: a seat, a waitlist place, or an open offer.
+
+    Cancelling a seat (REGISTERED or OFFERED) promotes the next waitlisted person. Leaving the
+    waitlist sends no email, because nothing the person had was lost.
 
     Args:
         actor: User cancelling the registration (attendee or manager).
@@ -771,22 +844,381 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
         raise PermissionDenied("You cannot cancel this registration.")
     if event.status == Event.Status.CANCELLED:
         raise ValidationError("Cancelled events cannot change registrations.")
+    previous = locked.status
     locked.status = Registration.Status.CANCELLED
     locked.cancelled_by = actor
     locked.cancelled_at = timezone.now()
+    locked.waitlisted_at = None
+    locked.offer_expires_at = None
     locked.save()
-    notify_many(
-        [locked.user],
-        NotificationKind.REGISTRATION_CANCELLED,
-        title=f"Registration cancelled: {event.title}",
-        body=f"Your registration for {event.title} was cancelled.",
+    if previous == Registration.Status.REGISTERED:
+        notify_many(
+            [locked.user],
+            NotificationKind.REGISTRATION_CANCELLED,
+            title=f"Registration cancelled: {event.title}",
+            body=f"Your registration for {event.title} was cancelled.",
+            url=f"/events/{event.pk}",
+            organization=event.organization,
+            event=event,
+            email_subject=f"{event.title}: registration cancelled",
+            email_body=f"{event.title} ({event.starts_at.isoformat()}) — registration cancelled.",
+        )
+    if previous in (Registration.Status.REGISTERED, Registration.Status.OFFERED):
+        _promote_waitlist(event)
+    return locked
+
+
+def _event_zone(event: Event) -> ZoneInfo:
+    """Return the event's own timezone, or UTC when its stored name is not usable.
+
+    Args:
+        event: Event whose ``timezone`` field is read.
+
+    Returns:
+        A ``ZoneInfo`` for the event's zone.
+    """
+    try:
+        return ZoneInfo(event.timezone)
+    except (ValueError, KeyError, OSError):
+        return ZoneInfo("UTC")
+
+
+def _seats_held(event: Event, *, exclude_pk: UUID | None = None) -> int:
+    """Count seats in use: REGISTERED rows plus outstanding OFFERED rows.
+
+    Args:
+        event: Target Event.
+        exclude_pk: Registration primary key to leave out, such as the claimant's own offer.
+
+    Returns:
+        Number of seats that are taken or reserved.
+    """
+    held = Registration.objects.filter(
+        event=event,
+        status__in=(Registration.Status.REGISTERED, Registration.Status.OFFERED),
+    )
+    if exclude_pk is not None:
+        held = held.exclude(pk=exclude_pk)
+    return held.count()
+
+
+def _seat_available(event: Event, *, exclude_pk: UUID | None = None) -> bool:
+    """Tell whether one more seat can be taken, counting reserved offers as taken.
+
+    Args:
+        event: Locked Event.
+        exclude_pk: Registration whose own seat should not count against it.
+
+    Returns:
+        True for uncapped events, otherwise True when held seats are below capacity.
+    """
+    if event.capacity is None:
+        return True
+    return _seats_held(event, exclude_pk=exclude_pk) < event.capacity
+
+
+def _promote_waitlist(event: Event, *, now: datetime | None = None) -> int:
+    """Give free seats to the oldest waitlisted people, or offer them the spot.
+
+    The caller must hold the Event row lock. Rows are locked in queue order and their status is
+    changed directly, so this never re-enters register_for_event, which locks the User row.
+    In ``auto`` mode the oldest waitlisted person becomes REGISTERED. In ``offer`` mode they
+    become OFFERED until ``offer_expires_at``. Nothing happens for an event that is not published,
+    has started, or has no free seat. Inactive and erased accounts are skipped.
+
+    Args:
+        event: Locked Event, with ``organization`` loaded for the notification links.
+        now: Reference time for the start check and offer deadline. Defaults to the current time.
+
+    Returns:
+        Number of waitlisted people promoted or offered a spot.
+    """
+    now = now or timezone.now()
+    if event.status != Event.Status.PUBLISHED or event.starts_at <= now:
+        return 0
+    queue = (
+        Registration.objects.select_for_update(of=("self",))
+        .select_related("user", "event__organization")
+        .filter(
+            event=event,
+            status=Registration.Status.WAITLISTED,
+            user__is_active=True,
+            user__deleted_at__isnull=True,
+        )
+        .order_by("waitlisted_at", "pk")
+    )
+    if event.capacity is None:
+        candidates = list(queue)
+    else:
+        free = event.capacity - _seats_held(event)
+        if free <= 0:
+            return 0
+        candidates = list(queue[:free])
+    offer_expires_at = min(now + timedelta(hours=event.offer_hours), event.starts_at)
+    for registration in candidates:
+        if event.waitlist_mode == Event.WaitlistMode.OFFER:
+            registration.status = Registration.Status.OFFERED
+            registration.offer_expires_at = offer_expires_at
+            registration.waitlisted_at = None
+            registration.save()
+            _notify_waitlist_offer(registration.user, event, offer_expires_at)
+        else:
+            registration.status = Registration.Status.REGISTERED
+            registration.registered_at = now
+            registration.waitlisted_at = None
+            registration.offer_expires_at = None
+            registration.save()
+            _notify_waitlist_promoted(registration.user, event)
+    return len(candidates)
+
+
+def _event_link(event: Event) -> str:
+    """Return the event's absolute page URL when a public base URL is configured.
+
+    Args:
+        event: Event to link to.
+
+    Returns:
+        The URL, or an empty string when ``ENGAGE_PUBLIC_BASE_URL`` is not set.
+    """
+    base = str(getattr(settings, "ENGAGE_PUBLIC_BASE_URL", "") or "").rstrip("/")
+    return f"{base}/events/{event.pk}" if base else ""
+
+
+def viewer_waitlist_position(event: Event, user: User | AnonymousUser | object) -> int | None:
+    """Return the caller's waitlist place on an event, or None when they are not waiting.
+
+    Args:
+        event: Target Event.
+        user: Viewing user.
+
+    Returns:
+        The 1-based position, or None.
+    """
+    if not isinstance(user, User):
+        return None
+    registration = Registration.objects.filter(
+        event=event, user=user, status=Registration.Status.WAITLISTED
+    ).first()
+    return waitlist_position(registration) if registration is not None else None
+
+
+def _notify_waitlist_promoted(user: User, event: Event) -> None:
+    """Tell a waitlisted person that they now have a registered place.
+
+    Args:
+        user: The promoted attendee.
+        event: The Event, with its organization loaded.
+    """
+    link = _event_link(event)
+    body = f"A place opened up and you are now registered for {event.title}."
+    notify(
+        user,
+        NotificationKind.WAITLIST_PROMOTED,
+        title=f"You are registered for {event.title}",
+        body=body,
         url=f"/events/{event.pk}",
         organization=event.organization,
         event=event,
-        email_subject=f"{event.title}: registration cancelled",
-        email_body=f"{event.title} ({event.starts_at.isoformat()}) — registration cancelled.",
+        email_subject=f"{event.title}: you have a place",
+        email_body=body + (f"\n\nEvent page: {link}" if link else ""),
     )
-    return locked
+
+
+def _notify_waitlist_offer(user: User, event: Event, expires_at: datetime) -> None:
+    """Offer a spot to a waitlisted person and tell them when the offer ends.
+
+    Args:
+        user: The waitlisted attendee.
+        event: The Event, with its organization loaded.
+        expires_at: Instant the offer lapses.
+    """
+    zone = _event_zone(event)
+    deadline = f"{expires_at.astimezone(zone):%a %d %b, %H:%M} {zone.key}"
+    link = _event_link(event)
+    body = (
+        f"A spot opened at {event.title}. Claim it by {deadline}, or it goes to the next "
+        "person on the waitlist."
+    )
+    notify(
+        user,
+        NotificationKind.WAITLIST_OFFER,
+        title=f"A spot is available at {event.title}",
+        body=body,
+        url=f"/events/{event.pk}",
+        organization=event.organization,
+        event=event,
+        email_subject=f"{event.title}: claim your spot",
+        email_body=body + (f"\n\nEvent page: {link}" if link else ""),
+    )
+
+
+def waitlist_position(registration: Registration) -> int | None:
+    """Return a waitlisted person's place in the queue, counting from 1.
+
+    Args:
+        registration: Registration to place.
+
+    Returns:
+        The position, or None when the registration is not on the waitlist.
+    """
+    if registration.status != Registration.Status.WAITLISTED or registration.waitlisted_at is None:
+        return None
+    ahead = Registration.objects.filter(
+        event_id=registration.event_id,
+        status=Registration.Status.WAITLISTED,
+        waitlisted_at__isnull=False,
+    ).filter(
+        Q(waitlisted_at__lt=registration.waitlisted_at)
+        | Q(waitlisted_at=registration.waitlisted_at, pk__lt=registration.pk)
+    )
+    return ahead.count() + 1
+
+
+@transaction.atomic
+def claim_offer(user: User, event: Event) -> Registration:
+    """Turn the caller's offered spot into a registration.
+
+    The offer must still be open and the event must have a free seat once the claimant's own
+    reservation is set aside. An expired offer is refused here and released by the expiry step.
+
+    Args:
+        user: Active attendee holding the offer.
+        event: Target Event.
+
+    Returns:
+        The REGISTERED Registration.
+
+    Raises:
+        PermissionDenied: If the user is inactive.
+        ValidationError: If there is no offer, it has expired, or the seat has gone.
+    """
+    if not getattr(user, "is_active", True):
+        raise PermissionDenied("Inactive users cannot register for events.")
+    lock_user_for_write(user, "Inactive users cannot register for events.")
+    locked_event = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    registration = (
+        Registration.objects.select_for_update(of=("self",))
+        .select_related("user", "event__organization")
+        .filter(event=locked_event, user=user)
+        .first()
+    )
+    if registration is None or registration.status != Registration.Status.OFFERED:
+        raise ValidationError("There is no spot waiting for you to claim.")
+    now = timezone.now()
+    expires_at = registration.offer_expires_at
+    if (
+        locked_event.status != Event.Status.PUBLISHED
+        or expires_at is None
+        or expires_at <= now
+        or locked_event.starts_at <= now
+    ):
+        raise ValidationError("This offer has expired. The spot has gone to the next person.")
+    # The claimant's own reservation is an OFFERED row, so only confirmed seats are compared.
+    if locked_event.capacity is not None and (
+        _active_registration_count(locked_event) >= locked_event.capacity
+    ):
+        raise ValidationError("This spot is no longer available. You are still on the waitlist.")
+    registration.status = Registration.Status.REGISTERED
+    registration.registered_at = now
+    registration.waitlisted_at = None
+    registration.offer_expires_at = None
+    registration.save()
+    notify_many(
+        [registration.user],
+        NotificationKind.REGISTRATION_CONFIRMED,
+        title=f"You are registered for {locked_event.title}",
+        body=f"Your place at {locked_event.title} is confirmed.",
+        url=f"/events/{locked_event.pk}",
+        organization=locked_event.organization,
+        event=locked_event,
+        email_subject=f"{locked_event.title}: registration confirmed",
+        email_body=f"{locked_event.title} ({locked_event.starts_at.isoformat()}) — "
+        "registration confirmed.",
+    )
+    return registration
+
+
+def expire_waitlist_offers(*, now: datetime | None = None) -> int:
+    """Expire offers whose claim window has passed, then offer the seat to the next person.
+
+    Runs from the worker loop. Candidate events are found without locks. Each event is then
+    handled in its own transaction: the Event row is locked, the offers are read again under the
+    lock, and only still-expired ones are cancelled. A second run finds nothing to do.
+
+    Args:
+        now: Optional reference time. Defaults to the current time.
+
+    Returns:
+        Number of offers that expired in this call.
+    """
+    current = now or timezone.now()
+    event_ids = list(
+        Registration.objects.filter(
+            status=Registration.Status.OFFERED,
+            offer_expires_at__lte=current,
+        )
+        .order_by()
+        .values_list("event_id", flat=True)
+        .distinct()[:WAITLIST_OFFER_BATCH_SIZE]
+    )
+    expired = 0
+    for event_id in event_ids:
+        with transaction.atomic():
+            locked_event = Event.objects.select_for_update().get(pk=event_id)
+            stale = list(
+                Registration.objects.select_for_update(of=("self",)).filter(
+                    event=locked_event,
+                    status=Registration.Status.OFFERED,
+                    offer_expires_at__lte=current,
+                )
+            )
+            for registration in stale:
+                registration.status = Registration.Status.CANCELLED
+                registration.cancelled_at = current
+                registration.cancelled_by = None
+                registration.offer_expires_at = None
+                registration.waitlisted_at = None
+                registration.save()
+            expired += len(stale)
+            if stale:
+                _promote_waitlist(locked_event, now=current)
+    return expired
+
+
+def _seat_waiting_registration(actor: User, event: Event, registration: Registration) -> None:
+    """Move a waitlisted or offered person into a seat because a manager checked them in.
+
+    A manager cannot seat someone past a full event. Raise the capacity first, which promotes the
+    queue in order. The move is audited.
+
+    Args:
+        actor: Acting manager user.
+        event: Locked Event.
+        registration: Locked WAITLISTED or OFFERED Registration.
+
+    Raises:
+        ValidationError: If no seat is free for this person.
+    """
+    if not _seat_available(event, exclude_pk=registration.pk):
+        raise ValidationError("This event is full. Raise its capacity to seat this person.")
+    previous = registration.status
+    registration.status = Registration.Status.REGISTERED
+    registration.registered_at = timezone.now()
+    registration.waitlisted_at = None
+    registration.offer_expires_at = None
+    registration.save()
+    record(
+        "registration.promoted",
+        registration,
+        actor=actor,
+        organization=event.organization,
+        changes={
+            "status": [previous, Registration.Status.REGISTERED],
+            "reason": "checked_in_by_manager",
+            "event_id": str(event.pk),
+        },
+    )
 
 
 @transaction.atomic
@@ -816,7 +1248,9 @@ def check_in_registration(
         .get(pk=registration.pk)
     )
     _require_event_manager(actor, locked.event)
-    if locked.status != Registration.Status.REGISTERED:
+    if locked.status in Registration.WAITING_STATUSES:
+        _seat_waiting_registration(actor, locked_event, locked)
+    elif locked.status != Registration.Status.REGISTERED:
         raise ValidationError("Only active registrations can check in.")
     attendance, _ = Attendance.objects.select_for_update(of=("self",)).get_or_create(
         registration=locked
@@ -950,6 +1384,7 @@ def _attempt_self_check_in(
         locked.status != Event.Status.PUBLISHED
         or not can_view_event(user, locked)
         or (locked.capacity is not None and not is_registered)
+        or (registration is not None and registration.status in Registration.WAITING_STATUSES)
     ):
         return None
     now = timezone.now()
@@ -982,6 +1417,8 @@ def _attempt_self_check_in(
 
     if not is_registered:
         registration = register_for_event(locked, user)
+        if registration.status != Registration.Status.REGISTERED:
+            return None
     attendance, _ = Attendance.objects.select_for_update(of=("self",)).get_or_create(
         registration=registration
     )
@@ -1144,7 +1581,9 @@ def check_in_with_pass(actor: User, event: Event, token: object) -> Attendance:
     if claims is None or claims.event_id != event.pk or timezone.now() >= event.ends_at:
         raise ValidationError(PASS_REFUSED)
     registration = Registration.objects.filter(pk=claims.registration_id, event=event).first()
-    if registration is None:
+    # Rows are reused on re-registration, so a pass issued earlier can name a row that now waits.
+    # Only a seat can be checked in with a pass.
+    if registration is None or registration.status != Registration.Status.REGISTERED:
         raise ValidationError(PASS_REFUSED)
     return check_in_registration(actor, registration)
 

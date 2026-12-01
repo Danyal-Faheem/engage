@@ -29,6 +29,7 @@ from engage.events.models import (
     Event,
     Registration,
 )
+from engage.events.services import _promote_waitlist
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
 from engage.lti.models import (
     AgsScoreJob,
@@ -685,7 +686,7 @@ def _lock_erasure_scope(user: User, *, now: datetime) -> None:
     event_ids = list(
         Registration.objects.filter(
             user=user,
-            status=Registration.Status.REGISTERED,
+            status__in=(Registration.Status.REGISTERED, *Registration.WAITING_STATUSES),
             event__starts_at__gt=now,
         )
         .order_by()
@@ -785,17 +786,21 @@ def _cancel_future_registrations_for_erasure(
         .select_related("event__organization")
         .filter(
             user=user,
-            status=Registration.Status.REGISTERED,
+            status__in=(Registration.Status.REGISTERED, *Registration.WAITING_STATUSES),
             event__starts_at__gt=now,
         )
         .filter(~Exists(live_attendance))
         .order_by("pk")
     )
     changed = 0
+    freed_events: dict[Any, Event] = {}
     for registration in registrations:
+        previous = registration.status
         registration.status = Registration.Status.CANCELLED
         registration.cancelled_by = actor
         registration.cancelled_at = now
+        registration.waitlisted_at = None
+        registration.offer_expires_at = None
         registration.save()
         record(
             "registration.cancelled",
@@ -804,11 +809,16 @@ def _cancel_future_registrations_for_erasure(
             changes={
                 "user_id": str(user.pk),
                 "event_id": str(registration.event_id),
-                "status": [Registration.Status.REGISTERED, Registration.Status.CANCELLED],
+                "status": [previous, Registration.Status.CANCELLED],
                 "reason": "user_erased",
             },
         )
+        if previous in (Registration.Status.REGISTERED, Registration.Status.OFFERED):
+            freed_events[registration.event_id] = registration.event
         changed += 1
+    # A freed seat goes to the next waitlisted person. The event rows are already locked above.
+    for freed_event in freed_events.values():
+        _promote_waitlist(freed_event)
     return changed
 
 

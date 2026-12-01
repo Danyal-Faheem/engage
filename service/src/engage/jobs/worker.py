@@ -25,6 +25,7 @@ from engage.connectors.services import (
 from engage.connectors.services import (
     claim_next_job as claim_next_sync_job,
 )
+from engage.events.services import expire_waitlist_offers
 from engage.lti.ags import process_next_ags_score_job, recover_hung_ags_score_jobs
 from engage.notifications.services import (
     dispatch_due_reminders,
@@ -201,11 +202,12 @@ def _run_step(
 
 
 def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
-    """Recover hung items, enqueue due sync jobs, and send due event reminders.
+    """Recover hung items, enqueue due sync jobs, send reminders and expire waitlist offers.
 
     Each step is isolated: a step that raises is logged and skipped, and the remaining steps
-    still run. Reminders are checked on every loop. Each one is a short indexed query, and a
-    dispatch row makes a reminder go out once even when several workers run.
+    still run. Reminders and offer expiry are checked on every loop. Each one is a short indexed
+    query. A dispatch row makes a reminder go out once even when several workers run, and an
+    expired offer is cancelled under the event lock, so a repeat run does nothing.
 
     Args:
         counts: Optional counts whose ``failures`` grows by one for each step that raises.
@@ -218,6 +220,7 @@ def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
     _run_step("recover_hung_ags_score_jobs", recover_hung_ags_score_jobs, counts)
     enqueued = _run_step("enqueue_due", enqueue_due, counts)
     _run_step("dispatch_due_reminders", dispatch_due_reminders, counts)
+    _run_step("expire_waitlist_offers", expire_waitlist_offers, counts)
     return enqueued if enqueued is not None else []
 
 
