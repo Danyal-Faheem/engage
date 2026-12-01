@@ -53,9 +53,7 @@ test.describe("Involvement record and share links", () => {
         sharedPage.getByRole("heading", { name: "Involvement record", exact: true }),
       ).toBeVisible();
       await expect(sharedPage.getByText(/^Shared by .+ · expires /)).toBeVisible();
-      await expect(sharedPage.getByRole("button", { name: "Print or save as PDF" })).toHaveCount(
-        0,
-      );
+      await expect(sharedPage.getByRole("button", { name: "Print or save as PDF" })).toHaveCount(0);
       await expect(sharedPage.getByRole("region", { name: "Share your record" })).toHaveCount(0);
 
       await share.getByRole("button", { name: /Revoke link/ }).click();
