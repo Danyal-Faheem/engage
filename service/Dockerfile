@@ -53,9 +53,11 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 WORKDIR /app
 
-# The UID is fixed so Tutor's permissions service can chown its bind-mounted media directory.
-RUN groupadd --system --gid 10001 engage \
-    && useradd --system --uid 10001 --gid engage --home-dir /app --no-create-home engage \
+# UID 999 is what `useradd --system` assigned before the UID was pinned, so existing host
+# directories and volumes keep their owner. Tutor's permissions service chowns the media directory
+# to this UID; keep the two in step.
+RUN groupadd --system --gid 999 engage \
+    && useradd --system --uid 999 --gid engage --home-dir /app --no-create-home engage \
     && mkdir -p /app/media \
     && chown engage:engage /app/media
 

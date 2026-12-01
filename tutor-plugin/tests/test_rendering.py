@@ -532,7 +532,7 @@ def test_permissions_service_gives_the_app_user_the_media_directory(tutor_config
     )
     script = env.render_file(config, "apps", "permissions", "setowners.sh")
     # Must match the UID pinned by service/Dockerfile.
-    assert "setowner 10001 /mounts/engage-media" in script
+    assert "setowner 999 /mounts/engage-media" in script
 
 
 def test_init_job_trusts_the_proxy_only_where_one_fronts_engage(tutor_config):
