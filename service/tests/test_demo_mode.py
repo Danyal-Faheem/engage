@@ -15,7 +15,7 @@ import pytest
 from django.core.files.storage import default_storage
 from django.core.management.base import CommandError
 from django.middleware.csrf import get_token
-from django.test import Client, RequestFactory
+from django.test import Client, RequestFactory, override_settings
 from django.urls import include, path
 from django.utils import timezone
 
@@ -377,3 +377,36 @@ def test_seed_restart_stays_a_no_op_once_other_accounts_exist(
     ShowcaseSeed(stdout=output).handle()
 
     assert "already seeded" in output.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("demo", "inlined"), [(False, False), (True, True)])
+def test_demo_flag_is_inlined_into_the_page_only_in_demo_mode(
+    client: Client, settings: Any, demo: bool, inlined: bool
+) -> None:
+    settings.ENGAGE_DEMO_MODE = demo
+
+    html = client.get("/").content.decode()
+
+    expected = '<script id="engage-demo" type="application/json">{"enabled": true}</script>'
+    assert (expected in html) is inlined
+    assert ('id="engage-demo"' in html) is inlined
+
+
+@override_settings(DEBUG=False, ENGAGE_DEMO_MODE=True)
+@pytest.mark.django_db
+def test_demo_views_refuse_when_debug_is_off_even_with_the_flag_on(settings: Any) -> None:
+    settings.ROOT_URLCONF = __name__
+    client, token = _csrf_client()
+
+    assert client.get("/auth/demo/personas/").status_code == 404
+    assert _sign_in(client, token, {"persona": "student"}).status_code == 404
+    assert "_auth_user_id" not in client.session
+
+
+@override_settings(DEBUG=False, ENGAGE_DEMO_MODE=True)
+@pytest.mark.django_db
+def test_seed_refuses_when_debug_is_off_even_with_the_flag_on() -> None:
+    with pytest.raises(CommandError, match="DJANGO_DEBUG=1"):
+        ShowcaseSeed(stdout=io.StringIO()).handle()
+    assert not User.objects.filter(email=STAFF.email).exists()
