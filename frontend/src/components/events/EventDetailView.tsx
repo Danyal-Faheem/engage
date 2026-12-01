@@ -326,12 +326,10 @@ export const EventDetailView: React.FC = () => {
       ? `${event.active_registrations_count} of ${event.capacity} going`
       : `${event.active_registrations_count} going`;
 
-  const waitlistMutation =
-    waitlist?.kind === "claim"
-      ? claimMutation
-      : waitlist?.kind === "join"
-        ? rsvpMutation
-        : cancelRsvpMutation;
+  // Whichever waitlist action failed last, so a failed "Give up" shows its message too.
+  const failedWaitlistAction = [claimMutation, cancelRsvpMutation, rsvpMutation].find(
+    (mutation) => mutation.isError,
+  );
   const actions = waitlist ? (
     <WaitlistActions
       event={event}
@@ -344,7 +342,7 @@ export const EventDetailView: React.FC = () => {
       isClaimPending={claimMutation.isPending}
       isCancelPending={cancelRsvpMutation.isPending}
       isJoinPending={rsvpMutation.isPending}
-      errorMessage={waitlistMutation.isError ? requestErrorMessage(waitlistMutation.error) : null}
+      errorMessage={failedWaitlistAction ? requestErrorMessage(failedWaitlistAction.error) : null}
     />
   ) : (
     <EventActions

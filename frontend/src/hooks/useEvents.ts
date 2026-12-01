@@ -154,7 +154,8 @@ export function useClaimOffer() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.claimOffer(eventId),
-    onSuccess: () => invalidateSeatQueries(queryClient),
+    // Also after a failure, so an offer that lapsed or was given away shows its current state.
+    onSettled: () => invalidateSeatQueries(queryClient),
   });
 }
 

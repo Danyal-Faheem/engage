@@ -12,7 +12,7 @@ import {
 import { fetchAttendanceCsv, requestErrorMessage } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { saveBlob } from "../../lib/download";
-import { ordinal } from "../../lib/waitlist";
+import { offerDeadlineText, ordinal } from "../../lib/waitlist";
 import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
@@ -75,10 +75,15 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
     event?.id ?? null,
   );
   // The waitlist is only fetched while the roster is open; the registrations above are not.
-  const { data: waitlisted, isLoading: isLoadingWaitlist } = useEventRegistrations(
+  const { data: waitlisted, isLoading: isLoadingQueue } = useEventRegistrations(
     isOpen ? (event?.id ?? null) : null,
     "waitlisted",
   );
+  const { data: offered, isLoading: isLoadingOffers } = useEventRegistrations(
+    isOpen ? (event?.id ?? null) : null,
+    "offered",
+  );
+  const isLoadingWaitlist = isLoadingQueue || isLoadingOffers;
 
   const managerCheckInMutation = useManagerCheckIn();
   const removeRegistrationMutation = useRemoveRegistration();
@@ -183,12 +188,13 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
 
   const isLoading = isLoadingAttendees || isLoadingAttendances;
 
-  // The API returns every registration when no status is given, so waitlisted people (who are not
-  // seated) are listed on the Waitlist tab instead of here.
+  // The API returns every registration when no status is given. People waiting for a seat or
+  // holding an open offer are listed on the Waitlist tab instead, so they are not counted here.
   const registeredAttendees = (attendees ?? []).filter(
-    (attendee) => attendee.status !== "waitlisted",
+    (attendee) => attendee.status !== "waitlisted" && attendee.status !== "offered",
   );
-  const waitlistRows = waitlisted ?? [];
+  // The queue in order, then anyone holding an offer until it lapses.
+  const waitlistRows = [...(waitlisted ?? []), ...(offered ?? [])];
   const rows: RosterRow[] = registeredAttendees.map((attendee) => ({
     attendee,
     attendance: attendanceMap.get(attendee.id) ?? attendanceMap.get(attendee.user.id),
@@ -198,12 +204,23 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   const waitlistColumns: DataTableColumn<Registration>[] = [
     {
       key: "place",
-      header: "Place",
-      cell: (row) => (
-        <span className="tabular-nums">
-          {row.waitlist_position === null ? "-" : ordinal(row.waitlist_position)}
-        </span>
-      ),
+      header: "Place or offer",
+      cell: (row) => {
+        if (row.status === "offered") {
+          return (
+            <span className="tabular-nums">
+              {row.offer_expires_at
+                ? `Offer until ${offerDeadlineText(row.offer_expires_at, event.timezone)}`
+                : "Offered"}
+            </span>
+          );
+        }
+        return (
+          <span className="tabular-nums">
+            {row.waitlist_position === null ? "-" : ordinal(row.waitlist_position)}
+          </span>
+        );
+      },
     },
     {
       key: "name",
@@ -215,10 +232,12 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
       key: "joined",
       header: "Joined",
       cell: (row) =>
-        new Date(row.registered_at).toLocaleString(undefined, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }),
+        row.waitlisted_at
+          ? new Date(row.waitlisted_at).toLocaleString(undefined, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })
+          : "-",
     },
     {
       key: "actions",
@@ -398,7 +417,12 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
             idPrefix="roster"
             tabs={[
               { id: "registered", label: "Registered" },
-              { id: "waitlist", label: `Waitlist (${waitlisted?.length ?? event.waitlist_count})` },
+              {
+                id: "waitlist",
+                label: `Waitlist (${
+                  waitlisted && offered ? waitlisted.length + offered.length : event.waitlist_count
+                })`,
+              },
             ]}
             value={rosterTab}
             onChange={(id) => setRosterTab(id as RosterTab)}
@@ -460,8 +484,8 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
           ) : (
             <div {...tabPanelProps("roster", "waitlist")} className="space-y-3">
               <p className="text-small text-muted">
-                People are listed in the order they joined. Check in seats someone when a spot is
-                free.
+                People with a place are listed in the order they joined. An offered spot is held
+                until its deadline. Check in seats someone when a spot is free.
               </p>
               {waitlistError && (
                 <Alert

@@ -301,8 +301,10 @@ export interface Registration {
   user: UserMe;
   /** Seat or queue state; `waitlisted` and `offered` are not seats. */
   status: RegistrationStatus;
-  /** ISO 8601 creation time of the registration, which is when a waitlisted person joined. */
+  /** ISO 8601 time the registration was made or the seat was taken. */
   registered_at: string;
+  /** ISO 8601 time the person joined the waitlist, or null when they are not waiting. */
+  waitlisted_at: string | null;
   /** The 1-based place of a waitlisted registration in queue order, or null otherwise. */
   waitlist_position: number | null;
   /** ISO 8601 deadline for claiming an offered spot, or null when there is no open offer. */

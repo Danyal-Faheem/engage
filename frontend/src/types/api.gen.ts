@@ -2274,8 +2274,12 @@ export interface components {
       readonly status: components["schemas"]["RegistrationStatusEnum"];
       /** Format: date-time */
       readonly registered_at: string;
+      /** Format: date-time */
+      readonly waitlisted_at: string | null;
       /**
        * @description Return the 1-based waitlist place of a waiting registration.
+       *
+       *     Uses the ``queue_position`` the roster query numbers in SQL when it is present.
        *
        *     Args:
        *         obj: The Registration instance.
