@@ -326,7 +326,7 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * @description Cancel the caller's registration for the event.
+     * @description Cancel the caller's registration, waitlist place or open offer for the event.
      *
      *     Args:
      *         request: The incoming HTTP request.
@@ -336,7 +336,7 @@ export interface paths {
      *         Response containing cancelled registration record.
      *
      *     Raises:
-     *         NotFound: If caller has no active registration.
+     *         NotFound: If caller has no live registration.
      */
     post: operations["events_cancel_rsvp_create"];
     delete?: never;
@@ -395,6 +395,32 @@ export interface paths {
     get: operations["events_checkin_display_retrieve"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/{id}/claim-offer/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Claim the spot offered to the caller from the waitlist.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response containing the new registration.
+     */
+    post: operations["events_claim_offer_create"];
     delete?: never;
     options?: never;
     head?: never;
@@ -1609,6 +1635,31 @@ export interface components {
       readonly timezone: string;
       readonly location: string;
       readonly capacity: number | null;
+      readonly waitlist_enabled: boolean;
+      readonly waitlist_mode: components["schemas"]["WaitlistModeEnum"];
+      readonly offer_hours: number;
+      readonly waitlist_count: number;
+      /**
+       * @description Return the viewer's place on this event's waitlist, if they are waiting.
+       *
+       *     Args:
+       *         obj: The Event instance.
+       *
+       *     Returns:
+       *         The 1-based position, or None when the viewer is not on the waitlist.
+       */
+      readonly waitlist_position: number | null;
+      /**
+       * Format: date-time
+       * @description Return when the viewer's offered spot lapses, if they hold an open offer.
+       *
+       *     Args:
+       *         obj: The Event instance.
+       *
+       *     Returns:
+       *         The offer deadline, or None when the viewer has no offer.
+       */
+      readonly offer_expires_at: string | null;
       /**
        * @description Return the check-in PIN only to users who may manage the event.
        *
@@ -1672,6 +1723,8 @@ export interface components {
       readonly location: string;
       readonly capacity: number | null;
       readonly active_registrations_count: number;
+      readonly waitlist_enabled: boolean;
+      readonly waitlist_count: number;
       readonly registration_status: string | null;
       /**
        * @description Report whether the requesting user holds an active registration.
@@ -1756,6 +1809,9 @@ export interface components {
       location?: string;
       /** Format: int64 */
       capacity?: number | null;
+      waitlist_enabled?: boolean;
+      waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
+      offer_hours?: number;
     };
     /** @description Organization the viewer holds an officer role in, for the staff Manage menu. */
     ManagedOrganization: {
@@ -1812,6 +1868,8 @@ export interface components {
      *     * `reminder_24h` - Reminders one day before an event
      *     * `reminder_1h` - Reminders one hour before an event
      *     * `new_event` - New events from clubs you belong to
+     *     * `waitlist_promoted` - A place opened for you from a waitlist
+     *     * `waitlist_offer` - A spot is offered to you from a waitlist
      * @enum {string}
      */
     NotificationKindEnum:
@@ -1823,7 +1881,9 @@ export interface components {
       | "registration_cancelled"
       | "reminder_24h"
       | "reminder_1h"
-      | "new_event";
+      | "new_event"
+      | "waitlist_promoted"
+      | "waitlist_offer";
     /** @description One kind's channel settings as shown in the preferences table. */
     NotificationPreference: {
       readonly kind: components["schemas"]["NotificationKindEnum"];
@@ -2133,6 +2193,9 @@ export interface components {
       location?: string;
       /** Format: int64 */
       capacity?: number | null;
+      waitlist_enabled?: boolean;
+      waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
+      offer_hours?: number;
     };
     /** @description Body of a preferences PATCH: a list of channel changes. */
     PatchedNotificationPreferenceUpdate: {
@@ -2172,7 +2235,7 @@ export interface components {
       readonly peer_bucket: string;
       readonly reason: string;
     };
-    /** @description Serializer for event attendee registrations. */
+    /** @description Serializer for event attendee registrations, including waitlist place and offer deadline. */
     Registration: {
       /** Format: uuid */
       readonly id: string;
@@ -2181,13 +2244,27 @@ export interface components {
       readonly status: components["schemas"]["RegistrationStatusEnum"];
       /** Format: date-time */
       readonly registered_at: string;
+      /**
+       * @description Return the 1-based waitlist place of a waiting registration.
+       *
+       *     Args:
+       *         obj: The Registration instance.
+       *
+       *     Returns:
+       *         The position, or None when the registration is not on the waitlist.
+       */
+      readonly waitlist_position: number | null;
+      /** Format: date-time */
+      readonly offer_expires_at: string | null;
     };
     /**
      * @description * `registered` - Registered
      *     * `cancelled` - Cancelled
+     *     * `waitlisted` - Waitlisted
+     *     * `offered` - Spot offered
      * @enum {string}
      */
-    RegistrationStatusEnum: "registered" | "cancelled";
+    RegistrationStatusEnum: "registered" | "cancelled" | "waitlisted" | "offered";
     /**
      * @description * `member` - Member
      *     * `officer` - Officer
@@ -2262,6 +2339,12 @@ export interface components {
      * @enum {string}
      */
     VisibilityEnum: "listed" | "unlisted";
+    /**
+     * @description * `auto` - Promote the next person automatically
+     *     * `offer` - Offer the spot and let the person claim it
+     * @enum {string}
+     */
+    WaitlistModeEnum: "auto" | "offer";
   };
   responses: never;
   parameters: never;
@@ -2745,6 +2828,34 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["CheckInDisplay"];
+        };
+      };
+    };
+  };
+  events_claim_offer_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["EventDetail"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventDetail"];
+        "multipart/form-data": components["schemas"]["EventDetail"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventDetail"];
         };
       };
     };

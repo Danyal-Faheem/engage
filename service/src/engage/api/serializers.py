@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from rest_framework import serializers
@@ -12,7 +13,7 @@ from engage.audit.models import AuditEvent
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
 from engage.events.models import Attendance, Event, Registration
-from engage.events.services import revealed_checkin_pin
+from engage.events.services import revealed_checkin_pin, viewer_waitlist_position, waitlist_position
 from engage.notifications.models import Notification, NotificationKind
 from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import Membership, Organization
@@ -365,6 +366,7 @@ class EventViewerSerializer(serializers.ModelSerializer):
 
     organization = OrganizationShortSerializer(read_only=True)
     active_registrations_count = serializers.IntegerField(source="active_reg_count", read_only=True)
+    waitlist_count = serializers.IntegerField(read_only=True)
     registration_status = serializers.CharField(
         source="viewer_registration_status", read_only=True, allow_null=True
     )
@@ -372,6 +374,37 @@ class EventViewerSerializer(serializers.ModelSerializer):
     can_manage = serializers.SerializerMethodField()
     spots_left = serializers.SerializerMethodField()
     checkin_pin = serializers.SerializerMethodField()
+    offer_expires_at = serializers.SerializerMethodField()
+    waitlist_position = serializers.SerializerMethodField()
+
+    def get_offer_expires_at(self, obj: Event) -> datetime | None:
+        """Return when the viewer's offered spot lapses, if they hold an open offer.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            The offer deadline, or None when the viewer has no offer.
+        """
+        if _annotation(obj, "viewer_registration_status") != Registration.Status.OFFERED:
+            return None
+        return _annotation(obj, "viewer_offer_expires_at")
+
+    def get_waitlist_position(self, obj: Event) -> int | None:
+        """Return the viewer's place on this event's waitlist, if they are waiting.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            The 1-based position, or None when the viewer is not on the waitlist.
+        """
+        if _annotation(obj, "viewer_registration_status") != Registration.Status.WAITLISTED:
+            return None
+        request = self.context.get("request")
+        if request is None:
+            return None
+        return viewer_waitlist_position(obj, request.user)
 
     def get_checkin_pin(self, obj: Event) -> str:
         """Return the check-in PIN only to users who may manage the event.
@@ -420,7 +453,8 @@ class EventViewerSerializer(serializers.ModelSerializer):
         """
         if obj.capacity is None:
             return None
-        return max(obj.capacity - _annotation(obj, "active_reg_count"), 0)
+        held = _annotation(obj, "active_reg_count") + _annotation(obj, "offered_reg_count")
+        return max(obj.capacity - held, 0)
 
 
 class EventListSerializer(EventViewerSerializer):
@@ -431,6 +465,8 @@ class EventListSerializer(EventViewerSerializer):
         fields = (
             *EVENT_SUMMARY_FIELDS,
             "active_registrations_count",
+            "waitlist_enabled",
+            "waitlist_count",
             "registration_status",
             "is_registered",
             "can_manage",
@@ -458,6 +494,12 @@ class EventDetailSerializer(EventViewerSerializer):
             "timezone",
             "location",
             "capacity",
+            "waitlist_enabled",
+            "waitlist_mode",
+            "offer_hours",
+            "waitlist_count",
+            "waitlist_position",
+            "offer_expires_at",
             "checkin_pin",
             "created_at",
             "registration_status",
@@ -488,20 +530,43 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "timezone",
             "location",
             "capacity",
+            "waitlist_enabled",
+            "waitlist_mode",
+            "offer_hours",
         )
         read_only_fields = ("status",)
 
 
 class RegistrationSerializer(serializers.ModelSerializer):
-    """Serializer for event attendee registrations."""
+    """Serializer for event attendee registrations, including waitlist place and offer deadline."""
 
     event = EventSummarySerializer(read_only=True)
     user = UserMeSerializer(read_only=True)
+    waitlist_position = serializers.SerializerMethodField()
 
     class Meta:
         model = Registration
-        fields = ("id", "event", "user", "status", "registered_at")
+        fields = (
+            "id",
+            "event",
+            "user",
+            "status",
+            "registered_at",
+            "waitlist_position",
+            "offer_expires_at",
+        )
         read_only_fields = fields
+
+    def get_waitlist_position(self, obj: Registration) -> int | None:
+        """Return the 1-based waitlist place of a waiting registration.
+
+        Args:
+            obj: The Registration instance.
+
+        Returns:
+            The position, or None when the registration is not on the waitlist.
+        """
+        return waitlist_position(obj)
 
 
 class AttendanceSerializer(serializers.ModelSerializer):

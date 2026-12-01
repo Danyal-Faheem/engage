@@ -55,6 +55,7 @@ from engage.events.services import (
     cancel_registration,
     check_in_registration,
     check_in_with_pass,
+    claim_offer,
     create_event,
     current_checkin_display,
     pass_for_registration,
@@ -1705,6 +1706,9 @@ class EventViewSet(viewsets.ModelViewSet):
                 viewer_registration_status=models.Value(
                     None, output_field=models.CharField(null=True)
                 ),
+                viewer_offer_expires_at=models.Value(
+                    None, output_field=models.DateTimeField(null=True)
+                ),
                 viewer_is_officer=models.Value(False, output_field=models.BooleanField()),
             )
         return with_viewer_state(
@@ -1721,6 +1725,9 @@ class EventViewSet(viewsets.ModelViewSet):
         Returns:
             Filtered and ordered event queryset.
         """
+        if self.action == "registrations":
+            # The roster's ?status= filters registration rows. It must not reach the event filter.
+            return queryset
         tab = self.request.query_params.get("tab")
         has_ordering_param = bool(self.request.query_params.get("ordering"))
         if not has_ordering_param and tab:
@@ -1789,6 +1796,9 @@ class EventViewSet(viewsets.ModelViewSet):
             event_timezone=data.get("timezone", "UTC"),
             location=data.get("location", ""),
             capacity=data.get("capacity"),
+            waitlist_enabled=data.get("waitlist_enabled", False),
+            waitlist_mode=data.get("waitlist_mode", Event.WaitlistMode.AUTO),
+            offer_hours=data.get("offer_hours", 24),
         )
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data,
@@ -1875,7 +1885,7 @@ class EventViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="cancel-rsvp")
     def cancel_rsvp(self, request: Request, pk: str | None = None) -> Response:
-        """Cancel the caller's registration for the event.
+        """Cancel the caller's registration, waitlist place or open offer for the event.
 
         Args:
             request: The incoming HTTP request.
@@ -1885,15 +1895,32 @@ class EventViewSet(viewsets.ModelViewSet):
             Response containing cancelled registration record.
 
         Raises:
-            NotFound: If caller has no active registration.
+            NotFound: If caller has no live registration.
         """
         user = cast(User, request.user)
         event = self.get_object()
         reg = Registration.objects.filter(event=event, user=user).first()
-        if reg is None or (not reg.is_active and event.status != Event.Status.CANCELLED):
+        if reg is None or (
+            reg.status == Registration.Status.CANCELLED and event.status != Event.Status.CANCELLED
+        ):
             raise NotFound("No active RSVP found for this event.")
         cancelled = cancel_registration(user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="claim-offer")
+    def claim_offer_action(self, request: Request, pk: str | None = None) -> Response:
+        """Claim the spot offered to the caller from the waitlist.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the new registration.
+        """
+        user = cast(User, request.user)
+        registration = claim_offer(user, self.get_object())
+        return Response(RegistrationSerializer(registration, context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="self-check-in", throttle_scope="checkin")
     def self_check_in_action(self, request: Request, pk: str | None = None) -> Response:
@@ -1960,7 +1987,9 @@ class EventViewSet(viewsets.ModelViewSet):
             reg = Registration.objects.filter(pk=reg_id, event=event).first()
         elif user_id:
             reg = Registration.objects.filter(
-                user_id=user_id, event=event, status=Registration.Status.REGISTERED
+                user_id=user_id,
+                event=event,
+                status__in=(Registration.Status.REGISTERED, *Registration.WAITING_STATUSES),
             ).first()
         else:
             raise ValidationError("Either 'pin', 'registration_id', or 'user_id' is required.")
@@ -2157,7 +2186,15 @@ class EventViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         event = self.get_object()
         _require_event_manager(user, event)
-        regs = event.registrations.all().select_related("user")
+        regs = event.registrations.all().select_related("user", "event__organization")
+        wanted = request.query_params.get("status")
+        if wanted is not None:
+            statuses = {choice.value: choice for choice in Registration.Status}
+            if wanted not in statuses:
+                raise ValidationError("Unknown registration status.")
+            regs = regs.filter(status=statuses[wanted])
+        if wanted == Registration.Status.WAITLISTED:
+            regs = regs.order_by("waitlisted_at", "pk")
         return Response(RegistrationSerializer(regs, many=True, context={"request": request}).data)
 
     @action(detail=True, methods=["get"])
