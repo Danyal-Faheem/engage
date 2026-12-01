@@ -76,7 +76,7 @@ docker-build:
 	docker build --file service/Dockerfile --tag engage:local .
 
 compose-config:
-	DJANGO_SECRET_KEY=local-development-only POSTGRES_ADMIN_PASSWORD=local-admin-password ENGAGE_DB_PASSWORD=local-app-password docker compose -f compose.yml config
+	DJANGO_SECRET_KEY=local-development-only POSTGRES_ADMIN_PASSWORD=local-admin-password ENGAGE_DB_PASSWORD=local-app-password ENGAGE_SECRETS_KEY=local-development-only docker compose -f compose.yml config
 
 tutor-plugin:
 	uv run --package tutor-contrib-engage python -c 'import tutorengage.plugin'

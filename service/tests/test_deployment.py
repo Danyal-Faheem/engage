@@ -910,9 +910,29 @@ def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
         env_vars = compose["services"][service_name]["environment"]
         assert env_vars["ENGAGE_TRUST_PROXY"] == "${ENGAGE_TRUST_PROXY:-1}"
         assert env_vars["ENGAGE_INSECURE_LOCAL"] == "${ENGAGE_INSECURE_LOCAL:-0}"
-        assert env_vars["ENGAGE_SECRETS_KEY"] == "${ENGAGE_SECRETS_KEY:-}"
+        assert (
+            env_vars["ENGAGE_SECRETS_KEY"]
+            == "${ENGAGE_SECRETS_KEY:?set ENGAGE_SECRETS_KEY, see README}"
+        )
         assert env_vars["ENGAGE_CACHE_DIR"] == "${ENGAGE_CACHE_DIR:-}"
         assert env_vars["ENGAGE_CACHE_URL"] == "${ENGAGE_CACHE_URL:-}"
+
+
+def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> None:
+    """Compose must refuse to start without ENGAGE_SECRETS_KEY, not run with an empty key.
+
+    The init job runs engage_doctor, which fails without the key, and the worker decrypts
+    connector secrets, so all three services need it.
+    """
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "compose.yml").read_text("utf-8"))
+
+    for service_name in ("engage-init", "engage", "engage-worker"):
+        env_vars = compose["services"][service_name]["environment"]
+        assert env_vars["ENGAGE_SECRETS_KEY"] == (
+            "${ENGAGE_SECRETS_KEY:?set ENGAGE_SECRETS_KEY, see README}"
+        ), service_name
 
 
 _COMPOSE_PROXY_AND_THROTTLE_VARS = (

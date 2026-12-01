@@ -226,6 +226,7 @@ jobs:
       DJANGO_SECRET_KEY: ci-only-secret-key
       POSTGRES_ADMIN_PASSWORD: ci-only-admin-password
       ENGAGE_DB_PASSWORD: ci-only-app-password
+      ENGAGE_SECRETS_KEY: ci-only-secrets-key
     steps:
       - uses: actions/checkout@v7
       - run: docker compose config --quiet
