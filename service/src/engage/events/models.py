@@ -445,6 +445,9 @@ class CalendarFeedToken(models.Model):
         related_name="calendar_feed_tokens",
     )
     token_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    # Fernet copy of the raw token, so the link can be shown again. Blank for tokens made before
+    # this field, and for tokens made without ENGAGE_SECRETS_KEY. Read via events.services only.
+    token_encrypted = models.CharField(max_length=255, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
 

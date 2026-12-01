@@ -898,10 +898,15 @@ class AttendeePassSerializer(serializers.Serializer):
 
 
 class CalendarTokenResponseSerializer(serializers.Serializer):
-    """Response payload for external calendar subscription feed token generation."""
+    """State of the user's calendar feed link.
 
-    token = serializers.CharField()
-    feed_path = serializers.CharField()
+    ``token`` and ``feed_path`` are null when the link is inactive, or when it is active but its
+    URL cannot be shown again (created before this was possible, or without ENGAGE_SECRETS_KEY).
+    """
+
+    active = serializers.BooleanField()
+    token = serializers.CharField(allow_null=True)
+    feed_path = serializers.CharField(allow_null=True)
 
 
 class MyInvolvementSerializer(serializers.Serializer):

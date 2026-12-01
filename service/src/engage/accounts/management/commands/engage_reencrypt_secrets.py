@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import transaction
 
 from engage.connectors.models import Connector
-from engage.events.models import Event
+from engage.events.models import CalendarFeedToken, Event
 from engage.identity.models import LoginProvider, SAMLProviderConfig
 from engage.secret_store import SecretStoreError, key_problem, reencrypt
 
@@ -77,6 +77,19 @@ class Command(BaseCommand):
                             count += 1
                     if not dry_run:
                         event.save(update_fields=["checkin_pin", "checkin_secret"])
+                for feed_token in CalendarFeedToken.objects.exclude(
+                    token_encrypted=""
+                ).select_for_update():
+                    try:
+                        feed_token.token_encrypted = reencrypt(feed_token.token_encrypted)
+                    except SecretStoreError:
+                        # A kept copy of a calendar link is only a convenience. Clear one that
+                        # cannot be opened rather than block the rotation; the link still works.
+                        feed_token.token_encrypted = ""
+                    else:
+                        count += 1
+                    if not dry_run:
+                        feed_token.save(update_fields=["token_encrypted"])
         except SecretStoreError as err:
             raise CommandError(f"{err.detail} Nothing was changed.") from None
         verb = "would re-encrypt" if dry_run else "re-encrypted"

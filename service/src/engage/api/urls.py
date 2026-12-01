@@ -8,6 +8,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AuthMeView,
+    CalendarTokenRevokeView,
     CalendarTokenView,
     CourseAttendanceSummaryView,
     DeepLinkViewSet,
@@ -44,6 +45,11 @@ urlpatterns = [
     path("auth/me/", AuthMeView.as_view(), name="auth-me"),
     path("me/involvement/", MyInvolvementView.as_view(), name="my-involvement"),
     path("me/calendar-token/", CalendarTokenView.as_view(), name="calendar-token"),
+    path(
+        "me/calendar-token/revoke/",
+        CalendarTokenRevokeView.as_view(),
+        name="calendar-token-revoke",
+    ),
     path("me/calendar.ics", UserCalendarFeedView.as_view(), name="user-calendar-feed"),
     path("me/recommendations/", UserRecommendationsView.as_view(), name="user-recommendations"),
     path("me/preferences/", UserPreferencesView.as_view(), name="user-preferences"),

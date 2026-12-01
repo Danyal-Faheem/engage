@@ -56,6 +56,7 @@ from engage.events.services import (
     SERIES_SCOPE_THIS,
     SERIES_SCOPES,
     _require_event_manager,
+    active_calendar_feed_token,
     associate_event,
     cancel_event,
     cancel_event_series,
@@ -71,6 +72,8 @@ from engage.events.services import (
     publish_event_series,
     register_for_event,
     restore_attendance,
+    revealed_calendar_feed_token,
+    revoke_calendar_feed_token,
     rotate_calendar_feed_token,
     rotate_checkin_pin,
     self_check_in,
@@ -392,11 +395,45 @@ class MyInvolvementView(APIView):
         )
 
 
+def _calendar_link_body(raw_token: str | None, *, active: bool) -> dict[str, Any]:
+    """Build the calendar link state returned to the owner.
+
+    Args:
+        raw_token: The raw bearer token, or None when it cannot be shown.
+        active: Whether the user has an active feed link.
+
+    Returns:
+        Mapping with ``active``, ``token`` and the ``feed_path`` that carries the token.
+    """
+    feed_path = f"/api/v1/me/calendar.ics?token={raw_token}" if raw_token is not None else None
+    return {"active": active, "token": raw_token, "feed_path": feed_path}
+
+
 class CalendarTokenView(APIView):
-    """Generate and rotate user external calendar subscription feed token."""
+    """Show, create and rotate the user's external calendar subscription feed link."""
 
     permission_classes = [IsAuthenticated]
     serializer_class = CalendarTokenResponseSerializer
+
+    @extend_schema(responses={status.HTTP_200_OK: CalendarTokenResponseSerializer})
+    def get(self, request: Request) -> Response:
+        """Return the active feed link, with its URL when it can be shown again.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with the link state. The body holds a bearer credential, so it is not cached.
+        """
+        user = cast(User, request.user)
+        feed_token = active_calendar_feed_token(user)
+        if feed_token is None:
+            body = _calendar_link_body(None, active=False)
+        else:
+            body = _calendar_link_body(revealed_calendar_feed_token(feed_token), active=True)
+        response = Response(body, status=status.HTTP_200_OK)
+        response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
+        return response
 
     @extend_schema(
         request=None,
@@ -409,17 +446,33 @@ class CalendarTokenView(APIView):
             request: The incoming HTTP request.
 
         Returns:
-            Response containing raw token and feed path.
+            Response containing the new raw token and feed path.
         """
         user = cast(User, request.user)
         raw_token, _ = rotate_calendar_feed_token(user)
-        return Response(
-            {
-                "token": raw_token,
-                "feed_path": f"/api/v1/me/calendar.ics?token={raw_token}",
-            },
-            status=status.HTTP_200_OK,
-        )
+        return Response(_calendar_link_body(raw_token, active=True), status=status.HTTP_200_OK)
+
+
+class CalendarTokenRevokeView(APIView):
+    """Turn off the user's calendar feed link without issuing a new one."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=None,
+        responses={status.HTTP_200_OK: CalendarTokenResponseSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        """Revoke the active feed token, so its URL returns 401.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response with the link state, which is now inactive.
+        """
+        revoke_calendar_feed_token(cast(User, request.user))
+        return Response(_calendar_link_body(None, active=False), status=status.HTTP_200_OK)
 
 
 _STARTUP_CALENDAR_FEED_RATE = str(getattr(settings, "ENGAGE_THROTTLE_CALENDAR_FEED", "60/min"))
@@ -1965,9 +2018,7 @@ class EventViewSet(viewsets.ModelViewSet):
         """
         return with_viewer_state(
             with_active_registration_count(
-                Event.objects.select_related(
-                    "organization__logo", "organization__cover", "series"
-                )
+                Event.objects.select_related("organization__logo", "organization__cover", "series")
             ),
             cast(User, self.request.user),
         ).get(pk=event.pk)

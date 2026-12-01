@@ -1882,6 +1882,25 @@ def associate_event(
     return association
 
 
+def _seal_calendar_token(raw_token: str) -> str:
+    """Encrypt a calendar feed token so the link can be shown again, or leave it blank.
+
+    Plaintext is never stored. Without a usable ENGAGE_SECRETS_KEY the link is shown only once,
+    as it always was.
+
+    Args:
+        raw_token: The raw bearer token.
+
+    Returns:
+        The Fernet token, or "" when ENGAGE_SECRETS_KEY is missing or invalid.
+    """
+    try:
+        return secret_store.encrypt(raw_token)
+    except SecretStoreError as err:
+        logger.warning("Calendar feed link not kept for showing again: %s", err.code)
+        return ""
+
+
 @transaction.atomic
 def rotate_calendar_feed_token(user: User) -> tuple[str, CalendarFeedToken]:
     """Revoke active calendar tokens and issue a fresh feed token for the user.
@@ -1901,12 +1920,67 @@ def rotate_calendar_feed_token(user: User) -> tuple[str, CalendarFeedToken]:
     )
     for token in active_tokens:
         token.revoked_at = now
-        token.save(update_fields=["revoked_at"])
+        token.token_encrypted = ""
+        token.save(update_fields=["revoked_at", "token_encrypted"])
 
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    feed_token = CalendarFeedToken.objects.create(user=user, token_hash=token_hash)
+    feed_token = CalendarFeedToken.objects.create(
+        user=user,
+        token_hash=token_hash,
+        token_encrypted=_seal_calendar_token(raw_token),
+    )
     return raw_token, feed_token
+
+
+def revoke_calendar_feed_token(user: User) -> None:
+    """Turn off the user's calendar feed link without issuing a new one.
+
+    The old link returns 401 from then on. With no active link this does nothing. A single
+    conditional UPDATE is atomic, so it needs no row lock.
+
+    Args:
+        user: The user whose active calendar feed link is turned off.
+    """
+    CalendarFeedToken.objects.filter(user=user, revoked_at__isnull=True).update(
+        revoked_at=timezone.now(),
+        token_encrypted="",
+    )
+
+
+def active_calendar_feed_token(user: User) -> CalendarFeedToken | None:
+    """Return the user's active calendar feed token row, if there is one.
+
+    Args:
+        user: The user whose feed link is wanted.
+
+    Returns:
+        The active CalendarFeedToken, or None.
+    """
+    return CalendarFeedToken.objects.filter(user=user, revoked_at__isnull=True).first()
+
+
+def revealed_calendar_feed_token(feed_token: CalendarFeedToken) -> str | None:
+    """Return the raw feed token for a stored row, when its encrypted copy can be opened.
+
+    Args:
+        feed_token: An active CalendarFeedToken row.
+
+    Returns:
+        The raw bearer token, or None when no copy is stored, the keys cannot open it, or the
+        copy does not match the stored hash. The caller then shows no URL.
+    """
+    if not feed_token.token_encrypted:
+        return None
+    try:
+        raw_token = secret_store.decrypt(feed_token.token_encrypted)
+    except SecretStoreError as err:
+        logger.warning("Calendar feed link unavailable for token %s: %s", feed_token.pk, err.code)
+        return None
+    digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    if not secrets.compare_digest(digest, feed_token.token_hash):
+        return None
+    return raw_token
 
 
 # Repeating events. A series holds the rule and the shared details; every date is an Event row, so
