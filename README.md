@@ -79,31 +79,23 @@ Each path starts from a checkout of this repository. The guides cover the other 
 
 ### Open edX with Tutor
 
-Build Engage from your checkout until a release image is published, then launch the development stack. The plugin pins Tutor 22.0.2, so installing it replaces any other Tutor version in that environment.
+Build Engage from your checkout until a release image is published, then launch a local platform over plain HTTP. The plugin pins Tutor 22.0.2, so installing it replaces any other Tutor version in that environment.
 
 ```bash
 pip install -e ./tutor-plugin
-tutor plugins enable engage && tutor config save --set ENGAGE_SOURCE_DIR="$PWD"
+tutor plugins enable engage
+tutor config save --set ENGAGE_SOURCE_DIR="$PWD" --set ENGAGE_INSECURE_LOCAL=true
 tutor images build engage
-tutor dev launch
-tutor dev exec engage python service/manage.py createsuperuser
+tutor local launch
+export DJANGO_SUPERUSER_PASSWORD='<a strong password>'
+tutor local exec -T -e DJANGO_SUPERUSER_PASSWORD engage python service/manage.py createsuperuser --noinput --email <address>
 ```
 
-Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in at `/admin/login/` with the account you created; that session also signs you in to the app.
+`tutor local launch` asks "Are you configuring a production platform?". Answer `n`, which sets plain HTTP. `ENGAGE_INSECURE_LOCAL=true` relaxes cookie settings for plain HTTP only and is for local testing, never production. Without it, the first admin sign-in fails with a 403.
 
-Without a terminal, `createsuperuser` prints a skip message and creates no account. In a script, export `DJANGO_SUPERUSER_PASSWORD` and run `tutor dev exec -T -e DJANGO_SUPERUSER_PASSWORD engage python service/manage.py createsuperuser --noinput --email <address>`. Expect "Superuser created successfully."
+Expected result: `tutor local launch` finishes its init tasks, the superuser command prints "Superuser created successfully.", and Engage answers at `http://engage.local.openedx.io`. Sign in at `/admin/login/` with the account you created; that session also signs you in to the app.
 
-For a plain-HTTP `tutor local` test install, answer `n` to "Are you configuring a production platform?" and run `tutor config save --set ENGAGE_INSECURE_LOCAL=true` before `tutor local launch`. Without it, the first admin sign-in fails with a 403 CSRF error. Local testing only.
-
-For the demo course, first create the Open edX users `admin` and `student`. The import needs at least one of them.
-
-```bash
-tutor dev do createuser --staff --superuser admin admin@example.com
-tutor dev do createuser student student@example.com
-tutor engage import-demo-course --env dev
-```
-
-Full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
+For `tutor dev` (the development stack on port 8010 with live source mounting), the demo course, and roster sync, see the full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
 
 ![Engage course space opened from the Open edX demo course on a 1280-pixel screen in the light theme, showing the course card and the message "No clubs are linked to this course yet."](docs/images/openedx-launch-1280-light.png)
 
