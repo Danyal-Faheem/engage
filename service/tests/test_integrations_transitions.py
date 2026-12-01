@@ -395,3 +395,62 @@ def test_course_spaces_are_not_announced_even_for_campus_events(
     _step(capture, request_membership, space, learner)
 
     assert _types() == []
+
+
+@pytest.mark.django_db
+def test_a_repeated_check_in_is_announced_once(
+    staff: User,
+    learner: User,
+    every_event: WebhookEndpoint,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """Checking in someone who is already checked in changes nothing, so nothing is sent again."""
+    capture = django_capture_on_commit_callbacks
+    club = create_organization(staff, slug="repeat-checkin-club", name="Repeat Check-in Club")
+    start = timezone.now() + timedelta(days=2)
+    event = publish_event(
+        staff,
+        create_event(
+            staff,
+            club,
+            title="Repeat check-in",
+            starts_at=start,
+            ends_at=start + timedelta(hours=2),
+        ),
+    )
+    registration = _step(capture, register_for_event, event, learner)
+
+    _step(capture, check_in_registration, staff, registration)
+    _step(capture, check_in_registration, staff, registration)
+
+    assert _types().count("attendance.recorded") == 1
+
+
+@pytest.mark.django_db
+def test_a_repeated_self_check_in_is_announced_once(
+    staff: User,
+    learner: User,
+    every_event: WebhookEndpoint,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """An attendee who checks in again with the PIN is not announced a second time."""
+    capture = django_capture_on_commit_callbacks
+    club = create_organization(staff, slug="repeat-self-club", name="Repeat Self Club")
+    start = timezone.now() + timedelta(minutes=10)
+    event = publish_event(
+        staff,
+        create_event(
+            staff,
+            club,
+            title="Repeat self check-in",
+            starts_at=start,
+            ends_at=start + timedelta(hours=2),
+        ),
+    )
+    pin = revealed_checkin_pin(rotate_checkin_pin(staff, event))
+    _step(capture, register_for_event, event, learner)
+
+    _step(capture, self_check_in, learner, event, pin)
+    _step(capture, self_check_in, learner, event, pin)
+
+    assert _types().count("attendance.recorded") == 1

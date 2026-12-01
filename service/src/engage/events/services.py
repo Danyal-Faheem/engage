@@ -2397,21 +2397,23 @@ def check_in_registration(
         _seat_waiting_registration(actor, locked_event, locked)
     elif locked.status != Registration.Status.REGISTERED:
         raise ValidationError("Only active registrations can check in.")
-    attendance, _ = Attendance.objects.select_for_update(of=("self",)).get_or_create(
+    attendance, created = Attendance.objects.select_for_update(of=("self",)).get_or_create(
         registration=locked
     )
     if attendance.is_voided:
         raise ValidationError("Voided attendance must be restored explicitly.")
     now = timezone.now()
+    first_check_in = created or attendance.checked_in_at is None
     attendance.checked_in_at = checked_in_at or now
     attendance.checked_in_by = actor
     attendance.save()
-    _announce_attendance(
-        attendance,
-        event_id=locked.event_id,
-        user_id=locked.user_id,
-        event_type="attendance.recorded",
-    )
+    if first_check_in:
+        _announce_attendance(
+            attendance,
+            event_id=locked.event_id,
+            user_id=locked.user_id,
+            event_type="attendance.recorded",
+        )
     enqueue_attendance_score_sync(
         locked_event,
         locked.user_id,
@@ -2587,21 +2589,23 @@ def _attempt_self_check_in(
         registration = register_for_event(locked, user)
         if registration.status != Registration.Status.REGISTERED:
             return None
-    attendance, _ = Attendance.objects.select_for_update(of=("self",)).get_or_create(
+    attendance, created = Attendance.objects.select_for_update(of=("self",)).get_or_create(
         registration=registration
     )
     if attendance.is_voided:
         raise ValidationError("Voided attendance must be restored explicitly.")
+    first_check_in = created or attendance.checked_in_at is None
     if not attendance.checked_in_at:
         attendance.checked_in_at = now
     attendance.checked_in_by = user
     attendance.save()
-    _announce_attendance(
-        attendance,
-        event_id=locked.pk,
-        user_id=user.pk,
-        event_type="attendance.recorded",
-    )
+    if first_check_in:
+        _announce_attendance(
+            attendance,
+            event_id=locked.pk,
+            user_id=user.pk,
+            event_type="attendance.recorded",
+        )
     enqueue_attendance_score_sync(
         locked,
         user.pk,
