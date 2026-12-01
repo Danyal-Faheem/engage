@@ -44,8 +44,15 @@ _P256_UNCOMPRESSED_POINT_BYTES = 65
 _AUTH_SECRET_BYTES = 16
 
 
+# Answers after which the push service will not take this subscription, however often it is tried:
+# 400 (the request or keys are refused), 401 and 403 (the VAPID signature is refused), 404 and 410
+# (the endpoint is gone) and 413 (the payload is too large). Rate limits, server errors and network
+# failures are not listed, so their jobs are retried.
+PERMANENT_PUSH_STATUSES: frozenset[int] = frozenset({400, 401, 403, 404, 410, 413})
+
+
 class PushEndpointGone(Exception):  # noqa: N818 - named for the condition, not an error class
-    """The push service answered 404 or 410: the subscription will never work again."""
+    """The push service permanently refused this subscription, so retrying cannot help."""
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -207,8 +214,9 @@ def send_web_push(endpoint: str, p256dh: str, auth: str, *, title: str, url: str
         url: In-app path to open when the alert is clicked.
 
     Raises:
-        PushEndpointGone: If the push service answers 404 or 410.
-        WebPushException: For any other rejected push. Other transport errors propagate as they are.
+        PushEndpointGone: If the push service answers with a status in PERMANENT_PUSH_STATUSES.
+        WebPushException: For any other rejected push, such as a rate limit or server error, which
+            the job queue retries. Other transport errors propagate as they are.
     """
     payload = json.dumps({"title": title, "url": url}, separators=(",", ":"))
     try:
@@ -221,6 +229,6 @@ def send_web_push(endpoint: str, p256dh: str, auth: str, *, title: str, url: str
             timeout=PUSH_TIMEOUT_SECONDS,
         )
     except WebPushException as exc:
-        if exc.status_code in (404, 410):
+        if exc.status_code in PERMANENT_PUSH_STATUSES:
             raise PushEndpointGone from exc
         raise

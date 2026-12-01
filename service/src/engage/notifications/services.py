@@ -605,8 +605,9 @@ def unsubscribe_device(user: User, *, endpoint: str) -> int:
 def deliver_push(payload: dict[str, Any]) -> None:
     """Job handler: send one push to one device, then record it or drop the dead subscription.
 
-    A subscription that was removed after the job was queued is skipped. A 404 or 410 from the
-    push service deletes the subscription. Any other failure is raised so the job queue retries it.
+    A subscription that was removed after the job was queued is skipped. A permanent refusal from
+    the push service deletes the subscription. Any other failure is raised so the job queue retries
+    it.
 
     Args:
         payload: ``subscription_id``, ``title`` and ``url`` as queued by ``notify_many``.

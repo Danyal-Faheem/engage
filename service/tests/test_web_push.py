@@ -506,44 +506,50 @@ def test_a_gone_device_is_removed_and_no_retry_is_queued(
     assert job.status == Job.Status.SUCCEEDED
 
 
-def test_a_404_also_removes_the_device(
-    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 410, 413])
+def test_a_permanent_rejection_removes_the_device_and_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None, status: int
 ) -> None:
-    """A 404 is treated like a 410: the subscription will never work again.
+    """The statuses that never clear (bad request, refused VAPID, gone, too large) drop the device.
 
     Args:
         monkeypatch: Replaces the pywebpush call.
         learner: The device owner.
         vapid: Turns the configuration on.
+        status: The push service's answer.
     """
 
-    def missing(**_kwargs: Any) -> None:
-        raise WebPushException("missing", response=_FakeResponse(404))
+    def rejected(**_kwargs: Any) -> None:
+        raise WebPushException("rejected", response=_FakeResponse(status))
 
-    monkeypatch.setattr(push_module, "webpush", missing)
+    monkeypatch.setattr(push_module, "webpush", rejected)
     with pytest.raises(PushEndpointGone):
         send_web_push(FCM_ENDPOINT, P256DH, AUTH, title="t", url="/")
     _subscribe(learner)
     notify(learner, KIND, title="Mixer moved", body="", url="/events/1")
     run_pending_jobs()
     assert PushSubscription.objects.count() == 0
+    (job,) = Job.objects.filter(kind=PUSH_SEND_JOB)
+    assert job.status == Job.Status.SUCCEEDED
 
 
+@pytest.mark.parametrize("status", [429, 500, 503])
 def test_a_transient_failure_keeps_the_device_and_retries_the_job(
-    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None
+    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None, status: int
 ) -> None:
-    """A 500 from the push service is retried by the job queue; the device is kept.
+    """Rate limits and server errors are retried by the job queue; the device is kept.
 
     Args:
         monkeypatch: Replaces the pywebpush call.
         learner: The device owner.
         vapid: Turns the configuration on.
+        status: The push service's answer.
     """
 
-    def server_error(**_kwargs: Any) -> None:
-        raise WebPushException("boom", response=_FakeResponse(500))
+    def unavailable(**_kwargs: Any) -> None:
+        raise WebPushException("try later", response=_FakeResponse(status))
 
-    monkeypatch.setattr(push_module, "webpush", server_error)
+    monkeypatch.setattr(push_module, "webpush", unavailable)
     subscription = _subscribe(learner)
     notify(learner, KIND, title="Mixer moved", body="", url="/events/1")
     run_pending_jobs()
