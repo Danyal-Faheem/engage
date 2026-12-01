@@ -14,7 +14,12 @@ from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.events.models import Event
-from engage.events.services import create_event, mark_event_interest, publish_event
+from engage.events.services import (
+    create_event,
+    mark_event_interest,
+    publish_event,
+    register_for_event,
+)
 from engage.organizations.models import Organization
 from engage.organizations.services import create_organization, follow_organization
 from test_api import auth_header_for_user
@@ -332,3 +337,21 @@ def test_postgres_ranks_club_names_above_descriptions(
     ]
 
     assert names == ["Rover Club", "Hiking Club"]
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(
+    connection.vendor != "postgresql", reason="requires PostgreSQL full-text search"
+)
+def test_my_rsvps_search_is_distinct_and_ranked_on_postgres(
+    api: APIClient, staff: User, learner: User, robotics: Organization
+) -> None:
+    # The My RSVPs tab de-duplicates rows, so the search rank must survive a DISTINCT query.
+    title_match = _published(staff, robotics, "Rover basics", starts=_at(96))
+    body_match = _published(
+        staff, robotics, "Engineering talk", starts=_at(0), description="Rover systems."
+    )
+    register_for_event(title_match, learner)
+    register_for_event(body_match, learner)
+
+    assert _list(api, learner, tab="mine", q="rover") == ["Rover basics", "Engineering talk"]
