@@ -21,6 +21,8 @@ class NotificationKind(models.TextChoices):
     REMINDER_24H = "reminder_24h", "Reminders one day before an event"
     REMINDER_1H = "reminder_1h", "Reminders one hour before an event"
     NEW_EVENT = "new_event", "New events from clubs you belong to"
+    WAITLIST_PROMOTED = "waitlist_promoted", "A place opened for you from a waitlist"
+    WAITLIST_OFFER = "waitlist_offer", "A spot is offered to you from a waitlist"
 
 
 class ReminderOffset(models.TextChoices):

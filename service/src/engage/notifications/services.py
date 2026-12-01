@@ -37,13 +37,16 @@ logger = logging.getLogger("engage.notifications")
 
 HUNG_EMAIL_TIMEOUT = timedelta(minutes=30)
 
-# Kinds that are part of a transaction the learner made or was part of (a registration, or an
-# event they are registered for being cancelled). They always email and cannot be turned off.
+# Kinds that are part of a transaction the learner made or was part of (a registration, a waitlist
+# place, or an event they are registered for being cancelled). They always email and cannot be
+# turned off.
 TRANSACTIONAL_KINDS: frozenset[str] = frozenset(
     {
         NotificationKind.REGISTRATION_CONFIRMED,
         NotificationKind.REGISTRATION_CANCELLED,
         NotificationKind.EVENT_CANCELLED,
+        NotificationKind.WAITLIST_PROMOTED,
+        NotificationKind.WAITLIST_OFFER,
     }
 )
 NOTIFICATION_RETENTION_DAYS = 180
