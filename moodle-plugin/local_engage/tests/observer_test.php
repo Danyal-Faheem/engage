@@ -202,7 +202,7 @@ final class observer_test extends \advanced_testcase {
         $course = $this->getDataGenerator()->create_course();
         $student = $this->getDataGenerator()->create_user();
         $group = $this->getDataGenerator()->create_group(['courseid' => $course->id]);
-        // groups_add_member() refuses a user who is not enrolled, so enrol first and start clean.
+        // Enrol first: groups_add_member() refuses a user who is not enrolled. Then start clean.
         $this->getDataGenerator()->enrol_user($student->id, $course->id, 'student');
         $DB->delete_records('task_adhoc');
         $this->act(function () use ($group, $student): void {
