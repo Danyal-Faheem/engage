@@ -14,6 +14,8 @@ engage-job:
     ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+  volumes:
+    - ../../data/engage-media:/app/media
   depends_on:
     engage-postgres:
       condition: service_healthy

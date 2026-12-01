@@ -19,7 +19,8 @@ engage-job:
   depends_on:
     engage-postgres:
       condition: service_healthy
-{% if ENGAGE_SOURCE_DIR %}
   volumes:
+    - ../../data/engage-media:/app/media
+{% if ENGAGE_SOURCE_DIR %}
     - {{ ENGAGE_SOURCE_DIR }}/service:/app/service
 {% endif %}

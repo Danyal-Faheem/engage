@@ -54,8 +54,9 @@ engage:
   depends_on:
     engage-postgres:
       condition: service_healthy
-{% if ENGAGE_SOURCE_DIR %}
   volumes:
+    - ../../data/engage-media:/app/media
+{% if ENGAGE_SOURCE_DIR %}
     - {{ ENGAGE_SOURCE_DIR }}/service:/app/service
     # Serves the checkout's frontend/dist once built; otherwise the image's SPA is used.
     - {{ ENGAGE_SOURCE_DIR }}/frontend:/app/frontend:ro
@@ -97,8 +98,9 @@ engage-worker:
   depends_on:
     engage-postgres:
       condition: service_healthy
-{% if ENGAGE_SOURCE_DIR %}
   volumes:
+    - ../../data/engage-media:/app/media
+{% if ENGAGE_SOURCE_DIR %}
     - {{ ENGAGE_SOURCE_DIR }}/service:/app/service
     - {{ ENGAGE_SOURCE_DIR }}/frontend:/app/frontend:ro
 {% endif %}

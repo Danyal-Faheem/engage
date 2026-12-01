@@ -45,6 +45,9 @@ engage:
     EMAIL_USE_TLS: "{% if ((ENGAGE_EMAIL_USE_TLS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     EMAIL_USE_SSL: "{% if ((ENGAGE_EMAIL_USE_SSL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|replace("$", "$$")|tojson }}
+  # Uploaded club images. Same directory as the permissions service chowns, see that patch.
+  volumes:
+    - ../../data/engage-media:/app/media
   depends_on:
     engage-postgres:
       condition: service_healthy
@@ -83,6 +86,8 @@ engage-worker:
     timeout: 5s
     start_period: 60s
     retries: 3
+  volumes:
+    - ../../data/engage-media:/app/media
   depends_on:
     engage-postgres:
       condition: service_healthy

@@ -492,17 +492,47 @@ def test_dev_worker_mirrors_dev_engage_with_source_mounts(tutor_config):
     assert dev_worker["environment"]["PYTHONPATH"] == "/app/service/src"
     assert dev_worker["environment"]["ENGAGE_ALLOW_INSECURE_DEV"] == "1"
     assert dev_worker["volumes"] == [
+        "../../data/engage-media:/app/media",
         "/src/engage/service:/app/service",
         "/src/engage/frontend:/app/frontend:ro",
     ]
-    assert "volumes" not in local_worker
+    assert local_worker["volumes"] == ["../../data/engage-media:/app/media"]
     assert dev_worker["depends_on"]["engage-postgres"]["condition"] == "service_healthy"
 
 
-def test_dev_worker_has_no_source_mounts_without_source_dir(tutor_config):
+def test_dev_worker_has_only_the_media_mount_without_source_dir(tutor_config):
     _, env, config = tutor_config
     dev = yaml.safe_load(env.render_file(config, "dev", "docker-compose.yml"))
-    assert "volumes" not in dev["services"]["engage-worker"]
+    assert dev["services"]["engage-worker"]["volumes"] == ["../../data/engage-media:/app/media"]
+
+
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.yml"), "engage-worker"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_media_volume_is_mounted_wherever_uploads_are_written_or_purged(
+    tutor_config, template, service
+):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, *template))
+    assert "../../data/engage-media:/app/media" in document["services"][service]["volumes"]
+
+
+def test_permissions_service_gives_the_app_user_the_media_directory(tutor_config):
+    _, env, config = tutor_config
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+    assert "../../data/engage-media:/mounts/engage-media:z" in (
+        document["services"]["permissions"]["volumes"]
+    )
+    script = env.render_file(config, "apps", "permissions", "setowners.sh")
+    # Must match the UID pinned by service/Dockerfile.
+    assert "setowner 10001 /mounts/engage-media" in script
 
 
 def test_init_job_trusts_the_proxy_only_where_one_fronts_engage(tutor_config):
