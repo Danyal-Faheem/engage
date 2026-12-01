@@ -30,6 +30,7 @@ from engage.events.models import (
     EventInterest,
     EventSeries,
     Registration,
+    RegistrationAnswer,
 )
 from engage.events.services import _promote_waitlist
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
@@ -298,6 +299,22 @@ def export_user_data(user: User) -> dict[str, Any]:
         for r in Registration.objects.filter(user=user)
         .select_related("event")
         .order_by("registered_at", "id")
+    ]
+
+    # Answers are personal data in the attendee's hands too: they export with the question text.
+    registration_answers = [
+        {
+            "registration_id": str(answer.registration_id),
+            "event_id": str(answer.registration.event_id),
+            "event_title": answer.registration.event.title,
+            "question_label": answer.question.label,
+            "question_kind": answer.question.kind,
+            "value": answer.value,
+            "answered_at": _iso(answer.created_at),
+        }
+        for answer in RegistrationAnswer.objects.filter(registration__user=user)
+        .select_related("registration__event", "question")
+        .order_by("registration__registered_at", "question__sort", "id")
     ]
 
     attendances = [
@@ -738,6 +755,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "follows": follows,
         "event_interests": event_interests,
         "registrations": registrations,
+        "registration_answers": registration_answers,
         "attendances": attendances,
         "outbound_emails": outbound_emails,
         "notifications": notifications,
@@ -1008,6 +1026,7 @@ def _tombstone_locked_user(
     Notification.objects.filter(user=locked).delete()
     NotificationPreference.objects.filter(user=locked).delete()
     ReminderDispatch.objects.filter(registration__user=locked).delete()
+    RegistrationAnswer.objects.filter(registration__user=locked).delete()
     ExternalUser.objects.filter(user=locked).update(user=None, username="")
     # The image stays on the club's profile; only the link to the uploader is removed.
     MediaAsset.objects.filter(uploaded_by=locked).update(uploaded_by=None)
