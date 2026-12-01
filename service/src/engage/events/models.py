@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -21,6 +22,12 @@ class Event(models.Model):
         DRAFT = "draft", "Draft"
         PUBLISHED = "published", "Published"
         CANCELLED = "cancelled", "Cancelled"
+
+    class WaitlistMode(models.TextChoices):
+        """What happens when a seat opens for someone on the waitlist."""
+
+        AUTO = "auto", "Promote the next person automatically"
+        OFFER = "offer", "Offer the spot and let the person claim it"
 
     class Audience(models.TextChoices):
         """Event target audience choices."""
@@ -58,6 +65,17 @@ class Event(models.Model):
     timezone = models.CharField(max_length=64, default="UTC")
     location = models.CharField(max_length=255, blank=True)
     capacity = models.PositiveIntegerField(null=True, blank=True)
+    waitlist_enabled = models.BooleanField(default=False)
+    waitlist_mode = models.CharField(
+        max_length=8,
+        choices=WaitlistMode.choices,
+        default=WaitlistMode.AUTO,
+    )
+    # Hours a waitlisted person has to claim an offered spot. Clamped to the start time.
+    offer_hours = models.PositiveSmallIntegerField(
+        default=24,
+        validators=[MinValueValidator(1), MaxValueValidator(168)],
+    )
     # Check-in PIN and room-code secret are Fernet tokens from engage.secret_store, blank when no
     # ENGAGE_SECRETS_KEY is configured. Read them through events.services, never directly.
     checkin_pin = models.CharField(max_length=255, blank=True)
@@ -127,6 +145,12 @@ class Registration(models.Model):
 
         REGISTERED = "registered", "Registered"
         CANCELLED = "cancelled", "Cancelled"
+        WAITLISTED = "waitlisted", "Waitlisted"
+        OFFERED = "offered", "Spot offered"
+
+    # Rows in these statuses wait for a seat. They are live registrations for the unique
+    # constraint, but they do not count as registered and get no check-in or pass.
+    WAITING_STATUSES: frozenset[str] = frozenset({Status.WAITLISTED, Status.OFFERED})
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name="registrations")
@@ -145,6 +169,8 @@ class Registration(models.Model):
         blank=True,
     )
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    waitlisted_at = models.DateTimeField(null=True, blank=True)
+    offer_expires_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -155,6 +181,12 @@ class Registration(models.Model):
                 fields=("event", "user"),
                 name="events_registration_event_user_uniq",
             )
+        ]
+        indexes = [
+            models.Index(
+                fields=("event", "status", "waitlisted_at"),
+                name="events_reg_waitlist_idx",
+            ),
         ]
 
     def __str__(self) -> str:

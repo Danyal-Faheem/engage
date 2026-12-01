@@ -60,6 +60,9 @@ def _event_form(organization: Organization, **overrides: str) -> dict[str, str]:
         "timezone": "UTC",
         "location": "Lab",
         "capacity": "",
+        "waitlist_enabled": "",
+        "waitlist_mode": "auto",
+        "offer_hours": "24",
     }
     data.update(overrides)
     return data
