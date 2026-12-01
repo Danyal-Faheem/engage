@@ -11,7 +11,18 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { useCreateEvent, useCreateEventSeries } from "../../hooks/useEvents";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
-import { apiFormErrors } from "../../lib/api";
+import { ApiError, apiFormErrors } from "../../lib/api";
+import {
+  isChoiceKind,
+  MAX_QUESTIONS,
+  newQuestionDraft,
+  QUESTION_KIND_LABELS,
+  QUESTION_KINDS,
+  type QuestionDraft,
+  type QuestionDraftErrors,
+  toQuestionPayload,
+  validateQuestionDraft,
+} from "../../lib/eventQuestions";
 import {
   browserTimeZone,
   listTimeZones,
@@ -33,7 +44,13 @@ import {
   type WaitlistChoice,
   waitlistWrite,
 } from "../../lib/waitlist";
-import type { EventAudience, EventCategory, EventSeriesWrite, EventWrite } from "../../types";
+import type {
+  EventAudience,
+  EventCategory,
+  EventQuestionKind,
+  EventSeriesWrite,
+  EventWrite,
+} from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
@@ -137,6 +154,147 @@ const AUDIENCE_OPTIONS: { value: EventAudience; label: string }[] = [
 
 const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 
+/** Shown when the server refuses a question the form could not place on one field. */
+const QUESTIONS_SAVE_FAILED =
+  "One of the questions could not be saved. Check each question and try again.";
+
+/** A question on the create form: its draft and a stable id for its keys and field ids. */
+interface QuestionRow {
+  id: number;
+  draft: QuestionDraft;
+}
+
+/**
+ * The id prefix shared by one question's fields, so the error summary can link to them.
+ *
+ * @param id - The question's stable row id.
+ * @returns The prefix for its field ids.
+ */
+function questionFieldBase(id: number): string {
+  return `event-question-${id}`;
+}
+
+/** Props for {@link QuestionEditor}. */
+interface QuestionEditorProps {
+  /** The question and its stable id. */
+  row: QuestionRow;
+  /** One-based position in the list, for the legend. */
+  number: number;
+  /** Messages for the fields that failed; empty until the first submit. */
+  errors: QuestionDraftErrors;
+  /** Applies a change to this question's draft. */
+  onChange: (change: Partial<QuestionDraft>) => void;
+  /** Removes this question from the form. */
+  onRemove: () => void;
+}
+
+/**
+ * One question on the create form: its answer type, text, options for a choice, help text or
+ * agreement text, whether it is required, and a remove button. Each question is its own fieldset,
+ * so the "Question" and "Options" fields of different questions are told apart.
+ *
+ * @param props - The question, its errors and the change and remove handlers.
+ * @returns The question's fieldset.
+ */
+const QuestionEditor: React.FC<QuestionEditorProps> = ({
+  row,
+  number,
+  errors,
+  onChange,
+  onRemove,
+}) => {
+  const { draft } = row;
+  const base = questionFieldBase(row.id);
+  const isAgreement = draft.kind === "checkbox_ack";
+  return (
+    <fieldset className="min-w-0 space-y-4 rounded-card border border-border p-4">
+      <legend className="px-1 text-body font-semibold text-text">Question {number}</legend>
+      <FormField id={`${base}-type`} label="Answer type">
+        {(a11y) => (
+          <select
+            {...a11y}
+            value={draft.kind}
+            onChange={(e) => onChange({ kind: e.target.value as EventQuestionKind })}
+            className={controlClassName}
+          >
+            {QUESTION_KINDS.map((kind) => (
+              <option key={kind} value={kind}>
+                {QUESTION_KIND_LABELS[kind]}
+              </option>
+            ))}
+          </select>
+        )}
+      </FormField>
+      <FormField
+        id={`${base}-label`}
+        label={isAgreement ? "Checkbox label" : "Question"}
+        error={errors.label}
+      >
+        {(a11y) => (
+          <input
+            {...a11y}
+            type="text"
+            value={draft.label}
+            onChange={(e) => onChange({ label: e.target.value })}
+            className={controlClassName}
+          />
+        )}
+      </FormField>
+      {isChoiceKind(draft.kind) && (
+        <FormField
+          id={`${base}-options`}
+          label="Options"
+          hint="One option per line. Add at least two."
+          error={errors.options}
+        >
+          {(a11y) => (
+            <textarea
+              {...a11y}
+              rows={4}
+              value={draft.options}
+              onChange={(e) => onChange({ options: e.target.value })}
+              className={`${controlClassName} resize-y`}
+            />
+          )}
+        </FormField>
+      )}
+      <FormField
+        id={`${base}-help`}
+        label={isAgreement ? "Agreement text" : "Help text"}
+        optional
+        hint={
+          isAgreement ? "Shown in a box that attendees can scroll before they agree." : undefined
+        }
+        error={errors.helpText}
+      >
+        {(a11y) => (
+          <textarea
+            {...a11y}
+            rows={3}
+            value={draft.helpText}
+            onChange={(e) => onChange({ helpText: e.target.value })}
+            className={`${controlClassName} resize-y`}
+          />
+        )}
+      </FormField>
+      <label className="flex min-h-11 cursor-pointer items-center gap-3">
+        <input
+          type="checkbox"
+          checked={draft.required}
+          onChange={(e) => onChange({ required: e.target.checked })}
+          className="size-4 shrink-0 accent-primary"
+        />
+        <span className="text-body text-text">Required to RSVP</span>
+      </label>
+      <div>
+        <Button type="button" variant="tertiary" onClick={onRemove}>
+          Remove question
+        </Button>
+      </div>
+    </fieldset>
+  );
+};
+
 /**
  * Starting values: tomorrow at 6 PM for two hours, in the viewer's own zone.
  *
@@ -189,13 +347,31 @@ export const CreateEventPage: React.FC = () => {
       audience: searchParams.get("audience") === "member" ? "member" : defaults.audience,
     };
   });
-  const [clientErrors, setClientErrors] = useState<Partial<Record<EventFormKey, string>>>({});
+  // `questions` is a marker that some question failed; the question fields carry the messages.
+  const [clientErrors, setClientErrors] = useState<
+    Partial<Record<EventFormKey | "questions", string>>
+  >({});
+  // Questions for attendees (single events only). Their errors show after the first submit.
+  const [questions, setQuestions] = useState<QuestionRow[]>([]);
+  const nextQuestionId = useRef(0);
+  const [questionErrorsShown, setQuestionErrorsShown] = useState(false);
   const clubs = useManageableOrganizations({ isStaff, enabled: true });
   const createMutation = useCreateEvent();
   const createSeriesMutation = useCreateEventSeries();
   const submitError = createMutation.error ?? createSeriesMutation.error;
+  // The request helper flattens a nested question error into text no one can read, so it is
+  // replaced by one plain message before the errors are mapped to fields.
+  const submitFailure =
+    submitError instanceof ApiError && submitError.fields?.questions
+      ? new ApiError(
+          submitError.status,
+          submitError.code,
+          { ...submitError.fields, questions: [QUESTIONS_SAVE_FAILED] },
+          submitError.message,
+        )
+      : submitError;
   // The server names a bad repeat rule `rrule`; it is shown next to the Repeats control.
-  const serverErrors = apiFormErrors(submitError, [...FORM_FIELDS, "rrule"]);
+  const serverErrors = apiFormErrors(submitFailure, [...FORM_FIELDS, "rrule"]);
 
   // Move focus to the first rejected field after each failed submit.
   useEffect(() => {
@@ -214,15 +390,51 @@ export const CreateEventPage: React.FC = () => {
     return message ? [{ id, label, message }] : [];
   });
 
+  // Questions are checked and sent only when the event does not repeat; a repeat hides them.
+  const questionRows =
+    values.repeat === "none"
+      ? questions.map((row, index) => ({
+          row,
+          number: index + 1,
+          errors: questionErrorsShown ? validateQuestionDraft(row.draft) : {},
+        }))
+      : [];
+  const questionSummary = questionRows.flatMap(({ row, number, errors }) => {
+    const label = `Question ${number}`;
+    const base = questionFieldBase(row.id);
+    return [
+      ...(errors.label ? [{ id: `${base}-label`, label, message: errors.label }] : []),
+      ...(errors.options ? [{ id: `${base}-options`, label, message: errors.options }] : []),
+      ...(errors.helpText ? [{ id: `${base}-help`, label, message: errors.helpText }] : []),
+    ];
+  });
+
+  const addQuestion = () => {
+    nextQuestionId.current += 1;
+    const id = nextQuestionId.current;
+    setQuestions((prev) => [...prev, { id, draft: newQuestionDraft() }]);
+  };
+
+  const changeQuestion = (id: number, change: Partial<QuestionDraft>) => {
+    setQuestions((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, draft: { ...row.draft, ...change } } : row)),
+    );
+  };
+
+  const removeQuestion = (id: number) => {
+    setQuestions((prev) => prev.filter((row) => row.id !== id));
+  };
+
   const update = <K extends EventFormKey>(key: K, value: EventFormValues[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setQuestionErrorsShown(true);
     const startsAt = zonedWallClockToIso(values.starts_at, values.timezone);
     const endsAt = zonedWallClockToIso(values.ends_at, values.timezone);
-    const errors: Partial<Record<EventFormKey, string>> = {};
+    const errors: Partial<Record<EventFormKey | "questions", string>> = {};
     if (!startsAt) errors.starts_at = "Enter a start date and time.";
     if (!endsAt) errors.ends_at = "Enter an end date and time.";
     if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
@@ -251,6 +463,12 @@ export const CreateEventPage: React.FC = () => {
       }
       rrule = built.rrule;
     }
+    if (values.repeat !== "none" && questions.length > 0) {
+      errors.repeat =
+        "Questions are not saved with a repeating event. Set Repeats to Does not repeat to remove them.";
+    } else if (questions.some((row) => Object.keys(validateQuestionDraft(row.draft)).length > 0)) {
+      errors.questions = "Fix the questions before you create the event.";
+    }
     setClientErrors(errors);
     if (!startsAt || !endsAt || Object.keys(errors).length > 0) return;
 
@@ -278,6 +496,7 @@ export const CreateEventPage: React.FC = () => {
       return;
     }
 
+    const questionPayload = toQuestionPayload(questions.map((row) => row.draft));
     const payload: EventWrite = {
       organization: values.organization,
       title: values.title,
@@ -290,6 +509,7 @@ export const CreateEventPage: React.FC = () => {
       location: values.location,
       capacity: hasCapacity ? Number(values.capacity) : null,
       ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
+      ...(questionPayload.length > 0 ? { questions: questionPayload } : {}),
     };
     createMutation.mutate(payload, {
       onSuccess: (created) => {
@@ -340,7 +560,7 @@ export const CreateEventPage: React.FC = () => {
       ) : (
         <form ref={formRef} onSubmit={handleSubmit} className="space-y-8">
           <FormErrorSummary
-            errors={summaryErrors}
+            errors={[...summaryErrors, ...questionSummary]}
             formError={serverErrors.formError ?? undefined}
           />
 
@@ -673,6 +893,45 @@ export const CreateEventPage: React.FC = () => {
                   </FormField>
                 )}
               </fieldset>
+            )}
+          </FormSection>
+
+          <FormSection legend="Questions for attendees">
+            <p className="text-body text-muted">
+              Attendees answer these before they RSVP. Leave this empty for no questions.
+            </p>
+            {values.repeat !== "none" ? (
+              <p className="text-body text-muted">
+                Questions are not available for repeating events yet.
+              </p>
+            ) : (
+              <>
+                {questionRows.map(({ row, number, errors }) => (
+                  <QuestionEditor
+                    key={row.id}
+                    row={row}
+                    number={number}
+                    errors={errors}
+                    onChange={(change) => changeQuestion(row.id, change)}
+                    onRemove={() => removeQuestion(row.id)}
+                  />
+                ))}
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={addQuestion}
+                    disabled={questions.length >= MAX_QUESTIONS}
+                  >
+                    Add question
+                  </Button>
+                  {questions.length >= MAX_QUESTIONS && (
+                    <p className="text-small text-muted">
+                      An event can have up to {MAX_QUESTIONS} questions.
+                    </p>
+                  )}
+                </div>
+              </>
             )}
           </FormSection>
 
