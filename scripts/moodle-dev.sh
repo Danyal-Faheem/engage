@@ -64,8 +64,8 @@ done
 
 case "$WIRING" in wizard|cli) ;; *) echo "unsupported --wiring $WIRING (use wizard or cli)" >&2; exit 2 ;; esac
 case "$BRANCH" in
-  MOODLE_405_STABLE) SHORT=405; MOODLE_PORT=8120; OAUTH2_TAG="$OAUTH2_TAG_405"; OAUTH2_COMMIT="$OAUTH2_COMMIT_405" ;;
-  MOODLE_503_STABLE) SHORT=503; MOODLE_PORT=8121; OAUTH2_TAG="$OAUTH2_TAG_503"; OAUTH2_COMMIT="$OAUTH2_COMMIT_503" ;;
+  MOODLE_405_STABLE) SHORT=405; MOODLE_PORT=8120; MAILPIT_SMTP_PORT=8125; OAUTH2_TAG="$OAUTH2_TAG_405"; OAUTH2_COMMIT="$OAUTH2_COMMIT_405" ;;
+  MOODLE_503_STABLE) SHORT=503; MOODLE_PORT=8121; MAILPIT_SMTP_PORT=8126; OAUTH2_TAG="$OAUTH2_TAG_503"; OAUTH2_COMMIT="$OAUTH2_COMMIT_503" ;;
   *) echo "unsupported --branch $BRANCH (use MOODLE_405_STABLE or MOODLE_503_STABLE)" >&2; exit 2 ;;
 esac
 
@@ -134,6 +134,10 @@ services:
     network_mode: "service:webserver"
     restart: unless-stopped
     command: ["TCP-LISTEN:${ENGAGE_PORT},fork,reuseaddr", "TCP:host.docker.internal:${ENGAGE_PORT}"]
+  # Engage runs on the host, so it reaches Mailpit's SMTP port (1025 in the network) via loopback.
+  mailpit:
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT}:1025"
 YAML
 }
 
@@ -225,6 +229,11 @@ prepare_engage() {
   # Fernet key is 32 random bytes, url-safe base64. Written once, never printed.
   if ! grep -q '^ENGAGE_SECRETS_KEY=' "$ENV_FILE"; then
     ( umask 077; printf 'ENGAGE_SECRETS_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n')" >> "$ENV_FILE" )
+  fi
+  # Outbox mail goes to Mailpit's SMTP port published on loopback by write_compose_override.
+  if ! grep -q '^EMAIL_HOST=' "$ENV_FILE"; then
+    ( umask 077; printf 'EMAIL_HOST=127.0.0.1\nEMAIL_PORT=%s\n' "$MAILPIT_SMTP_PORT" >> "$ENV_FILE" )
+    stop_engage   # a running server and worker read the env only at start; up restarts them
   fi
   if [ ! -f "$ROOT/frontend/dist/index.html" ] && [ ! -f "$ROOT/service/src/engage/spa/index.html" ]; then
     log "building the Engage frontend (npm ci + build)"
@@ -471,7 +480,11 @@ cmd_status() {
     echo "Engage: ${ENGAGE_URL} (not running)"
   fi
   pid_alive "$ENGAGE_DIR/worker.pid" && echo "Engage sync worker: running" || echo "Engage sync worker: stopped"
+  echo "Mailpit (mail UI, while Moodle runs): ${MOODLE_URL}/_/mail/"
   echo "Steps done: $(ls "$STATE" 2> /dev/null | tr '\n' ' ')"
+  if [ -e "$STATE/provisioned" ]; then
+    echo "Wiring: provisioned state file present, so 'up' skips wiring. If Moodle was disconnected since, run Finish setup on the Connect to Engage page, or '$0 reset' (deletes this stack's containers, volumes and data)."
+  fi
 }
 
 cmd_creds() {
