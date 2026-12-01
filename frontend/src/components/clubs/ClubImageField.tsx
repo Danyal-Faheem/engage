@@ -112,15 +112,13 @@ export const ClubImageField: React.FC<ClubImageFieldProps> = ({
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
         <div className="flex h-24 w-full items-center justify-center overflow-hidden rounded-control border border-border bg-surface-subtle sm:w-48">
-          {shownSrc ? (
+          {shownSrc && (
             <img
               src={shownSrc}
               alt=""
               aria-hidden="true"
               className={isCover ? "h-full w-full object-cover" : "size-20 object-contain"}
             />
-          ) : (
-            <span className="px-2 text-center text-small text-muted">{statusText}</span>
           )}
         </div>
 

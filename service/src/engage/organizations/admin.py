@@ -92,7 +92,9 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
     list_display = ("name", "slug", "kind", "status", "visibility", "membership_policy")
     list_filter = ("kind", "status", "visibility", "membership_policy")
     search_fields = ("name", "slug")
-    readonly_fields = ("created_by", "created_at", "updated_at")
+    # logo and cover are attached by officers through the upload API, not picked from a list of
+    # every uploaded file here.
+    readonly_fields = ("created_by", "created_at", "updated_at", "logo", "cover")
 
     def get_readonly_fields(
         self, request: HttpRequest, obj: Organization | None = None
