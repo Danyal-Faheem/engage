@@ -6,7 +6,7 @@ import { expect, type Page } from "@playwright/test";
  */
 
 /** Seeded personas on the fake Campus edX provider. */
-export type Persona = "Learner" | "Instructor" | "Officer";
+export type Persona = "Learner" | "Instructor" | "Officer" | "Admin";
 
 /**
  * Signs in through the fake Campus edX provider as a seeded persona.
