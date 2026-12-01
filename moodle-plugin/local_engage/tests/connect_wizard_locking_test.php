@@ -61,7 +61,7 @@ final class connect_wizard_locking_test extends \advanced_testcase {
      * @return \core\lock\lock_factory
      */
     private function busy_lock_factory(): \core\lock\lock_factory {
-        return new class('connect_wizard_test') implements \core\lock\lock_factory {
+        return new class ('connect_wizard_test') implements \core\lock\lock_factory {
             /**
              * Constructor required by the lock_factory interface.
              *
