@@ -92,6 +92,9 @@
     .btn:hover {
       background-color: var(--accent-hover);
     }
+    [hidden] {
+      display: none !important;
+    }
   </style>
 </head>
 <body>
@@ -105,17 +108,33 @@
         Engage opens in a separate tab to provide the full workspace experience.
       {% endif %}
     </p>
-    <a href="{{ continue_url }}" class="btn" target="_blank" rel="noopener">Open Engage in a new tab</a>
+    <a id="open-link" href="{{ continue_url }}" class="btn" target="_blank" rel="noopener">Open Engage in a new tab</a>
+    <p id="opened-note" role="status" hidden>Engage opened in a new tab. Switch to that tab to continue.</p>
   </main>
   <script>
     (function() {
+      var link = document.getElementById("open-link");
+      var note = document.getElementById("opened-note");
+      // The continue link is single-use, so once it has been followed or opened it is replaced.
+      function markOpened() {
+        link.hidden = true;
+        note.hidden = false;
+      }
+      link.addEventListener("click", markOpened);
+      var opened = null;
       try {
-        var w = window.open("{{ continue_url|escapejs }}", "_blank", "noopener");
-        if (w) {
-          w.focus();
-        }
+        // Do not pass "noopener": window.open then always returns null, even when the tab opens.
+        opened = window.open("{{ continue_url|escapejs }}", "_blank");
       } catch (err) {
-        // Popups might be blocked by iframe sandboxing; button remains available
+        // Popups might be blocked by iframe sandboxing; the link remains available.
+      }
+      if (opened) {
+        try {
+          opened.opener = null;
+        } catch (err) {
+          // Cross-origin access refused; the new tab still opened.
+        }
+        markOpened();
       }
     })();
   </script>

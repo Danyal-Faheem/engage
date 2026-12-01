@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from django.template.loader import render_to_string
 from django.test import Client
 from django.utils import timezone
 
@@ -930,6 +932,16 @@ def test_launch_view_iframe_target_includes_correlation_param(
     assert "lti/launch_landing.html" in [t.name for t in response.templates]
     continue_url = response.context["continue_url"]
     assert "?c=" in continue_url
+
+
+def test_launch_landing_opens_continue_url_once() -> None:
+    """Auto-open must not pass window features, or a successful open looks blocked."""
+    html = render_to_string("lti/launch_landing.html", {"continue_url": "/lti/continue/t/?c=x"})
+    # With a window-features argument window.open always returns null, so the link would stay
+    # visible after a successful open and a second, single-use request could be made.
+    assert re.search(r'window\.open\("[^"]+", "_blank"\);', html)
+    assert re.search(r'<p id="opened-note"[^>]* hidden>', html)
+    assert 'link.addEventListener("click", markOpened);' in html
 
 
 @pytest.mark.django_db
