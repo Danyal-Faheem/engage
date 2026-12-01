@@ -1,0 +1,751 @@
+"""Seed the one-command demo with fictional people, clubs, events, announcements and history.
+
+Demo mode only. The seed runs once: when the demo staff account already exists it does nothing, so
+a restart keeps the data. Reset with ``docker compose -f compose.demo.yml down -v``.
+"""
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from importlib import resources
+from typing import Any
+
+from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.badges.models import BadgeClass
+from engage.badges.services import evaluate_badges
+from engage.demo.personas import OFFICER, STAFF, STUDENT
+from engage.events.models import Attendance, Event, Registration
+from engage.events.services import (
+    create_event,
+    create_event_series,
+    new_checkin_secret_token,
+    publish_event,
+    publish_event_series,
+    rotate_calendar_feed_token,
+    seal_checkin_value,
+)
+from engage.jobs.services import run_pending_jobs
+from engage.media.models import MediaAsset
+from engage.media.services import upload_media
+from engage.organizations.models import (
+    Announcement,
+    Membership,
+    OfficerPosition,
+    Organization,
+    Term,
+)
+from engage.organizations.services import post_announcement
+
+BADGE_NAME = "Checked in at a club event"
+# (display name, email). Fictional people with example.edu addresses; they join the clubs and the
+# events, so the reports have enough people to show counts above the small-count threshold.
+PEERS: tuple[tuple[str, str], ...] = (
+    ("Priya Shah", "priya.shah@example.edu"),
+    ("Mateo Ruiz", "mateo.ruiz@example.edu"),
+    ("Leila Haddad", "leila.haddad@example.edu"),
+    ("Kenji Mori", "kenji.mori@example.edu"),
+    ("Grace Okafor", "grace.okafor@example.edu"),
+    ("Lucas Meyer", "lucas.meyer@example.edu"),
+    ("Nadia Petrova", "nadia.petrova@example.edu"),
+    ("Ethan Brooks", "ethan.brooks@example.edu"),
+    ("Mei Lin", "mei.lin@example.edu"),
+    ("Samuel Adeyemi", "samuel.adeyemi@example.edu"),
+    ("Chloe Dubois", "chloe.dubois@example.edu"),
+    ("Hana Sato", "hana.sato@example.edu"),
+    ("Diego Alvarez", "diego.alvarez@example.edu"),
+    ("Amara Nwosu", "amara.nwosu@example.edu"),
+    ("Felix Hart", "felix.hart@example.edu"),
+    ("Isla Campbell", "isla.campbell@example.edu"),
+)
+# Priya is the culinary club's head chef; the other peers are robotics members.
+CULINARY_OFFICER_INDEX = 0
+CULINARY_MEMBER_COUNT = 12
+ROVER_PIN = "482913"
+
+
+@dataclass
+class Cast:
+    """The people the seed writes records for, created once and passed to every step.
+
+    Attributes:
+        staff: Campus staff account for reports and club review.
+        officer: President of the robotics society.
+        student: The learner persona.
+        peers: Fictional members, in the order of ``PEERS``.
+        culinary_officer: Head chef of the culinary guild, one of the peers.
+    """
+
+    staff: User
+    officer: User
+    student: User
+    peers: list[User]
+    culinary_officer: User
+
+
+@dataclass
+class Clubs:
+    """The two demo clubs.
+
+    Attributes:
+        robotics: Robotics society, open to join.
+        culinary: Culinary guild, membership by approval.
+    """
+
+    robotics: Organization
+    culinary: Organization
+
+
+def _asset(name: str) -> SimpleUploadedFile:
+    """Read a bundled demo image as an upload, so it goes through the same checks as a real one.
+
+    Args:
+        name: File name inside ``engage/demo/assets``.
+
+    Returns:
+        The image as an uploaded file.
+    """
+    content_type = "image/png" if name.endswith(".png") else "image/jpeg"
+    data = (resources.files("engage.demo") / "assets" / name).read_bytes()
+    return SimpleUploadedFile(name, data, content_type=content_type)
+
+
+def _person(email: str, name: str, *, staff: bool = False) -> User:
+    """Create or update a fictional account. Demo accounts have no usable password.
+
+    Args:
+        email: The account's email address.
+        name: Display name.
+        staff: Whether the account is campus staff.
+
+    Returns:
+        The account.
+    """
+    user, created = User.objects.update_or_create(
+        email=email,
+        defaults={"display_name": name, "is_staff": staff, "is_active": True},
+    )
+    if created:
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+    return user
+
+
+def _membership(
+    organization: Organization,
+    user: User,
+    *,
+    role: str,
+    joined_days_ago: int,
+    **extra: Any,
+) -> Membership:
+    """Create or update an active membership and back-date when it started.
+
+    Args:
+        organization: The club.
+        user: The member.
+        role: ``Membership.Role`` value.
+        joined_days_ago: How long ago the membership was approved.
+        **extra: Other ``Membership`` fields, such as the officer title and position.
+
+    Returns:
+        The membership.
+    """
+    membership, _ = Membership.objects.update_or_create(
+        organization=organization,
+        user=user,
+        defaults={"role": role, "state": Membership.State.ACTIVE, **extra},
+    )
+    joined = timezone.now() - timedelta(days=joined_days_ago)
+    Membership.objects.filter(pk=membership.pk).update(created_at=joined, decision_at=joined)
+    return membership
+
+
+def _set_image(club: Organization, actor: User, kind: str, name: str, alt_text: str) -> None:
+    """Upload a bundled image for a club and make it the logo or the cover.
+
+    Args:
+        club: The club to decorate.
+        actor: An officer of the club, who may change its images.
+        kind: ``MediaAsset.Kind.ORG_LOGO`` or ``MediaAsset.Kind.ORG_COVER``.
+        name: File name inside ``engage/demo/assets``.
+        alt_text: Description for screen readers.
+    """
+    asset: MediaAsset = upload_media(actor, club, kind=kind, upload=_asset(name), alt_text=alt_text)
+    if kind == MediaAsset.Kind.ORG_LOGO:
+        club.logo = asset
+    else:
+        club.cover = asset
+    club.save(update_fields=["logo" if kind == MediaAsset.Kind.ORG_LOGO else "cover"])
+
+
+def _clubs(cast: Cast) -> Clubs:
+    """Create the two clubs, their officers and their local images.
+
+    Args:
+        cast: The demo people.
+
+    Returns:
+        The clubs.
+    """
+    robotics, _ = Organization.objects.update_or_create(
+        slug="robotics-society",
+        defaults={
+            "name": "Robotics & Autonomous Systems Society",
+            "category": Organization.Category.ENGINEERING_TECH,
+            "visibility": Organization.Visibility.LISTED,
+            "status": Organization.Status.ACTIVE,
+            "membership_policy": Organization.MembershipPolicy.OPEN,
+            "tagline": "Building autonomous ground rovers and aerial systems",
+            "description": (
+                "Student engineering club dedicated to autonomous rovers, drones, "
+                "and sensor fusion."
+            ),
+            "logo_url": "",
+            "cover_image_url": "",
+            "contact_email": "robotics@example.edu",
+            "created_by": cast.officer,
+        },
+    )
+    culinary, _ = Organization.objects.update_or_create(
+        slug="culinary-guild",
+        defaults={
+            "name": "Campus Culinary & Fermentation Guild",
+            "category": Organization.Category.ARTS_MEDIA,
+            "visibility": Organization.Visibility.LISTED,
+            "status": Organization.Status.ACTIVE,
+            "membership_policy": Organization.MembershipPolicy.APPROVAL,
+            "tagline": "Gastronomy, fermentation science, and artisan sourdough",
+            "description": (
+                "A student collective exploring fermentation science, food history, "
+                "and culinary crafts."
+            ),
+            "logo_url": "",
+            "cover_image_url": "",
+            "contact_email": "culinary@example.edu",
+            "created_by": cast.culinary_officer,
+        },
+    )
+
+    president, _ = OfficerPosition.objects.update_or_create(
+        organization=robotics,
+        title="President",
+        defaults={
+            "sort": 1,
+            "is_primary_contact": True,
+            "handover_notes": "Book the rover field day with facilities two weeks ahead.",
+        },
+    )
+    _membership(
+        robotics,
+        cast.officer,
+        role=Membership.Role.OFFICER,
+        joined_days_ago=120,
+        officer_title="President",
+        position=president,
+    )
+    _membership(robotics, cast.student, role=Membership.Role.MEMBER, joined_days_ago=90)
+    for peer in cast.peers:
+        _membership(robotics, peer, role=Membership.Role.MEMBER, joined_days_ago=75)
+
+    _membership(
+        culinary,
+        cast.culinary_officer,
+        role=Membership.Role.OFFICER,
+        joined_days_ago=120,
+        officer_title="Head Chef",
+    )
+    _membership(culinary, cast.student, role=Membership.Role.MEMBER, joined_days_ago=60)
+    for peer in cast.peers[1:CULINARY_MEMBER_COUNT]:
+        _membership(culinary, peer, role=Membership.Role.MEMBER, joined_days_ago=50)
+
+    _set_image(
+        robotics,
+        cast.officer,
+        MediaAsset.Kind.ORG_LOGO,
+        "robotics-logo.png",
+        "Robotics society logo: a rover on a yellow disc",
+    )
+    _set_image(
+        robotics,
+        cast.officer,
+        MediaAsset.Kind.ORG_COVER,
+        "robotics-cover.jpg",
+        "A grid of floor tiles with a rover and its sensor sweep",
+    )
+    _set_image(
+        culinary,
+        cast.culinary_officer,
+        MediaAsset.Kind.ORG_LOGO,
+        "culinary-logo.png",
+        "Culinary guild logo: a bowl with rising dough",
+    )
+    _set_image(
+        culinary,
+        cast.culinary_officer,
+        MediaAsset.Kind.ORG_COVER,
+        "culinary-cover.jpg",
+        "A row of fermentation jars",
+    )
+    return Clubs(robotics=robotics, culinary=culinary)
+
+
+def _pin() -> str:
+    """Return a random six-digit check-in PIN.
+
+    Returns:
+        The PIN as text, with leading zeros.
+    """
+    return f"{secrets.randbelow(10**6):06d}"
+
+
+def _upcoming(
+    organization: Organization,
+    creator: User,
+    *,
+    title: str,
+    starts_at: datetime,
+    hours: float,
+    category: str,
+    location: str,
+    description: str,
+    capacity: int | None = None,
+    waitlist: bool = False,
+    pin: str | None = None,
+) -> Event:
+    """Create a published event through the same services an officer uses.
+
+    Args:
+        organization: The hosting club.
+        creator: The officer who creates the event.
+        title: Event title.
+        starts_at: Start time, timezone aware.
+        hours: Length of the event.
+        category: ``Event.Category`` value.
+        location: Where it happens.
+        description: Plain-text description.
+        capacity: Seats, or None for no limit.
+        waitlist: Whether a full event takes a waitlist.
+        pin: The check-in PIN to show on the Present screen; random when None.
+
+    Returns:
+        The published event.
+    """
+    event = create_event(
+        creator,
+        organization,
+        title=title,
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(hours=hours),
+        description=description,
+        category=category,
+        location=location,
+        capacity=capacity,
+        waitlist_enabled=waitlist,
+        waitlist_mode=Event.WaitlistMode.AUTO,
+    )
+    Event.objects.filter(pk=event.pk).update(
+        checkin_pin=seal_checkin_value(pin or _pin()),
+        checkin_secret=new_checkin_secret_token(),
+    )
+    event.refresh_from_db()
+    return publish_event(creator, event)
+
+
+def _past(
+    organization: Organization,
+    creator: User,
+    *,
+    title: str,
+    starts_at: datetime,
+    hours: float,
+    category: str,
+    location: str,
+    description: str,
+    attendees: list[User],
+    no_shows: int = 0,
+) -> Event:
+    """Create a past published event with registrations and check-ins, for the reports.
+
+    Args:
+        organization: The hosting club.
+        creator: The officer who ran the event.
+        title: Event title.
+        starts_at: Start time, timezone aware and in the past.
+        hours: Length of the event.
+        category: ``Event.Category`` value.
+        location: Where it happened.
+        description: Plain-text description.
+        attendees: People who registered. The first ``len - no_shows`` checked in.
+        no_shows: How many of the last registrants did not come.
+
+    Returns:
+        The event.
+    """
+    event, _ = Event.objects.update_or_create(
+        organization=organization,
+        title=title,
+        defaults={
+            "category": category,
+            "status": Event.Status.PUBLISHED,
+            "starts_at": starts_at,
+            "ends_at": starts_at + timedelta(hours=hours),
+            "timezone": "UTC",
+            "location": location,
+            "description": description,
+            "creator": creator,
+            "checkin_pin": seal_checkin_value(_pin()),
+            "checkin_secret": new_checkin_secret_token(),
+        },
+    )
+    attending = attendees[: len(attendees) - no_shows]
+    for index, person in enumerate(attendees):
+        registration, _ = Registration.objects.update_or_create(
+            event=event,
+            user=person,
+            defaults={"status": Registration.Status.REGISTERED},
+        )
+        if person in attending:
+            Attendance.objects.update_or_create(
+                registration=registration,
+                defaults={
+                    "checked_in_at": starts_at + timedelta(minutes=5 + index),
+                    "checked_in_by": creator,
+                },
+            )
+    return event
+
+
+def _events(cast: Cast, clubs: Clubs) -> None:
+    """Create the upcoming, live, cancelled and past events for both clubs.
+
+    Args:
+        cast: The demo people.
+        clubs: The demo clubs.
+    """
+    now = timezone.now()
+    officer, student, peers = cast.officer, cast.student, cast.peers
+    robotics, culinary = clubs.robotics, clubs.culinary
+
+    # Live now, with check-in open on the Present screen (PIN shown in the demo docs).
+    rover = _upcoming(
+        robotics,
+        officer,
+        title="Autonomous Rover Showcase",
+        starts_at=now - timedelta(minutes=10),
+        hours=2,
+        category=Event.Category.WORKSHOP,
+        location="Engineering Quad Lab 101",
+        description="Live demonstration of student-built autonomous rovers. Ask the build team "
+        "anything.",
+        capacity=50,
+        pin=ROVER_PIN,
+    )
+    for person in [student, *peers[:14]]:
+        Registration.objects.update_or_create(
+            event=rover, user=person, defaults={"status": Registration.Status.REGISTERED}
+        )
+
+    # Full, with a waitlist: twelve seats are taken, and the student is second on the list.
+    build_night = _upcoming(
+        robotics,
+        officer,
+        title="Intro to ROS 2 Build Night",
+        starts_at=now + timedelta(days=3, hours=2),
+        hours=2,
+        category=Event.Category.WORKSHOP,
+        location="Room 204",
+        description="Hands-on: build and launch your first ROS 2 node on a simulated rover.",
+        capacity=12,
+        waitlist=True,
+    )
+    for person in peers[:12]:
+        Registration.objects.update_or_create(
+            event=build_night,
+            user=person,
+            defaults={"status": Registration.Status.REGISTERED},
+        )
+    waitlist_start = now - timedelta(hours=6)
+    for offset, person in enumerate([peers[12], student]):
+        Registration.objects.update_or_create(
+            event=build_night,
+            user=person,
+            defaults={
+                "status": Registration.Status.WAITLISTED,
+                "waitlisted_at": waitlist_start + timedelta(hours=offset),
+            },
+        )
+
+    _upcoming(
+        robotics,
+        officer,
+        title="Future of AI in Space Robotics",
+        starts_at=now + timedelta(days=6, hours=2),
+        hours=2,
+        category=Event.Category.SPEAKER,
+        location="Auditorium B",
+        description="A guest talk on learning-based navigation for planetary rovers.",
+        capacity=100,
+    )
+
+    # A weekly series on Fridays. Every date is an ordinary event, and members hear about it once.
+    friday = 4
+    days_ahead = (friday - now.weekday()) % 7 or 7
+    first = (now + timedelta(days=days_ahead)).replace(hour=17, minute=0, second=0, microsecond=0)
+    series = create_event_series(
+        officer,
+        robotics,
+        rrule="FREQ=WEEKLY;BYDAY=FR;COUNT=6",
+        starts_at=first,
+        ends_at=first + timedelta(hours=1, minutes=30),
+        title="Friday Rover Lab",
+        event_timezone="UTC",
+        description="Open lab night: bring a project, get help, and test on the lab rovers.",
+        category=Event.Category.WORKSHOP,
+        location="Engineering Quad Lab 101",
+        capacity=20,
+    )
+    publish_event_series(officer, series)
+
+    clinic = _upcoming(
+        culinary,
+        cast.culinary_officer,
+        title="Sourdough Starter Clinic",
+        starts_at=now + timedelta(days=4, hours=2),
+        hours=2,
+        category=Event.Category.WORKSHOP,
+        location="Kitchen 2, Student Union",
+        description="Bring a jar and leave with a starter you can feed at home.",
+        capacity=16,
+    )
+    for person in [student, *peers[6:12]]:
+        Registration.objects.update_or_create(
+            event=clinic, user=person, defaults={"status": Registration.Status.REGISTERED}
+        )
+
+    Event.objects.update_or_create(
+        organization=robotics,
+        title="Cancelled Quad Social",
+        defaults={
+            "category": Event.Category.SOCIAL,
+            "status": Event.Status.CANCELLED,
+            "starts_at": now + timedelta(days=7),
+            "ends_at": now + timedelta(days=7, hours=2),
+            "timezone": "UTC",
+            "location": "Campus Quad Lawn",
+            "description": "Cancelled because the quad lawn is being resurfaced.",
+            "creator": officer,
+            "cancelled_by": officer,
+            "cancelled_at": now - timedelta(days=1),
+        },
+    )
+
+    # History for the reports and the involvement record. Starts are back-dated, so each day
+    # has enough check-ins to clear the report's small-count threshold.
+    day = now.replace(hour=18, minute=0, second=0, microsecond=0)
+    _past(
+        robotics,
+        officer,
+        title="ROS2 Navigation Workshop",
+        starts_at=day - timedelta(days=5),
+        hours=2,
+        category=Event.Category.WORKSHOP,
+        location="Room 204",
+        description="Hands-on session configuring Nav2 for mobile robots.",
+        attendees=[student, *peers[:10]],
+        no_shows=1,
+    )
+    _past(
+        robotics,
+        officer,
+        title="Sensor Fusion Lunch Talk",
+        starts_at=(day - timedelta(days=19)).replace(hour=12),
+        hours=1,
+        category=Event.Category.SPEAKER,
+        location="Auditorium B",
+        description="How rovers combine wheel odometry with cameras and an IMU.",
+        attendees=[student, *peers[:12]],
+        no_shows=2,
+    )
+    _past(
+        robotics,
+        officer,
+        title="Drone Safety Briefing",
+        starts_at=day - timedelta(days=26),
+        hours=1,
+        category=Event.Category.MEETING,
+        location="Engineering Quad Lab 101",
+        description="Pre-flight checks, geofencing and the club's flying rules.",
+        attendees=peers[2:14],
+        no_shows=3,
+    )
+    _past(
+        robotics,
+        officer,
+        title="Rover Field Day",
+        starts_at=(day - timedelta(days=33)).replace(hour=10),
+        hours=5,
+        category=Event.Category.COMPETITION,
+        location="Athletic Field",
+        description="Timed rover course with the whole club.",
+        attendees=[student, *peers[:15]],
+        no_shows=2,
+    )
+    _past(
+        culinary,
+        cast.culinary_officer,
+        title="Fermentation Science Talk",
+        starts_at=(day - timedelta(days=14)).replace(hour=17),
+        hours=1.5,
+        category=Event.Category.SPEAKER,
+        location="Lecture Hall 1",
+        description="Why lactic acid bacteria make bread and kimchi taste the way they do.",
+        attendees=peers[:10],
+        no_shows=1,
+    )
+
+
+def _announcements(cast: Cast, clubs: Clubs) -> None:
+    """Post a few updates, back-dated so the feed reads as an active club.
+
+    Args:
+        cast: The demo people.
+        clubs: The demo clubs.
+    """
+    now = timezone.now()
+    updates: tuple[tuple[Organization, User, str, str, str, int], ...] = (
+        (
+            clubs.robotics,
+            cast.officer,
+            "Welcome to the new term",
+            "Welcome back. Club nights run every Friday in the Quad Lab, and the lab series "
+            "is on the events list.",
+            Announcement.Audience.ALL_MEMBERS,
+            4,
+        ),
+        (
+            clubs.robotics,
+            cast.officer,
+            "Rover field day moved to Thursday",
+            "Field day now starts Thursday at 10:00 on the athletic field. Bring a charged "
+            "battery pack.",
+            Announcement.Audience.ALL_MEMBERS,
+            1,
+        ),
+        (
+            clubs.robotics,
+            cast.officer,
+            "Officer nominations are open",
+            "Nominations for next term's officer seats close on Friday. Reply to the club "
+            "contact address.",
+            Announcement.Audience.OFFICERS,
+            0,
+        ),
+        (
+            clubs.culinary,
+            cast.culinary_officer,
+            "Starter feeding schedule",
+            "Feed the shared starter on Monday, Wednesday and Friday before 09:00, and log each "
+            "feed on the shared sheet.",
+            Announcement.Audience.ALL_MEMBERS,
+            2,
+        ),
+    )
+    for organization, author, title, body, audience, days_ago in updates:
+        announcement = post_announcement(
+            author, organization, title=title, body=body, audience=audience
+        )
+        Announcement.objects.filter(pk=announcement.pk).update(
+            published_at=now - timedelta(days=days_ago, hours=1)
+        )
+
+
+class Command(BaseCommand):
+    """Seed the demo with fictional people, two clubs, events, updates, a badge and reports."""
+
+    help = "Seeds the one-command demo with fictional people, clubs, events and reports."
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        """Seed the demo once. A second run finds the staff account and does nothing.
+
+        Args:
+            *args: Unused positional arguments.
+            **options: Unused options.
+
+        Raises:
+            CommandError: If demo mode or DEBUG is off. Demo data never goes into a production
+                database.
+        """
+        if not (settings.DEBUG and getattr(settings, "ENGAGE_DEMO_MODE", False)):
+            raise CommandError(
+                "engage_seed_showcase only runs with ENGAGE_DEMO_MODE=1 and DJANGO_DEBUG=1"
+            )
+        if User.objects.filter(email=STAFF.email).exists():
+            self.stdout.write("Demo data is already seeded. Nothing to do.")
+            return
+
+        with transaction.atomic():
+            self.stdout.write("1. Seeding fictional people...")
+            staff = _person(STAFF.email, STAFF.name, staff=True)
+            officer = _person(OFFICER.email, OFFICER.name)
+            student = _person(STUDENT.email, STUDENT.name)
+            peers = [_person(email, name) for name, email in PEERS]
+            cast = Cast(
+                staff=staff,
+                officer=officer,
+                student=student,
+                peers=peers,
+                culinary_officer=peers[CULINARY_OFFICER_INDEX],
+            )
+
+            self.stdout.write("2. Seeding clubs with local images...")
+            clubs = _clubs(cast)
+
+            self.stdout.write("3. Seeding events, a series and a waitlist...")
+            _events(cast, clubs)
+
+            self.stdout.write("4. Seeding updates and the campus term...")
+            _announcements(cast, clubs)
+            Term.objects.update_or_create(
+                name="Demo term",
+                defaults={
+                    "starts_on": timezone.localdate() - timedelta(days=120),
+                    "ends_on": timezone.localdate() + timedelta(days=240),
+                },
+            )
+
+            self.stdout.write("5. Seeding a badge and awarding it...")
+            BadgeClass.objects.update_or_create(
+                name=BADGE_NAME,
+                defaults={
+                    "description": "Checked in to a club event.",
+                    "rule_type": BadgeClass.RuleType.ATTENDED_EVENTS,
+                    "rule_count": 1,
+                    "issuer": None,
+                    "active": True,
+                    "created_by": staff,
+                },
+            )
+            evaluate_badges()
+            rotate_calendar_feed_token(student)
+
+            self.stdout.write("6. Building 35 days of report rollups...")
+            today = timezone.localdate()
+            call_command(
+                "engage_rollup_stats",
+                f"--from={(today - timedelta(days=35)).isoformat()}",
+                f"--to={(today - timedelta(days=1)).isoformat()}",
+                stdout=self.stdout,
+            )
+
+        # Deliver the notices that publishing queued, so inboxes are full on the first visit.
+        run_pending_jobs("engage-demo-seed")
+        self.stdout.write(self.style.SUCCESS("Demo data is ready."))
