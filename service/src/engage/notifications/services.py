@@ -634,9 +634,8 @@ def deliver_push(payload: dict[str, Any]) -> None:
     """Job handler: send one push to one device, then record it or drop the dead subscription.
 
     A subscription that was removed after the job was queued is skipped, and so is one that now
-    belongs to another learner or whose job names no owner. A permanent refusal from
-    the push service deletes the subscription. Any other failure is raised so the job queue retries
-    it.
+    belongs to another learner or whose job names no owner. A permanent refusal from the push
+    service deletes the subscription. Any other failure is raised so the job queue retries it.
 
     Args:
         payload: ``subscription_id``, ``user_id``, ``title`` and ``url``, as ``notify_many`` queues.
