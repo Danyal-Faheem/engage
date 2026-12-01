@@ -22,6 +22,7 @@ class Event(models.Model):
         """Event lifecycle status choices."""
 
         DRAFT = "draft", "Draft"
+        PENDING_REVIEW = "pending_review", "Waiting for review"
         PUBLISHED = "published", "Published"
         CANCELLED = "cancelled", "Cancelled"
 
@@ -206,6 +207,9 @@ class EventSeries(models.Model):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
     # Occurrences created after this moment start published. Null while the series is a draft.
     published_at = models.DateTimeField(null=True, blank=True)
+    # Set when an officer published the series under approval. Dates created later then wait for
+    # review too, so the background job cannot publish around the review.
+    review_new_dates = models.BooleanField(default=False)
     # Every occurrence that starts at or before this instant has been created. Null when the rule
     # has no occurrences left to create, or when the series is cancelled.
     generated_until = models.DateTimeField(null=True, blank=True)
@@ -234,6 +238,66 @@ class EventSeries(models.Model):
         """
         local_start = to_local(self.dtstart_local, ZoneInfo(self.timezone))
         return summarise(parse_rule(self.rrule), local_start, self.duration)
+
+
+class EventReview(models.Model):
+    """A staff decision on an event that waited for review: approved, or changes requested."""
+
+    class Decision(models.TextChoices):
+        """Outcomes a reviewer can record."""
+
+        APPROVED = "approved", "Approved"
+        CHANGES_REQUESTED = "changes_requested", "Changes requested"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="reviews")
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="event_reviews",
+    )
+    decision = models.CharField(max_length=24, choices=Decision.choices)
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self) -> str:
+        """Return the event title and the decision taken."""
+        return f"{self.event}: {self.get_decision_display()}"
+
+
+class EventHost(models.Model):
+    """An organization that co-hosts an event alongside the club that owns it."""
+
+    class Role(models.TextChoices):
+        """Roles another organization can have on an event."""
+
+        CO_HOST = "co_host", "Co-host"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="hosts")
+    organization = models.ForeignKey(
+        "organizations.Organization",
+        on_delete=models.PROTECT,
+        related_name="co_hosted_events",
+    )
+    role = models.CharField(max_length=16, choices=Role.choices, default=Role.CO_HOST)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("event", "organization"),
+                name="events_eventhost_event_org_uniq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the co-hosting organization and the event."""
+        return f"{self.organization} co-hosts {self.event}"
 
 
 class Registration(models.Model):

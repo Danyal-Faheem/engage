@@ -16,8 +16,10 @@ from .models import (
     Attendance,
     ContextEvent,
     Event,
+    EventHost,
     EventInterest,
     EventQuestion,
+    EventReview,
     EventSeries,
     Registration,
     RegistrationAnswer,
@@ -492,3 +494,62 @@ class RegistrationAnswerAdmin(admin.ModelAdmin):
             Always False.
         """
         return False
+
+
+class ReadOnlyEventAdmin(admin.ModelAdmin):
+    """Shared read-only settings for review and co-host rows. The services are the only writers."""
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding rows here; the review and co-host services are the only writers.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: Any | None = None) -> bool:
+        """Keep rows read-only in admin.
+
+        Args:
+            request: The admin request.
+            obj: The row, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any | None = None) -> bool:
+        """Refuse deleting rows here, since they form the review and co-host history.
+
+        Args:
+            request: The admin request.
+            obj: The row, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(EventReview)
+class EventReviewAdmin(ReadOnlyEventAdmin):
+    """Read-only record of staff decisions on events, for support."""
+
+    list_display = ("event", "decision", "reviewer", "created_at")
+    list_select_related = ("event", "reviewer")
+    search_fields = ("event__title",)
+    readonly_fields = ("event", "reviewer", "decision", "comment", "created_at")
+
+
+@admin.register(EventHost)
+class EventHostAdmin(ReadOnlyEventAdmin):
+    """Read-only list of co-hosting clubs, for support. Officers and staff change them in the app."""
+
+    list_display = ("event", "organization", "role", "created_at")
+    list_select_related = ("event", "organization")
+    search_fields = ("event__title", "organization__name")
+    readonly_fields = ("event", "organization", "role", "created_at")
