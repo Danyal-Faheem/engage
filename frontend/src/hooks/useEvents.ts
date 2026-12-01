@@ -20,6 +20,8 @@ import type {
   CheckInDisplay,
   EventAudience,
   EventCategory,
+  EventReviewQueueItem,
+  EventReviewRequest,
   EventSeriesScope,
   EventSeriesWrite,
   EventWrite,
@@ -376,6 +378,64 @@ export function usePublishEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (eventId: string) => api.events.publish(eventId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
+ * Query for the staff review queue: events waiting for a decision. Campus staff only.
+ *
+ * @param enabled - Set false to skip the request for people who are not staff.
+ */
+export function useEventReviewQueue(enabled = true) {
+  return useQuery<EventReviewQueueItem[]>({
+    queryKey: ["events", "review-queue"],
+    queryFn: () => api.events.reviewQueue(),
+    enabled,
+  });
+}
+
+/**
+ * Mutation hook for a staff decision on an event: approve it, or request changes with a comment.
+ */
+export function useReviewEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ eventId, body }: { eventId: string; body: EventReviewRequest }) =>
+      api.events.review(eventId, body),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for adding a co-hosting club to an event.
+ */
+export function useAddCoHost() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ eventId, organizationId }: { eventId: string; organizationId: string }) =>
+      api.events.addCoHost(eventId, organizationId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+      queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for removing a co-hosting club from an event.
+ */
+export function useRemoveCoHost() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ eventId, organizationId }: { eventId: string; organizationId: string }) =>
+      api.events.removeCoHost(eventId, organizationId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });

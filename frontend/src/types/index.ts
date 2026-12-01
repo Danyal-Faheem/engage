@@ -334,6 +334,15 @@ export interface CampusEvent {
   questions?: EventQuestion[];
   /** Whether the RSVP asks at least one question. List only. */
   has_questions?: boolean;
+  /** Clubs that co-host the event, in the order they were added. Detail only. */
+  co_hosts?: OrganizationShort[];
+  /**
+   * Whether the viewer runs the hosting club, or is staff. Only they may cancel the event or change
+   * its co-hosts. Detail only.
+   */
+  is_host_manager?: boolean;
+  /** The latest staff decision, for the people who run the event. Detail only; null if none. */
+  latest_review?: EventReviewSummary | null;
 }
 
 /** The kinds of RSVP question, as the API names them. */
@@ -489,6 +498,15 @@ export type EventSeriesWrite = components["schemas"]["EventSeriesWrite"];
 
 /** The series an event belongs to, shown on each of its dates. */
 export type EventSeriesRef = components["schemas"]["EventSeriesRef"];
+
+/** A staff decision on an event, as the officers who run the event see it. */
+export type EventReviewSummary = components["schemas"]["EventReviewSummary"];
+
+/** An event waiting for staff review, as the review queue lists it. */
+export type EventReviewQueueItem = components["schemas"]["EventReviewQueue"];
+
+/** A staff decision: `approved`, or `changes_requested` with a comment. */
+export type EventReviewRequest = components["schemas"]["EventReviewRequest"];
 
 /**
  * Which dates a series change applies to: this date, this date and later ones, or every upcoming

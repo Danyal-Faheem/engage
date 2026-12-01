@@ -28,6 +28,8 @@ import type {
   DeepLinkSession,
   EventAudience,
   EventCategory,
+  EventReviewQueueItem,
+  EventReviewRequest,
   EventSeries,
   EventSeriesScope,
   EventSeriesWrite,
@@ -886,6 +888,35 @@ export const api = {
 
     cancel: async (id: string): Promise<CampusEvent> => {
       return request<CampusEvent>(`/api/v1/events/${id}/cancel/`, { method: "POST" });
+    },
+
+    /** Events waiting for staff review, longest unchanged first. Campus staff only. */
+    reviewQueue: async (): Promise<EventReviewQueueItem[]> => {
+      return request<EventReviewQueueItem[]>("/api/v1/events/review-queue/");
+    },
+
+    /** Approves an event waiting for review, or sends it back to its officers. Campus staff only. */
+    review: async (id: string, body: EventReviewRequest): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/review/`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    },
+
+    /** Adds an active club as co-host of an event. The hosting club's officers and staff only. */
+    addCoHost: async (id: string, organizationId: string): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/co-hosts/`, {
+        method: "POST",
+        body: JSON.stringify({ organization: organizationId }),
+      });
+    },
+
+    /** Removes a co-hosting club from an event. The hosting club's officers and staff only. */
+    removeCoHost: async (id: string, organizationId: string): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/co-hosts/`, {
+        method: "DELETE",
+        body: JSON.stringify({ organization: organizationId }),
+      });
     },
 
     voidAttendance: async (

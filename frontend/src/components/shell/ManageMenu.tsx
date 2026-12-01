@@ -132,6 +132,15 @@ export const ManageMenu: React.FC = () => {
               description={isStaff ? "Schedule under any club" : "Schedule under a club you run"}
               onSelect={menu.close}
             />
+            {isStaff && (
+              <ManageMenuItem
+                to="/manage/event-review"
+                icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
+                title="Event review"
+                description="Approve events officers submit"
+                onSelect={menu.close}
+              />
+            )}
           </motion.div>
         )}
       </AnimatePresence>

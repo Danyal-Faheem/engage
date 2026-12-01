@@ -35,6 +35,7 @@ import { ApiError, apiFormErrors, fetchEventCalendarIcs, requestErrorMessage } f
 import { saveBlob } from "../../lib/download";
 import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
 import type { RsvpAnswers } from "../../lib/eventQuestions";
+import { hostedByLine } from "../../lib/eventReview";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
 import { pluralize } from "../../lib/utils";
@@ -472,7 +473,9 @@ export const EventDetailView: React.FC = () => {
                 className="size-5 shrink-0 rounded-badge"
                 textClassName="text-caption"
               />
-              {event.organization.name}
+              {event.co_hosts && event.co_hosts.length > 0
+                ? hostedByLine(event.organization, event.co_hosts)
+                : event.organization.name}
             </Link>
           </li>
         </ul>

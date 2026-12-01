@@ -28,11 +28,13 @@ import {
 } from "../../hooks/useEvents";
 import { useNow } from "../../hooks/useNow";
 import { hasEventStarted } from "../../lib/eventList";
+import { reviewNotice } from "../../lib/eventReview";
 import { cn } from "../../lib/utils";
 import type { CampusEvent, EventSeriesScope } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { Modal } from "../common/Modal";
+import { CoHostEditor } from "./CoHostEditor";
 import { OfficerRosterModal } from "./OfficerRosterModal";
 import { PassScannerSheet } from "./PassScannerSheet";
 
@@ -69,7 +71,12 @@ const SERIES_CANCEL_ACTION: Record<EventSeriesScope, string> = {
 export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) => {
   const panelId = useId();
   const now = useNow();
-  const [isOpen, setIsOpen] = useState(event.status === "draft");
+  const [isOpen, setIsOpen] = useState(
+    event.status === "draft" || event.status === "pending_review",
+  );
+  const notice = reviewNotice(event);
+  // Cancelling and changing co-hosts belong to the hosting club. A co-host's officers may not.
+  const isHostManager = event.is_host_manager === true;
   const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
@@ -140,6 +147,11 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           data-density="compact"
           className="space-y-4 border-t border-border px-4 py-4"
         >
+          {notice && (
+            <Alert variant={notice.variant} title={notice.title}>
+              {notice.body}
+            </Alert>
+          )}
           <div>
             <p className="text-small text-muted">Check-in code</p>
             <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
@@ -226,13 +238,14 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
               <Users className="size-4" aria-hidden="true" />
               <span>View Full Roster</span>
             </Button>
-            {event.status === "published" && (
+            {event.status === "published" && isHostManager && (
               <Button variant="tertiary" onClick={() => setIsCancelOpen(true)}>
                 <Ban className="size-4" aria-hidden="true" />
                 <span>Cancel event</span>
               </Button>
             )}
           </div>
+          <CoHostEditor event={event} canEdit={isHostManager && event.status !== "cancelled"} />
           {publishMutation.isError && (
             <Alert variant="danger">{publishMutation.error.message}</Alert>
           )}

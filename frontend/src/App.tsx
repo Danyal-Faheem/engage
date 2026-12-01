@@ -32,6 +32,7 @@ import { MySettingsView } from "./components/involvement/MySettingsView";
 import { ClubReviewQueuePage } from "./components/manage/ClubReviewQueuePage";
 import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
+import { EventReviewPage } from "./components/manage/EventReviewPage";
 import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
 import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
@@ -143,6 +144,14 @@ export default function App() {
                     <RequireEventManager>
                       <CreateEventPage />
                     </RequireEventManager>
+                  }
+                />
+                <Route
+                  path="/manage/event-review"
+                  element={
+                    <RequireStaff>
+                      <EventReviewPage />
+                    </RequireStaff>
                   }
                 />
                 <Route path="/organizations" element={<Navigate to="/" replace />} />
