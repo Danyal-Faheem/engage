@@ -33,6 +33,7 @@ from engage.notifications.push import (
 from engage.notifications.services import (
     list_channel_preferences,
     notify,
+    notify_many,
     set_channel_preference,
     subscribe_device,
 )
@@ -495,6 +496,42 @@ def test_push_jobs_are_queued_per_device_when_enabled(learner: User, vapid: None
     assert {job.payload["subscription_id"] for job in jobs} == {
         str(sub.pk) for sub in PushSubscription.objects.filter(user=learner)
     }
+
+
+def test_a_fanout_run_twice_queues_one_push_per_device(learner: User, vapid: None) -> None:
+    """A fan-out that is run again, with its email key set, does not push a device twice.
+
+    Args:
+        learner: The device owner.
+        vapid: Turns the configuration on.
+    """
+    _subscribe(learner)
+    _subscribe(learner, MOZILLA_ENDPOINT)
+    for _ in range(2):
+        notify_many(
+            [learner],
+            KIND,
+            title="New event",
+            body="",
+            url="/events/1",
+            email_dedupe_prefix="event-new:1:",
+        )
+    assert len(_push_jobs()) == 2
+
+
+def test_repeated_notices_without_a_fanout_key_each_queue_a_push(
+    learner: User, vapid: None
+) -> None:
+    """Two notices of the same kind for the same event both push: only fan-outs dedupe.
+
+    Args:
+        learner: The device owner.
+        vapid: Turns the configuration on.
+    """
+    _subscribe(learner)
+    for _ in range(2):
+        notify(learner, KIND, title="Event changed", body="Room 4", url="/events/1")
+    assert len(_push_jobs()) == 2
 
 
 def test_no_push_job_when_the_learner_has_no_device(learner: User, vapid: None) -> None:

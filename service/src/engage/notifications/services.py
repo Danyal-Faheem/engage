@@ -263,6 +263,13 @@ def notify_many(
                         "title": title[:255],
                         "url": url[:255],
                     },
+                    # Only a fan-out has a key that a re-run repeats. Other notices can repeat
+                    # legitimately, so they are never deduplicated.
+                    dedupe_key=(
+                        None
+                        if email_dedupe_prefix is None
+                        else f"push:{email_dedupe_prefix}{subscription_id}"
+                    ),
                     max_attempts=PUSH_MAX_ATTEMPTS,
                 )
         if pref.in_app:
