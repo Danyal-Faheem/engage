@@ -38,6 +38,7 @@ from engage.lti.services import (
     LTIValidationError,
     _digest,
     grant_for_context,
+    lms_course_url,
     load_launch_grant,
     validate_launch_claims,
 )
@@ -1206,6 +1207,91 @@ def test_launch_presentation_return_url_persisted_and_exposed_in_auth_me(
     me_res = client.get("/api/v1/auth/me/")
     assert me_res.status_code == 200
     assert me_res.json()["contexts"][0]["return_url"] == expected_return_url
+
+
+@pytest.mark.parametrize(
+    ("platform_family", "issuer", "context_id", "expected"),
+    [
+        (
+            "openedx",
+            "https://lms.example.test",
+            "course-v1:Engage+ENG101+Demo",
+            "https://lms.example.test/courses/course-v1:Engage+ENG101+Demo/courseware/",
+        ),
+        (
+            "openedx",
+            "https://lms.example.test/",
+            "org/course/run",
+            "https://lms.example.test/courses/org/course/run/courseware/",
+        ),
+        ("moodle", "https://lms.example.test", "course-v1:Engage+ENG101+Demo", ""),
+        ("canvas", "https://lms.example.test", "course-v1:Engage+ENG101+Demo", ""),
+        ("openedx", "https://lms.example.test", "opaque-context-id", ""),
+        ("openedx", "https://lms.example.test", "course-v1:Engage+ENG101+Demo/../admin", ""),
+        ("openedx", "https://lms.example.test", "course-v1:Engage+ENG101+Demo?x=1", ""),
+        ("openedx", "http://lms.example.test", "course-v1:Engage+ENG101+Demo", ""),
+    ],
+)
+def test_lms_course_url_only_for_openedx_course_keys(
+    registration, settings, platform_family, issuer, context_id, expected
+):
+    """The courseware fallback needs an Open edX registration, a course key and an https origin."""
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    registration.platform_family = platform_family
+    registration.issuer = issuer
+    assert lms_course_url(registration, context_id) == expected
+
+
+@pytest.mark.django_db
+def test_lms_course_url_accepts_openedx_login_provider_link(registration, settings):
+    """Tutor links the registration to an openedx provider and leaves platform_family blank."""
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    registration.login_provider = LoginProvider.objects.create(
+        name="Open edX",
+        kind="openedx",
+        base_url="https://lms.example.test",
+        client_id="engage-oauth",
+        client_secret_env="ENGAGE_OAUTH_OPENEDX_SECRET",
+        enabled=True,
+    )
+    registration.save(update_fields=["login_provider"])
+    assert registration.platform_family == ""
+    assert lms_course_url(registration, "course-v1:Engage+ENG101+Demo") == (
+        "https://lms.example.test/courses/course-v1:Engage+ENG101+Demo/courseware/"
+    )
+
+
+@pytest.mark.django_db
+def test_openedx_launch_without_return_url_links_back_to_courseware(
+    client, monkeypatch, registration, deployment, settings
+):
+    """An Open edX new-window launch with no return_url exposes the courseware URL in auth/me."""
+    settings.DEBUG = False
+    settings.ENGAGE_INSECURE_LOCAL = False
+    settings.SESSION_COOKIE_SECURE = False
+    registration.platform_family = "openedx"
+    registration.save(update_fields=["platform_family"])
+
+    attempt = _attempt(registration)
+    client.cookies[CORRELATION_COOKIE] = "binding-1"
+    claims = _claims(attempt=attempt, deployment=deployment, subject="subject-openedx-back")
+    claims[LTI_CONTEXT_CLAIM]["id"] = "course-v1:Engage+ENG101+Demo"
+    monkeypatch.setattr(
+        "engage.lti.views.validate_signed_launch",
+        lambda request, configured: claims,
+    )
+
+    launch_res = client.post("/lti/launch/", {"state": "state-1", "id_token": "opaque"})
+    assert launch_res.status_code == 303
+    assert client.get(launch_res["Location"]).status_code == 302
+
+    me_res = client.get("/api/v1/auth/me/")
+    assert me_res.status_code == 200
+    assert me_res.json()["contexts"][0]["return_url"] == (
+        "https://lms.example.test/courses/course-v1:Engage+ENG101+Demo/courseware/"
+    )
 
 
 @pytest.mark.django_db

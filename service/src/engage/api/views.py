@@ -69,7 +69,7 @@ from engage.events.services import (
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
 from engage.lti.models import DeepLinkSession, LaunchGrant
-from engage.lti.services import _digest, grant_for_context, has_elevated_role
+from engage.lti.services import _digest, grant_for_context, has_elevated_role, lms_course_url
 from engage.lti.tool_keys import MissingToolKeyError
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
@@ -243,7 +243,7 @@ class AuthMeView(APIView):
                     context__isnull=False,
                     registration__enabled=True,
                 )
-                .select_related("context")
+                .select_related("context", "registration__login_provider")
                 .order_by("-issued_at", "-pk")
             )
             seen_context_ids: set[uuid.UUID] = set()
@@ -256,13 +256,16 @@ class AuthMeView(APIView):
                     if grant.elevated_role_expires_at and grant.elevated_role_expires_at > now
                     else None
                 )
+                return_url = grant.return_url or lms_course_url(
+                    grant.registration, grant.context.context_id
+                )
                 contexts_data.append(
                     {
                         "id": str(grant.context.pk),
                         "title": grant.context.title,
                         "label": grant.context.label,
                         "elevated_until": elevated_until,
-                        "return_url": grant.return_url or None,
+                        "return_url": return_url or None,
                     }
                 )
 

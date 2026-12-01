@@ -71,6 +71,10 @@ JWKS_CONNECT_TIMEOUT = 3.0
 JWKS_READ_TIMEOUT = 5.0
 JWKS_MAX_BYTES = 256 * 1024
 _CANVAS_COURSE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,254}")
+_OPENEDX_COURSE_KEY = re.compile(
+    r"course-v1:[A-Za-z0-9._~-]+\+[A-Za-z0-9._~-]+\+[A-Za-z0-9._~-]+"
+    r"|[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+"
+)
 
 LTI_VERSION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/version"
 LTI_MESSAGE_TYPE_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/message_type"
@@ -1207,6 +1211,46 @@ def _extract_safe_return_url(
     return raw_value
 
 
+def _is_openedx_registration(registration: LTIRegistration) -> bool:
+    """Return whether the registration belongs to an Open edX platform.
+
+    Args:
+        registration: The LTI registration to check.
+
+    Returns:
+        True when the platform family or the linked login provider kind is Open edX.
+    """
+    return registration.platform_family.casefold() == "openedx" or (
+        registration.login_provider is not None and registration.login_provider.kind == "openedx"
+    )
+
+
+def lms_course_url(registration: LTIRegistration, context_id: str) -> str:
+    """Return the Open edX courseware URL for a launch context that sent no return URL.
+
+    Open edX new-window launches carry no ``launch_presentation.return_url``. The registration
+    issuer is the LMS root and the context id is the course key, so the courseware URL is built
+    from registered data. The result must pass the same origin checks as a platform return URL.
+    Other platforms get no fallback: Canvas may share an issuer host that is not the institution's
+    Canvas, and Moodle context ids are opaque.
+
+    Args:
+        registration: The LTI registration of the launch.
+        context_id: The launch context id, which is expected to be an Open edX course key.
+
+    Returns:
+        The courseware URL, or an empty string when the platform, key or origin do not qualify.
+    """
+    if not _is_openedx_registration(registration) or not _OPENEDX_COURSE_KEY.fullmatch(context_id):
+        return ""
+    issuer = urlsplit(registration.issuer)
+    url = f"{issuer.scheme}://{issuer.netloc}/courses/{context_id}/courseware/"
+    allow_http = bool(settings.DEBUG or getattr(settings, "ENGAGE_INSECURE_LOCAL", False))
+    if _validate_issuer_return_url(url, registration, allow_http=allow_http) is not None:
+        return ""
+    return url
+
+
 def _extract_nrps_claim(
     claims: Mapping[str, Any],
     registration: LTIRegistration,
@@ -1381,9 +1425,7 @@ def validate_launch_claims(
         )
         or _normalized_site(registration.issuer) == CANVAS_SHARED_ISSUER
     )
-    is_openedx_registration = registration.platform_family.casefold() == "openedx" or (
-        registration.login_provider is not None and registration.login_provider.kind == "openedx"
-    )
+    is_openedx_registration = _is_openedx_registration(registration)
 
     custom = claims.get(LTI_CUSTOM_CLAIM)
     if isinstance(custom, dict) and is_canvas_registration:
