@@ -20,7 +20,7 @@ from typing import Any, TypedDict
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -340,18 +340,41 @@ def _award_once(badge: BadgeClass, user: User, evidence: dict[str, list[str]]) -
     return True
 
 
-def _awarding_badges() -> QuerySet[BadgeClass]:
-    """Return the badges that give new awards: active, and issued by a campus-wide or active club.
+def _awards_new_students(badge: BadgeClass) -> bool:
+    """Check whether a badge may give new awards: it is active, and its club, if any, is active.
+
+    Args:
+        badge: The badge, with its issuer loaded.
 
     Returns:
-        The badges, with their issuer loaded, in primary-key order.
+        True when the badge may give new awards.
     """
-    return (
-        BadgeClass.objects.filter(active=True)
-        .filter(Q(issuer__isnull=True) | Q(issuer__status=Organization.Status.ACTIVE))
-        .select_related("issuer")
-        .order_by("pk")
+    issuer_is_active = badge.issuer is None or badge.issuer.status == Organization.Status.ACTIVE
+    return badge.active and issuer_is_active
+
+
+def _remove_unqualified_awards(badge: BadgeClass) -> None:
+    """Delete the live awards whose counted check-ins no longer reach the badge's count.
+
+    A removed award is deleted, not revoked, so a student who later checks in honestly can earn the
+    badge again. Revoked awards are kept, so a staff revocation is never undone. Each removal is
+    audited in the same transaction.
+
+    Args:
+        badge: An attended-events badge.
+    """
+    stale = BadgeAward.objects.filter(badge=badge, revoked_at__isnull=True).exclude(
+        user_id__in=_attended_user_ids(badge)
     )
+    for award in list(stale):
+        with transaction.atomic():
+            record(
+                "badge_award.removed",
+                award,
+                organization=badge.issuer,
+                changes={"badge": badge.name, "reason": "check_in_voided"},
+            )
+            award.delete()
 
 
 def _pending_users(badge: BadgeClass, qualifying: Any) -> QuerySet[User]:
@@ -386,6 +409,10 @@ def _evaluate_badge(badge: BadgeClass, *, today: date, budget: int | None) -> tu
         The number of awards written, and whether every student who qualifies was reached.
     """
     attended = badge.rule_type == BadgeClass.RuleType.ATTENDED_EVENTS
+    if attended:
+        _remove_unqualified_awards(badge)
+    if not _awards_new_students(badge):
+        return 0, True
     term_evidence: dict[uuid.UUID, dict[str, list[str]]] = (
         {} if attended else _term_evidence(badge, today=today)
     )
@@ -410,7 +437,7 @@ def _evaluate_badge(badge: BadgeClass, *, today: date, budget: int | None) -> tu
 
 
 def _evaluate_pass(day: date, *, limit: int | None) -> tuple[int, bool]:
-    """Evaluate every awarding badge in turn, stopping once the award limit is reached.
+    """Evaluate every badge in turn, stopping once the award limit is reached.
 
     Args:
         day: The campus day to evaluate as.
@@ -420,7 +447,7 @@ def _evaluate_pass(day: date, *, limit: int | None) -> tuple[int, bool]:
         The number of awards written, and whether every badge was finished within the limit.
     """
     awarded = 0
-    for badge in _awarding_badges():
+    for badge in BadgeClass.objects.select_related("issuer").order_by("pk"):
         budget = None if limit is None else limit - awarded
         if budget == 0:
             return awarded, False

@@ -682,6 +682,70 @@ def test_club_badge_stops_awarding_once_its_club_is_archived(
 
 
 @pytest.mark.django_db
+def test_voided_check_in_removes_the_award_it_earned_and_audits_the_removal(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Voiding the only check-in behind an award deletes the award, with an audit row."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    attendance = _attend(
+        staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC)
+    )
+    assert evaluate_badges(today=TODAY) == 1
+    award_pk = BadgeAward.objects.get(badge=badge, user=learner).pk
+
+    void_attendance(staff, attendance)
+    evaluate_badges(today=TODAY)
+
+    assert not BadgeAward.objects.filter(pk=award_pk).exists()
+    removed = AuditEvent.objects.get(action="badge_award.removed", object_id=str(award_pk))
+    assert removed.changes == {"badge": "Regular", "reason": "check_in_voided"}
+
+
+@pytest.mark.django_db
+def test_student_earns_the_badge_again_after_an_honest_check_in(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A removed award is not a revocation, so a later real check-in earns the badge again."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    attendance = _attend(
+        staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC)
+    )
+    evaluate_badges(today=TODAY)
+    void_attendance(staff, attendance)
+    evaluate_badges(today=TODAY)
+
+    _attend(staff, robotics, learner, title="Again", starts=datetime(2026, 10, 8, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert (
+        BadgeAward.objects.filter(badge=badge, user=learner, revoked_at__isnull=True).count() == 1
+    )
+
+
+@pytest.mark.django_db
+def test_removal_keeps_revoked_awards_and_awards_still_backed_by_enough_check_ins(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A revoked award is never deleted, and an award that still meets its count stays."""
+    revoked_badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1, name="Gone")
+    kept_badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1, name="Kept")
+    voided = _attend(
+        staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC)
+    )
+    _attend(staff, robotics, learner, title="Chess", starts=datetime(2026, 10, 8, tzinfo=UTC))
+    evaluate_badges(today=TODAY)
+    revoked = BadgeAward.objects.get(badge=revoked_badge, user=learner)
+    assert revoke_badge_award(staff, revoked) is True
+
+    void_attendance(staff, voided)
+    evaluate_badges(today=TODAY)
+
+    revoked.refresh_from_db()
+    assert revoked.revoked_at is not None
+    assert len(_awards(kept_badge, learner)) == 1
+
+
+@pytest.mark.django_db
 def test_inactive_badge_gives_no_new_awards(
     staff: User, learner: User, robotics: Organization
 ) -> None:
