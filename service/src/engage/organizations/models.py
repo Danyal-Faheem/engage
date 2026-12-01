@@ -614,6 +614,40 @@ class RecordShare(models.Model):
         return timezone.localdate(self.expires_at)
 
 
+class OfficerTermRecord(models.Model):
+    """A past officer seat, written when the seat is cleared, so the involvement record keeps it.
+
+    A seat is cleared from its membership whenever it ends: the student steps down or leaves, the
+    term ends, or staff demote them. The row keeps the title and the dates the seat was held. The
+    involvement record reads it, and erasure deletes it.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="officer_term_records",
+    )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="officer_term_records",
+    )
+    title = models.CharField(max_length=OFFICER_POSITION_TITLE_MAX_LENGTH, blank=True)
+    started_on = models.DateField()
+    ended_on = models.DateField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("started_on", "created_at", "id")
+
+    def __str__(self) -> str:
+        """Return the seat's title, club and dates."""
+        return (
+            f"{self.title or 'Officer'} ({self.organization}, {self.started_on} to {self.ended_on})"
+        )
+
+
 class OrganizationApplication(models.Model):
     """A student-proposed club, from a draft through staff review to an approved organization.
 

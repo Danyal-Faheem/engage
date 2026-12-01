@@ -57,6 +57,7 @@ from engage.organizations.models import (
     ContextOrganization,
     Follow,
     Membership,
+    OfficerTermRecord,
     Organization,
     OrganizationApplication,
     OrganizationRenewal,
@@ -95,6 +96,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.OrganizationRenewal", "reviewer"): "acted_references.club_renewals_reviewed",
     # Dates only: the link's token is a bearer credential and is never exported.
     ("organizations.RecordShare", "user"): "record_shares",
+    ("organizations.OfficerTermRecord", "user"): "officer_term_records",
     ("organizations.Membership", "decision_by"): "acted_references.membership_decisions",
     ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
     ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
@@ -151,6 +153,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.OrganizationRenewal", "submitted_by"): "kept_anonymized_actor",
     ("organizations.OrganizationRenewal", "reviewer"): "kept_anonymized_actor",
     ("organizations.RecordShare", "user"): "deleted",
+    ("organizations.OfficerTermRecord", "user"): "deleted",
     ("organizations.Membership", "decision_by"): "kept_anonymized_actor",
     ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
@@ -495,6 +498,21 @@ def export_user_data(user: User) -> dict[str, Any]:
             "revoked_at": _iso(share.revoked_at),
         }
         for share in RecordShare.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    # Past officer seats: the title and dates the student held the seat, for the involvement record.
+    officer_term_records = [
+        {
+            "id": str(seat.id),
+            "organization_id": str(seat.organization_id),
+            "title": seat.title,
+            "started_on": seat.started_on.isoformat(),
+            "ended_on": seat.ended_on.isoformat(),
+            "created_at": _iso(seat.created_at),
+        }
+        for seat in OfficerTermRecord.objects.filter(user=user).order_by(
+            "started_on", "created_at", "id"
+        )
     ]
 
     launch_grants = [
@@ -869,6 +887,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "course_data": course_data,
         "calendar_feed_tokens": calendar_feed_tokens,
         "record_shares": record_shares,
+        "officer_term_records": officer_term_records,
         "launch_grants": launch_grants,
         "deep_link_sessions": deep_link_sessions,
         "ags_score_jobs": ags_score_jobs,
@@ -1159,6 +1178,7 @@ def _tombstone_locked_user(
     ProviderAccount.objects.filter(user=locked).delete()
     CalendarFeedToken.objects.filter(user=locked).delete()
     RecordShare.objects.filter(user=locked).delete()
+    OfficerTermRecord.objects.filter(user=locked).delete()
     CheckInAttempt.objects.filter(user=locked).delete()
     Follow.objects.filter(user=locked).delete()
     EventInterest.objects.filter(user=locked).delete()

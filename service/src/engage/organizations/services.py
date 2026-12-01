@@ -41,6 +41,7 @@ from .models import (
     Follow,
     Membership,
     OfficerPosition,
+    OfficerTermRecord,
     Organization,
     OrganizationApplication,
     OrganizationRenewal,
@@ -826,15 +827,56 @@ def request_membership(organization: Organization, user: User) -> Membership:
     return membership
 
 
+def _officer_seat_started_on(membership: Membership, today: date) -> date:
+    """Return the day an officer seat started, for the past-role record.
+
+    The seat's own start is used when it has one. Otherwise the day the membership was approved
+    or created stands in for it. The result is never after ``today``.
+
+    Args:
+        membership: The membership whose seat is ending.
+        today: The campus day the seat ends.
+
+    Returns:
+        The day the seat started.
+    """
+    if membership.starts_on is not None:
+        return min(membership.starts_on, today)
+    began = membership.decision_at or membership.created_at
+    return min(timezone.localdate(began), today) if began is not None else today
+
+
 def clear_officer_seat(membership: Membership) -> None:
     """Empty the officer fields of a membership that is no longer an officer.
 
     The caller saves the row. Every path that takes a membership out of the officer role calls
-    this, so a stale title, position or end date never survives on a member row.
+    this, so a stale title, position or end date never survives on a member row. Before the fields
+    are cleared, a seat that was held is written to ``OfficerTermRecord``, so the involvement
+    record can still show the past role. Some callers have already set the role to member, so a
+    seat is also recognised by the fields it leaves behind.
 
     Args:
         membership: Membership whose officer fields are cleared in place.
     """
+    today = timezone.localdate()
+    seat_fields_set = any(
+        (
+            membership.position_id,
+            membership.term_id,
+            membership.officer_title,
+            membership.starts_on,
+            membership.ends_on,
+        )
+    )
+    held_seat = membership.role == Membership.Role.OFFICER or seat_fields_set
+    if held_seat and membership.user_id is not None and membership.organization_id is not None:
+        OfficerTermRecord.objects.create(
+            user_id=membership.user_id,
+            organization_id=membership.organization_id,
+            title=membership.officer_title,
+            started_on=_officer_seat_started_on(membership, today),
+            ended_on=today,
+        )
     membership.officer_title = ""
     membership.position = None
     membership.term = None
@@ -3974,6 +4016,16 @@ class InvolvementEvent(TypedDict):
     starts_on: date
 
 
+class InvolvementOfficerRole(TypedDict):
+    """One past officer seat on an involvement record, kept when the seat ended."""
+
+    organization_name: str
+    organization_slug: str
+    position_title: str
+    started_on: date
+    ended_on: date
+
+
 class InvolvementTerm(TypedDict):
     """One term group on an involvement record. ``id`` is None for items outside every term."""
 
@@ -3983,6 +4035,7 @@ class InvolvementTerm(TypedDict):
     ends_on: date | None
     clubs: list[InvolvementClub]
     events: list[InvolvementEvent]
+    officer_roles: list[InvolvementOfficerRole]
 
 
 class InvolvementRecord(TypedDict):
@@ -4073,6 +4126,7 @@ def build_involvement_record(user: User) -> InvolvementRecord:
                 ends_on=term.ends_on if term is not None else None,
                 clubs=[],
                 events=[],
+                officer_roles=[],
             )
         return groups[key]
 
@@ -4119,6 +4173,22 @@ def build_involvement_record(user: User) -> InvolvementRecord:
                 club_name=event.organization.name,
                 club_slug=event.organization.slug,
                 starts_on=starts_on,
+            )
+        )
+
+    past_seats = (
+        OfficerTermRecord.objects.filter(user=user, organization__kind=Organization.Kind.CLUB)
+        .select_related("organization")
+        .order_by("started_on", "created_at", "id")
+    )
+    for seat in past_seats:
+        group_for(_term_for_day(terms, seat.started_on))["officer_roles"].append(
+            InvolvementOfficerRole(
+                organization_name=seat.organization.name,
+                organization_slug=seat.organization.slug,
+                position_title=seat.title,
+                started_on=seat.started_on,
+                ended_on=seat.ended_on,
             )
         )
 
