@@ -933,13 +933,14 @@ class EventSeriesDetailSerializer(serializers.ModelSerializer):
         return int(obj.duration.total_seconds() // 60)
 
     def get_is_published(self, obj: EventSeries) -> bool:
-        """Report whether new dates are created published.
+        """Report whether the series has been published, or sent for review when approval is on.
 
         Args:
             obj: The series.
 
         Returns:
-            True once the series has been published.
+            True once the series has been published. Its later dates wait for review if
+            ``review_new_dates`` is set.
         """
         return obj.published_at is not None
 
