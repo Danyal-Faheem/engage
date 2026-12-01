@@ -122,9 +122,14 @@
         hint.hidden = false;
       }
       link.addEventListener("click", markOpened);
-      // A middle click opens the link in a new tab without a click event. Any other button is
-      // hidden too, because a context menu can open the link in a new tab the same way.
-      link.addEventListener("auxclick", markOpened);
+      // A middle click opens the link in a new tab without a click event, so it hides the link too.
+      // Other buttons are left alone: a right click opens a context menu that may only copy the
+      // link, and hiding it then would report a tab that never opened.
+      link.addEventListener("auxclick", function(event) {
+        if (event.button === 1) {
+          markOpened();
+        }
+      });
       var opened = null;
       try {
         // Do not pass "noopener": window.open then always returns null, even when the tab opens.

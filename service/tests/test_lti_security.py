@@ -943,7 +943,8 @@ def test_launch_landing_opens_continue_url_once() -> None:
     assert re.search(r'window\.open\("[^"]+", "_blank"\);', html)
     assert re.search(r'<p id="opened-note"[^>]* hidden>', html)
     assert 'link.addEventListener("click", markOpened);' in html
-    assert 'link.addEventListener("auxclick", markOpened);' in html
+    assert 'link.addEventListener("auxclick", function(event) {' in html
+    assert "if (event.button === 1) {" in html
     assert re.search(r'<p id="relaunch-hint"[^>]* hidden>', html)
     assert "Closed the tab? Launch again from your course." in html
 
