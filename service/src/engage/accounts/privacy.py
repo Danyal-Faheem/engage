@@ -52,10 +52,13 @@ from engage.notifications.models import (
 )
 from engage.organizations.models import (
     Announcement,
+    ApplicationFounder,
     ContextOrganization,
     Follow,
     Membership,
     Organization,
+    OrganizationApplication,
+    OrganizationRenewal,
 )
 from engage.organizations.services import clear_officer_seat, ensure_can_erase_account
 
@@ -81,6 +84,13 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Organization", "created_by"): "acted_references.organizations_created",
     ("organizations.Membership", "user"): "memberships",
     ("organizations.Follow", "user"): "follows",
+    ("organizations.OrganizationApplication", "submitted_by"): "club_applications",
+    ("organizations.OrganizationApplication", "reviewer"): (
+        "acted_references.club_applications_reviewed"
+    ),
+    ("organizations.ApplicationFounder", "user"): "club_application_founders",
+    ("organizations.OrganizationRenewal", "submitted_by"): "club_renewals",
+    ("organizations.OrganizationRenewal", "reviewer"): "acted_references.club_renewals_reviewed",
     ("organizations.Membership", "decision_by"): "acted_references.membership_decisions",
     ("organizations.Membership", "removed_by"): "acted_references.membership_removals",
     ("organizations.Membership", "role_changed_by"): "acted_references.membership_role_changes",
@@ -128,6 +138,13 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.Organization", "created_by"): "kept_anonymized_actor",
     ("organizations.Membership", "user"): "kept_anonymized_tombstone",
     ("organizations.Follow", "user"): "deleted",
+    # A draft is deleted with its founder rows. A submitted application keeps its record, and
+    # only the link to the person who sent it goes.
+    ("organizations.OrganizationApplication", "submitted_by"): "drafts_deleted_sent_unlinked",
+    ("organizations.OrganizationApplication", "reviewer"): "kept_anonymized_actor",
+    ("organizations.ApplicationFounder", "user"): "deleted",
+    ("organizations.OrganizationRenewal", "submitted_by"): "kept_anonymized_actor",
+    ("organizations.OrganizationRenewal", "reviewer"): "kept_anonymized_actor",
     ("organizations.Membership", "decision_by"): "kept_anonymized_actor",
     ("organizations.Membership", "removed_by"): "kept_anonymized_actor",
     ("organizations.Membership", "role_changed_by"): "kept_anonymized_actor",
@@ -721,7 +738,67 @@ def export_user_data(user: User) -> dict[str, Any]:
             .order_by("id")
             .values_list("id", flat=True)
         ],
+        "club_applications_reviewed": [
+            str(pk)
+            for pk in OrganizationApplication.objects.filter(reviewer=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
+        "club_renewals_reviewed": [
+            str(pk)
+            for pk in OrganizationRenewal.objects.filter(reviewer=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
     }
+
+    club_applications = [
+        {
+            "id": str(application.pk),
+            "proposed_name": application.proposed_name,
+            "proposed_slug": application.proposed_slug,
+            "purpose": application.purpose,
+            "category": application.category,
+            "advisor_name": application.advisor_name,
+            "advisor_email": application.advisor_email,
+            "status": application.status,
+            "review_comment": application.review_comment,
+            "submitted_at": _iso(application.submitted_at),
+            "reviewed_at": _iso(application.reviewed_at),
+            "created_at": _iso(application.created_at),
+        }
+        for application in OrganizationApplication.objects.filter(submitted_by=user).order_by(
+            "created_at", "id"
+        )
+    ]
+
+    club_application_founders = [
+        {
+            "id": str(founder.pk),
+            "application_id": str(founder.application_id),
+            "proposed_name": founder.application.proposed_name,
+            "confirmed_at": _iso(founder.confirmed_at),
+            "created_at": _iso(founder.created_at),
+        }
+        for founder in ApplicationFounder.objects.filter(user=user)
+        .select_related("application")
+        .order_by("created_at", "id")
+    ]
+
+    club_renewals = [
+        {
+            "id": str(renewal.pk),
+            "organization_slug": renewal.organization.slug,
+            "term": renewal.term.name,
+            "status": renewal.status,
+            "comment": renewal.comment,
+            "submitted_at": _iso(renewal.submitted_at),
+            "reviewed_at": _iso(renewal.reviewed_at),
+        }
+        for renewal in OrganizationRenewal.objects.filter(submitted_by=user)
+        .select_related("organization", "term")
+        .order_by("submitted_at", "id")
+    ]
 
     announcements = [
         {
@@ -753,6 +830,9 @@ def export_user_data(user: User) -> dict[str, Any]:
         "lti_identities": lti_identities,
         "memberships": memberships,
         "follows": follows,
+        "club_applications": club_applications,
+        "club_application_founders": club_application_founders,
+        "club_renewals": club_renewals,
         "event_interests": event_interests,
         "registrations": registrations,
         "registration_answers": registration_answers,
@@ -1005,6 +1085,17 @@ def _tombstone_locked_user(
         SAMLAttempt.objects.filter(saml_filter).delete()
     if pending_ids:
         PendingLaunch.objects.filter(pk__in=pending_ids).delete()
+
+    # A draft goes with its founder rows. A submitted application or a renewal keeps its record,
+    # and only the link to the person who sent or decided it is cleared.
+    OrganizationApplication.objects.filter(
+        submitted_by=locked, status=OrganizationApplication.Status.DRAFT
+    ).delete()
+    ApplicationFounder.objects.filter(user=locked).delete()
+    OrganizationApplication.objects.filter(submitted_by=locked).update(submitted_by=None)
+    OrganizationApplication.objects.filter(reviewer=locked).update(reviewer=None)
+    OrganizationRenewal.objects.filter(submitted_by=locked).update(submitted_by=None)
+    OrganizationRenewal.objects.filter(reviewer=locked).update(reviewer=None)
 
     target_user_id = str(locked.pk)
     for ev in AuditEvent.objects.filter(changes__user_id=target_user_id):
