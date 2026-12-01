@@ -7,7 +7,7 @@ test.describe("Open edX LTI 1.3 Iframe Embedding Simulation", () => {
     // Sign in at the top level first. setContent keeps this page's localhost origin, so the
     // iframe is same-site and carries the session cookie; an anonymous iframe shows /login.
     await page.goto("/login?next=/");
-    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
+    await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
     await expect(page.getByTestId("user-menu")).toBeVisible();
 

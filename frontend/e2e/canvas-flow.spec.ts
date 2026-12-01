@@ -72,9 +72,7 @@ test.describe("canvas flow", () => {
         const context = await browser.newContext({ viewport, colorScheme });
         const page = await context.newPage();
         await page.goto("/login");
-        await expect(
-          page.getByRole("button", { name: /Sign in with Campus Canvas/i }),
-        ).toBeVisible();
+        await expect(page.getByRole("link", { name: /Sign in with Campus Canvas/i })).toBeVisible();
         await expectZeroAxeViolations(
           page,
           `login (${viewport.width}x${viewport.height}, ${colorScheme})`,
@@ -94,7 +92,7 @@ test.describe("canvas flow", () => {
     const learner = await learnerContext.newPage();
 
     await learner.goto("/login");
-    await learner.getByRole("button", { name: /Sign in with Campus Canvas/i }).click();
+    await learner.getByRole("link", { name: /Sign in with Campus Canvas/i }).click();
     await expect(
       learner.getByRole("heading", { level: 1, name: "Sign In with Campus Canvas" }),
     ).toBeVisible();
@@ -146,7 +144,7 @@ test.describe("canvas flow", () => {
     const observerContext = await browser.newContext();
     const observer = await observerContext.newPage();
     await observer.goto("/login");
-    await observer.getByRole("button", { name: /Sign in with Campus Canvas/i }).click();
+    await observer.getByRole("link", { name: /Sign in with Campus Canvas/i }).click();
     await observer.getByRole("button", { name: "Sign In as Canvas Observer" }).click();
     await expect(observer.getByTestId("user-menu")).toBeVisible();
 

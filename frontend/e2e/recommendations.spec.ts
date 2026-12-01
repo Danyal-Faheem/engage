@@ -21,7 +21,7 @@ const RAIL = "Popular with people in your courses";
  */
 async function openDirectoryAs(page: Page, persona: "Learner" | "Officer"): Promise<void> {
   await page.goto("/login?next=/");
-  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
+  await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: `Sign In as ${persona}` }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Clubs", exact: true })).toBeVisible();
 }

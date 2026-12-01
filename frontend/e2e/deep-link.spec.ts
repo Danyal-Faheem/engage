@@ -193,7 +193,7 @@ test.describe("deep link picker", () => {
 
   test("an unknown selection explains how to start again", async ({ page }) => {
     await page.goto(`/login?next=${encodeURIComponent(`/deep-link/${UNKNOWN_SESSION}`)}`);
-    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
+    await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     await expect(page.getByRole("heading", { name: "This selection has expired" })).toBeVisible();

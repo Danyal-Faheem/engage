@@ -10,7 +10,7 @@ test.describe("login gate", () => {
 
   test("login stays reachable anonymously and returns to next after sign-in", async ({ page }) => {
     await page.goto("/login?next=/events");
-    await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
+    await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     await expect(page).toHaveURL(/\/events$/);

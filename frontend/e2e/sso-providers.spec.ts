@@ -73,8 +73,8 @@ test.describe("institutional SSO (OIDC + SAML 2.0)", () => {
         const page = await context.newPage();
         await page.goto("/login");
         await expect(page.getByText("Choose how you want to sign in.")).toBeVisible();
-        await expect(page.getByRole("button", { name: /Sign in with Campus OIDC/i })).toBeVisible();
-        await expect(page.getByRole("button", { name: /Sign in with Campus SAML/i })).toBeVisible();
+        await expect(page.getByRole("link", { name: /Sign in with Campus OIDC/i })).toBeVisible();
+        await expect(page.getByRole("link", { name: /Sign in with Campus SAML/i })).toBeVisible();
         await expectZeroAxeViolations(
           page,
           `login sso (${viewport.width}x${viewport.height}, ${colorScheme})`,
@@ -89,7 +89,7 @@ test.describe("institutional SSO (OIDC + SAML 2.0)", () => {
     const page = await context.newPage();
 
     await page.goto("/login");
-    await page.getByRole("button", { name: /Sign in with Campus OIDC/i }).click();
+    await page.getByRole("link", { name: /Sign in with Campus OIDC/i }).click();
     await expect(
       page.getByRole("heading", { level: 1, name: "Sign In with Campus OIDC" }),
     ).toBeVisible();
@@ -114,7 +114,7 @@ test.describe("institutional SSO (OIDC + SAML 2.0)", () => {
     const page = await context.newPage();
 
     await page.goto("/login");
-    await page.getByRole("button", { name: /Sign in with Campus SAML/i }).click();
+    await page.getByRole("link", { name: /Sign in with Campus SAML/i }).click();
     await expect(
       page.getByRole("heading", { level: 1, name: "Sign In with Campus SAML" }),
     ).toBeVisible();

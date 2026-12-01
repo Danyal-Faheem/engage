@@ -72,7 +72,7 @@ const SCREENS: Screen[] = [
     persona: null,
     open: async (page) => {
       await page.goto("/login");
-      await expect(page.getByRole("button", { name: /Sign in with Campus edX/i })).toBeVisible();
+      await expect(page.getByRole("link", { name: /Sign in with Campus edX/i })).toBeVisible();
       await settle(page);
     },
   },

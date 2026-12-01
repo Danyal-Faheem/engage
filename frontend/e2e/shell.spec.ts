@@ -16,7 +16,7 @@ const PHONE = { width: 375, height: 812 };
  */
 async function signInAsLearner(page: Page, next = "/"): Promise<void> {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
-  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
+  await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: "Sign In as Learner" }).click();
   await expect(page.getByTestId("user-menu")).toBeVisible();
 }

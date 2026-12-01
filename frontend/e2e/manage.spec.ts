@@ -13,7 +13,7 @@ const EVENT_YEAR = new Date().getFullYear() + 1;
  */
 async function signInAs(page: Page, persona: "Learner" | "Officer" | "Admin", next: string) {
   await page.goto(`/login?next=${encodeURIComponent(next)}`);
-  await page.getByRole("button", { name: /Sign in with Campus edX/i }).click();
+  await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
   await page.getByRole("button", { name: `Sign In as ${persona}` }).click();
 }
 

@@ -3,14 +3,16 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
+import { motion } from "motion/react";
 import type React from "react";
 import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { useBrand } from "../../hooks/useBrand";
 import { api } from "../../lib/api";
+import { tapScale } from "../../lib/motion";
 import { Alert } from "../common/Alert";
-import { Button } from "../common/Button";
+import { buttonClasses } from "../common/Button";
 import { Skeleton } from "../common/Skeleton";
 
 /**
@@ -77,15 +79,14 @@ export const LoginPage: React.FC = () => {
             providers.map((provider) => {
               const loginUrl = `/auth/login/${provider.id}/?next=${encodeURIComponent(next)}`;
               return (
-                <div key={provider.id} className="block w-full">
-                  <Button
-                    variant="primary"
-                    className="w-full"
-                    onClick={() => window.location.assign(loginUrl)}
-                  >
-                    Sign in with {provider.name}
-                  </Button>
-                </div>
+                <motion.a
+                  key={provider.id}
+                  href={loginUrl}
+                  whileTap={tapScale}
+                  className={buttonClasses("primary", "md", "w-full")}
+                >
+                  Sign in with {provider.name}
+                </motion.a>
               );
             })
           ) : (
