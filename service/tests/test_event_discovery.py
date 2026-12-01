@@ -194,6 +194,24 @@ def test_unreadable_dates_are_a_bad_request(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        # Valid ISO strings, but the instant falls outside the range a database can hold in UTC.
+        ("from", "0001-01-01T00:00:00+05:00"),
+        ("to", "9999-12-31T23:59:59-05:00"),
+    ],
+)
+def test_dates_outside_the_storable_range_are_a_bad_request(
+    api: APIClient, learner: User, events: dict[str, Event], name: str, value: str
+) -> None:
+    response = api.get("/api/v1/events/", {name: value}, **auth_header_for_user(learner))
+
+    assert response.status_code == 400
+    assert name in response.json()
+
+
+@pytest.mark.django_db
 def test_following_shows_only_the_clubs_the_student_follows(
     api: APIClient, learner: User, robotics: Organization, events: dict[str, Event]
 ) -> None:

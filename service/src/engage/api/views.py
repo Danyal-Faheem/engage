@@ -10,7 +10,7 @@ import logging
 import secrets
 import uuid
 from collections.abc import Iterator, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -2113,17 +2113,21 @@ def _instant_param(params: Mapping[str, str], name: str) -> datetime | None:
         An aware datetime, or None when the parameter is absent or blank.
 
     Raises:
-        ValidationError: If the value is neither an ISO date nor an ISO date and time.
+        ValidationError: If the value is neither an ISO date nor an ISO date and time, or the
+            instant lies outside the range the database can store.
     """
     raw = params.get(name, "").strip()
     if not raw:
         return None
     try:
         parsed = datetime.fromisoformat(raw)
-    except ValueError as exc:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=ZoneInfo(settings.TIME_ZONE))
+        # Converting to UTC here reproduces the overflow the database adapter would raise later,
+        # when the query runs, so a bound such as year 1 with an offset is refused as a bad request.
+        parsed.astimezone(UTC)
+    except (ValueError, OverflowError) as exc:
         raise ValidationError({name: "Use a date such as 2026-12-01, or a date and time."}) from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=ZoneInfo(settings.TIME_ZONE))
     return parsed
 
 
