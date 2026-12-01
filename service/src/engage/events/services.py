@@ -1079,6 +1079,7 @@ def add_co_host(actor: User, event: Event, organization: Organization) -> EventH
     if EventHost.objects.filter(event=locked, organization=organization).exists():
         raise ValidationError({"organization": "This club already co-hosts the event."})
     host = EventHost.objects.create(event=locked, organization=organization)
+    locked.save(update_fields=["updated_at"])
     record(
         "event.co_host_added",
         locked,
@@ -1108,6 +1109,7 @@ def remove_co_host(actor: User, event: Event, organization: Organization) -> Non
     if host is None:
         raise ValidationError({"organization": "This club is not a co-host of the event."})
     host.delete()
+    locked.save(update_fields=["updated_at"])
     record(
         "event.co_host_removed",
         locked,
@@ -1415,6 +1417,7 @@ def add_event_question(
         options=options,
         required=required,
     )
+    locked.save(update_fields=["updated_at"])
     record(
         "event.question_added",
         question,
@@ -1465,6 +1468,7 @@ def update_event_question(actor: User, question: EventQuestion, **changes: Any) 
         changed.append("sort")
     locked.save()
     if changed:
+        locked_event.save(update_fields=["updated_at"])
         record(
             "event.question_updated",
             locked,
@@ -1500,6 +1504,7 @@ def delete_event_question(actor: User, question: EventQuestion) -> None:
         organization=locked_event.organization,
         changes={"event_title": locked_event.title, "label": locked.label},
     )
+    locked_event.save(update_fields=["updated_at"])
     locked.delete()
 
 

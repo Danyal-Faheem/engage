@@ -15,14 +15,19 @@ from rest_framework.test import APIClient
 from engage.accounts.models import User
 from engage.accounts.privacy import export_user_data
 from engage.audit.models import AuditEvent
-from engage.events.models import Event, EventReview, EventSeries
+from engage.events.models import Event, EventQuestion, EventReview, EventSeries
 from engage.events.services import (
     NEW_EVENT_FANOUT_JOB,
+    add_co_host,
+    add_event_question,
     create_event,
     create_event_series,
+    delete_event_question,
     publish_event,
     publish_event_series,
+    remove_co_host,
     review_event,
+    update_event_question,
 )
 from engage.jobs.models import Job
 from engage.notifications.models import Notification, NotificationKind
@@ -241,6 +246,57 @@ def test_an_edit_made_after_the_queue_loaded_blocks_the_approval(
     assert approved.status_code == 200
     waiting.refresh_from_db()
     assert waiting.status == Event.Status.PUBLISHED
+
+
+def test_a_co_host_change_after_the_queue_loaded_blocks_the_approval(
+    staff: User, officer: User, waiting: Event
+) -> None:
+    """Adding or removing a co-host changes what staff approve, so an older stamp is refused."""
+    co_club = create_organization(staff, slug="review-co-club", name="Review Co-host")
+    for change in (
+        lambda: add_co_host(officer, waiting, co_club),
+        lambda: remove_co_host(officer, waiting, co_club),
+    ):
+        seen = _queue_stamp(_client(staff), waiting)
+        change()
+
+        stale = _review_as_seen(_client(staff), waiting, "approved", seen)
+
+        assert stale.status_code == 400
+        assert "This event changed since you opened it. Reload the queue." in str(stale.json())
+        waiting.refresh_from_db()
+        assert waiting.status == Event.Status.PENDING_REVIEW
+    assert EventReview.objects.count() == 0
+
+    fresh = _queue_stamp(_client(staff), waiting)
+    approved = _review_as_seen(_client(staff), waiting, "approved", fresh)
+    assert approved.status_code == 200
+
+
+def test_a_question_change_after_the_queue_loaded_blocks_the_approval(
+    staff: User, officer: User, waiting: Event
+) -> None:
+    """Adding, editing or removing an RSVP question makes an older stamp stale."""
+    question = add_event_question(
+        officer, waiting, kind=EventQuestion.Kind.SHORT_TEXT, label="Dietary needs?"
+    )
+    for change in (
+        lambda: add_event_question(
+            officer, waiting, kind=EventQuestion.Kind.SHORT_TEXT, label="Bringing a laptop?"
+        ),
+        lambda: update_event_question(officer, question, label="Any dietary needs?"),
+        lambda: delete_event_question(officer, question),
+    ):
+        seen = _queue_stamp(_client(staff), waiting)
+        change()
+
+        stale = _review_as_seen(_client(staff), waiting, "approved", seen)
+
+        assert stale.status_code == 400
+        assert "This event changed since you opened it. Reload the queue." in str(stale.json())
+        waiting.refresh_from_db()
+        assert waiting.status == Event.Status.PENDING_REVIEW
+    assert EventReview.objects.count() == 0
 
 
 def test_a_review_must_say_which_version_was_seen(staff: User, waiting: Event) -> None:
