@@ -465,7 +465,7 @@ export const CreateEventPage: React.FC = () => {
     }
     if (values.repeat !== "none" && questions.length > 0) {
       errors.repeat =
-        "Questions are not saved with a repeating event. Set Repeats to Does not repeat to remove them.";
+        "Questions are not saved with a repeating event. Set Repeats to Doesn't repeat to remove them.";
     } else if (questions.some((row) => Object.keys(validateQuestionDraft(row.draft)).length > 0)) {
       errors.questions = "Fix the questions before you create the event.";
     }
@@ -897,15 +897,15 @@ export const CreateEventPage: React.FC = () => {
           </FormSection>
 
           <FormSection legend="Questions for attendees">
-            <p className="text-body text-muted">
-              Attendees answer these before they RSVP. Leave this empty for no questions.
-            </p>
             {values.repeat !== "none" ? (
               <p className="text-body text-muted">
                 Questions are not available for repeating events yet.
               </p>
             ) : (
               <>
+                <p className="text-body text-muted">
+                  Attendees answer these before they RSVP. Leave this empty for no questions.
+                </p>
                 {questionRows.map(({ row, number, errors }) => (
                   <QuestionEditor
                     key={row.id}
