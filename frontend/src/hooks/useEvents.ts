@@ -4,6 +4,7 @@
 
 import {
   keepPreviousData,
+  type QueryKey,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -51,6 +52,33 @@ export interface UseEventsOptions {
 }
 
 /**
+ * The React Query key of an events list. A discovery filter that is off is left out of the key, so
+ * a page that never sets it (the Next up strip) shares the cached list of a page that sets it to
+ * false, instead of fetching the same events twice.
+ *
+ * @param options - The events query options.
+ * @returns The query key.
+ */
+export function eventsListKey(options: UseEventsOptions): QueryKey {
+  const { tab = "upcoming", category, audience, context, organization } = options;
+  const { q, thisWeek, following, interested } = options;
+  return [
+    "events",
+    {
+      tab,
+      category,
+      audience,
+      context,
+      organization,
+      q: q || undefined,
+      thisWeek: thisWeek || undefined,
+      following: following || undefined,
+      interested: interested || undefined,
+    },
+  ];
+}
+
+/**
  * Infinite query hook for paginated campus events.
  *
  * @param options - Event query options.
@@ -58,21 +86,12 @@ export interface UseEventsOptions {
 export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "past" = {}) {
   const normalizedOptions: UseEventsOptions =
     typeof options === "string" ? { tab: options } : options;
-  const {
-    tab = "upcoming",
-    category,
-    audience,
-    context,
-    organization,
-    q,
-    thisWeek,
-    following,
-    interested,
-  } = normalizedOptions;
+  const { tab = "upcoming", category, audience, context, organization, q } = normalizedOptions;
+  const { thisWeek, following, interested } = normalizedOptions;
   const discovery = { q, thisWeek, following, interested };
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
-    queryKey: ["events", { tab, category, audience, context, organization, ...discovery }],
+    queryKey: eventsListKey(normalizedOptions),
     queryFn: ({ pageParam, signal }) =>
       api.events.list({
         page: typeof pageParam === "number" ? pageParam : 1,
