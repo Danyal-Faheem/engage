@@ -24,12 +24,17 @@ export function storeCalendarLink(queryClient: QueryClient, link: CalendarTokenR
 /**
  * Reads the student's calendar feed link.
  *
+ * The cache is never stale: only this panel changes the link, and its mutations write the
+ * answer into the cache. A background refetch (for example after a reconnect) would otherwise
+ * replace a URL the server cannot show again with "no URL" while the student is still using it.
+ *
  * @returns Query for the link state. `feed_path` is null when the URL cannot be shown again.
  */
 export function useCalendarToken() {
   return useQuery<CalendarTokenResponse>({
     queryKey: CALENDAR_TOKEN_QUERY_KEY,
     queryFn: () => api.calendar.getToken(),
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }
 
