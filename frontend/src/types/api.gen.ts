@@ -3388,7 +3388,7 @@ export interface operations {
         organization?: string;
         /** @description A page number within the paginated result set. */
         page?: number;
-        /** @description Search titles and descriptions; ranked on PostgreSQL */
+        /** @description Search titles, descriptions and locations; ranked on PostgreSQL */
         q?: string;
         /** @description A search term. */
         search?: string;
@@ -4546,7 +4546,7 @@ export interface operations {
         ordering?: string;
         /** @description A page number within the paginated result set. */
         page?: number;
-        /** @description Search club names and descriptions; ranked on PostgreSQL */
+        /** @description Search club names, descriptions, taglines and slugs; ranked on PostgreSQL */
         q?: string;
         /** @description A search term. */
         search?: string;

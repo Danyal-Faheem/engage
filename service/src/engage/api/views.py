@@ -1294,7 +1294,9 @@ class UserAccountDeleteView(APIView):
                 type=str,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Search club names and descriptions; ranked on PostgreSQL",
+                description=(
+                    "Search club names, descriptions, taglines and slugs; ranked on PostgreSQL"
+                ),
             ),
         ]
     )
@@ -1346,6 +1348,8 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             self.request.query_params.get("q", ""),
             title_field="name",
             body_field="description",
+            extra_body_fields=("tagline",),
+            contains_fields=("slug",),
         )
         result = super().filter_queryset(searched)
         if SEARCH_RANK in result.query.annotations and not self.request.query_params.get(
@@ -2189,7 +2193,7 @@ def _instant_param(params: Mapping[str, str], name: str) -> datetime | None:
                 type=str,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Search titles and descriptions; ranked on PostgreSQL",
+                description="Search titles, descriptions and locations; ranked on PostgreSQL",
             ),
         ]
     )
@@ -2364,6 +2368,7 @@ class EventViewSet(viewsets.ModelViewSet):
             params.get("q", ""),
             title_field="title",
             body_field="description",
+            contains_fields=("location",),
         )
 
     def _reloaded(self, event: Event) -> Event:

@@ -80,6 +80,7 @@ def _published(
     description: str = "",
     category: str = Event.Category.WORKSHOP,
     audience: str | None = None,
+    location: str = "",
 ) -> Event:
     """Create and publish one event that starts at a given instant."""
     draft = create_event(
@@ -91,6 +92,7 @@ def _published(
         description=description,
         category=category,
         audience=audience,
+        location=location,
     )
     return publish_event(staff, draft)
 
@@ -278,6 +280,15 @@ def test_a_nul_character_in_the_search_text_is_a_bad_request(
 
 
 @pytest.mark.django_db
+def test_event_search_matches_the_location(
+    api: APIClient, staff: User, learner: User, robotics: Organization
+) -> None:
+    _published(staff, robotics, "Open lab", starts=_at(0), location="Engineering annex, room 4")
+
+    assert _list(api, learner, q="annex") == ["Open lab"]
+
+
+@pytest.mark.django_db
 def test_search_with_no_match_is_empty(
     api: APIClient, learner: User, events: dict[str, Event]
 ) -> None:
@@ -311,6 +322,52 @@ def test_club_directory_search_matches_name_and_description(
     assert [row["name"] for row in by_name] == ["C8 Culinary Guild"]
     assert [row["name"] for row in by_body] == ["C8 Robotics Society"]
     assert no_match == []
+
+
+@pytest.mark.django_db
+def test_club_directory_search_matches_the_tagline_and_slug(
+    api: APIClient, learner: User, staff: User
+) -> None:
+    create_organization(
+        staff,
+        slug="c8-chess-club",
+        name="Board Games",
+        description="Weekly play.",
+        tagline="Grandmaster openings",
+    )
+    headers = auth_header_for_user(learner)
+
+    by_tagline = api.get("/api/v1/organizations/", {"q": "grandmaster"}, **headers).json()
+    by_slug = api.get("/api/v1/organizations/", {"q": "c8-chess"}, **headers).json()
+
+    assert [row["name"] for row in by_tagline["results"]] == ["Board Games"]
+    assert [row["name"] for row in by_slug["results"]] == ["Board Games"]
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(
+    connection.vendor != "postgresql", reason="requires PostgreSQL full-text search"
+)
+def test_postgres_club_search_matches_a_tagline_word_by_stem(
+    api: APIClient, learner: User, staff: User
+) -> None:
+    # "marathons" is not a substring of the tagline, so only the stemmed tagline vector can match.
+    create_organization(
+        staff,
+        slug="c8-harriers",
+        name="Harriers",
+        description="Weekly outings.",
+        tagline="Marathon training",
+    )
+
+    names = [
+        row["name"]
+        for row in api.get(
+            "/api/v1/organizations/", {"q": "marathons"}, **auth_header_for_user(learner)
+        ).json()["results"]
+    ]
+
+    assert names == ["Harriers"]
 
 
 @pytest.mark.django_db
