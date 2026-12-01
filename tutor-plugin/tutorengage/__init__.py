@@ -1,3 +1,3 @@
 """Tutor integration for Engage."""
 
-__version__ = "0.1.0-rc.2"
+__version__ = "0.2.0"

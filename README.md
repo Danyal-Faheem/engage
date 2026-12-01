@@ -10,7 +10,13 @@ Each installation serves one institution and keeps its data in a PostgreSQL data
 
 ## Status
 
-Engage is at pre-release 0.1.0-rc.2. The container image and the Python packages are not yet published, so the Tutor and Compose paths build from a checkout. Upgrades are not guaranteed before v0.1.0. See [Operations](docs/operations.md).
+Engage v0.2.0 is the first stable release. Each `v*` tag runs the [release workflow](.github/workflows/release.yml). When its checks pass, the workflow publishes a GitHub Release for that version with:
+
+- the `engage-service` and `tutor-contrib-engage` wheels and source distributions, built by `make build`;
+- `local_engage-<version>.zip`, the Moodle plugin;
+- a multi-architecture (amd64 and arm64) container image on GHCR, `ghcr.io/danyal-faheem/engage`, tagged `v0.2.0`, `0.2.0`, `0.2` and `latest`.
+
+The packages are not on PyPI. The workflow does not set the GHCR package's visibility, so check it on GitHub before you expect anonymous pulls. The quick starts below build from a checkout and do not need the image. The [CHANGELOG](CHANGELOG.md) lists what changed and any upgrade steps. [Operations](docs/operations.md) has the upgrade procedure.
 
 ## Who it is for
 
@@ -79,7 +85,7 @@ Each path starts from a checkout of this repository. The guides cover the other 
 
 ### Open edX with Tutor
 
-Build Engage from your checkout until a release image is published, then launch a local platform over plain HTTP. The plugin pins Tutor 22.0.2, so installing it replaces any other Tutor version in that environment.
+Build Engage from your checkout, then launch a local platform over plain HTTP. The plugin pins Tutor 22.0.2, so installing it replaces any other Tutor version in that environment.
 
 ```bash
 pip install -e ./tutor-plugin
@@ -144,7 +150,7 @@ Expected result: Moodle answers at `http://localhost:8120` and Engage at `http:/
 
 ### Moodle on a real site, and Canvas
 
-Set these up in each platform's admin pages. For Moodle, install the `local_engage` plugin and use the Connect wizard, which needs no shell: [Moodle](docs/lms/moodle.md). Until a release zip is published, copy `moodle-plugin/local_engage` into place. For Canvas, create the developer keys and the login provider by hand. Canvas also needs `manage.py` commands to list and sync courses: [Canvas](docs/lms/canvas.md).
+Set these up in each platform's admin pages. For Moodle, install the `local_engage` plugin and use the Connect wizard, which needs no shell: [Moodle](docs/lms/moodle.md). Install the `local_engage-<version>.zip` attached to the GitHub Release, or copy `moodle-plugin/local_engage` from a checkout into place. For Canvas, create the developer keys and the login provider by hand. Canvas also needs `manage.py` commands to list and sync courses: [Canvas](docs/lms/canvas.md).
 
 ## Architecture
 
@@ -174,7 +180,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 
 ## Operations
 
-- **Upgrades.** Back up the database, the media files and `ENGAGE_SECRETS_KEY`. Apply migrations with the init task, then run `python service/manage.py engage_doctor --strict`. Before v0.1.0 there is no upgrade guarantee. See [docs/operations.md](docs/operations.md).
+- **Upgrades.** Back up the database, the media files and `ENGAGE_SECRETS_KEY`. Apply migrations with the init task, then run `python service/manage.py engage_doctor --strict`. Each release lists its upgrade steps in the [CHANGELOG](CHANGELOG.md). See [docs/operations.md](docs/operations.md).
 - **Health and metrics.** `GET /healthz` reports service status. `GET /metrics` serves Prometheus text only when `ENGAGE_METRICS_TOKEN` is set.
 - **Retention.** The worker runs `engage_purge_expired` hourly. It removes expired sign-in and check-in state, and rows past their retention periods such as `ENGAGE_AUDIT_RETENTION_DAYS`.
 - **Backups.** Take a `pg_dump` and copy the media directory. Store `ENGAGE_SECRETS_KEY` separately from both.
@@ -232,6 +238,7 @@ The full command list and the fake LMS harness are in [docs/development.md](docs
 | [Canvas](docs/lms/canvas.md) | Canvas setup with developer keys |
 | [Reports and exports](docs/features/reports-and-exports.md) | Reports and CSV exports |
 | [Calendar feeds](docs/features/calendar-feeds.md) | Personal and public calendar feeds |
+| [Changelog](CHANGELOG.md) | What changed in each release, and the upgrade steps |
 | [Operations](docs/operations.md) | Health checks, upgrades, backups, retention and course data |
 | [Development](docs/development.md) | Test commands, tooling and the fake LMS harness |
 | [Privacy](docs/privacy.md) | Operator data handling and retention |

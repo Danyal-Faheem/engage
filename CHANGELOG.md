@@ -1,0 +1,70 @@
+# Changelog
+
+All notable changes to Engage are listed here, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style. From v0.2.0 the versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - 2026-12-01
+
+Engage v0.2.0 is the first stable release. Changes are listed since the v0.1.0-rc.1 tag.
+
+### Upgrade notes
+
+- **`ENGAGE_SECRETS_KEY` is required.** Compose refuses to start without it, and `engage_doctor` fails while it is unset. Tutor generates it on `tutor config save` when the saved configuration has none. Back it up separately from the database: stored secrets cannot be read without it.
+- **Set the key before `migrate` if any event has a check-in PIN.** Migration `events/0008` encrypts existing plaintext PINs. If a PIN needs encrypting and no usable key is set, the migration stops before changing anything.
+- **Open-club join dates are backfilled.** Migration `organizations/0013` dates left open-club memberships that have no join date, using the audit log. Reversing it changes nothing.
+- **Run the worker after upgrading.** Email, reminders, webhook deliveries, connector syncs and report rollups run from the job queue in `engage_worker`. Compose and Tutor run it as the `engage-worker` service.
+- **Development databases may need a reset.** `organizations/0012` was edited in place before release, so a database that ran the earlier version needs a reset.
+
+### Added
+
+- A durable job queue and email outbox, run by the worker.
+- An append-only audit log, Prometheus metrics at `/metrics` (served only when `ENGAGE_METRICS_TOKEN` is set), and rate limits on sign-in, check-in, exports, calendar feeds and API reads.
+- Personal data export and account erasure, and an accessibility statement page.
+- Waitlists: a full event takes a waitlist, offers expire, and officers see the list on the roster.
+- Repeating events: rule-based series, with "this and following" edits, cancels, and "publish all dates".
+- Check-in by room code and QR: a Present screen with a room code that changes every 30 seconds, and signed attendee passes.
+- Club logos and covers, uploaded and stored on disk or in S3.
+- Notifications: an inbox, email, reminders 24 hours and 1 hour before an event, notification preferences, and one-click unsubscribe.
+- Club announcements for all members or for officers only.
+- Calendar feeds: personal feed links that can be turned off, and public campus and club feeds behind `ENGAGE_PUBLIC_CALENDAR`.
+- Following clubs, marking interest in events, and filtering and searching the events list.
+- Club officer positions with terms and handover notes. Past officer seats stay on the involvement record.
+- Club applications and renewals with staff review and a renewal grace period.
+- Academic terms, managed in admin.
+- RSVP questions and waiver agreements, shown on the roster. Answers are purged after `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` (90 days by default).
+- Event approval (`ENGAGE_EVENT_APPROVAL`) and event co-hosts.
+- Staff and officer reports built from daily rollups, with CSV export.
+- The involvement record at `/me/record`, with a print view and share links.
+- Badges: staff define badge classes and rules, and a nightly job awards them.
+- An installable web app, and web push on up to ten devices once VAPID keys are set.
+- Read-only API tokens and signed webhooks for public campus events and listed clubs.
+- Content reports: three reports from active members hide an update until staff review it.
+- Sign-in with Moodle 5.3 core OAuth 2 on new sites (`moodle_core`), without `local_oauth2`.
+- Moodle change nudges, and connector syncs queued when a platform reports a membership change.
+
+### Changed
+
+- Compose fails before any service starts when `ENGAGE_SECRETS_KEY` is unset.
+- Check-in PINs are encrypted at rest.
+- Rate limits are scoped by channel, with IPv6 /64 keys and a trusted proxy count setting (`ENGAGE_TRUSTED_PROXY_COUNT` in Tutor).
+- Open-club joins are dated when they happen, so the involvement record keeps them after a student leaves.
+- `engage_doctor` warns when production rate limits are approximate, and reports a missing database cache table.
+- LTI launch tokens are validated with PyJWT.
+
+### Security
+
+- Bearer tokens and tokens in URL paths are kept out of Gunicorn and application request logs.
+- API tokens carry public fields and listed clubs only. New tokens and webhook signing secrets are shown once.
+- Erased and inactive accounts are refused at registration, joining and check-in.
+- Webhook signatures use HMAC-SHA256, and webhook URLs refuse private and local addresses.
+- Record share links and API tokens are stored as hashes. Record pages are `noindex` and `no-store`.
+- Revoking a badge award needs change permission. Audit events are append-only.
+
+### Known gaps
+
+- Not yet verified: a remote HTTPS Open edX install, a live Canvas instance, an institutional SAML or OIDC provider in staging, HTTPS Moodle Deep Linking. Brightspace Dynamic Registration is untested.
+- Course-space reports and officer appointments are available through the API only. There are no screens for them.
+- Offline viewing of events and passes is off until a shared-device design exists.
+- Search does not match accented and unaccented spellings of the same word.
+- A required RSVP question added after people have RSVPed is not asked of existing registrants.
+- Emails carry a `List-Unsubscribe` header but no unsubscribe link in the body.
+- Manual screen-reader audits (VoiceOver, NVDA and JAWS) are still in progress.

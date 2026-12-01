@@ -190,11 +190,11 @@ The bullets describe the Open edX credential. For Moodle and Canvas, see [Moodle
 - Restoring a hidden update does not send its push again. Members keep the inbox rows and emails from before the hide, and emails held at the hide are sent.
 
 
-## Upgrade Policy from v0.1
+## Upgrade Policy
 
-Before v0.1.0 there is no upgrade guarantee: some unreleased migrations were edited in place, so a development database may need a reset.
+v0.2.0 is the first stable release. Before it, some unreleased migrations were edited in place, so a development database from an earlier checkout may need a reset. [CHANGELOG.md](../CHANGELOG.md) lists the upgrade steps for v0.2.0, including the secrets-key and data migration notes.
 
-From v0.1.0 the project intends to follow SemVer: patch releases for fixes, minor releases may add migrations. Release notes will call out anything that needs action.
+From v0.2.0 the project intends to follow SemVer: patch releases for fixes, minor releases may add migrations. Release notes and the CHANGELOG will call out anything that needs action.
 
 - **Install identifiers**: the LTI client and passport IDs that Tutor generates (`ENGAGE_LTI_CLIENT_ID`, `ENGAGE_LTI_PASSPORT_ID`) must stay the same across upgrades, because the LMS registration refers to them.
 - **Session & CSRF Cookie Names**: Engage sets `SESSION_COOKIE_NAME = "engage_sessionid"` and `CSRF_COOKIE_NAME = "engage_csrftoken"` (instead of Django's default `sessionid` and `csrftoken`) so an LMS on a parent domain (such as Open edX Tutor) never collides with Engage cookies. Upgrading from an installation that previously used Django defaults invalidates active browser sessions once; users simply sign in again.

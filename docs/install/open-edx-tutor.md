@@ -7,8 +7,8 @@ The `tutor-contrib-engage` plugin deploys Engage alongside Open edX (Tutor 22.0.
 Install the plugin into the Python environment where Tutor is installed:
 
 ```bash
-# Pre-release (0.1.0-rc.2): not yet published on PyPI.
-# Install from a local repository checkout (or from the GitHub Release wheel once v0.1.0 is published):
+# Install from a local repository checkout. Engage is not on PyPI; the tutor-contrib-engage wheel
+# for v0.2.0 is also attached to its GitHub Release.
 pip install -e ./tutor-plugin
 
 # Enable the plugin
@@ -22,14 +22,14 @@ The plugin pins `tutor==22.0.2`. Installing it replaces any other Tutor version 
 
 If the environment has no `pip` (a uv-managed venv, for example), run `uv pip install --python <tutor-venv>/bin/python -e ./tutor-plugin` instead.
 
-**Build from source until the release image exists.** Until a release image is published to ghcr.io for your version, launch does not build Engage. Set `ENGAGE_SOURCE_DIR` to a checkout and build the image before you launch:
+**Build from source.** Without `ENGAGE_SOURCE_DIR`, Engage runs the image named by `ENGAGE_DOCKER_IMAGE` (`ghcr.io/danyal-faheem/engage:0.2.0` by default), and launch does not build it. If that GHCR package is private, Docker needs a login with read access to it. To run this checkout instead, set `ENGAGE_SOURCE_DIR` to the checkout and build the image before you launch:
 
 ```bash
 tutor config save --set ENGAGE_SOURCE_DIR=/path/to/engage/checkout
 tutor images build engage
 ```
 
-Before a release image exists, `tutor images build engage` may print a buildx cache-import error. The error is not fatal.
+If `tutor images build engage` prints a buildx cache-import error, the error is not fatal.
 
 ## Platform Initialization
 
@@ -57,7 +57,7 @@ The launch output can contain the generated OAuth and connector client secrets, 
 
 To check the install, run the doctor: `tutor local exec engage python service/manage.py engage_doctor` (use `tutor dev exec` on a dev install). See [Operations](../operations.md) for what the checks mean.
 
-## Pre-release Install Notes
+## Install Notes
 
 - **Missing `engage` database on Docker Desktop.** On a fresh install the `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
 - **LTI passport JWKS warning.** Open edX's LTI passport JWKS endpoint returns HTTP 500 until an LTI block using the passport has been rendered once, so `engage_doctor` may warn about it on a new install. View the demo course unit once to clear it. The init task does not fail on this warning.
