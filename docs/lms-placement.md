@@ -19,7 +19,7 @@ This is an architectural requirement enforced by browser security standards, not
                                       │
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 2. IDENTITY PROVIDER FRAME-BUSTING (X-Frame-Options: DENY)                  │
-│ Engage authenticates users via OAuth2 against Open edX. All compliant       │
+│ Engage authenticates users via OAuth2 against Open edX. All standard        │
 │ Identity Providers emit `X-Frame-Options: DENY`                             │
 │ and `Content-Security-Policy: frame-ancestors 'none'`. Browsers refuse to   │
 │ render IdP login prompts inside iframes, rendering a blank or broken screen.│

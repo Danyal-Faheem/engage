@@ -1,25 +1,221 @@
 # Engage
 
-Engage is an open-source ([AGPL-3.0](LICENSE)), self-hosted campus engagement platform designed for modern higher education institutions and learning communities. It unifies student organizations, clubs, audited memberships, event programming, capacity-locked RSVPs, and check-in attendance tracking.
+Self-hosted campus engagement for clubs, events, check-in and student involvement records.
 
-Engage bridges traditional residential campus life and online learning ecosystems through **LTI 1.3**, **OAuth 2.0**, **OpenID Connect (OIDC)**, and **SAML 2.0** integration with Learning Management Systems and campus identity providers (**Open edX**, **Moodle**, and **Canvas**). Every LTI launch cryptographically binds to the user's LMS or SSO account, providing frictionless single sign-on while preserving top-level web security and mobile responsiveness.
+Engage is a web app that one college or university runs for its own students. Students find clubs and events, RSVP, check in, and keep a record of what they took part in. Officers manage rosters, waitlists and announcements, and staff review new clubs, events and reports. Engage opens from Open edX, Moodle or Canvas over LTI 1.3, and it signs people in with the institution's own accounts.
 
-Engage is a single-institution, API-first architecture featuring a high-performance **React 19 + TypeScript + Tailwind CSS** single-page application served over an authenticated **Python 3.11 / Django 5.2 REST Framework** backend.
+Each installation serves one institution and keeps its data in a PostgreSQL database that the institution runs. Engage is free software under the AGPL-3.0-or-later license.
 
----
+## Status
 
-## Installation & Deployment Options
+Engage is at pre-release 0.1.0-rc.2. The container image and the Python packages are not yet published, so the Tutor and Compose paths build from a checkout. Upgrades are not guaranteed before v0.1.0. See [Operations](docs/operations.md).
 
-Engage has three deployment paths:
+## Who it is for
 
-1. [Open edX via Tutor (`tutor-contrib-engage`)](docs/install/open-edx-tutor.md) (Recommended for Open edX sites)
-2. [Docker Compose](docs/install/docker-compose.md) (Recommended for standalone containers and reverse-proxy deployments)
-3. [Standalone Python / Virtualenv](docs/install/standalone.md) (For bare-metal and traditional VM environments)
+- **Students** browse clubs and events on a phone, RSVP or join a waitlist, check in, follow clubs, and get reminders. They can download their data and delete their account.
+- **Club officers** approve members, run waitlists and event questions, run check-in on a shared screen, post updates and read their club's reports.
+- **Staff and advisers** approve new clubs and renewals, review events when approval is on, work the content-report queue, and read campus-wide reports.
+- **LMS and IT administrators** install Engage beside the LMS, connect the roster sync, set up sign-in providers, and issue API tokens and webhooks to other systems.
+- **Product managers and developers** evaluating Engage can use the feature list below as the statement of what ships. The guides in [`docs/`](docs/) cover setup and internals.
 
----
+## Features
+
+Each entry describes what the code does today. The linked guides have the details.
+
+- **Clubs.** Students apply to start a club, founders confirm it, and staff review it. Clubs have officer positions with terms, and a renewal window opens each term with a grace period. Members request to join and officers approve or decline. Students can follow a club without joining.
+- **Events.** Events can repeat as a series. A full event takes a waitlist, and offers expire. Officers can ask RSVP questions and agreements, add co-hosts, and send events to staff review when `ENGAGE_EVENT_APPROVAL` asks for it. Capacity changes lock the event row, so seats are not oversold.
+- **Check-in.** Officers check people in by hand, or run a Present screen that shows a room code (a new code every 30 seconds) and a six-digit PIN. Learners can check themselves in with the code shown at the event, and officers can give each registered learner a signed attendee pass. Repeated wrong codes are limited.
+- **Announcements and notifications.** Club updates go to all members or to officers only. Learners get an inbox, email, reminders 24 hours and 1 hour before an event, and optional web push on up to ten devices. Each email carries a one-click unsubscribe link.
+- **Calendars.** Each learner has a personal `.ics` feed link that can be turned off. Every event has an `.ics` download. An operator can turn on public campus and club feeds with `ENGAGE_PUBLIC_CALENDAR`.
+- **Involvement record and badges.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. Staff define badge classes and rules in the admin. A daily job awards them and tells the learner.
+- **Reports and exports.** Campus and club reports are built from daily rollups. Campus breakdowns hide counts from 1 to 4. Attendance can be exported as CSV.
+- **Content reports.** Members can report an update, an event or a club. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
+- **API tokens and webhooks.** Staff issue read-only API tokens for published campus events and listed clubs. Webhooks send signed JSON for changes to public events and to the registrations, attendance and memberships that belong to them.
+- **Installable app.** The web app installs to a home screen. Only the app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device.
+
+## Platforms and sign-in
+
+| Platform | What connects | Status |
+| --- | --- | --- |
+| Open edX | `tutor-contrib-engage` Tutor plugin: LTI 1.3 tool, Open edX sign-in, roster sync, demo course | Run with Tutor 22.0.2 in `tutor dev` and `tutor local`. A remote HTTPS install is not yet verified. |
+| Moodle 4.5 LTS, 5.2 and 5.3 LTS | `local_engage` plugin (GPL-3.0-or-later): Dynamic Registration, Connect wizard, roster sync, Deep Linking picker | Tested on Moodle 4.5 and 5.3 in moodle-docker. The nightly Moodle workflow has not yet run on GitHub. |
+| Canvas | LTI 1.3 tool, Canvas sign-in and roster connector, set up by hand with developer keys | Not yet run against a live Canvas instance. |
+
+Sign-in also works with any institutional OIDC or SAML 2.0 identity provider. Moodle sign-in uses the `local_oauth2` plugin, or, on a new Moodle 5.3+ site, Moodle's core OAuth 2 server. See [Moodle](docs/lms/moodle.md#sign-in-options).
+
+## How it differs
+
+- **One institution per installation.** Installs are not shared. Each one has its own database, secrets and sign-in settings.
+- **LTI launches are tied to the LMS account.** A launch links to the LMS user that sent it. If the Engage account signed in is a different person, Engage shows an account-linking error instead of merging them.
+- **Engage opens in its own tab.** A course link opens Engage in a new top-level window, not inside an LMS frame, because browsers block session cookies in frames. See [LMS placement](docs/lms-placement.md).
+- **Storage is yours to choose.** Uploaded club images can be kept on disk or in an S3-compatible bucket (`ENGAGE_MEDIA_BACKEND`).
+
+## What it does not do
+
+- It is not a hosted service. Each institution runs its own copy.
+- It does not mirror LMS changes instantly. Course rosters sync every six hours by default. Moodle change nudges and a learner's first sign-in queue earlier syncs.
+- It sends no grades to an LMS except attendance scores for events that are linked to a gradebook column (LTI AGS).
+- There is no native mobile app. The web app installs to a home screen.
+
+## Known gaps
+
+- Not yet verified: a remote HTTPS Open edX install, a live Canvas instance, an institutional SAML or OIDC identity provider in staging, and HTTPS Moodle Deep Linking.
+- Brightspace Dynamic Registration is untested.
+- Course-space reports are available through the API only. There is no screen for them.
+- Manual screen-reader audits (VoiceOver, NVDA and JAWS) are still in progress. Automated accessibility checks run on every change.
+
+## Quick start
+
+Each path starts from a checkout of this repository. The guides cover the other options.
+
+### Open edX with Tutor
+
+Build Engage from your checkout until a release image is published, then launch the development stack:
+
+```bash
+pip install -e ./tutor-plugin
+tutor plugins enable engage && tutor config save --set ENGAGE_SOURCE_DIR="$PWD"
+tutor images build engage
+tutor dev launch
+tutor dev exec engage python service/manage.py createsuperuser
+```
+
+Expected result: `tutor dev launch` finishes its init tasks, and Engage answers at `http://engage.local.openedx.io:8010`. Sign in with the account you created. For the demo course, run `tutor engage import-demo-course --env dev`. Full guide: [Open edX with Tutor](docs/install/open-edx-tutor.md).
+
+### Docker Compose
+
+Put Engage behind a TLS reverse proxy. Compose binds Engage to `127.0.0.1` and trusts one proxy by default.
+
+```bash
+cp .env.example .env
+python3 -c "import base64, os, secrets; print('DJANGO_SECRET_KEY=' + secrets.token_hex(32)); print('ENGAGE_SECRETS_KEY=' + base64.urlsafe_b64encode(os.urandom(32)).decode())"
+docker compose build && docker compose run --rm engage-init
+docker compose up -d engage engage-worker
+docker compose exec engage python service/manage.py createsuperuser
+```
+
+Before the third command, paste the two generated values into `.env` and fill in `POSTGRES_ADMIN_PASSWORD`, `ENGAGE_DB_PASSWORD`, `APP_PUBLIC_HOSTS` (the host name users type) and `ENGAGE_PUBLIC_BASE_URL` (the public `https://` address). The init container fails until `ENGAGE_PUBLIC_BASE_URL` and `ENGAGE_SECRETS_KEY` are set. The second line produces a Fernet key in the same format as `Fernet.generate_key()`.
+
+Expected result: `docker compose ps` shows `engage` as healthy, and `curl http://127.0.0.1:8000/healthz` returns `{"status": "ok"}` (set `ENGAGE_PORT` to change the port). Users reach Engage through your HTTPS proxy. Full guide: [Docker Compose](docs/install/docker-compose.md).
+
+### Standalone Python
+
+Requires Python 3.11 and a PostgreSQL server. Set the environment variables first, as listed in steps 3 and 4 of the [standalone guide](docs/install/standalone.md#step-by-step-installation).
+
+```bash
+python3.11 -m venv .venv && . .venv/bin/activate && pip install ./service
+python service/scripts/ensure_db_role.py
+python service/manage.py migrate --noinput && python service/manage.py createcachetable && python service/manage.py collectstatic --noinput
+python service/manage.py engage_rotate_tool_key --if-missing && python service/manage.py engage_doctor
+gunicorn --bind 0.0.0.0:8000 --workers 3 --logger-class engage.project.gunicorn_logging.RedactingGunicornLogger engage.project.wsgi:application
+```
+
+Expected result: `engage_doctor` reports no failures (warnings are listed), and Gunicorn serves on port 8000. Start the worker as well, as described in the guide, and create the first staff account with `python service/manage.py createsuperuser`. Full guide: [Standalone Python](docs/install/standalone.md).
+
+### Moodle (local development stack)
+
+Needs Docker, `uv` and `npm`. This starts Moodle and Engage on localhost with a demo course:
+
+```bash
+make moodle-dev
+scripts/moodle-dev.sh creds
+```
+
+Expected result: Moodle answers at `http://localhost:8120` and Engage at `http://localhost:8140`. Sign in to Moodle as `student1` and open the "Engage" activity, which opens in a new tab. `creds` prints where the random passwords are stored. Set `MOODLE_BRANCH=MOODLE_503_STABLE` to use Moodle 5.3. Full guide: [Moodle](docs/lms/moodle.md).
+
+### Moodle on a real site, and Canvas
+
+These are configured in each platform's admin pages, with no commands in this repository. For Moodle, install the `local_engage` release zip and use the Connect wizard: [Moodle](docs/lms/moodle.md). For Canvas, create the developer keys and the login provider by hand: [Canvas](docs/lms/canvas.md).
+
+## Architecture
+
+- **Web app:** a React 19 and TypeScript single-page app styled with Tailwind CSS 4. Its production build is bundled into the Python service.
+- **API:** Django 5.2 and Django REST Framework on Python 3.11. The OpenAPI schema is at `/api/v1/schema/`, for staff and in debug mode only.
+- **Database:** PostgreSQL. CI and the PostgreSQL test target use PostgreSQL 16. Without `DATABASE_URL`, development falls back to SQLite.
+- **Worker:** `engage_worker --loop` runs the durable job queue, course syncs, LTI score passback, outbound email, reminders, rollups and purges. Compose and Tutor run it as the `engage-worker` service.
+- **Proxy:** Tutor's own Caddy proxy terminates TLS in an Open edX install. With Compose, a TLS reverse proxy sits in front of Engage.
+- **Repository:** `service/` (the `engage-service` Django package), `frontend/` (the React app), `tutor-plugin/` (`tutor-contrib-engage`), `moodle-plugin/local_engage/`, `docs/`, `scripts/` (the local Moodle stack), and `compose.yml`.
+
+More in [docs/architecture.md](docs/architecture.md).
+
+## Configuration
+
+Eight settings cover most installs. The full reference is [docs/configuration.md](docs/configuration.md).
+
+| Variable | Purpose |
+| --- | --- |
+| `DJANGO_SECRET_KEY` | Signing secret. Required when `DJANGO_DEBUG=0`. |
+| `DJANGO_DEBUG` | `0` in production. |
+| `DATABASE_URL` | PostgreSQL URL for the runtime role. Required when `DJANGO_DEBUG=0`. |
+| `APP_PUBLIC_HOSTS` | Host names Engage answers to. |
+| `ENGAGE_PUBLIC_BASE_URL` | Public `https://` address. Launch and registration URLs are built from it. |
+| `ENGAGE_SECRETS_KEY` | Fernet key that encrypts check-in PINs, calendar feed links and stored connector secrets. Back it up with the database. |
+| `ENGAGE_TRUST_PROXY` | `1` when Engage runs behind a TLS reverse proxy. |
+| `EMAIL_HOST` | SMTP server for outbound email. |
+
+## Operations
+
+- **Upgrades.** Back up the database, the media files and `ENGAGE_SECRETS_KEY`. Apply migrations with the init task, then run `python service/manage.py engage_doctor --strict`. Before v0.1.0 there is no upgrade guarantee. See [docs/operations.md](docs/operations.md).
+- **Health and metrics.** `GET /healthz` reports service status. `GET /metrics` serves Prometheus text only when `ENGAGE_METRICS_TOKEN` is set.
+- **Retention.** The worker runs `engage_purge_expired` hourly. It removes expired sign-in and check-in state, and rows past their retention periods such as `ENGAGE_AUDIT_RETENTION_DAYS`.
+- **Backups.** Take a `pg_dump` and copy the media directory. Store `ENGAGE_SECRETS_KEY` separately from both.
+
+## What Engage stores
+
+- **Campus records.** Learner accounts, club memberships, event registrations and attendance. Erasing an account keeps these as institutional history under the name "Former member".
+- **LMS roster copies.** For tracked courses only: the LMS account ID, username, enrolment role and dates, and group memberships. Nothing is copied for untracked courses. See [privacy](docs/privacy.md#2-what-is-copied-from-the-lms-per-user).
+- **Event answers.** RSVP answers are kept until `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` (90 days by default) after the event ends.
+- **Audit events.** Append-only, kept for `ENGAGE_AUDIT_RETENTION_DAYS` (730 days by default).
+- **Sync records.** Sync jobs store counters and error codes, not learner data.
+
+## Security and privacy
+
+- Check-in PINs, calendar feed links and stored connector secrets are encrypted with `ENGAGE_SECRETS_KEY`.
+- PIN, feed-token and metrics-token checks use constant-time comparison (`secrets.compare_digest`).
+- API tokens are stored as SHA-256 digests, and record-share links are stored as hashes.
+- The web service connects with a non-superuser database role, which `engage_doctor` checks. The container runs as UID 999.
+- Audit events are append-only. The model refuses updates, and the admin is read-only.
+- Webhooks are signed with HMAC-SHA256 and refuse private and local addresses.
+- Rate limits cover sign-in callbacks, check-in, exports and API reads.
+- A learner can download their data and delete their account. Deletion keeps memberships and attendance under the name "Former member".
+
+Operators: read [docs/privacy.md](docs/privacy.md) for what is copied from the LMS and how long it is kept. The accessibility statement, a self-assessment against WCAG 2.2 AA, is [docs/accessibility-vpat.md](docs/accessibility-vpat.md).
+
+## Development
+
+```bash
+make sync          # install the locked workspace and development tools
+make test          # backend and tutor-plugin tests (SQLite)
+make qa            # lint, typecheck, tests, API drift check and frontend checks
+make frontend-e2e  # Playwright end-to-end tests in Chromium, Firefox and WebKit
+```
+
+The full command list and the fake LMS harness are in [docs/development.md](docs/development.md).
+
+## Documentation
+
+| Guide | Covers |
+| --- | --- |
+| [Open edX with Tutor](docs/install/open-edx-tutor.md) | Install with the Tutor plugin |
+| [Docker Compose](docs/install/docker-compose.md) | Install with Compose and a reverse proxy |
+| [Standalone Python](docs/install/standalone.md) | Install in a virtualenv on a VM |
+| [Configuration](docs/configuration.md) | Every environment setting |
+| [Architecture](docs/architecture.md) | Scope, components and repository layout |
+| [LMS placement](docs/lms-placement.md) | Why Engage opens in a new tab, and framing rules |
+| [Course connector](docs/integrations/course-connector.md) | Roster mirror, course spaces, recommendations, Deep Linking and grade passback |
+| [LTI Dynamic Registration](docs/integrations/lti-dynamic-registration.md) | Registering an LMS from an invite URL |
+| [API tokens and webhooks](docs/integrations/api-tokens-and-webhooks.md) | Token scopes, webhook events and signature checks |
+| [Moodle](docs/lms/moodle.md) | The `local_engage` plugin, the Connect wizard and sign-in options |
+| [Canvas](docs/lms/canvas.md) | Canvas setup with developer keys |
+| [Reports and exports](docs/features/reports-and-exports.md) | Reports and CSV exports |
+| [Calendar feeds](docs/features/calendar-feeds.md) | Personal and public calendar feeds |
+| [Operations](docs/operations.md) | Health checks, upgrades, backups, retention and course data |
+| [Development](docs/development.md) | Test commands, tooling and the fake LMS harness |
+| [Privacy](docs/privacy.md) | Operator data handling and retention |
+| [Accessibility](docs/accessibility-vpat.md) | Accessibility conformance self-assessment |
 
 ## License
 
-Engage is open-source software licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for the full license text.
+Engage is free software under the GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later). See [LICENSE](LICENSE).
 
-The Moodle companion plugin in `moodle-plugin/local_engage/` is a separate program licensed under the **GNU General Public License v3.0 or later** (see its own `LICENSE`), because Moodle requires GPL for plugins that implement its interfaces. It communicates with Engage only over HTTP and LTI and shares no code with the service.
+The Moodle plugin in `moodle-plugin/local_engage/` is licensed GPL-3.0-or-later, as Moodle requires for plugins. It talks to Engage only over HTTP and LTI and shares no code with the service.

@@ -63,15 +63,15 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 
 | Variable | Type | Description |
 |---|---|---|
-| `ENGAGE_OAUTH_OPENEDX_SECRET` | String | Example env var referenced by `LoginProvider.client_secret_env` for Open edX OAuth2 sign-on (and analogous secrets for Moodle, Canvas, or OIDC). |
+| `ENGAGE_OAUTH_OPENEDX_SECRET` | String | Set by the Tutor plugin on the Engage services. It holds the Open edX OAuth2 client secret when a login provider's `client_secret_env` names it. |
 
 ## Storage & Static Assets
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `STATIC_STORAGE_BACKEND` | String | `whitenoise` | Storage engine for static files: `whitenoise` (compressed manifest), `s3` (AWS S3 storage), or `reverse_proxy`. |
-| `AWS_ACCESS_KEY_ID` | String | `""` | AWS IAM access key ID (when `STATIC_STORAGE_BACKEND=s3`). |
-| `AWS_SECRET_ACCESS_KEY` | String | `""` | AWS IAM secret access key. |
+| `AWS_ACCESS_KEY_ID` | String | `""` | AWS IAM access key ID (when `STATIC_STORAGE_BACKEND=s3`). Read by boto3 from the environment; Engage settings do not read it. |
+| `AWS_SECRET_ACCESS_KEY` | String | `""` | AWS IAM secret access key. Read by boto3 from the environment; Engage settings do not read it. |
 | `AWS_STORAGE_BUCKET_NAME`| String | `""` | Target AWS S3 bucket name. |
 | `AWS_S3_REGION_NAME` | String | `""` | AWS region name (e.g. `us-east-1`). |
 | `AWS_S3_ENDPOINT_URL` | String | `""` | Custom S3 endpoint URL for S3-compatible object stores (MinIO, Cloudflare R2, Ceph). |

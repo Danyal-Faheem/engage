@@ -21,3 +21,11 @@ display_name,registration_status,checked_in_at,voided
 - Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an apostrophe.
 
 `GET /api/v1/courses/<course-id>/attendance-summary/` returns registered and attended counts for each event in the course space. It is open to global staff and officers of the course space. Group and program space events are not included.
+
+## Staff and officer reports
+
+- **Campus reports** come from `GET /api/v1/reports/campus/`. Staff see them at `/manage/reports`.
+- **Club reports** come from `GET /api/v1/reports/organizations/<id>/`. Officers see them at `/clubs/<slug>/reports`.
+- **Daily rollups** (`CampusDailyStats` and `OrgDailyStats`) are built by the worker, which rolls up recent days on every pass. `engage_rollup_stats` rebuilds them from the past.
+- **Small counts.** Campus breakdowns return a count from 1 to 4 as suppressed, with no value (`service/src/engage/reports/services.py`, `SMALL_COUNT_THRESHOLD = 5`). Club reports show exact counts.
+- **Downloads** of report CSVs have their own rate limit, the `report_export` scope, which uses `ENGAGE_THROTTLE_EXPORT`.

@@ -12,3 +12,21 @@ Engage keeps these boundaries:
 - **Badges**: Staff define badge classes and rules in the Django admin. A daily job in the worker evaluates them (`service/src/engage/jobs/worker.py`), awards badges and notifies each learner who receives one. Awards appear on the involvement record and in `GET /api/v1/me/badges/`.
 - **Installable, Offline App Shell Only**: The web app installs to a home screen and opens with no network, but only its app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device, so a shared computer shows nothing from the previous learner. Web push alerts need the VAPID settings below.
 - **Top-Level Window Execution**: Engage runs in top-level browser tabs rather than embedded LMS iframes, safeguarding user sessions against modern browser third-party cookie restrictions (Chrome Privacy Sandbox, Apple Safari ITP, Firefox ETP).
+
+## Components
+
+- **Web app** (`frontend/`): a React 19 single-page app built with Vite. `make build` copies the bundle into the service package.
+- **Service** (`service/`): Django 5.2 with Django REST Framework. The Django apps cover sign-in (`identity`), LTI launches and registration (`lti`), LMS roster mirrors (`connectors`), clubs (`organizations`), events and check-in (`events`), notifications, reports, badges, API tokens and webhooks (`integrations`), content reports (`moderation`), the installable app (`pwa`) and the audit log (`audit`).
+- **Database:** PostgreSQL. Without `DATABASE_URL`, development and the default test target use SQLite.
+- **Worker:** `engage_worker --loop` runs each pass in order: it recovers hung jobs, queues due course syncs, sends due reminders, expires waitlist offers, extends event series, ends officer terms, opens renewal windows, lapses clubs without renewal, rolls up recent days and evaluates badges once a day. It also runs `engage_purge_expired` every hour. Compose and Tutor set the poll interval to 30 seconds.
+- **Reverse proxy:** Tutor's own Caddy proxy in an Open edX install. Compose expects a TLS reverse proxy in front of Engage.
+
+## Repository layout
+
+- `service/src/engage/`: the Django project (`project/`) and its apps. `service/tests/` holds the backend tests.
+- `frontend/src/`: the React app. `frontend/e2e/` holds the Playwright specs.
+- `tutor-plugin/`: the `tutor-contrib-engage` package and its tests in `tutor-plugin/tests/`.
+- `moodle-plugin/local_engage/`: the Moodle plugin, with its own `INSTALL.md`.
+- `compose.yml`, `compose.dev.yml` and `service/Dockerfile`: the container setup.
+- `scripts/`: the local Moodle stack (`moodle-dev.sh`).
+- `docs/`: the guides linked from the [README](../README.md).

@@ -4,6 +4,17 @@ Engage connects to Moodle 4.5 LTS, 5.2 and 5.3 LTS (HTTPS in production) through
 
 **Prerequisites:** Moodle 4.5+ with HTTPS; `ENGAGE_PUBLIC_BASE_URL` set on Engage; optionally the third-party [`local_oauth2`](https://github.com/enovation/moodle-local_oauth2) plugin (the branch matching your Moodle version, for example release 4.5.8 on `MOODLE_405_STABLE` and 5.3.0 on `MOODLE_503_STABLE`) so Moodle users can log in to Engage with their Moodle account. Without it, Moodle users launch from a course as launch-only users and are adopted later when a provider is paired. `local_oauth2` ships no licence file (only GPL file headers), so Engage never bundles it, and its first login per user shows a consent screen that cannot be skipped.
 
+## Sign-in options
+
+Moodle users sign in to Engage in one of two ways. The login provider kind decides which one.
+
+- **`moodle` (Moodle 4.5 to 5.3, with `local_oauth2`).** Uses the third-party `local_oauth2` plugin, described above. On Moodle 4.5 this is the only option.
+- **`moodle_core` (Moodle 5.3+, core OAuth 2).** Uses Moodle's own OAuth 2 server, so no extra plugin is needed. Engage checks the signed-in user with Moodle's REST API. Moodle sends no name or email on this path. An account first created by a direct `moodle_core` sign-in is therefore named "Campus Member". An account first created by an LTI launch takes the name in the launch. Engage sets the name only when it creates the account (`service/src/engage/identity/services.py`).
+
+**Use `moodle_core` only for a new Moodle 5.3+ site.** Do not switch an existing site from `moodle` to `moodle_core`. A learner's account is linked to a login provider row, and a `moodle_core` row has no links for learners who signed in through `moodle`. There is no tool to migrate those links, so existing learners risk being locked out of LTI launches.
+
+On Moodle, an administrator creates the `moodle_core` client by hand: confidential, grant types `authorization_code` and `refresh_token`, PKCE required, scope `core_user:user:read:self`, and the redirect URI `https://<engage host>/auth/callback/<provider id>/`, where the provider id is the Engage login provider's UUID.
+
 **Connect wizard (recommended).** No shell is needed on either side.
 
 1. Install `local_engage` and run the Moodle upgrade.
