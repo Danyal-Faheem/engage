@@ -12,3 +12,12 @@ class NotificationsConfig(AppConfig):
     name = "engage.notifications"
     label = "notifications"
     verbose_name = "Notifications"
+
+    def ready(self) -> None:
+        """Register the web push job handler that the web and worker processes both need."""
+        from engage.jobs.services import register_handler
+
+        from .push import PUSH_SEND_JOB
+        from .services import deliver_push
+
+        register_handler(PUSH_SEND_JOB, deliver_push)

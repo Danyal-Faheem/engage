@@ -133,10 +133,13 @@ from engage.lti.services import _digest, grant_for_context, has_elevated_role, l
 from engage.lti.tool_keys import MissingToolKeyError
 from engage.media.services import MAX_UPLOAD_BYTES, upload_media
 from engage.notifications.models import Notification
+from engage.notifications.push import push_enabled
 from engage.notifications.services import (
     list_channel_preferences,
     mark_notifications_read,
     set_channel_preference,
+    subscribe_device,
+    unsubscribe_device,
 )
 from engage.organizations.models import (
     Announcement,
@@ -282,6 +285,9 @@ from .serializers import (
     PublicInvolvementRecordSerializer,
     PublicMemberSerializer,
     PublicOrganizationSerializer,
+    PushConfigSerializer,
+    PushSubscriptionSerializer,
+    PushUnsubscribeSerializer,
     RecommendationSerializer,
     RecordShareCreatedSerializer,
     RecordShareCreateSerializer,
@@ -1721,10 +1727,84 @@ class MyNotificationPreferencesView(APIView):
                         change["kind"],
                         email=change.get("email"),
                         in_app=change.get("in_app"),
+                        push=change.get("push"),
                     )
         except DjangoValidationError as exc:
             raise ValidationError(exc.message_dict) from exc
         return Response({"preferences": list_channel_preferences(user)}, status=status.HTTP_200_OK)
+
+
+class MyPushSubscriptionsView(APIView):
+    """Web push for the signed-in learner: the VAPID public key, and this device's subscription."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={200: PushConfigSerializer})
+    def get(self, request: Request) -> Response:
+        """Say whether push is set up, and return the public key to subscribe with.
+
+        Args:
+            request: The incoming request.
+
+        Returns:
+            Response with ``enabled`` and ``public_key`` (null when push is off).
+        """
+        enabled = push_enabled()
+        config = {
+            "enabled": enabled,
+            "public_key": settings.ENGAGE_VAPID_PUBLIC_KEY if enabled else None,
+        }
+        return Response(PushConfigSerializer(config).data)
+
+    @extend_schema(request=PushSubscriptionSerializer, responses={204: None})
+    def post(self, request: Request) -> Response:
+        """Store this device's push subscription. Posting the same device again is harmless.
+
+        Args:
+            request: The incoming request with the browser's ``endpoint`` and ``keys``.
+
+        Returns:
+            Empty 204 response, or 409 when push is not set up on this server.
+
+        Raises:
+            ValidationError: If the endpoint or keys are not acceptable.
+        """
+        if not push_enabled():
+            return Response(
+                {"detail": "Web push is not set up on this server."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        serializer = PushSubscriptionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        user = cast(User, request.user)
+        try:
+            subscribe_device(
+                user,
+                endpoint=data["endpoint"],
+                p256dh=data["keys"]["p256dh"],
+                auth=data["keys"]["auth"],
+                user_agent=request.META.get("HTTP_USER_AGENT", ""),
+            )
+        except DjangoValidationError as exc:
+            raise ValidationError({"endpoint": exc.messages}) from exc
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(request=PushUnsubscribeSerializer, responses={204: None})
+    def delete(self, request: Request) -> Response:
+        """Remove one of the learner's device subscriptions. Unknown endpoints are ignored.
+
+        Args:
+            request: The incoming request with the device's ``endpoint``.
+
+        Returns:
+            Empty 204 response.
+        """
+        serializer = PushUnsubscribeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = cast(User, request.user)
+        unsubscribe_device(user, endpoint=serializer.validated_data["endpoint"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # Room for the multipart boundaries and field names on top of the image itself.

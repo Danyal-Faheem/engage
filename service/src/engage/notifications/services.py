@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -22,14 +22,25 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from engage.events.models import Event, Registration
+from engage.jobs.services import enqueue
 
 from .models import (
     Notification,
     NotificationKind,
     NotificationPreference,
     OutboundEmail,
+    PushSubscription,
     ReminderDispatch,
     ReminderOffset,
+)
+from .push import (
+    PUSH_MAX_ATTEMPTS,
+    PUSH_SEND_JOB,
+    PushEndpointGone,
+    push_enabled,
+    send_web_push,
+    validate_push_endpoint,
+    validate_subscription_keys,
 )
 
 if TYPE_CHECKING:
@@ -82,13 +93,15 @@ class ChannelPreference:
     Attributes:
         email: True when an email should be queued.
         in_app: True when an inbox row should be written.
+        push: True when a web push should be sent to each subscribed device.
     """
 
     email: bool
     in_app: bool
+    push: bool
 
 
-DEFAULT_PREFERENCE = ChannelPreference(email=True, in_app=True)
+DEFAULT_PREFERENCE = ChannelPreference(email=True, in_app=True, push=True)
 
 _LINE_BREAKS = re.compile(r"\s*[\r\n]+\s*")
 
@@ -124,7 +137,7 @@ def channel_preferences_for(user_ids: Iterable[UUID], kind: str) -> dict[UUID, C
     """
     ids = list(user_ids)
     stored: dict[UUID, ChannelPreference] = {
-        row.user_id: ChannelPreference(email=row.email, in_app=row.in_app)
+        row.user_id: ChannelPreference(email=row.email, in_app=row.in_app, push=row.push)
         for row in NotificationPreference.objects.filter(user_id__in=ids, kind=kind)
     }
     transactional = kind in TRANSACTIONAL_KINDS
@@ -132,7 +145,7 @@ def channel_preferences_for(user_ids: Iterable[UUID], kind: str) -> dict[UUID, C
     for user_id in ids:
         pref = stored.get(user_id, DEFAULT_PREFERENCE)
         resolved[user_id] = ChannelPreference(
-            email=True if transactional else pref.email, in_app=pref.in_app
+            email=True if transactional else pref.email, in_app=pref.in_app, push=pref.push
         )
     return resolved
 
@@ -173,6 +186,26 @@ def _email_headers(user: User, kind: str) -> dict[str, str]:
         "List-Unsubscribe": f"<{url}>",
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     }
+
+
+def _push_subscription_ids(user_ids: Iterable[UUID]) -> dict[UUID, list[UUID]]:
+    """Return the push subscription ids of many users in one query, or nothing when push is off.
+
+    Args:
+        user_ids: Recipients who have the push channel on for the kind.
+
+    Returns:
+        Mapping of user primary key to the ids of that user's device subscriptions.
+    """
+    ids = list(user_ids)
+    if not ids or not push_enabled():
+        return {}
+    grouped: dict[UUID, list[UUID]] = {}
+    for user_id, subscription_id in PushSubscription.objects.filter(user_id__in=ids).values_list(
+        "user_id", "pk"
+    ):
+        grouped.setdefault(user_id, []).append(subscription_id)
+    return grouped
 
 
 def notify_many(
@@ -216,8 +249,21 @@ def notify_many(
     if not recipients:
         return
     prefs = channel_preferences_for([u.pk for u in recipients], kind)
+    push_subscriptions = _push_subscription_ids(u.pk for u in recipients if prefs[u.pk].push)
     for user in recipients:
         pref = prefs[user.pk]
+        if pref.push:
+            # One job per device: a retry after a transient failure only re-sends to that device.
+            for subscription_id in push_subscriptions.get(user.pk, []):
+                enqueue(
+                    PUSH_SEND_JOB,
+                    {
+                        "subscription_id": str(subscription_id),
+                        "title": title[:255],
+                        "url": url[:255],
+                    },
+                    max_attempts=PUSH_MAX_ATTEMPTS,
+                )
         if pref.in_app:
             Notification.objects.create(
                 user=user,
@@ -343,15 +389,21 @@ def notify(
 
 
 def set_channel_preference(
-    user: User, kind: str, *, email: bool | None = None, in_app: bool | None = None
+    user: User,
+    kind: str,
+    *,
+    email: bool | None = None,
+    in_app: bool | None = None,
+    push: bool | None = None,
 ) -> ChannelPreference:
-    """Change one or both channels for a kind and store a row only when it differs from default.
+    """Change one or more channels for a kind and store a row only when it differs from default.
 
     Args:
         user: The learner changing their own preference.
         kind: A ``NotificationKind`` value.
         email: New email setting, or None to keep the current one.
         in_app: New in-app setting, or None to keep the current one.
+        push: New web push setting, or None to keep the current one.
 
     Returns:
         The effective preference after the change.
@@ -367,17 +419,22 @@ def set_channel_preference(
         current = channel_preferences_for([user.pk], kind)[user.pk]
         new_email = current.email if email is None else email
         new_in_app = current.in_app if in_app is None else in_app
+        new_push = current.push if push is None else push
         if kind in TRANSACTIONAL_KINDS:
             new_email = True
-        if new_email == DEFAULT_PREFERENCE.email and new_in_app == DEFAULT_PREFERENCE.in_app:
+        if (new_email, new_in_app, new_push) == (
+            DEFAULT_PREFERENCE.email,
+            DEFAULT_PREFERENCE.in_app,
+            DEFAULT_PREFERENCE.push,
+        ):
             NotificationPreference.objects.filter(user=user, kind=kind).delete()
         else:
             NotificationPreference.objects.update_or_create(
                 user=user,
                 kind=kind,
-                defaults={"email": new_email, "in_app": new_in_app},
+                defaults={"email": new_email, "in_app": new_in_app, "push": new_push},
             )
-    return ChannelPreference(email=new_email, in_app=new_in_app)
+    return ChannelPreference(email=new_email, in_app=new_in_app, push=new_push)
 
 
 def list_channel_preferences(user: User) -> list[dict[str, object]]:
@@ -387,8 +444,8 @@ def list_channel_preferences(user: User) -> list[dict[str, object]]:
         user: The learner whose preferences are listed.
 
     Returns:
-        One dict per ``NotificationKind`` with ``kind``, ``title``, ``transactional``, ``email``
-        and ``in_app`` keys, in enum order.
+        One dict per ``NotificationKind`` with ``kind``, ``title``, ``transactional``, ``email``,
+        ``in_app`` and ``push`` keys, in enum order.
     """
     stored = {row.kind: row for row in NotificationPreference.objects.filter(user=user)}
     rows: list[dict[str, object]] = []
@@ -397,6 +454,7 @@ def list_channel_preferences(user: User) -> list[dict[str, object]]:
         row = stored.get(kind.value)
         email = row.email if row is not None else DEFAULT_PREFERENCE.email
         in_app = row.in_app if row is not None else DEFAULT_PREFERENCE.in_app
+        push = row.push if row is not None else DEFAULT_PREFERENCE.push
         rows.append(
             {
                 "kind": kind.value,
@@ -404,6 +462,7 @@ def list_channel_preferences(user: User) -> list[dict[str, object]]:
                 "transactional": transactional,
                 "email": True if transactional else email,
                 "in_app": in_app,
+                "push": push,
             }
         )
     return rows
@@ -470,6 +529,99 @@ def unsubscribe_with_token(token: str) -> str:
     user, kind = unsubscribe_kind_for_token(token)
     set_channel_preference(user, kind, email=False)
     return kind
+
+
+def subscribe_device(
+    user: User,
+    *,
+    endpoint: str,
+    p256dh: str,
+    auth: str,
+    user_agent: str,
+) -> PushSubscription:
+    """Store or refresh one device's push subscription for the signed-in learner.
+
+    The endpoint is unique, so subscribing again from the same device updates its row. A device
+    that signs in as a different learner moves to that learner.
+
+    Args:
+        user: The learner who allowed push on this device.
+        endpoint: The push service URL from the browser.
+        p256dh: The device's public key.
+        auth: The device's authentication secret.
+        user_agent: Request User-Agent, kept for support, truncated to 255 characters.
+
+    Returns:
+        The stored subscription.
+
+    Raises:
+        ValidationError: If the endpoint or the keys are not acceptable.
+    """
+    try:
+        validate_push_endpoint(endpoint)
+        validate_subscription_keys(p256dh, auth)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    with transaction.atomic():
+        subscription, _created = PushSubscription.objects.update_or_create(
+            endpoint=endpoint,
+            defaults={
+                "user": user,
+                "p256dh": p256dh,
+                "auth": auth,
+                "user_agent": user_agent[:255],
+            },
+        )
+    return subscription
+
+
+def unsubscribe_device(user: User, *, endpoint: str) -> int:
+    """Remove one of the learner's device subscriptions. Other users' rows are never touched.
+
+    Args:
+        user: The learner whose device it is.
+        endpoint: The push service URL the browser reported.
+
+    Returns:
+        Number of rows deleted, 0 or 1.
+    """
+    deleted, _ = PushSubscription.objects.filter(user=user, endpoint=endpoint).delete()
+    return deleted
+
+
+def deliver_push(payload: dict[str, Any]) -> None:
+    """Job handler: send one push to one device, then record it or drop the dead subscription.
+
+    A subscription that was removed after the job was queued is skipped. A 404 or 410 from the
+    push service deletes the subscription. Any other failure is raised so the job queue retries it.
+
+    Args:
+        payload: ``subscription_id``, ``title`` and ``url`` as queued by ``notify_many``.
+    """
+    if not push_enabled():
+        return
+    raw_id = payload.get("subscription_id")
+    if not isinstance(raw_id, str):
+        return
+    try:
+        subscription = PushSubscription.objects.filter(pk=UUID(raw_id)).first()
+    except ValueError:
+        return
+    if subscription is None:
+        return
+    try:
+        send_web_push(
+            subscription.endpoint,
+            subscription.p256dh,
+            subscription.auth,
+            title=str(payload.get("title", ""))[:255],
+            url=str(payload.get("url", ""))[:255],
+        )
+    except PushEndpointGone:
+        PushSubscription.objects.filter(pk=subscription.pk).delete()
+        logger.info("Removed a push subscription the push service no longer accepts")
+        return
+    PushSubscription.objects.filter(pk=subscription.pk).update(last_success_at=timezone.now())
 
 
 def mark_notifications_read(user: User, *, ids: list[UUID] | None) -> int:

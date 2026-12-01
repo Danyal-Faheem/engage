@@ -966,6 +966,7 @@ def test_export_includes_notifications_preferences_and_reminders(
             "kind": NotificationKind.NEW_EVENT,
             "email": False,
             "in_app": True,
+            "push": True,
             "updated_at": data["notification_preferences"][0]["updated_at"],
         }
     ]

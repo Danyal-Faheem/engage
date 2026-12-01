@@ -170,6 +170,8 @@ class NotificationPreference(models.Model):
     kind = models.CharField(max_length=64, choices=NotificationKind.choices)
     email = models.BooleanField(default=True)
     in_app = models.BooleanField(default=True)
+    # Only matters for a device with a PushSubscription, so the default is harmless otherwise.
+    push = models.BooleanField(default=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -183,6 +185,32 @@ class NotificationPreference(models.Model):
     def __str__(self) -> str:
         """Return the kind and user id without any address."""
         return f"{self.kind} preference for user {self.user_id}"
+
+
+class PushSubscription(models.Model):
+    """One browser or installed app that allowed web push. The endpoint is a bearer capability."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="push_subscriptions",
+    )
+    # The push service's URL for this device. Anyone holding it can send to the device, so the
+    # admin and the export leave it out. It is unique: a device that signs in as someone else moves.
+    endpoint = models.CharField(max_length=2048, unique=True)
+    p256dh = models.CharField(max_length=255)
+    auth = models.CharField(max_length=64)
+    user_agent = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(default=timezone.now)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("created_at", "pk")
+
+    def __str__(self) -> str:
+        """Return the id and owner without the endpoint or keys."""
+        return f"push subscription [{self.id}] for user {self.user_id}"
 
 
 class ReminderDispatch(models.Model):

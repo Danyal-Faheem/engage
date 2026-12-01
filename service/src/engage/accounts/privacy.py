@@ -51,6 +51,7 @@ from engage.notifications.models import (
     Notification,
     NotificationPreference,
     OutboundEmail,
+    PushSubscription,
     ReminderDispatch,
 )
 from engage.organizations.models import (
@@ -130,6 +131,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("notifications.OutboundEmail", "user"): "outbound_emails",
     ("notifications.Notification", "user"): "notifications",
     ("notifications.NotificationPreference", "user"): "notification_preferences",
+    # Dates only: the endpoint lets anyone push to the device, so it is never exported.
+    ("notifications.PushSubscription", "user"): "push_subscriptions",
     ("audit.AuditEvent", "actor"): "audit_events",
     ("integrations.ApiToken", "created_by"): "acted_references.api_tokens_created",
     ("integrations.WebhookEndpoint", "created_by"): ("acted_references.webhook_endpoints_created"),
@@ -188,6 +191,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("notifications.OutboundEmail", "user"): "deleted",
     ("notifications.Notification", "user"): "deleted",
     ("notifications.NotificationPreference", "user"): "deleted",
+    ("notifications.PushSubscription", "user"): "deleted",
     ("audit.AuditEvent", "actor"): "kept_anonymized_actor",
     ("integrations.ApiToken", "created_by"): "kept_anonymized_actor",
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
@@ -404,9 +408,19 @@ def export_user_data(user: User) -> dict[str, Any]:
             "kind": pref.kind,
             "email": pref.email,
             "in_app": pref.in_app,
+            "push": pref.push,
             "updated_at": _iso(pref.updated_at),
         }
         for pref in NotificationPreference.objects.filter(user=user).order_by("kind")
+    ]
+
+    push_subscriptions = [
+        {
+            "id": str(sub.id),
+            "created_at": _iso(sub.created_at),
+            "last_success_at": _iso(sub.last_success_at),
+        }
+        for sub in PushSubscription.objects.filter(user=user).order_by("created_at", "id")
     ]
 
     reminder_dispatches = [
@@ -928,6 +942,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "outbound_emails": outbound_emails,
         "notifications": notifications,
         "notification_preferences": notification_preferences,
+        "push_subscriptions": push_subscriptions,
         "announcements": announcements,
         "reminder_dispatches": reminder_dispatches,
         "course_data": course_data,
@@ -1233,6 +1248,7 @@ def _tombstone_locked_user(
     OutboundEmail.objects.filter(user=locked).delete()
     Notification.objects.filter(user=locked).delete()
     NotificationPreference.objects.filter(user=locked).delete()
+    PushSubscription.objects.filter(user=locked).delete()
     ReminderDispatch.objects.filter(registration__user=locked).delete()
     RegistrationAnswer.objects.filter(registration__user=locked).delete()
     ExternalUser.objects.filter(user=locked).update(user=None, username="")

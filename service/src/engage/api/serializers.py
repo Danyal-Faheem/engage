@@ -37,6 +37,7 @@ from engage.events.services import (
 )
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind
+from engage.notifications.push import validate_push_endpoint, validate_subscription_keys
 from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
@@ -1509,6 +1510,7 @@ class NotificationPreferenceSerializer(serializers.Serializer):
     transactional = serializers.BooleanField(read_only=True)
     email = serializers.BooleanField(read_only=True)
     in_app = serializers.BooleanField(read_only=True)
+    push = serializers.BooleanField(read_only=True)
 
 
 class NotificationPreferencesResponseSerializer(serializers.Serializer):
@@ -1518,11 +1520,12 @@ class NotificationPreferencesResponseSerializer(serializers.Serializer):
 
 
 class NotificationPreferenceChangeSerializer(serializers.Serializer):
-    """One requested channel change. At least one of email or in_app must be given."""
+    """One requested channel change. At least one of email, in_app or push must be given."""
 
     kind = serializers.ChoiceField(choices=NotificationKind.choices)
     email = serializers.BooleanField(required=False)
     in_app = serializers.BooleanField(required=False)
+    push = serializers.BooleanField(required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         """Require a channel to change and refuse to turn off a transactional email.
@@ -1537,8 +1540,8 @@ class NotificationPreferenceChangeSerializer(serializers.Serializer):
             serializers.ValidationError: If neither channel is given, or email is turned off for
                 a transactional kind.
         """
-        if "email" not in attrs and "in_app" not in attrs:
-            raise serializers.ValidationError("Give email or in_app to change.")
+        if not {"email", "in_app", "push"} & attrs.keys():
+            raise serializers.ValidationError("Give email, in_app or push to change.")
         if attrs.get("email") is False and attrs["kind"] in TRANSACTIONAL_KINDS:
             raise serializers.ValidationError(
                 {"email": "This email is required and cannot be turned off."}
@@ -1550,6 +1553,52 @@ class NotificationPreferenceUpdateSerializer(serializers.Serializer):
     """Body of a preferences PATCH: a list of channel changes."""
 
     preferences = NotificationPreferenceChangeSerializer(many=True, allow_empty=False)
+
+
+class PushConfigSerializer(serializers.Serializer):
+    """Whether web push is set up, and the public key a browser needs to subscribe."""
+
+    enabled = serializers.BooleanField(read_only=True)
+    public_key = serializers.CharField(read_only=True, allow_null=True)
+
+
+class PushKeysSerializer(serializers.Serializer):
+    """The ``keys`` object of a browser push subscription."""
+
+    p256dh = serializers.CharField(max_length=255)
+    auth = serializers.CharField(max_length=64)
+
+
+class PushSubscriptionSerializer(serializers.Serializer):
+    """Body of a subscribe call: the endpoint and keys a browser reports for this device."""
+
+    endpoint = serializers.CharField(max_length=2048)
+    keys = PushKeysSerializer()
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """Accept only a known push service and well-formed keys.
+
+        Args:
+            attrs: Validated field values.
+
+        Returns:
+            The validated attributes.
+
+        Raises:
+            serializers.ValidationError: If the endpoint or a key is not acceptable.
+        """
+        try:
+            validate_push_endpoint(attrs["endpoint"])
+            validate_subscription_keys(attrs["keys"]["p256dh"], attrs["keys"]["auth"])
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return attrs
+
+
+class PushUnsubscribeSerializer(serializers.Serializer):
+    """Body of an unsubscribe call: the endpoint of the device to remove."""
+
+    endpoint = serializers.CharField(max_length=2048)
 
 
 class NotificationReadSerializer(serializers.Serializer):

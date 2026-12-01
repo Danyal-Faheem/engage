@@ -5,7 +5,13 @@ from __future__ import annotations
 from django.contrib import admin
 from django.http import HttpRequest
 
-from .models import Notification, NotificationPreference, OutboundEmail, ReminderDispatch
+from .models import (
+    Notification,
+    NotificationPreference,
+    OutboundEmail,
+    PushSubscription,
+    ReminderDispatch,
+)
 
 
 @admin.register(OutboundEmail)
@@ -83,14 +89,23 @@ class NotificationAdmin(ReadOnlyAdminMixin):
     readonly_fields = ("id", "kind", "organization", "event", "read_at", "created_at")
 
 
+@admin.register(PushSubscription)
+class PushSubscriptionAdmin(ReadOnlyAdminMixin):
+    """Read-only view of device push subscriptions. The endpoint and keys are never shown."""
+
+    list_display = ("id", "user_id", "created_at", "last_success_at")
+    exclude = ("user", "endpoint", "p256dh", "auth")
+    readonly_fields = ("id", "user_agent", "created_at", "last_success_at")
+
+
 @admin.register(NotificationPreference)
 class NotificationPreferenceAdmin(ReadOnlyAdminMixin):
     """Read-only admin for per-kind channel preferences."""
 
-    list_display = ("kind", "email", "in_app", "updated_at")
-    list_filter = ("kind", "email", "in_app")
+    list_display = ("kind", "email", "in_app", "push", "updated_at")
+    list_filter = ("kind", "email", "in_app", "push")
     exclude = ("user",)
-    readonly_fields = ("id", "kind", "email", "in_app", "updated_at")
+    readonly_fields = ("id", "kind", "email", "in_app", "push", "updated_at")
 
 
 @admin.register(ReminderDispatch)

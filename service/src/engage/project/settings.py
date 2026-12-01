@@ -554,6 +554,11 @@ EMAIL_HOST_PASSWORD = _env("EMAIL_HOST_PASSWORD")
 EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS")
 EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL")
 DEFAULT_FROM_EMAIL = _env("DEFAULT_FROM_EMAIL", "engage@localhost")
+# Web Push (VAPID). All three must be set and match, or push is off (notifications/push.py).
+# Generate a pair with manage.py engage_generate_vapid_keys. The private key is a secret.
+ENGAGE_VAPID_PUBLIC_KEY: str = _env("ENGAGE_VAPID_PUBLIC_KEY")
+ENGAGE_VAPID_PRIVATE_KEY: str = _env("ENGAGE_VAPID_PRIVATE_KEY")
+ENGAGE_VAPID_SUBJECT: str = _env("ENGAGE_VAPID_SUBJECT")
 
 # Branding (validated; invalid values are ignored with a warning).
 _BRAND = load_brand_settings(os.environ)
