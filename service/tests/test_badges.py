@@ -775,6 +775,17 @@ def test_erased_and_inactive_students_never_receive_a_badge(
 
 
 @pytest.mark.django_db
+def test_attendance_evidence_is_given_only_when_the_count_is_reached(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A student with fewer counted check-ins than the badge needs gets no evidence at all."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2)
+    _attend(staff, robotics, learner, title="One", starts=datetime(2026, 10, 1, tzinfo=UTC))
+
+    assert badge_services._attendance_evidence_for(badge, [learner.pk]) == {}
+
+
+@pytest.mark.django_db
 def test_evidence_keeps_only_the_ids_the_rule_needed(
     staff: User, learner: User, robotics: Organization
 ) -> None:

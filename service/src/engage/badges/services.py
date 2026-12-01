@@ -162,7 +162,8 @@ def _attendance_evidence_for(
     """Return the counted check-in ids for some students, earliest event first.
 
     Only the first ``rule_count`` ids are kept, so the evidence holds the ids that earned the badge.
-    Students who are not in ``user_ids`` are not read.
+    A student with fewer counted check-ins than that gets no evidence, because a void between the
+    count and this read must not earn the badge. Students who are not in ``user_ids`` are not read.
 
     Args:
         badge: The badge whose events rule is counted.
@@ -181,7 +182,11 @@ def _attendance_evidence_for(
     for user_id, attendance_id in rows:
         if len(counted[user_id]) < badge.rule_count:
             counted[user_id].append(str(attendance_id))
-    return {user_id: {"attendance_ids": ids} for user_id, ids in counted.items()}
+    return {
+        user_id: {"attendance_ids": ids}
+        for user_id, ids in counted.items()
+        if len(ids) >= badge.rule_count
+    }
 
 
 def _officer_term_evidence(
