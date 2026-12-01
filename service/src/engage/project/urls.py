@@ -22,6 +22,7 @@ from engage.media.views import serve_media
 from engage.notifications.views import NotificationUnsubscribeView
 from engage.project.cache_health import database_cache_status
 from engage.project.observability import render_metrics_text
+from engage.pwa.views import manifest_view, service_worker_view
 
 _HTML_TAG = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
 _DATA_THEME = re.compile(r"\sdata-theme=(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
@@ -145,6 +146,9 @@ def metrics_view(request: HttpRequest) -> HttpResponse:
 
 urlpatterns = [
     path("", home_view, name="home"),
+    # Outside the SPA catch-all, which skips paths with a file extension.
+    path("manifest.webmanifest", manifest_view, name="pwa-manifest"),
+    path("sw.js", service_worker_view, name="pwa-service-worker"),
     path(
         "unsubscribe/<str:token>/",
         NotificationUnsubscribeView.as_view(),
