@@ -427,6 +427,9 @@ class Announcement(models.Model):
         blank=True,
         related_name="announcement_removals",
     )
+    # Set when open reports auto-hide the update. Members and inboxes lose it until staff dismiss
+    # the reports. Unlike removal, a hidden update can be restored.
+    hidden_pending_review_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-published_at", "-id")

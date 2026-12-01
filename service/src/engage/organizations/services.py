@@ -2456,6 +2456,8 @@ def announcement_can_edit(
     """
     if announcement.removed_at is not None or not _is_author(user, announcement):
         return False
+    if announcement.hidden_pending_review_at is not None:
+        return False
     if announcement.organization.status != Organization.Status.ACTIVE:
         return False
     if timezone.now() - announcement.published_at > ANNOUNCEMENT_EDIT_WINDOW:
@@ -2512,8 +2514,9 @@ def visible_announcements_for(
 ) -> QuerySet[Announcement]:
     """Return the announcements a user may read in one organization, newest first.
 
-    Staff and officers see every live announcement. An active member sees the all-members ones.
-    Anyone else sees none. Removed announcements are never returned.
+    Staff and officers see every live announcement, including ones hidden for review. An active
+    member sees the all-members ones that are not hidden. Anyone else sees none. Removed
+    announcements are never returned.
 
     Args:
         user: The requesting user.
@@ -2534,7 +2537,10 @@ def visible_announcements_for(
     ).exists()
     if not is_member:
         return live.none()
-    return live.filter(audience=Announcement.Audience.ALL_MEMBERS)
+    return live.filter(
+        audience=Announcement.Audience.ALL_MEMBERS,
+        hidden_pending_review_at__isnull=True,
+    )
 
 
 @transaction.atomic
@@ -2645,6 +2651,10 @@ def edit_announcement(
         raise PermissionDenied("Only officers and campus staff can edit updates.")
     if locked.removed_at is not None:
         raise ValidationError("This update was removed and cannot be edited.")
+    if locked.hidden_pending_review_at is not None:
+        raise ValidationError(
+            "This update is hidden while staff review reports, so it cannot change."
+        )
     if locked.organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived clubs cannot change updates.")
     if timezone.now() - locked.published_at > ANNOUNCEMENT_EDIT_WINDOW:
@@ -2708,6 +2718,83 @@ def remove_announcement(actor: User, announcement: Announcement) -> Announcement
     return locked
 
 
+def _lock_announcement(announcement: Announcement) -> Announcement:
+    """Lock an announcement row with its organization, and reload it.
+
+    Args:
+        announcement: The announcement to lock.
+
+    Returns:
+        The locked, freshly loaded announcement.
+    """
+    return (
+        Announcement.objects.select_for_update(of=("self",))
+        .select_related("organization")
+        .get(pk=announcement.pk)
+    )
+
+
+@transaction.atomic
+def hide_announcement_pending_review(
+    announcement: Announcement, *, open_reports: int
+) -> Announcement:
+    """Hide an update from members and their inboxes until staff review its reports.
+
+    The inbox rows it produced are deleted and queued emails are dropped, as on removal. Emails
+    already sent cannot be recalled. Campus staff and the club's officers still see the update,
+    marked as hidden. Hiding an update that is already hidden or removed changes nothing.
+
+    Args:
+        announcement: The reported update.
+        open_reports: Open reports that caused the hide, for the audit trail.
+
+    Returns:
+        The announcement, locked and current.
+    """
+    locked = _lock_announcement(announcement)
+    if locked.removed_at is not None or locked.hidden_pending_review_at is not None:
+        return locked
+    locked.hidden_pending_review_at = timezone.now()
+    locked.save(update_fields=["hidden_pending_review_at"])
+    Notification.objects.filter(announcement=locked).delete()
+    _discard_unsent_emails(locked)
+    record(
+        "announcement.hidden_pending_review",
+        locked,
+        changes={"open_reports": open_reports},
+    )
+    return locked
+
+
+@transaction.atomic
+def restore_hidden_announcement(actor: User, announcement: Announcement) -> Announcement:
+    """Show a hidden update again after staff dismiss its reports, and deliver it again.
+
+    The fan-out runs as a new job. Members who already have an inbox item are skipped, and each
+    recipient's email keeps its dedupe key, so an email sent before the hide is not sent twice.
+    Emails that were dropped at the hide are queued again.
+
+    Args:
+        actor: The campus staff member who dismissed the reports.
+        announcement: The hidden update.
+
+    Returns:
+        The announcement, locked and current.
+    """
+    locked = _lock_announcement(announcement)
+    if locked.removed_at is not None or locked.hidden_pending_review_at is None:
+        return locked
+    locked.hidden_pending_review_at = None
+    locked.save(update_fields=["hidden_pending_review_at"])
+    record("announcement.restored", locked, actor=actor, changes={"title": locked.title})
+    enqueue(
+        ANNOUNCEMENT_FANOUT_JOB,
+        {"announcement_id": str(locked.pk)},
+        dedupe_key=f"announcement:{locked.pk}:restore:{uuid.uuid4().hex}",
+    )
+    return locked
+
+
 def _announcement_recipients(announcement: Announcement) -> QuerySet[User]:
     """Return the users who should hear about an announcement right now.
 
@@ -2757,6 +2844,9 @@ def deliver_announcement_fanout(payload: dict[str, Any]) -> None:
             .first()
         )
         if announcement is None or announcement.removed_at is not None:
+            return
+        # A hidden update waits. Restoring it queues a new delivery.
+        if announcement.hidden_pending_review_at is not None:
             return
         organization = announcement.organization
         if organization.status != Organization.Status.ACTIVE:

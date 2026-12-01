@@ -1837,6 +1837,7 @@ class AnnouncementSerializer(serializers.ModelSerializer):
     author_name = serializers.SerializerMethodField()
     can_edit = serializers.SerializerMethodField()
     can_remove = serializers.SerializerMethodField()
+    hidden_pending_review = serializers.SerializerMethodField()
 
     class Meta:
         model = Announcement
@@ -1850,6 +1851,7 @@ class AnnouncementSerializer(serializers.ModelSerializer):
             "author_name",
             "can_edit",
             "can_remove",
+            "hidden_pending_review",
         )
 
     def get_author_name(self, obj: Announcement) -> str | None:
@@ -1862,6 +1864,19 @@ class AnnouncementSerializer(serializers.ModelSerializer):
             The display name, or None.
         """
         return obj.author.display_name if obj.author is not None else None
+
+    def get_hidden_pending_review(self, obj: Announcement) -> bool:
+        """Report whether open reports have hidden this update from members.
+
+        Only managers receive hidden updates, so only they see this flag set.
+
+        Args:
+            obj: The announcement.
+
+        Returns:
+            True while the update is hidden pending staff review.
+        """
+        return obj.hidden_pending_review_at is not None
 
     def get_can_edit(self, obj: Announcement) -> bool:
         """Report whether the caller may edit this announcement.
