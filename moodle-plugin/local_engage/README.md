@@ -236,15 +236,21 @@ Method: leave-one-out ablation on both versions, role assigned at system context
   no course list**; scopes such as `core_enrol:enrolment:read` are declared but no routes use
   them. Only the authorization-code flow is advertised, and there is **no OIDC** (no id_token,
   userinfo, jwks or discovery). Verified on 5.3.
-- **Re-checked for F4 (5.3.1 weekly release, source only):** core's authorization server
-  (`core\oauth2\server`, League OAuth2 Server, PKCE enforced per client) issues an RS256 access
-  token whose `sub` is the Moodle user id and whose `aud` is the client id. No route publishes its
-  public key (no JWKS, no discovery), so a relying app cannot verify that token; only the TLS token
-  response could vouch for `sub`. The one self-scoped REST v2 route, `/user/{user}/preferences`,
-  needs the caller's own numeric id. A `moodle_core` login adapter was therefore not built: every
-  Engage Moodle login today is checked against a signed id_token.
-- **Decision:** 5.3 core OAuth cannot replace `local_oauth2` for login nor `core_*` web services
-  for the roster. Keep both for all versions; re-check on 5.4+.
+- **Re-checked for F4 (5.3.1 weekly, end to end on PostgreSQL):** core's authorization server
+  (`core\oauth2\server`, League OAuth2 Server, PKCE required per confidential client) serves
+  `/r.php/oauth2/authorize` and `/r.php/oauth2/token`. The access token is an RS256 JWT whose `sub`
+  is the Moodle user id and whose `aud` is the client id. Engage confirms `sub` with the server:
+  `GET /r.php/api/rest/v2/user/{sub}/preferences` with the token answers 200 only for the token's own
+  user (`check_user`). The server checks the signature, expiry and revocation on that call, so no
+  signing key has to be published. Engage's `moodle_core` provider kind does this
+  (`service/src/engage/identity/adapters/moodle_core.py`).
+- **Limits:** the client needs the scope `core_user:user:read:self`. Core exposes no name or email
+  through it, so such a login has no profile claims. An administrator creates the client in Moodle
+  (confidential, grant types `authorization_code` and `refresh_token`, PKCE required, redirect URI
+  set to the Engage callback). Core has no id_token and no userinfo endpoint.
+- **Decision:** `local_oauth2` stays the login path for Moodle 4.5 and for sites that keep it. On
+  Moodle 5.3+, `moodle_core` is an alternative that needs no plugin. The roster sync is unchanged and
+  still reads through the web services.
 
 ### Q7. Navigation: opening a new tab from `primary_extend`
 
