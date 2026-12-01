@@ -57,7 +57,7 @@ def events_calendar(events: Iterable[Event], calendar_name: str = "Engage Events
             "CANCELLED"
             if event.status == Event.Status.CANCELLED
             else "TENTATIVE"
-            if event.status == Event.Status.DRAFT
+            if event.status in (Event.Status.DRAFT, Event.Status.PENDING_REVIEW)
             else "CONFIRMED",
         )
         calendar.add_component(item)

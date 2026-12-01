@@ -84,6 +84,7 @@ from engage.events.services import (
     active_calendar_feed_token,
     add_event_question,
     associate_event,
+    can_manage_event,
     cancel_event,
     cancel_event_series,
     cancel_registration,
@@ -892,7 +893,7 @@ class EventAttendanceCsvView(APIView):
             pk=event_id,
         )
         user = cast(User, request.user)
-        if not user.is_staff and not can_manage_organization(user, event.organization):
+        if not can_manage_event(user, event):
             raise PermissionDenied(
                 "You do not have permission to export attendance for this event."
             )

@@ -34,6 +34,7 @@ from engage.organizations.models import Follow, Membership, Organization
 from engage.organizations.services import (
     _is_staff,
     can_manage_organization,
+    officer_organization_ids,
     organization_is_visible_to,
 )
 from engage.secret_store import SecretStoreError
@@ -45,6 +46,7 @@ from .models import (
     CheckInAttempt,
     ContextEvent,
     Event,
+    EventHost,
     EventInterest,
     EventQuestion,
     EventSeries,
@@ -225,19 +227,25 @@ def _checkin_secret_bytes(event: Event) -> bytes:
         return b""
 
 
-def _enqueue_new_event_fanout(actor: User, event: Event) -> None:
+def _enqueue_new_event_fanout(actor: User, event: Event, *, once_per_series: bool = False) -> None:
     """Queue the new-event notice for the hosting club's members, for the background worker.
 
-    The job row commits with the publish, so the notice exists exactly when the event does.
+    The job row commits with the publish, so the notice exists exactly when the event does. The
+    dedupe key makes the notice go out once per event, however often it is published again.
 
     Args:
         actor: User who published the event. Left out of the notice.
         event: The newly published Event.
+        once_per_series: When True, a repeating event's dates share one notice, so members hear
+            about the series once, from the first date approved.
     """
+    dedupe_key = f"event-published:{event.pk}"
+    if once_per_series and event.series_id is not None:
+        dedupe_key = f"event-published:series:{event.series_id}"
     enqueue(
         NEW_EVENT_FANOUT_JOB,
         {"event_id": str(event.pk), "actor_id": str(actor.pk)},
-        dedupe_key=f"event-published:{event.pk}",
+        dedupe_key=dedupe_key,
     )
 
 
@@ -283,6 +291,17 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
             organization=organization, state=Membership.State.ACTIVE
         ).values("user_id")
     )
+    if event.audience == Event.Audience.CAMPUS:
+        # Members of a co-host club hear about campus events. A members-only event is visible to
+        # its hosting club's members alone, so co-host members are not told about it.
+        co_hosts = EventHost.objects.filter(
+            event=event, organization__status=Organization.Status.ACTIVE
+        ).values("organization_id")
+        audience |= Q(
+            pk__in=Membership.objects.filter(
+                organization_id__in=co_hosts, state=Membership.State.ACTIVE
+            ).values("user_id")
+        )
     if _followers_hear_about(event):
         audience |= Q(pk__in=Follow.objects.filter(organization=organization).values("user_id"))
     recipients = User.objects.filter(
@@ -418,19 +437,77 @@ def with_viewer_state(
     own = Registration.objects.filter(event=OuterRef("pk"), user=user)
     own_status = own.values("status")[:1]
     own_offer_expires = own.values("offer_expires_at")[:1]
-    officer = Membership.objects.filter(
-        organization=OuterRef("organization"),
-        user=user,
-        state=Membership.State.ACTIVE,
-        role=Membership.Role.OFFICER,
-    )
+    manages = Event.objects.filter(pk=OuterRef("pk")).filter(_manages_event_q(user))
     interested = EventInterest.objects.filter(event=OuterRef("pk"), user=user)
     return queryset.annotate(
         viewer_registration_status=Subquery(own_status),
         viewer_offer_expires_at=Subquery(own_offer_expires),
-        viewer_is_officer=Exists(officer),
+        viewer_is_officer=Exists(manages),
         viewer_is_interested=Exists(interested),
     )
+
+
+def approval_applies(audience: str, actor: User | AnonymousUser | object) -> bool:
+    """Decide whether an event that ``actor`` publishes with this audience waits for staff review.
+
+    Staff publishing always skips review. Otherwise ``ENGAGE_EVENT_APPROVAL`` decides: ``all``
+    reviews every event, ``campus_audience`` reviews campus events, and ``none`` reviews nothing.
+
+    Args:
+        audience: The audience the event will have when it is published.
+        actor: The user publishing the event.
+
+    Returns:
+        True when the publish must wait for a staff decision.
+    """
+    if _is_staff(actor):
+        return False
+    mode = settings.ENGAGE_EVENT_APPROVAL
+    if mode == "all":
+        return True
+    return mode == "campus_audience" and audience == Event.Audience.CAMPUS
+
+
+def _manages_event_q(user: User) -> Q:
+    """Filter for the events a user runs: their own clubs' events and events they co-host.
+
+    Args:
+        user: A signed-in user.
+
+    Returns:
+        A Q over Event rows. Co-hosted events count only while the co-host club is active.
+    """
+    officer_orgs = officer_organization_ids(user)
+    co_hosted = EventHost.objects.filter(
+        organization__status=Organization.Status.ACTIVE,
+        organization_id__in=officer_orgs,
+    ).values("event_id")
+    return Q(organization_id__in=officer_orgs) | Q(pk__in=co_hosted)
+
+
+def can_manage_event(user: User | AnonymousUser | object, event: Event) -> bool:
+    """Decide whether a user runs an event: edits it, checks people in and sees its roster.
+
+    Staff, and officers of the hosting club, may. So may officers of a club co-hosting the event.
+    Cancelling the event and changing its co-hosts stay with the hosting club, which the callers
+    check with ``can_manage_organization`` directly.
+
+    Args:
+        user: The requesting user.
+        event: The event.
+
+    Returns:
+        True when the user may manage the event.
+    """
+    if can_manage_organization(user, event.organization):
+        return True
+    if not isinstance(user, User):
+        return False
+    return EventHost.objects.filter(
+        event=event,
+        organization__status=Organization.Status.ACTIVE,
+        organization_id__in=officer_organization_ids(user),
+    ).exists()
 
 
 def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
@@ -450,7 +527,7 @@ def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
     if event.status != Event.Status.PUBLISHED:
         if not getattr(user, "is_authenticated", False):
             return False
-        if _is_staff(user) or can_manage_organization(user, event.organization):
+        if _is_staff(user) or can_manage_event(user, event):
             return True
         return (
             event.status == Event.Status.CANCELLED
@@ -520,9 +597,9 @@ def _require_event_manager(actor: User, event: Event) -> None:
         event: Target Event.
 
     Raises:
-        PermissionDenied: If user cannot manage the event's organization.
+        PermissionDenied: If the user does not run the event.
     """
-    if not can_manage_organization(actor, event.organization):
+    if not can_manage_event(actor, event):
         raise PermissionDenied("You cannot manage this event.")
 
 
@@ -629,13 +706,18 @@ def create_event(
     return event
 
 
-def _transition_status(locked: Event, actor: User, requested: str) -> None:
-    """Transition event lifecycle status enforcing draft -> published -> cancelled.
+def _transition_status(locked: Event, actor: User, requested: str, *, audience: str) -> None:
+    """Move an event through its lifecycle: draft, waiting for review, published, cancelled.
+
+    A publish from draft goes live, or waits for review when ``approval_applies``. Only staff can
+    publish an event that waits, and staff publishing skips review, so an officer's publish request
+    leaves a waiting event where it is until a reviewer decides. Published events can be cancelled.
 
     Args:
         locked: Locked Event instance.
         actor: Acting user.
         requested: Requested target status.
+        audience: The audience the event has once this save applies.
 
     Raises:
         ValidationError: If transition violates lifecycle sequence.
@@ -643,7 +725,14 @@ def _transition_status(locked: Event, actor: User, requested: str) -> None:
     if requested == locked.status:
         return
     if locked.status == Event.Status.DRAFT and requested == Event.Status.PUBLISHED:
-        locked.status = requested
+        if approval_applies(audience, actor):
+            locked.status = Event.Status.PENDING_REVIEW
+        else:
+            locked.status = Event.Status.PUBLISHED
+        return
+    if locked.status == Event.Status.PENDING_REVIEW and requested == Event.Status.PUBLISHED:
+        if _is_staff(actor):
+            locked.status = Event.Status.PUBLISHED
         return
     if locked.status == Event.Status.PUBLISHED and requested == Event.Status.CANCELLED:
         locked.status = requested
@@ -671,7 +760,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         ValidationError: If event is cancelled, organization is archived, or capacity negative.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
-    if not can_manage_organization(actor, locked.organization):
+    if not can_manage_event(actor, locked):
         raise PermissionDenied("You cannot edit this event.")
     if locked.status == Event.Status.CANCELLED:
         raise ValidationError("Cancelled events are immutable.")
@@ -679,15 +768,30 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     old_status = locked.status
     old_start = locked.starts_at
     requested_status = changes.pop("status", locked.status)
+    if requested_status == Event.Status.CANCELLED and not can_manage_organization(
+        actor, locked.organization
+    ):
+        raise PermissionDenied("Only the hosting club can cancel this event.")
     if (
         locked.organization.status != Organization.Status.ACTIVE
         and requested_status != Event.Status.CANCELLED
     ):
         raise ValidationError("Archived organizations cannot change events.")
-    _transition_status(locked, actor, str(requested_status))
-    if requested_status == Event.Status.CANCELLED:
+    new_audience = str(changes.get("audience", locked.audience))
+    if (
+        old_status == Event.Status.PUBLISHED
+        and locked.audience == Event.Audience.MEMBER
+        and new_audience == Event.Audience.CAMPUS
+        and approval_applies(Event.Audience.CAMPUS, actor)
+    ):
+        # An event published to members only was never reviewed as a campus event.
+        raise ValidationError(
+            {"audience": "Ask staff to review this event before it is opened to campus."}
+        )
+    _transition_status(locked, actor, str(requested_status), audience=new_audience)
+    if locked.status == Event.Status.CANCELLED:
         _cancel_active_registrations(actor, locked)
-    calendar_changed = requested_status != old_status
+    calendar_changed = locked.status != old_status
     schedule_or_place_changed = False
     for field, value in changes.items():
         if field in CALENDAR_FIELDS - {"status"}:
@@ -720,8 +824,12 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         # A larger capacity, or a waitlist turned on, can open seats. Promotion is a no-op when no
         # seat is free, so a capacity decrease never moves anyone off the waitlist.
         _promote_waitlist(locked)
-    if old_status == Event.Status.DRAFT and locked.status == Event.Status.PUBLISHED:
-        _enqueue_new_event_fanout(actor, locked)
+    if old_status in (Event.Status.DRAFT, Event.Status.PENDING_REVIEW) and (
+        locked.status == Event.Status.PUBLISHED
+    ):
+        _enqueue_new_event_fanout(
+            actor, locked, once_per_series=old_status == Event.Status.PENDING_REVIEW
+        )
     elif (
         schedule_or_place_changed
         and old_status == Event.Status.PUBLISHED
@@ -1378,9 +1486,7 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
     )
     if locked.status == Registration.Status.CANCELLED:
         return locked
-    if locked.user_id != getattr(actor, "pk", None) and not can_manage_organization(
-        actor, event.organization
-    ):
+    if locked.user_id != getattr(actor, "pk", None) and not can_manage_event(actor, event):
         raise PermissionDenied("You cannot cancel this registration.")
     if event.status == Event.Status.CANCELLED:
         raise ValidationError("Cancelled events cannot change registrations.")
@@ -2385,9 +2491,10 @@ def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
     """Return events the user may see.
 
     Published events follow audience and organization visibility. Cancelled events remain
-    visible to anyone registered for them. Drafts and cancelled events are visible to officers
-    of the hosting organization, and staff see every event of an active organization. Course
-    associations are discovery hints and never widen visibility.
+    visible to anyone registered for them. Drafts, events waiting for review and cancelled events
+    are visible only to the officers who run them: officers of the hosting club and of a co-host
+    club. Staff see every event of an active organization. Course associations are discovery hints
+    and never widen visibility.
 
     Args:
         user: The requesting user.
@@ -2408,9 +2515,6 @@ def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
     member_orgs = Membership.objects.filter(user=user_obj, state=Membership.State.ACTIVE).values(
         "organization"
     )
-    officer_orgs = Membership.objects.filter(
-        user=user_obj, state=Membership.State.ACTIVE, role=Membership.Role.OFFICER
-    ).values("organization")
     organization_visible = Q(organization__visibility=Organization.Visibility.LISTED) | Q(
         organization__in=member_orgs
     )
@@ -2419,11 +2523,12 @@ def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
     )
     registered = Q(pk__in=Registration.objects.filter(user=user_obj).values("event"))
     published = Q(status=Event.Status.PUBLISHED) | (Q(status=Event.Status.CANCELLED) & registered)
+    managed = _manages_event_q(user_obj) if user_obj is not None else Q(pk__in=[])
     return queryset.filter(
         (published & audience_visible & organization_visible)
-        | Q(
-            status__in=[Event.Status.DRAFT, Event.Status.CANCELLED],
-            organization__in=officer_orgs,
+        | (
+            Q(status__in=[Event.Status.DRAFT, Event.Status.PENDING_REVIEW, Event.Status.CANCELLED])
+            & managed
         )
     )
 
@@ -2728,7 +2833,10 @@ def _audience_for(organization: Organization, audience: str | None) -> str:
 
 
 def _new_occurrence(series: EventSeries, instant: datetime) -> Event:
-    """Build one occurrence row from the series template, published when the series is.
+    """Build one occurrence row from the series template, as the series was published.
+
+    A date of a series published under approval waits for review, so the background job cannot
+    publish it around the review.
 
     Args:
         series: The series, with ``organization`` and ``created_by`` available.
@@ -2737,7 +2845,12 @@ def _new_occurrence(series: EventSeries, instant: datetime) -> Event:
     Returns:
         The saved Event row.
     """
-    status = Event.Status.PUBLISHED if series.published_at else Event.Status.DRAFT
+    if series.published_at is None:
+        status = Event.Status.DRAFT
+    elif series.review_new_dates:
+        status = Event.Status.PENDING_REVIEW
+    else:
+        status = Event.Status.PUBLISHED
     return Event.objects.create(
         organization=series.organization,
         creator=series.created_by,
@@ -2925,10 +3038,10 @@ def _is_referenced(event: Event) -> bool:
 
 
 def _remove_draft(event: Event) -> bool:
-    """Delete a draft date that nobody has seen, unless a registration or LTI item points at it.
+    """Delete a date nobody has seen, unless a registration or LTI item points at it.
 
     Args:
-        event: A locked draft Event.
+        event: A locked draft or waiting-for-review Event.
 
     Returns:
         True when the row was deleted.
@@ -3078,16 +3191,18 @@ def publish_event_series(actor: User, series: EventSeries) -> EventSeries:
     if locked.published_at is not None:
         return locked
     now = timezone.now()
+    review = approval_applies(locked.audience, actor)
     locked.published_at = now
-    locked.save(update_fields=["published_at", "updated_at"])
+    locked.review_new_dates = review
+    locked.save(update_fields=["published_at", "review_new_dates", "updated_at"])
     count = Event.objects.filter(
         series=locked, status=Event.Status.DRAFT, starts_at__gt=now
     ).update(
-        status=Event.Status.PUBLISHED,
+        status=Event.Status.PENDING_REVIEW if review else Event.Status.PUBLISHED,
         calendar_sequence=models.F("calendar_sequence") + 1,
         updated_at=now,
     )
-    if count:
+    if count and not review:
         first = (
             Event.objects.select_related("organization")
             .filter(series=locked, status=Event.Status.PUBLISHED, starts_at__gt=now)
@@ -3100,7 +3215,7 @@ def publish_event_series(actor: User, series: EventSeries) -> EventSeries:
         "event_series.published",
         locked,
         actor,
-        {"title": locked.title, "occurrences": count},
+        {"title": locked.title, "occurrences": count, "review": review},
     )
     return locked
 
@@ -3351,6 +3466,7 @@ def split_event_series(
         waitlist_mode=locked.waitlist_mode,
         offer_hours=locked.offer_hours,
         published_at=locked.published_at,
+        review_new_dates=locked.review_new_dates,
     )
     new_series.save()
     new_instants = _series_instants(new_series, new_rule)
@@ -3420,9 +3536,10 @@ def cancel_event_series(
 ) -> EventSeries:
     """Cancel one date, this date and later ones, or the whole series.
 
-    Published dates are cancelled through ``cancel_event``, so registrants are notified. Draft dates
-    have no audience yet, so they are deleted. Dates that have started are never touched: "this and
-    following" refuses a date that has started, and "all" cancels only dates that have not started.
+    Published dates are cancelled through ``cancel_event``, so registrants are notified. Draft and
+    waiting dates have no audience yet, so they are deleted. Dates that have started are never
+    touched: "this and following" refuses a date that has started, and "all" cancels only dates
+    that have not started.
 
     Args:
         actor: Acting manager of the organization.
@@ -3471,7 +3588,7 @@ def cancel_event_series(
     cancelled = 0
     removed = 0
     for row in rows:
-        if row.status == Event.Status.DRAFT:
+        if row.status in (Event.Status.DRAFT, Event.Status.PENDING_REVIEW):
             if _remove_draft(row):
                 removed += 1
         else:

@@ -123,6 +123,26 @@ def _active_officer(user: User | AnonymousUser | object, organization: Organizat
     return _live_active_officers(organization).filter(user=user).exists()
 
 
+def officer_organization_ids(user: User) -> QuerySet[Any]:
+    """List the organizations where a user holds a live, active officer seat, as a subquery.
+
+    Erased and deactivated accounts are left out, as they are for every officer check.
+
+    Args:
+        user: The user whose officer seats are listed.
+
+    Returns:
+        A values queryset of organization ids, for use inside other filters.
+    """
+    return Membership.objects.filter(
+        user=user,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        user__is_active=True,
+        user__deleted_at__isnull=True,
+    ).values("organization_id")
+
+
 def can_manage_organization(
     user: User | AnonymousUser | object, organization: Organization
 ) -> bool:
