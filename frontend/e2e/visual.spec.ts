@@ -151,6 +151,8 @@ const SCREENS: Screen[] = [
       await expect(page.getByRole("heading", { name: "My activity", exact: true })).toBeVisible();
       await settle(page);
     },
+    // The feed token is random on every seed, so its URL is masked.
+    mask: (page) => [page.getByRole("region", { name: "Calendar" }).locator(".font-mono")],
   },
   {
     name: "new-club",

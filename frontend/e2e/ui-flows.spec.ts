@@ -208,21 +208,17 @@ test.describe("Engage E2E Automation Suite", () => {
     await expect(page.getByText("482913", { exact: true })).toHaveCount(0);
   });
 
-  test("Flow 9: Calendar Subscription & Token Rotation", async ({ page }) => {
+  test("Flow 9: Calendar link is shown and reset", async ({ page }) => {
     await page.goto("/login?next=/me");
     await page.getByRole("link", { name: /Sign in with Campus edX/i }).click();
     await page.getByRole("button", { name: "Sign In as Learner" }).click();
 
     await expect(page.getByRole("heading", { name: "My activity", exact: true })).toBeVisible();
 
-    // The server keeps only a hash of the feed token, so the feed URL appears on subscribing.
-    await page.getByRole("button", { name: /Subscribe to calendar/i }).click();
-
-    // Verify feed URL format
+    // The seeded learner already holds a link, and the server returns its URL.
     const feedUrlElement = page.getByRole("region", { name: "Calendar" }).locator(".font-mono");
-    await expect(feedUrlElement).toBeVisible();
+    await expect(feedUrlElement).toContainText(".ics?token=");
     const feedUrl = await feedUrlElement.textContent();
-    expect(feedUrl).toContain(".ics?token=");
 
     // Reset the link
     const rotateBtn = page.getByRole("button", { name: /Reset link/ });
