@@ -12,6 +12,7 @@ import { useBrand } from "../../hooks/useBrand";
 import { NavTabs } from "../common/Tabs";
 import { CourseBar } from "./CourseBar";
 import { ManageMenu } from "./ManageMenu";
+import { NotificationBell } from "./NotificationBell";
 import { UserMenu } from "./UserMenu";
 
 /**
@@ -24,7 +25,7 @@ import { UserMenu } from "./UserMenu";
  */
 export const Header: React.FC = () => {
   const contextId = useCourseContext();
-  const { contexts } = useAuth();
+  const { contexts, user } = useAuth();
   const course = contextId ? contexts.find((c) => c.id === contextId) : undefined;
 
   const brand = useBrand();
@@ -60,6 +61,7 @@ export const Header: React.FC = () => {
             )}
           </Link>
           <div className="flex items-center gap-2">
+            {user && <NotificationBell />}
             <ManageMenu />
             <UserMenu />
           </div>

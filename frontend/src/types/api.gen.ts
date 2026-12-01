@@ -691,6 +691,87 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/me/notification-preferences/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List every notification kind with its effective channels.
+     *
+     *     Args:
+     *         request: The incoming request.
+     *
+     *     Returns:
+     *         Response with the ``preferences`` table.
+     */
+    get: operations["me_notification_preferences_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * @description Change one or more channels and return the full table.
+     *
+     *     Args:
+     *         request: The incoming request with a ``preferences`` list of changes.
+     *
+     *     Returns:
+     *         Response with the updated ``preferences`` table.
+     *
+     *     Raises:
+     *         ValidationError: If a change turns off a transactional email.
+     */
+    patch: operations["me_notification_preferences_partial_update"];
+    trace?: never;
+  };
+  "/api/v1/me/notifications/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Paginated in-app notifications for the signed-in learner, newest first. */
+    get: operations["me_notifications_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/me/notifications/read/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Mark the given ids, or every unread notification, as read.
+     *
+     *     Ids that belong to other users are ignored.
+     *
+     *     Args:
+     *         request: The incoming request with ``ids`` or ``all``.
+     *
+     *     Returns:
+     *         Response with the number of notifications updated.
+     */
+    post: operations["me_notifications_read_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me/preferences/": {
     parameters: {
       query?: never;
@@ -1644,6 +1725,65 @@ export interface components {
       registrations: components["schemas"]["Registration"][];
       attendances: components["schemas"]["Attendance"][];
     };
+    /** @description Read-only in-app notification row for the inbox. */
+    Notification: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly kind: components["schemas"]["NotificationKindEnum"];
+      readonly title: string;
+      readonly body: string;
+      readonly url: string;
+      /** Format: date-time */
+      readonly read_at: string | null;
+      /** Format: date-time */
+      readonly created_at: string;
+    };
+    /**
+     * @description * `membership_update` - Club membership changes
+     *     * `officer_appointed` - Officer appointments
+     *     * `event_updated` - Time or place changes to events you are going to
+     *     * `event_cancelled` - Event cancellations
+     *     * `registration_confirmed` - Event registration confirmations
+     *     * `registration_cancelled` - Event registration cancellations
+     *     * `reminder_24h` - Reminders one day before an event
+     *     * `reminder_1h` - Reminders one hour before an event
+     *     * `new_event` - New events from clubs you belong to
+     * @enum {string}
+     */
+    NotificationKindEnum:
+      | "membership_update"
+      | "officer_appointed"
+      | "event_updated"
+      | "event_cancelled"
+      | "registration_confirmed"
+      | "registration_cancelled"
+      | "reminder_24h"
+      | "reminder_1h"
+      | "new_event";
+    /** @description One kind's channel settings as shown in the preferences table. */
+    NotificationPreference: {
+      readonly kind: components["schemas"]["NotificationKindEnum"];
+      readonly title: string;
+      readonly transactional: boolean;
+      readonly email: boolean;
+      readonly in_app: boolean;
+    };
+    /** @description One requested channel change. At least one of email or in_app must be given. */
+    NotificationPreferenceChange: {
+      kind: components["schemas"]["NotificationKindEnum"];
+      email?: boolean;
+      in_app?: boolean;
+    };
+    /** @description Full preference table returned by GET and PATCH. */
+    NotificationPreferencesResponse: {
+      preferences: components["schemas"]["NotificationPreference"][];
+    };
+    /** @description Body of a mark-as-read POST: either ``ids`` or ``all``, never both. */
+    NotificationRead: {
+      ids?: string[];
+      /** @default false */
+      all: boolean;
+    };
     /**
      * @description * `academic` - Academic
      *     * `engineering_tech` - Engineering & Tech
@@ -1882,6 +2022,21 @@ export interface components {
       previous?: string | null;
       results: components["schemas"]["Membership"][];
     };
+    PaginatedNotificationList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["Notification"][];
+    };
     PaginatedOrganizationListList: {
       /** @example 123 */
       count: number;
@@ -1914,6 +2069,10 @@ export interface components {
       location?: string;
       /** Format: int64 */
       capacity?: number | null;
+    };
+    /** @description Body of a preferences PATCH: a list of channel changes. */
+    PatchedNotificationPreferenceUpdate: {
+      preferences?: components["schemas"]["NotificationPreferenceChange"][];
     };
     /** @description Serializer for creating and updating organization profile data. */
     PatchedOrganizationWrite: {
@@ -2816,6 +2975,105 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MyInvolvement"];
+        };
+      };
+    };
+  };
+  me_notification_preferences_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationPreferencesResponse"];
+        };
+      };
+    };
+  };
+  me_notification_preferences_partial_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedNotificationPreferenceUpdate"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedNotificationPreferenceUpdate"];
+        "multipart/form-data": components["schemas"]["PatchedNotificationPreferenceUpdate"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NotificationPreferencesResponse"];
+        };
+      };
+    };
+  };
+  me_notifications_list: {
+    parameters: {
+      query?: {
+        /** @description Which field to use when ordering the results. */
+        ordering?: string;
+        /** @description A page number within the paginated result set. */
+        page?: number;
+        /** @description A search term. */
+        search?: string;
+        /** @description Set to 1 to list only unread notifications. */
+        unread?: boolean;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedNotificationList"];
+        };
+      };
+    };
+  };
+  me_notifications_read_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["NotificationRead"];
+        "application/x-www-form-urlencoded": components["schemas"]["NotificationRead"];
+        "multipart/form-data": components["schemas"]["NotificationRead"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
         };
       };
     };

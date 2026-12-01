@@ -330,6 +330,32 @@ export type Recommendation = components["schemas"]["Recommendation"];
 export type UserPreferences = components["schemas"]["UserPreferences"];
 
 /**
+ * Notification kinds, shared by the inbox, email and the preferences table.
+ */
+export type NotificationKind = components["schemas"]["NotificationKindEnum"];
+
+/**
+ * One in-app notification in the learner's inbox (GET /api/v1/me/notifications/).
+ */
+export type AppNotification = components["schemas"]["Notification"];
+
+/**
+ * One kind's channel settings in the preferences table. `transactional` kinds always email.
+ */
+export type NotificationPreference = components["schemas"]["NotificationPreference"];
+
+/**
+ * Full preference table returned by GET and PATCH /api/v1/me/notification-preferences/.
+ */
+export type NotificationPreferencesResponse =
+  components["schemas"]["NotificationPreferencesResponse"];
+
+/**
+ * One requested channel change in a preferences PATCH.
+ */
+export type NotificationPreferenceChange = components["schemas"]["NotificationPreferenceChange"];
+
+/**
  * Per-event attendance counts for a course space (GET /api/v1/courses/{id}/attendance-summary/).
  */
 export type CourseAttendanceSummary = components["schemas"]["CourseAttendanceSummary"];

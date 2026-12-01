@@ -3,6 +3,7 @@
  */
 
 import type {
+  AppNotification,
   Attendance,
   AuditEvent,
   CalendarTokenResponse,
@@ -19,6 +20,8 @@ import type {
   LoginProvider,
   Membership,
   MyInvolvementData,
+  NotificationPreferenceChange,
+  NotificationPreferencesResponse,
   Organization,
   OrganizationCategory,
   OrganizationWrite,
@@ -649,6 +652,39 @@ export const api = {
         method: "PATCH",
         body: JSON.stringify(data),
       });
+    },
+  },
+
+  /**
+   * In-app notification inbox and per-kind channel preferences for the signed-in learner.
+   */
+  notifications: {
+    list: async (
+      options: { unreadOnly?: boolean } = {},
+    ): Promise<PaginatedResponse<AppNotification>> => {
+      const qs = options.unreadOnly ? "?unread=1" : "";
+      return request<PaginatedResponse<AppNotification>>(`/api/v1/me/notifications/${qs}`);
+    },
+    /** Marks the given notification ids as read, or every unread one when `target` is "all". */
+    markRead: async (target: { ids: string[] } | "all"): Promise<{ updated: number }> => {
+      const body = target === "all" ? { all: true } : { ids: target.ids };
+      return request<{ updated: number }>("/api/v1/me/notifications/read/", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    },
+    preferences: {
+      get: async (): Promise<NotificationPreferencesResponse> => {
+        return request<NotificationPreferencesResponse>("/api/v1/me/notification-preferences/");
+      },
+      update: async (
+        preferences: NotificationPreferenceChange[],
+      ): Promise<NotificationPreferencesResponse> => {
+        return request<NotificationPreferencesResponse>("/api/v1/me/notification-preferences/", {
+          method: "PATCH",
+          body: JSON.stringify({ preferences }),
+        });
+      },
     },
   },
 

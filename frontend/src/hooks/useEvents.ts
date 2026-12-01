@@ -124,6 +124,8 @@ export function useRsvpEvent() {
   return useMutation({
     mutationFn: (eventId: string) => api.events.rsvp(eventId),
     onSuccess: () => {
+      // RSVP and cancel write inbox rows, so the header bell count is refreshed now.
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
       queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
@@ -144,6 +146,8 @@ export function useCancelRsvpEvent() {
   return useMutation({
     mutationFn: (eventId: string) => api.events.cancelRsvp(eventId),
     onSuccess: () => {
+      // RSVP and cancel write inbox rows, so the header bell count is refreshed now.
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["events"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
       queryClient.invalidateQueries({ queryKey: ["organizations", "audit-events"] });
