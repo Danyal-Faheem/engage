@@ -13,6 +13,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import {
+  useFollowOrganization,
   useJoinOrganization,
   useLeaveOrganization,
   useOrganization,
@@ -80,6 +81,7 @@ export const ClubProfileView: React.FC = () => {
 
   const joinMutation = useJoinOrganization();
   const leaveMutation = useLeaveOrganization();
+  const followMutation = useFollowOrganization();
   const updateMemberStatusMutation = useUpdateMemberStatus();
 
   const isMember = Boolean(organization?.is_member);
@@ -163,6 +165,9 @@ export const ClubProfileView: React.FC = () => {
     : organizationCategoryLabel(organization.category);
   const canJoin =
     !isCourseSpace && !isMember && !isPendingApproval && organization.status !== "archived";
+  // Following is for students who are not members. A course space has no follow.
+  const canFollow = !isCourseSpace && !isMember && organization.status !== "archived";
+  const isFollowing = Boolean(organization.is_following);
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
@@ -220,6 +225,16 @@ export const ClubProfileView: React.FC = () => {
               Join club
             </Button>
           )}
+          {canFollow && (
+            <Button
+              variant={isFollowing ? "secondary" : "outline"}
+              aria-pressed={isFollowing}
+              isLoading={followMutation.isPending}
+              onClick={() => followMutation.mutate({ id: organization.id, follow: !isFollowing })}
+            >
+              {isFollowing ? "Following" : "Follow"}
+            </Button>
+          )}
           {isPendingApproval && (
             <>
               <StatusBadge status="request_pending" />
@@ -241,7 +256,7 @@ export const ClubProfileView: React.FC = () => {
             </>
           )}
         </div>
-        {(joinMutation.isError || leaveMutation.isError) && (
+        {(joinMutation.isError || leaveMutation.isError || followMutation.isError) && (
           <p role="alert" className="text-small text-danger-text">
             That did not go through. Try again.
           </p>
