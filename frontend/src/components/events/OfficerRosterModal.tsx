@@ -1,4 +1,4 @@
-import { Ban, Check, CheckCircle2, Copy, Download, RotateCcw } from "lucide-react";
+import { Ban, Check, CheckCircle2, Copy, Download, RotateCcw, UserMinus } from "lucide-react";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -6,11 +6,13 @@ import {
   useEventAttendances,
   useEventRegistrations,
   useManagerCheckIn,
+  useRemoveRegistration,
   useUpdateAttendance,
 } from "../../hooks/useEvents";
-import { fetchAttendanceCsv } from "../../lib/api";
+import { fetchAttendanceCsv, requestErrorMessage } from "../../lib/api";
 import { CHECKIN_PIN_LENGTH } from "../../lib/checkin";
 import { saveBlob } from "../../lib/download";
+import { ordinal } from "../../lib/waitlist";
 import type { Attendance, CampusEvent, Registration } from "../../types";
 import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
@@ -19,6 +21,7 @@ import { DataTable, type DataTableColumn } from "../common/DataTable";
 import { Modal } from "../common/Modal";
 import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
+import { Tabs, tabPanelProps } from "../common/Tabs";
 
 export interface OfficerRosterModalProps {
   event: CampusEvent | null;
@@ -32,6 +35,9 @@ interface RosterRow {
   attendance: Attendance | undefined;
   name: string;
 }
+
+/** The roster's two tabs: people with a seat, and the waitlist in queue order. */
+type RosterTab = "registered" | "waitlist";
 
 /**
  * Officer roster dialog: the check-in code, a CSV download, and a compact sortable table of
@@ -49,6 +55,9 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
   const [isDownloadingCsv, setIsDownloadingCsv] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [rosterTab, setRosterTab] = useState<RosterTab>("registered");
+  const [waitlistActionId, setWaitlistActionId] = useState<string | null>(null);
+  const [waitlistError, setWaitlistError] = useState<string | null>(null);
   const eventId = event?.id ?? null;
   const prevEventIdRef = useRef<string | null>(eventId);
 
@@ -65,8 +74,14 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
   const { data: attendances, isLoading: isLoadingAttendances } = useEventAttendances(
     event?.id ?? null,
   );
+  // The waitlist is only fetched while the roster is open; the registrations above are not.
+  const { data: waitlisted, isLoading: isLoadingWaitlist } = useEventRegistrations(
+    isOpen ? (event?.id ?? null) : null,
+    "waitlisted",
+  );
 
   const managerCheckInMutation = useManagerCheckIn();
+  const removeRegistrationMutation = useRemoveRegistration();
   const updateAttendanceMutation = useUpdateAttendance();
 
   if (!event) return null;
@@ -118,6 +133,34 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
     );
   };
 
+  const handleWaitlistCheckIn = (attendee: Registration) => {
+    setWaitlistError(null);
+    setWaitlistActionId(attendee.id);
+    managerCheckInMutation.mutate(
+      {
+        eventId: event.id,
+        userId: attendee.user.id,
+        registrationId: attendee.id,
+      },
+      {
+        onError: (error) => setWaitlistError(requestErrorMessage(error)),
+        onSettled: () => setWaitlistActionId(null),
+      },
+    );
+  };
+
+  const handleRemoveFromWaitlist = (attendee: Registration) => {
+    setWaitlistError(null);
+    setWaitlistActionId(attendee.id);
+    removeRegistrationMutation.mutate(
+      { eventId: event.id, registrationId: attendee.id },
+      {
+        onError: (error) => setWaitlistError(requestErrorMessage(error)),
+        onSettled: () => setWaitlistActionId(null),
+      },
+    );
+  };
+
   const handleUpdateAttendance = (
     attendee: Registration,
     attendanceId: string,
@@ -140,11 +183,76 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
 
   const isLoading = isLoadingAttendees || isLoadingAttendances;
 
-  const rows: RosterRow[] = (attendees ?? []).map((attendee) => ({
+  // The API returns every registration when no status is given, so waitlisted people (who are not
+  // seated) are listed on the Waitlist tab instead of here.
+  const registeredAttendees = (attendees ?? []).filter(
+    (attendee) => attendee.status !== "waitlisted",
+  );
+  const waitlistRows = waitlisted ?? [];
+  const rows: RosterRow[] = registeredAttendees.map((attendee) => ({
     attendee,
     attendance: attendanceMap.get(attendee.id) ?? attendanceMap.get(attendee.user.id),
     name: attendee.user.display_name || "Campus attendee",
   }));
+
+  const waitlistColumns: DataTableColumn<Registration>[] = [
+    {
+      key: "place",
+      header: "Place",
+      cell: (row) => (
+        <span className="tabular-nums">
+          {row.waitlist_position === null ? "-" : ordinal(row.waitlist_position)}
+        </span>
+      ),
+    },
+    {
+      key: "name",
+      header: "Attendee",
+      rowHeader: true,
+      cell: (row) => row.user.display_name || "Campus attendee",
+    },
+    {
+      key: "joined",
+      header: "Joined",
+      cell: (row) =>
+        new Date(row.registered_at).toLocaleString(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      isAction: true,
+      cell: (row) => {
+        const name = row.user.display_name || "Campus attendee";
+        return (
+          <div className="flex justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              isLoading={managerCheckInMutation.isPending && waitlistActionId === row.id}
+              onClick={() => handleWaitlistCheckIn(row)}
+              aria-label={`Check in ${name}`}
+            >
+              <CheckCircle2 className="size-4" aria-hidden="true" />
+              Check in
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              isLoading={removeRegistrationMutation.isPending && waitlistActionId === row.id}
+              onClick={() => handleRemoveFromWaitlist(row)}
+              aria-label={`Remove ${name} from the waitlist`}
+            >
+              <UserMinus className="size-4" aria-hidden="true" />
+              Remove
+            </Button>
+          </div>
+        );
+      },
+    },
+  ];
 
   const columns: DataTableColumn<RosterRow>[] = [
     {
@@ -285,54 +393,109 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
         </div>
 
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-subheading text-text">
-              Registered ({attendees?.length ?? event.active_registrations_count})
-            </h4>
-            <Button
-              variant="outline"
-              size="sm"
-              isLoading={isDownloadingCsv}
-              onClick={handleDownloadCsv}
-            >
-              <Download className="size-4" aria-hidden="true" />
-              Download attendance (CSV)
-            </Button>
-          </div>
+          <Tabs
+            label="Roster"
+            idPrefix="roster"
+            tabs={[
+              { id: "registered", label: "Registered" },
+              { id: "waitlist", label: `Waitlist (${waitlisted?.length ?? event.waitlist_count})` },
+            ]}
+            value={rosterTab}
+            onChange={(id) => setRosterTab(id as RosterTab)}
+          />
 
-          {downloadError && (
-            <Alert
-              variant="danger"
-              action={
+          {rosterTab === "registered" ? (
+            <div {...tabPanelProps("roster", "registered")} className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-subheading text-text">
+                  Registered (
+                  {attendees ? registeredAttendees.length : event.active_registrations_count})
+                </h4>
                 <Button
-                  variant="tertiary"
+                  variant="outline"
                   size="sm"
-                  onClick={() => setDownloadError(null)}
-                  aria-label="Dismiss download error"
+                  isLoading={isDownloadingCsv}
+                  onClick={handleDownloadCsv}
                 >
-                  Dismiss
+                  <Download className="size-4" aria-hidden="true" />
+                  Download attendance (CSV)
                 </Button>
-              }
-            >
-              {downloadError}
-            </Alert>
-          )}
+              </div>
 
-          {isLoading ? (
-            <div className="space-y-2">
-              <Skeleton className="h-11 w-full" />
-              <Skeleton className="h-11 w-full" />
-              <Skeleton className="h-11 w-full" />
+              {downloadError && (
+                <Alert
+                  variant="danger"
+                  action={
+                    <Button
+                      variant="tertiary"
+                      size="sm"
+                      onClick={() => setDownloadError(null)}
+                      aria-label="Dismiss download error"
+                    >
+                      Dismiss
+                    </Button>
+                  }
+                >
+                  {downloadError}
+                </Alert>
+              )}
+
+              {isLoading ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                </div>
+              ) : (
+                <DataTable
+                  caption={`Registered attendees for ${event.title}`}
+                  hideCaption
+                  columns={columns}
+                  rows={rows}
+                  rowKey={(row) => row.attendee.id}
+                  empty="No one has registered for this event yet."
+                />
+              )}
             </div>
           ) : (
-            <DataTable
-              caption={`Registered attendees for ${event.title}`}
-              hideCaption
-              columns={columns}
-              rows={rows}
-              rowKey={(row) => row.attendee.id}
-              empty="No one has registered for this event yet."
-            />
+            <div {...tabPanelProps("roster", "waitlist")} className="space-y-3">
+              <p className="text-small text-muted">
+                People are listed in the order they joined. Check in seats someone when a spot is
+                free.
+              </p>
+              {waitlistError && (
+                <Alert
+                  variant="danger"
+                  action={
+                    <Button
+                      variant="tertiary"
+                      size="sm"
+                      onClick={() => setWaitlistError(null)}
+                      aria-label="Dismiss check-in error"
+                    >
+                      Dismiss
+                    </Button>
+                  }
+                >
+                  {waitlistError}
+                </Alert>
+              )}
+              {isLoadingWaitlist ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                </div>
+              ) : (
+                <DataTable
+                  caption={`Waitlist for ${event.title}`}
+                  hideCaption
+                  columns={waitlistColumns}
+                  rows={waitlistRows}
+                  rowKey={(row) => row.id}
+                  empty="Nobody is on the waitlist."
+                />
+              )}
+            </div>
           )}
         </div>
       </div>
