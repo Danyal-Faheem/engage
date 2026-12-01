@@ -13,6 +13,7 @@ package actually ran, so a path leak cannot turn the check into HEAD against HEA
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import os
@@ -141,6 +142,10 @@ def _child_env(database_url: str) -> dict[str, str]:
         DJANGO_SECRET_KEY="upgrade-check-only-secret",
         ENGAGE_ALLOW_INSECURE_DEV="1",
     )
+    # The upgrade encrypts the seeded event check-in PINs, so the working tree needs a usable key.
+    # Use the caller's key when one is set; otherwise a throwaway Fernet key for this run only.
+    if not env.get("ENGAGE_SECRETS_KEY"):
+        env["ENGAGE_SECRETS_KEY"] = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
     return env
 
 
