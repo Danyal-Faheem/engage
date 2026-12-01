@@ -5,6 +5,7 @@
 
 import { ExternalLink, Globe, Mail } from "lucide-react";
 import type React from "react";
+import { termEndLabel } from "../../lib/officerPositions";
 import { safeHttpUrl } from "../../lib/url";
 import type { Organization, PublicMember } from "../../types";
 import { EmptyState } from "../common/EmptyState";
@@ -18,6 +19,8 @@ export interface ClubOverviewProps {
   /** Officers to list, or null when the viewer may not see the roster (course spaces). */
   officers: PublicMember[] | null;
   isLoadingOfficers: boolean;
+  /** Show when each officer's seat ends. Only officers and campus staff see this. */
+  showTermEnd?: boolean;
 }
 
 /**
@@ -30,6 +33,7 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
   organization,
   officers,
   isLoadingOfficers,
+  showTermEnd = false,
 }) => {
   const isCourseSpace = organization.kind === "course_space";
   const safeWebsiteUrl = safeHttpUrl(organization.website_url);
@@ -101,6 +105,11 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
                   <span className="text-small text-muted">
                     {officer.officer_title || "Officer"}
                   </span>
+                  {showTermEnd && termEndLabel(officer.term_ends_on) && (
+                    <span className="text-small text-muted">
+                      {termEndLabel(officer.term_ends_on)}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

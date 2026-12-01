@@ -31,6 +31,9 @@ import type {
   MyInvolvementData,
   NotificationPreferenceChange,
   NotificationPreferencesResponse,
+  OfficerPosition,
+  OfficerPositionEdit,
+  OfficerPositionWrite,
   Organization,
   OrganizationCategory,
   OrganizationUpdate,
@@ -486,6 +489,65 @@ export const api = {
         `/api/v1/organizations/${idOrSlug}/announcements/${announcementId}/remove/`,
         { method: "POST" },
       );
+    },
+
+    /**
+     * Lists a club's officer positions with their handover notes. Officers and campus staff only.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @returns Positions in display order, each flagged when the caller holds it.
+     */
+    getOfficerPositions: async (idOrSlug: string): Promise<OfficerPosition[]> => {
+      return request<OfficerPosition[]>(`/api/v1/organizations/${idOrSlug}/positions/`);
+    },
+
+    /**
+     * Adds an officer position to a club. Campus staff only.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param data - Title and optional order, primary-contact flag and handover notes.
+     * @returns The new position.
+     */
+    createOfficerPosition: async (
+      idOrSlug: string,
+      data: OfficerPositionWrite,
+    ): Promise<OfficerPosition> => {
+      return request<OfficerPosition>(`/api/v1/organizations/${idOrSlug}/positions/`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
+    /**
+     * Changes a position. Campus staff may change any field; an officer may change only the
+     * handover notes of a position they hold or any other position of the club.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param positionId - Position UUID.
+     * @param data - The fields to change.
+     * @returns The updated position.
+     */
+    updateOfficerPosition: async (
+      idOrSlug: string,
+      positionId: string,
+      data: OfficerPositionEdit,
+    ): Promise<OfficerPosition> => {
+      return request<OfficerPosition>(
+        `/api/v1/organizations/${idOrSlug}/positions/${positionId}/`,
+        { method: "PATCH", body: JSON.stringify(data) },
+      );
+    },
+
+    /**
+     * Deletes a position that no officer holds. Campus staff only.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param positionId - Position UUID.
+     */
+    deleteOfficerPosition: async (idOrSlug: string, positionId: string): Promise<void> => {
+      await request<void>(`/api/v1/organizations/${idOrSlug}/positions/${positionId}/`, {
+        method: "DELETE",
+      });
     },
 
     join: async (idOrSlug: string): Promise<Membership> => {

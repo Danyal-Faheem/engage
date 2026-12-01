@@ -203,6 +203,15 @@ export type AnnouncementWrite = components["schemas"]["AnnouncementWrite"];
 /** Who an update is for: every member, or officers only. */
 export type AnnouncementAudience = components["schemas"]["AnnouncementAudienceEnum"];
 
+/** An officer position of a club, with its handover notes, as the API returns it. */
+export type OfficerPosition = components["schemas"]["OfficerPosition"];
+
+/** Fields that add an officer position. Only campus staff may add one. */
+export type OfficerPositionWrite = components["schemas"]["OfficerPositionWrite"];
+
+/** Fields that change an officer position. Every field is optional. */
+export type OfficerPositionEdit = components["schemas"]["PatchedOfficerPositionEdit"];
+
 /** Fields that an author may change after posting. The audience is fixed at posting. */
 export interface AnnouncementEdit {
   /** New title, if it changes. */
@@ -217,6 +226,8 @@ export interface PublicMember {
   display_name?: string;
   role: MembershipRole;
   officer_title?: string;
+  /** Last day of the officer's seat, or null when the seat has no end. Date only (YYYY-MM-DD). */
+  term_ends_on?: string | null;
   created_at: string;
   state?: MembershipState;
   user?: UserMe;

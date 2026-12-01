@@ -42,6 +42,7 @@ import { ClubUpdates } from "./ClubUpdates";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents } from "./CourseSpaceSections";
 import { getMemberUserId } from "./memberName";
+import { OfficerPositionsPanel } from "./OfficerPositionsPanel";
 
 type ClubTab = "overview" | "events" | "members" | "requests";
 
@@ -279,6 +280,7 @@ export const ClubProfileView: React.FC = () => {
               <ClubUpdates organization={organization} canManage={canManage} />
             )}
             <ClubOverview
+              showTermEnd={canManage}
               organization={organization}
               officers={rosterVisible ? officers : null}
               isLoadingOfficers={isLoadingMembers}
@@ -302,6 +304,7 @@ export const ClubProfileView: React.FC = () => {
               updatingId={updateMemberStatusMutation.isPending ? updatingMemberId : null}
               onUpdate={handleUpdateMember}
             />
+            {canManage && <OfficerPositionsPanel organization={organization} isStaff={isStaff} />}
             {canManage && <ClubActivityPanel key={organization.id} orgId={organization.id} />}
           </div>
         )}
