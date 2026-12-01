@@ -10,6 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
+from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
 from engage.jobs.services import run_pending_jobs
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
@@ -269,3 +270,21 @@ def test_mark_all_read_while_hidden_leaves_the_hidden_row_unread(
 
     restore_hidden_announcement(staff, announcement)
     assert Notification.objects.get(user=member, announcement=announcement).read_at is None
+
+
+@pytest.mark.django_db
+def test_erasing_a_member_removes_their_held_email_so_a_restore_cannot_send_it(
+    officer: User, staff: User, member: User, club: Organization
+) -> None:
+    announcement = _post(officer, club)
+    run_pending_jobs()
+    address = member.email
+    hide_announcement_pending_review(announcement, open_reports=3)
+    assert OutboundEmail.objects.filter(user=member, status=OutboundEmail.Status.HELD).exists()
+
+    erase_user(member, requested_by=staff)
+    restore_hidden_announcement(staff, announcement)
+    run_pending_jobs()
+
+    assert not OutboundEmail.objects.filter(user=member).exists()
+    assert not OutboundEmail.objects.filter(to=address).exists()
