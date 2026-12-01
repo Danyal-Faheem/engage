@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   enableDevicePush,
+  forgetThisDevice,
   type PushEnvironment,
   PushPermissionDeniedError,
   pushSupportFor,
@@ -214,5 +215,21 @@ describe("thisDeviceIsOn", () => {
         throw new Error("offline");
       }),
     ).resolves.toBe(false);
+  });
+});
+
+describe("forgetThisDevice", () => {
+  it("unsubscribes the browser without telling the server", async () => {
+    const existing = subscription("https://fcm.googleapis.com/fcm/send/device");
+    stubServiceWorker(existing);
+    await forgetThisDevice();
+    expect(existing.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing on a device without a subscription, or where push cannot be read", async () => {
+    stubServiceWorker(null);
+    await expect(forgetThisDevice()).resolves.toBeUndefined();
+    vi.stubGlobal("navigator", { userAgent: DESKTOP_CHROME });
+    await expect(forgetThisDevice()).resolves.toBeUndefined();
   });
 });

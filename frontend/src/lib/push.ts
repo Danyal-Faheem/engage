@@ -203,6 +203,20 @@ export async function thisDeviceIsOn(
 }
 
 /**
+ * Drops this browser's push subscription without telling the server. Used when the session is
+ * anonymous. The server row then goes on its own: the next push to the endpoint gets 410. Best
+ * effort: a page that cannot read its subscription has nothing to drop.
+ */
+export async function forgetThisDevice(): Promise<void> {
+  try {
+    const subscription = await currentSubscription();
+    await subscription?.unsubscribe();
+  } catch {
+    // Push is unavailable on this page, so there is no subscription to drop.
+  }
+}
+
+/**
  * Removes this device's subscription. The browser is always unsubscribed, even when the server
  * call fails: a device left subscribed would keep showing alerts to the next learner. A row the
  * server keeps is harmless, because the push service then answers 410 and the row is deleted.
