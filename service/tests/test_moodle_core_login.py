@@ -13,18 +13,23 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
 import pytest
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test import Client
+from django.urls import reverse
 
 from engage.identity.adapters import MoodleCoreOAuthAdapter, MoodleCoreOAuthError, get_adapter
 from engage.identity.adapters.base import Profile
 from engage.identity.adapters.moodle_core import PREFERENCES_PATH, SCOPE, TOKEN_PATH
-from engage.identity.models import LoginProvider
+from engage.identity.models import LoginProvider, OAuthAttempt, ProviderAccount
+from engage.identity.services import resolve_provider_user
 
 BASE = "https://moodle.example.edu"
 CLIENT_ID = "3ffc2e0afc3af53187759b7edac1036a"
@@ -359,3 +364,52 @@ def test_launch_subject_is_verified_only_when_it_matches(provider: LoginProvider
     pending = type("Pending", (), {"subject": "4"})()
     assert adapter.verify_launch_subject(Profile("4", "", None, ""), pending) == "verified"  # type: ignore[arg-type]
     assert adapter.verify_launch_subject(Profile("5", "", None, ""), pending) == "mismatch"  # type: ignore[arg-type]
+
+
+def test_two_learners_and_a_repeat_sign_in_resolve_to_separate_accounts(
+    provider: LoginProvider,
+) -> None:
+    """Profiles without a name or email must not collide on the identity service."""
+    users = []
+    for user_id in (4, 5, 4):
+        fake = FakeCore(user_id=user_id)
+        with patch("engage.identity.adapters.moodle_core._http", side_effect=fake):
+            profile = _exchange(MoodleCoreOAuthAdapter(provider))
+        users.append(resolve_provider_user(provider, profile))
+    assert users[0].pk != users[1].pk
+    assert users[2].pk == users[0].pk
+    assert ProviderAccount.objects.filter(provider=provider).count() == 2
+
+
+def _sign_in(provider: LoginProvider, user_id: int) -> Client:
+    """Run the real login and callback views for one learner, in a fresh browser session."""
+    state = uuid.uuid4().hex
+    client = Client()
+    client.get(reverse("identity:login", kwargs={"provider_id": provider.id}))
+    session_key = client.session.session_key
+    assert session_key is not None
+    OAuthAttempt.objects.create(
+        provider=provider,
+        state_hash=hashlib.sha256(state.encode()).hexdigest(),
+        code_verifier=VERIFIER,
+        session_binding=hashlib.sha256(session_key.encode()).hexdigest(),
+        next_path="/",
+        expires_at=datetime.now(tz=UTC) + timedelta(minutes=5),
+    )
+    callback = reverse("identity:callback", kwargs={"provider_id": provider.id})
+    with patch("engage.identity.adapters.moodle_core._http", side_effect=FakeCore(user_id)):
+        response = client.get(f"{callback}?code=c&state={state}")
+    assert response.status_code == 302
+    return client
+
+
+def test_callback_signs_in_each_learner_through_the_view(provider: LoginProvider) -> None:
+    first = _sign_in(provider, 4)
+    second = _sign_in(provider, 5)
+    again = _sign_in(provider, 4)
+    user_model = get_user_model()
+    user_ids = [str(c.session["_auth_user_id"]) for c in (first, second, again)]
+    assert user_ids[0] != user_ids[1]
+    assert user_ids[2] == user_ids[0]
+    assert user_model.objects.filter(pk__in=user_ids[:2]).count() == 2
+    assert ProviderAccount.objects.filter(provider=provider).count() == 2
