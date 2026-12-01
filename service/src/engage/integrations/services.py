@@ -366,22 +366,27 @@ def emit_webhook_event(
     kind = str(event_type)
 
     def queue_deliveries() -> None:
-        for endpoint in WebhookEndpoint.objects.filter(active=True):
-            if kind not in endpoint.events:
-                continue
-            try:
-                enqueue(
-                    WEBHOOK_DELIVER_JOB,
-                    {
-                        "endpoint_id": str(endpoint.pk),
-                        "event_type": kind,
-                        "delivery_id": str(uuid.uuid4()),
-                        "body": body,
-                    },
-                    dedupe_key=f"webhook:{endpoint.pk}:{kind}:{object_id}:{version}"[:255],
-                )
-            except Exception as exc:
-                logger.warning("Webhook delivery not queued (%s)", type(exc).__name__)
+        # This runs after the change has committed. Nothing may escape into the request that
+        # made the change, so a failure is logged and the delivery is lost, not the request.
+        try:
+            for endpoint in WebhookEndpoint.objects.filter(active=True):
+                if kind not in endpoint.events:
+                    continue
+                try:
+                    enqueue(
+                        WEBHOOK_DELIVER_JOB,
+                        {
+                            "endpoint_id": str(endpoint.pk),
+                            "event_type": kind,
+                            "delivery_id": str(uuid.uuid4()),
+                            "body": body,
+                        },
+                        dedupe_key=f"webhook:{endpoint.pk}:{kind}:{object_id}:{version}"[:255],
+                    )
+                except Exception as exc:
+                    logger.warning("Webhook delivery not queued (%s)", type(exc).__name__)
+        except Exception as exc:
+            logger.warning("Webhook deliveries not queued (%s)", type(exc).__name__)
 
     transaction.on_commit(queue_deliveries)
 

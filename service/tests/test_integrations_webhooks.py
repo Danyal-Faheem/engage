@@ -496,6 +496,32 @@ def test_readme_snippet_verifies_a_real_delivery_and_rejects_forgeries(
     assert verify(secret, stale_header, body) is False
 
 
+@pytest.mark.django_db
+def test_a_failing_endpoint_query_after_commit_does_not_break_the_request(
+    staff: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """Queuing deliveries runs after the commit, so a database error must not reach the request.
+
+    The change has already been saved. The failure is logged and the caller carries on.
+    """
+    _endpoint(staff, events=[WebhookEventType.EVENT_PUBLISHED])
+
+    def broken_query(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(WebhookEndpoint.objects, "filter", broken_query)
+    with caplog.at_level("WARNING", logger="engage.integrations.services"):
+        with django_capture_on_commit_callbacks(execute=True):
+            emit_webhook_event(
+                WebhookEventType.EVENT_PUBLISHED, object_id="after-commit", data={"id": "x"}
+            )
+
+    assert "not queued" in caplog.text
+
+
 def test_readme_tells_receivers_to_deduplicate_on_the_signed_body_id() -> None:
     """The Engage-Delivery header is not signed, so duplicates are told apart by the body's id."""
     section = _readme_section()
