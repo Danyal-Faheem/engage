@@ -42,6 +42,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.connectors.services import (
+    CATALOGUE_RERUN_WINDOW,
     NUDGE_DELAY,
     claim_next_job,
     discover_courses,
@@ -4731,6 +4732,10 @@ def test_postgres_two_workers_never_start_a_second_catalogue_job(
     assert claimed == [None, None]
 
 
+# Slack allowed between the test's clock and the one inside request_nudge_sync.
+NUDGE_TOLERANCE = datetime.timedelta(seconds=5)
+
+
 @pytest.fixture
 def cohorts_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let the connector's catalogue job refresh site groups, as a Moodle connector does."""
@@ -4738,40 +4743,87 @@ def cohorts_supported(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.django_db
-def test_a_cohort_nudge_skips_the_catalogue_while_one_runs(
+def test_a_cohort_nudge_defers_the_catalogue_while_one_runs(
     connector: Connector, cohorts_supported: None
 ) -> None:
-    """A cohort change arriving during a full catalogue run queues no second run."""
-    SyncJob.objects.create(
-        connector=connector,
-        reason=SyncJob.Reason.SCHEDULE,
-        status=SyncJob.Status.RUNNING,
-        claimed_at=timezone.now(),
-    )
+    """A cohort change during a full catalogue run is deferred, not dropped.
 
-    assert request_nudge_sync(connector, refresh_site_groups=True) == 0
-    assert not SyncJob.objects.filter(status=SyncJob.Status.QUEUED).exists()
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(("minutes_ago", "queued"), [(9, 0), (11, 1)])
-def test_a_cohort_nudge_waits_ten_minutes_after_a_catalogue_run(
-    connector: Connector, cohorts_supported: None, minutes_ago: int, queued: int
-) -> None:
-    """The catalogue is not run again until ten minutes after the last run finished."""
+    The running job may have read the cohorts before the change, so one more run is queued for a
+    rerun window from now. A worker still cannot start it while the first run holds the connector.
+    """
     now = timezone.now()
     SyncJob.objects.create(
         connector=connector,
         reason=SyncJob.Reason.SCHEDULE,
-        status=SyncJob.Status.SUCCEEDED,
-        claimed_at=now - datetime.timedelta(minutes=minutes_ago + 1),
-        finished_at=now - datetime.timedelta(minutes=minutes_ago),
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
     )
 
-    assert request_nudge_sync(connector, refresh_site_groups=True) == queued
-    assert (
-        SyncJob.objects.filter(course__isnull=True, status=SyncJob.Status.QUEUED).count() == queued
+    assert request_nudge_sync(connector, refresh_site_groups=True) == 1
+
+    job = SyncJob.objects.get(status=SyncJob.Status.QUEUED)
+    assert job.course_id is None
+    assert abs(job.not_before - (now + CATALOGUE_RERUN_WINDOW)) < NUDGE_TOLERANCE
+    assert claim_next_job("worker-a", now=now + CATALOGUE_RERUN_WINDOW) is None
+
+
+@pytest.mark.django_db
+def test_a_cohort_nudge_dedupes_a_queued_catalogue_during_a_run(
+    connector: Connector, cohorts_supported: None
+) -> None:
+    """A far-future queued catalogue job is pulled to the deferred time, not duplicated."""
+    now = timezone.now()
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
     )
+    queued_job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=now + datetime.timedelta(hours=6),
+    )
+
+    assert request_nudge_sync(connector, refresh_site_groups=True) == 0
+
+    queued_job.refresh_from_db()
+    assert abs(queued_job.not_before - (now + CATALOGUE_RERUN_WINDOW)) < NUDGE_TOLERANCE
+    assert SyncJob.objects.filter(status=SyncJob.Status.QUEUED).count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("minutes_ago", "delay"),
+    [(3, CATALOGUE_RERUN_WINDOW - datetime.timedelta(minutes=3)), (11, NUDGE_DELAY)],
+)
+def test_a_cohort_nudge_waits_for_the_catalogue_rerun_window(
+    connector: Connector,
+    cohorts_supported: None,
+    minutes_ago: int,
+    delay: datetime.timedelta,
+) -> None:
+    """A cohort nudge queues the catalogue for ten minutes after the last run, or a nudge delay.
+
+    A run that finished 3 minutes ago is not rerun until 7 minutes from now. A run that finished
+    11 minutes ago no longer holds the nudge back, so only the usual nudge delay applies.
+    """
+    now = timezone.now()
+    finished = now - datetime.timedelta(minutes=minutes_ago)
+    SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.SUCCEEDED,
+        claimed_at=finished - datetime.timedelta(minutes=1),
+        finished_at=finished,
+    )
+
+    assert request_nudge_sync(connector, refresh_site_groups=True) == 1
+
+    job = SyncJob.objects.get(status=SyncJob.Status.QUEUED)
+    assert job.course_id is None
+    assert abs(job.not_before - (now + delay)) < NUDGE_TOLERANCE
 
 
 @pytest.mark.django_db

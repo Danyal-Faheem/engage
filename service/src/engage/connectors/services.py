@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
-from django.db.models import Case, Exists, OuterRef, Q, QuerySet, Subquery, When
+from django.db.models import Case, Exists, Max, OuterRef, QuerySet, Subquery, When
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -2732,28 +2732,32 @@ def request_sync(connector: Connector) -> int:
     return len(courses)
 
 
-def _catalogue_recently_active(connector: Connector, now: datetime.datetime) -> bool:
-    """Tell whether a catalogue job of the connector is running or finished within the window.
+def _catalogue_not_before(connector: Connector, now: datetime.datetime) -> datetime.datetime:
+    """Return the earliest time a nudge may run the connector's catalogue job.
+
+    A run in progress has no end time yet, so the job waits a full rerun window. Otherwise it
+    waits until ``CATALOGUE_RERUN_WINDOW`` after the last run finished, and never less than
+    ``NUDGE_DELAY`` from now.
 
     Args:
         connector: Connector whose catalogue jobs are checked.
-        now: Reference time for the rerun window.
+        now: Reference time for the nudge.
 
     Returns:
-        True while a catalogue run is in progress, or once one has ended less than
-        ``CATALOGUE_RERUN_WINDOW`` ago.
+        The not_before time for a catalogue job queued by a nudge.
     """
-    return (
-        SyncJob.objects.filter(connector=connector, course__isnull=True, program__isnull=True)
-        .filter(
-            Q(status=SyncJob.Status.RUNNING)
-            | Q(
-                status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED),
-                finished_at__gte=now - CATALOGUE_RERUN_WINDOW,
-            )
-        )
-        .exists()
+    catalogues = SyncJob.objects.filter(
+        connector=connector, course__isnull=True, program__isnull=True
     )
+    if catalogues.filter(status=SyncJob.Status.RUNNING).exists():
+        return now + CATALOGUE_RERUN_WINDOW
+    last_finished = catalogues.filter(
+        status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED),
+        finished_at__gte=now - CATALOGUE_RERUN_WINDOW,
+    ).aggregate(latest=Max("finished_at"))["latest"]
+    if last_finished is None:
+        return now + NUDGE_DELAY
+    return max(now + NUDGE_DELAY, last_finished + CATALOGUE_RERUN_WINDOW)
 
 
 def request_nudge_sync(
@@ -2766,11 +2770,13 @@ def request_nudge_sync(
 
     A nudge says that enrolments or groups changed in one course, or that cohorts changed. It
     queues a sync of that tracked course, and the connector's catalogue job when cohorts changed
-    and the adapter mirrors site groups (the catalogue job is what refreshes them). Each job waits
-    one minute, so a burst of changes lands on one queued job. A target that already has a queued
-    job gets no second one; a queued job due later than that is pulled forward to the nudge time,
-    so a job queued for a later schedule does not hold the change back. The catalogue job is not
-    queued while a catalogue run is in progress or ended less than ten minutes ago.
+    and the adapter mirrors site groups (the catalogue job is what refreshes them). A course job
+    waits one minute, so a burst of changes lands on one queued job. A catalogue job is deferred
+    rather than dropped while a run is in progress or has just ended: it waits for the rerun
+    window (see ``_catalogue_not_before``), and the running job cannot start it early. A target
+    that already has a queued job gets no second one; a queued job due later than the target's
+    time is pulled forward to it, so a job queued for a later schedule does not hold the change
+    back.
 
     Args:
         connector: Connector to nudge. A disabled connector queues nothing.
@@ -2791,14 +2797,12 @@ def request_nudge_sync(
         targets.append(None)
     now = timezone.now()
     not_before = now + NUDGE_DELAY
-    catalogue_busy = _catalogue_recently_active(connector, now)
     queued = SyncJob.objects.filter(
         connector=connector, status=SyncJob.Status.QUEUED, program__isnull=True
     )
     jobs: list[SyncJob] = []
     for course in targets:
-        if course is None and catalogue_busy:
-            continue
+        due = not_before if course is not None else _catalogue_not_before(connector, now)
         pending = queued.filter(course=course).first()
         if pending is None:
             jobs.append(
@@ -2807,11 +2811,11 @@ def request_nudge_sync(
                     course=course,
                     reason=SyncJob.Reason.NUDGE,
                     status=SyncJob.Status.QUEUED,
-                    not_before=not_before,
+                    not_before=due,
                 )
             )
-        elif pending.not_before > not_before:
-            queued.filter(pk=pending.pk).update(not_before=not_before)
+        elif pending.not_before > due:
+            queued.filter(pk=pending.pk).update(not_before=due)
     if jobs:
         SyncJob.objects.bulk_create(jobs, ignore_conflicts=True)
     return len(jobs)
