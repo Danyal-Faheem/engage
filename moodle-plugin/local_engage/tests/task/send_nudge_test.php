@@ -20,6 +20,7 @@ use local_engage\connect_wizard;
 use local_engage\pusher;
 use local_engage\tests\fixtures\fake_http_transport;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(send_nudge::class)]
 /**
  * Tests for the adhoc task that sends a membership-change nudge.
  *
@@ -28,8 +29,8 @@ use local_engage\tests\fixtures\fake_http_transport;
  * @copyright  2026 Engage contributors
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * SPDX-License-Identifier: GPL-3.0-or-later
+ * @covers     \local_engage\task\send_nudge
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(send_nudge::class)]
 final class send_nudge_test extends \advanced_testcase {
     /** @var string The Engage origin the test site is connected to. */
     private const ORIGIN = 'https://engage.example.edu';

@@ -16,6 +16,7 @@
 
 namespace local_engage;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(observer::class)]
 /**
  * Tests that membership changes queue one nudge per course and reason, and only when connected.
  *
@@ -29,8 +30,8 @@ namespace local_engage;
  * @copyright  2026 Engage contributors
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * SPDX-License-Identifier: GPL-3.0-or-later
+ * @covers     \local_engage\observer
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(observer::class)]
 final class observer_test extends \advanced_testcase {
     /** @var string[] The membership events the plugin observes, each with its reason. */
     private const OBSERVED = [

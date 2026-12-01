@@ -18,6 +18,7 @@ namespace local_engage;
 
 use local_engage\tests\fixtures\fake_http_transport;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(pusher::class)]
 /**
  * Tests for the membership-change nudge sent by the signed pusher.
  *
@@ -26,8 +27,8 @@ use local_engage\tests\fixtures\fake_http_transport;
  * @copyright  2026 Engage contributors
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * SPDX-License-Identifier: GPL-3.0-or-later
+ * @covers     \local_engage\pusher
  */
-#[\PHPUnit\Framework\Attributes\CoversClass(pusher::class)]
 final class pusher_nudge_test extends \advanced_testcase {
     /**
      * Load the fake HTTP transport.
