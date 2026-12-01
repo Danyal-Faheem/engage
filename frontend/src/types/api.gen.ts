@@ -120,6 +120,128 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/event-series/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Create a repeating event and its first dates, as drafts.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         The new series, with status 201.
+     */
+    post: operations["event_series_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/event-series/{id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return a series to a manager of its club.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         The series.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller cannot manage the club.
+     */
+    get: operations["event_series_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * @description Change a series for one date, this and later dates, or every upcoming date.
+     *
+     *     The fields accepted depend on ``scope``. Anything else is refused.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         The changed date for ``this``, or the series (the new one for ``following``).
+     */
+    patch: operations["event_series_partial_update"];
+    trace?: never;
+  };
+  "/api/v1/event-series/{id}/cancel/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Cancel one date, this date and later ones, or the whole series.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Series primary key.
+     *
+     *     Returns:
+     *         The series after the cancel.
+     */
+    post: operations["event_series_cancel_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/event-series/{id}/publish/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Publish a series: its upcoming draft dates go live, and members hear about it once.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Series primary key.
+     *
+     *     Returns:
+     *         The published series.
+     */
+    post: operations["event_series_publish_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/": {
     parameters: {
       query?: never;
@@ -1762,6 +1884,7 @@ export interface components {
        */
       readonly spots_left: number | null;
       readonly active_registrations_count: number;
+      readonly series: components["schemas"]["EventSeriesRef"];
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
@@ -1824,6 +1947,89 @@ export interface components {
        *         PIN code string if authorized, otherwise empty string.
        */
       readonly checkin_pin: string;
+      readonly series: components["schemas"]["EventSeriesRef"];
+    };
+    /** @description A repeating event as its managers see it: the rule, the shared details and the summary. */
+    EventSeriesDetail: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly organization: components["schemas"]["OrganizationShort"];
+      readonly title: string;
+      readonly description: string;
+      readonly category: components["schemas"]["EventCategoryEnum"];
+      readonly audience: components["schemas"]["AudienceEnum"];
+      readonly location: string;
+      readonly capacity: number | null;
+      readonly waitlist_enabled: boolean;
+      readonly waitlist_mode: components["schemas"]["WaitlistModeEnum"];
+      readonly offer_hours: number;
+      readonly rrule: string;
+      readonly timezone: string;
+      /** Format: date-time */
+      readonly starts_at: string;
+      /**
+       * @description Return the length of one date in whole minutes.
+       *
+       *     Args:
+       *         obj: The series.
+       *
+       *     Returns:
+       *         Minutes between the start and end of one date.
+       */
+      readonly duration_minutes: number;
+      readonly status: components["schemas"]["EventSeriesDetailStatusEnum"];
+      /**
+       * @description Report whether new dates are created published.
+       *
+       *     Args:
+       *         obj: The series.
+       *
+       *     Returns:
+       *         True once the series has been published.
+       */
+      readonly is_published: boolean;
+      readonly summary: string;
+      /** Format: date-time */
+      readonly created_at: string;
+    };
+    /**
+     * @description * `active` - Active
+     *     * `cancelled` - Cancelled
+     * @enum {string}
+     */
+    EventSeriesDetailStatusEnum: "active" | "cancelled";
+    /** @description The series an event belongs to: its id and the plain-language summary of its repeat. */
+    EventSeriesRef: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly summary: string;
+    };
+    /** @description Create request for a repeating event: first date, repeat rule and shared details. */
+    EventSeriesWrite: {
+      /** Format: uuid */
+      organization: string;
+      rrule: string;
+      title: string;
+      /** @default  */
+      description: string;
+      /** @default workshop */
+      category: components["schemas"]["EventCategoryEnum"];
+      audience?: (components["schemas"]["AudienceEnum"] | components["schemas"]["NullEnum"]) | null;
+      /** Format: date-time */
+      starts_at: string;
+      /** Format: date-time */
+      ends_at: string;
+      /** @default UTC */
+      timezone: string;
+      /** @default  */
+      location: string;
+      capacity?: number | null;
+      /** @default false */
+      waitlist_enabled: boolean;
+      /** @default auto */
+      waitlist_mode: components["schemas"]["WaitlistModeEnum"];
+      /** @default 24 */
+      offer_hours: number;
     };
     /**
      * @description * `draft` - Draft
@@ -1995,6 +2201,8 @@ export interface components {
       /** @default false */
       all: boolean;
     };
+    /** @enum {unknown} */
+    NullEnum: null;
     /**
      * @description * `academic` - Academic
      *     * `engineering_tech` - Engineering & Tech
@@ -2280,6 +2488,19 @@ export interface components {
        */
       previous?: string | null;
       results: components["schemas"]["OrganizationList"][];
+    };
+    /** @description Shared details, under the "all events" scope. */
+    PatchedEventSeriesTemplate: {
+      title?: string;
+      description?: string;
+      category?: components["schemas"]["EventCategoryEnum"] | components["schemas"]["BlankEnum"];
+      audience?: components["schemas"]["AudienceEnum"];
+      location?: string;
+      /** Format: int64 */
+      capacity?: number | null;
+      waitlist_enabled?: boolean;
+      waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
+      offer_hours?: number;
     };
     /** @description Serializer for creating and modifying event records. */
     PatchedEventWrite: {
@@ -2584,6 +2805,145 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["DeepLinkRespondResponse"];
+        };
+      };
+    };
+  };
+  event_series_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EventSeriesWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventSeriesWrite"];
+        "multipart/form-data": components["schemas"]["EventSeriesWrite"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventSeriesWrite"];
+        };
+      };
+    };
+  };
+  event_series_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event series. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventSeriesDetail"];
+        };
+      };
+    };
+  };
+  event_series_partial_update: {
+    parameters: {
+      query?: {
+        /** @description Event id of the date the change starts from. Not used with scope=all. */
+        occurrence?: string;
+        /** @description this: one date. following: this date and later ones. all: every upcoming date. */
+        scope?: "all" | "following" | "this";
+      };
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event series. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedEventSeriesTemplate"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedEventSeriesTemplate"];
+        "multipart/form-data": components["schemas"]["PatchedEventSeriesTemplate"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventSeriesDetail"];
+        };
+      };
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+    };
+  };
+  event_series_cancel_create: {
+    parameters: {
+      query?: {
+        /** @description Event id of the date the change starts from. Not used with scope=all. */
+        occurrence?: string;
+        /** @description this: one date. following: this date and later ones. all: every upcoming date. */
+        scope?: "all" | "following" | "this";
+      };
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event series. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventSeriesDetail"];
+        };
+      };
+    };
+  };
+  event_series_publish_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event series. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventSeriesDetail"];
         };
       };
     };
