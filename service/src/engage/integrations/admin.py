@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import Any, cast
 
 from django import forms
-from django.contrib import admin, messages
+from django.contrib import admin
 from django.db.models import QuerySet
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
+from django.urls import reverse
+from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
@@ -20,6 +23,52 @@ from .services import (
     set_webhook_active,
     validate_webhook_url,
 )
+
+# Attribute that carries a new plaintext from save_model to response_add on the same request. It
+# is never a model field and is never saved.
+ONE_TIME_SECRET_ATTR = "one_time_secret"
+
+
+def _one_time_secret_response(
+    modeladmin: admin.ModelAdmin[Any],
+    request: HttpRequest,
+    *,
+    title: str,
+    label: str,
+    secret: str,
+) -> TemplateResponse:
+    """Render the one-time page that shows a new API token or signing secret.
+
+    The secret is rendered into this response only. It is not written to the messages framework
+    (cookie or session storage), the database or a log, and the page is marked as uncacheable and
+    as sending no Referer.
+
+    Args:
+        modeladmin: The admin the request came through.
+        request: The current request.
+        title: Page title, for example "API token created".
+        label: What the secret is, for example "API token", used in the copy.
+        secret: The plaintext to show once.
+
+    Returns:
+        The response to return from the admin's add view.
+    """
+    opts = modeladmin.model._meta
+    response = TemplateResponse(
+        request,
+        "admin/integrations/one_time_secret.html",
+        {
+            **modeladmin.admin_site.each_context(request),
+            "title": title,
+            "opts": opts,
+            "secret": secret,
+            "secret_label": label,
+            "changelist_url": reverse(f"admin:{opts.app_label}_{opts.model_name}_changelist"),
+        },
+    )
+    response["Referrer-Policy"] = "no-referrer"
+    add_never_cache_headers(response)
+    return response
 
 
 class ApiTokenForm(forms.ModelForm):
@@ -135,7 +184,7 @@ class ApiTokenAdmin(ServiceErrorAdminMixin):
     def save_model(
         self, request: HttpRequest, obj: ApiToken, form: forms.ModelForm, change: bool
     ) -> None:
-        """Show the plaintext of a new token once. The form has already stored it.
+        """Hand the plaintext of a new token to ``response_add``. The form has already stored it.
 
         Args:
             request: The incoming HTTP request.
@@ -144,11 +193,29 @@ class ApiTokenAdmin(ServiceErrorAdminMixin):
             change: Whether this is an edit.
         """
         if not change and isinstance(form, ApiTokenForm) and form.raw_token:
-            self.message_user(
-                request,
-                f"API token created. Copy it now, it is not shown again: {form.raw_token}",
-                level=messages.WARNING,
-            )
+            setattr(obj, ONE_TIME_SECRET_ATTR, form.raw_token)
+
+    def response_add(
+        self, request: HttpRequest, obj: ApiToken, post_url_continue: str | None = None
+    ) -> HttpResponse:
+        """Show a new token's plaintext once, on a page that is never cached.
+
+        The plaintext is never put in the messages framework, so it cannot reach a cookie.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The saved token.
+            post_url_continue: Passed through to the default handler.
+
+        Returns:
+            The one-time page when a token was just issued, otherwise the default response.
+        """
+        secret = getattr(obj, ONE_TIME_SECRET_ATTR, "")
+        if not secret:
+            return super().response_add(request, obj, post_url_continue)
+        return _one_time_secret_response(
+            self, request, title="API token created", label="API token", secret=secret
+        )
 
     def has_delete_permission(self, request: HttpRequest, obj: ApiToken | None = None) -> bool:
         """Refuse deletion. A token is revoked, so its history stays in the audit log.
@@ -280,7 +347,7 @@ class WebhookEndpointAdmin(ServiceErrorAdminMixin):
     def save_model(
         self, request: HttpRequest, obj: WebhookEndpoint, form: forms.ModelForm, change: bool
     ) -> None:
-        """Show the signing secret once for a new endpoint, and save edits to name and events.
+        """Hand the signing secret of a new endpoint to ``response_add``, and save edits.
 
         Args:
             request: The incoming HTTP request.
@@ -290,14 +357,35 @@ class WebhookEndpointAdmin(ServiceErrorAdminMixin):
         """
         if not change and isinstance(form, WebhookEndpointForm):
             if form.raw_secret:
-                self.message_user(
-                    request,
-                    "Webhook endpoint created. Copy its signing secret now, it is not shown "
-                    f"again: {form.raw_secret}",
-                    level=messages.WARNING,
-                )
+                setattr(obj, ONE_TIME_SECRET_ATTR, form.raw_secret)
             return
         super().save_model(request, obj, form, change)
+
+    def response_add(
+        self, request: HttpRequest, obj: WebhookEndpoint, post_url_continue: str | None = None
+    ) -> HttpResponse:
+        """Show a new endpoint's signing secret once, on a page that is never cached.
+
+        The secret is never put in the messages framework, so it cannot reach a cookie.
+
+        Args:
+            request: The incoming HTTP request.
+            obj: The saved endpoint.
+            post_url_continue: Passed through to the default handler.
+
+        Returns:
+            The one-time page when an endpoint was just created, otherwise the default response.
+        """
+        secret = getattr(obj, ONE_TIME_SECRET_ATTR, "")
+        if not secret:
+            return super().response_add(request, obj, post_url_continue)
+        return _one_time_secret_response(
+            self,
+            request,
+            title="Webhook endpoint created",
+            label="signing secret",
+            secret=secret,
+        )
 
     @admin.action(description="Enable selected endpoints", permissions=["change"])
     def enable_endpoints(self, request: HttpRequest, queryset: QuerySet[WebhookEndpoint]) -> None:

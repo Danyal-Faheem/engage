@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from django.contrib.admin.models import LogEntry
 from django.contrib.messages import get_messages
+from django.contrib.messages.storage.cookie import CookieStorage
 from django.test import Client
 from django.urls import reverse
 
@@ -19,6 +20,8 @@ from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.integrations.services import find_api_token
 
 TOKEN_PATTERN = re.compile(r"eng_[A-Za-z0-9_-]{43}")
+# A signing secret is token_urlsafe(32): 43 URL-safe characters, shown in the input value.
+SECRET_PATTERN = re.compile(r'value="([A-Za-z0-9_-]{43})"')
 
 
 @pytest.fixture
@@ -34,21 +37,36 @@ def admin_client(db: None) -> Client:
     return client
 
 
-def _warnings(response: Any) -> list[str]:
-    """Return the text of every message the response queued.
+def _queued_text(response: Any) -> str:
+    """Return the text of every message the response carries, queued or in the messages cookie.
 
     Args:
         response: The HTTP response.
 
     Returns:
-        The message strings.
+        The message text, joined, or an empty string when there are no messages.
     """
-    return [str(message) for message in get_messages(response.wsgi_request)]
+    texts = [str(message) for message in get_messages(response.wsgi_request)]
+    cookie = response.cookies.get("messages")
+    if cookie is not None:
+        texts.append(str(CookieStorage(response.wsgi_request)._decode(cookie.value)))
+    return " ".join(texts)
+
+
+def _assert_one_time_page(response: Any) -> None:
+    """Check that a one-time secret page is uncacheable and sends no Referer.
+
+    Args:
+        response: The response that shows a secret.
+    """
+    assert response.status_code == 200
+    assert response["Referrer-Policy"] == "no-referrer"
+    assert "no-store" in response["Cache-Control"]
 
 
 @pytest.mark.django_db
 def test_admin_issues_a_token_and_shows_the_plaintext_once(admin_client: Client) -> None:
-    """The plaintext appears on the page after save, once. The database holds only a digest."""
+    """The plaintext appears once, on an uncacheable page. It never enters the messages."""
     add_url = reverse("admin:integrations_apitoken_add")
     assert admin_client.get(add_url).status_code == 200
     changelist_url = reverse("admin:integrations_apitoken_changelist")
@@ -57,13 +75,14 @@ def test_admin_issues_a_token_and_shows_the_plaintext_once(admin_client: Client)
         add_url, {"name": "Dashboard", "scopes": ["read:events"], "expires_at": ""}
     )
 
-    assert response.status_code == 302
+    _assert_one_time_page(response)
     token = ApiToken.objects.get(name="Dashboard")
-    shown = admin_client.get(changelist_url).content.decode()
+    shown = response.content.decode()
     raw_matches = TOKEN_PATTERN.findall(shown)
     assert len(raw_matches) == 1
     raw = raw_matches[0]
     assert shown.count(raw) == 1
+    assert raw not in _queued_text(response)
     assert token.token_hash == hashlib.sha256(raw.encode("utf-8")).hexdigest()
     assert find_api_token(raw) == token
     assert token.created_by is not None and token.created_by.email == "admin-int@example.edu"
@@ -136,14 +155,18 @@ def test_admin_creates_a_webhook_endpoint_with_an_encrypted_secret_shown_once(
         },
     )
 
-    assert response.status_code == 302
+    _assert_one_time_page(response)
     endpoint = WebhookEndpoint.objects.get(name="Campus sink")
-    (message,) = [text for text in _warnings(response) if "signing secret" in text]
-    secret = message.rsplit(": ", 1)[1]
+    shown = response.content.decode()
+    (secret,) = SECRET_PATTERN.findall(shown)
+    assert shown.count(secret) == 1
     assert secret_store.decrypt(endpoint.secret_encrypted) == secret
+    assert secret not in _queued_text(response)
     assert endpoint.events == ["event.published"]
     assert AuditEvent.objects.filter(action="webhook.created", object_id=str(endpoint.pk)).exists()
     assert secret not in str(LogEntry.objects.values_list("change_message", flat=True))
+    later = admin_client.get(reverse("admin:integrations_webhookendpoint_changelist"))
+    assert secret not in later.content.decode()
 
 
 @pytest.mark.django_db
