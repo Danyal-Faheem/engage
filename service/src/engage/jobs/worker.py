@@ -14,6 +14,7 @@ from django.core.management import call_command
 from django.db import connections
 from django.utils import timezone
 
+from engage.badges.services import run_daily_badge_evaluation
 from engage.connectors.models import SyncJob
 from engage.connectors.services import (
     SyncResult,
@@ -211,7 +212,8 @@ def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
     """Recover hung items, enqueue due sync jobs, send reminders, expire offers and extend series.
 
     Officer seats whose term has ended are also ended here. The renewal window of the current term
-    opens once, and clubs that did not renew after their grace period become inactive.
+    opens once, and clubs that did not renew after their grace period become inactive. Badge rules
+    are evaluated once per campus day.
 
     Each step is isolated: a step that raises is logged and skipped, and the remaining steps
     still run. Reminders and offer expiry are checked on every loop. Each one is a short indexed
@@ -235,6 +237,7 @@ def recover_and_enqueue(counts: DrainCounts | None = None) -> list[SyncJob]:
     _run_step("open_renewal_window_if_due", open_renewal_window_if_due, counts)
     _run_step("lapse_clubs_without_renewal", lapse_clubs_without_renewal, counts)
     _run_step("roll_up_recent_days", roll_up_recent_days, counts)
+    _run_step("evaluate_badges_daily", run_daily_badge_evaluation, counts)
     return enqueued if enqueued is not None else []
 
 

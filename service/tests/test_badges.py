@@ -1,0 +1,863 @@
+"""Badges: each rule at its boundaries, the nightly evaluator, awards and revocation."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
+from io import StringIO
+from typing import Any
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.db import connection
+from django.utils import timezone
+
+import engage.jobs.worker as worker_module
+from engage.accounts.models import User
+from engage.audit.models import AuditEvent
+from engage.badges import services as badge_services
+from engage.badges.models import BadgeAward, BadgeClass, BadgeEvaluationRun
+from engage.badges.services import (
+    evaluate_badges,
+    revoke_badge_award,
+    run_daily_badge_evaluation,
+    save_badge_class,
+)
+from engage.events.models import Attendance, Event
+from engage.events.services import (
+    check_in_registration,
+    create_event,
+    publish_event,
+    register_for_event,
+    void_attendance,
+)
+from engage.media.models import MediaAsset
+from engage.media.services import purge_unreferenced_media
+from engage.notifications.models import Notification, NotificationKind, OutboundEmail
+from engage.organizations.models import Membership, OfficerTermRecord, Organization, Term
+from engage.organizations.services import create_organization
+
+TODAY = date(2027, 3, 1)  # Inside Spring 2027, so an active member runs through both terms.
+
+
+@pytest.fixture
+def staff(db: Any) -> User:
+    """Return a staff user who creates clubs and events."""
+    return User.objects.create_user(email="badge-staff@example.edu", is_staff=True)
+
+
+@pytest.fixture
+def learner(db: Any) -> User:
+    """Return the student who earns badges."""
+    return User.objects.create_user(email="badge-learner@example.edu", display_name="Ada")
+
+
+@pytest.fixture
+def fall(db: Any) -> Term:
+    """Return Fall 2026, from 24 August to 18 December inclusive."""
+    return Term.objects.create(
+        name="Fall 2026", starts_on=date(2026, 8, 24), ends_on=date(2026, 12, 18)
+    )
+
+
+@pytest.fixture
+def spring(db: Any) -> Term:
+    """Return Spring 2027, from 11 January to 14 May inclusive."""
+    return Term.objects.create(
+        name="Spring 2027", starts_on=date(2027, 1, 11), ends_on=date(2027, 5, 14)
+    )
+
+
+@pytest.fixture
+def robotics(staff: User) -> Organization:
+    """Return an open club."""
+    return create_organization(staff, slug="robotics", name="Robotics")
+
+
+@pytest.fixture
+def chess(staff: User) -> Organization:
+    """Return a second open club."""
+    return create_organization(staff, slug="chess", name="Chess")
+
+
+def _badge(
+    *,
+    rule_type: str,
+    rule_count: int = 2,
+    issuer: Organization | None = None,
+    category: str = "",
+    active: bool = True,
+    name: str = "Regular",
+) -> BadgeClass:
+    """Create a badge class directly, so a test controls every field.
+
+    Args:
+        rule_type: The rule the badge uses.
+        rule_count: How many of the rule's items earn it.
+        issuer: Club that issues it, or None for campus-wide.
+        category: Event category for the events rule.
+        active: Whether the badge awards new students.
+        name: Badge name.
+
+    Returns:
+        The saved badge.
+    """
+    return BadgeClass.objects.create(
+        name=name,
+        rule_type=rule_type,
+        rule_count=rule_count,
+        issuer=issuer,
+        rule_category=category,
+        active=active,
+    )
+
+
+def _attend(
+    staff: User,
+    club: Organization,
+    learner: User,
+    *,
+    title: str,
+    starts: datetime,
+    category: str = Event.Category.WORKSHOP,
+) -> Attendance:
+    """Create, publish and register for an event, check the learner in, then date the event.
+
+    Args:
+        staff: Actor creating and checking in.
+        club: Hosting organization.
+        learner: The student who attends.
+        title: Event title.
+        starts: The day the event is held.
+        category: Event category.
+
+    Returns:
+        The attendance row.
+    """
+    soon = timezone.now() + timedelta(days=3)
+    event = create_event(
+        staff,
+        club,
+        title=title,
+        starts_at=soon,
+        ends_at=soon + timedelta(hours=1),
+        category=category,
+    )
+    publish_event(staff, event)
+    registration = register_for_event(event, learner)
+    attendance = check_in_registration(staff, registration, checked_in_at=starts)
+    Event.objects.filter(pk=event.pk).update(starts_at=starts, ends_at=starts + timedelta(hours=1))
+    return attendance
+
+
+def _seat(
+    club: Organization, learner: User, term: Term | None, *, title: str = "President"
+) -> Membership:
+    """Give the learner an active officer seat in a club.
+
+    Args:
+        club: The club.
+        learner: The officer.
+        term: The term the seat is set to, or None.
+        title: Seat title.
+
+    Returns:
+        The membership.
+    """
+    return Membership.objects.create(
+        organization=club,
+        user=learner,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        officer_title=title,
+        term=term,
+        decision_at=datetime(2026, 9, 1, 12, tzinfo=UTC),
+    )
+
+
+def _member(
+    club: Organization,
+    learner: User,
+    *,
+    joined: datetime,
+    state: str = Membership.State.ACTIVE,
+    changed: datetime | None = None,
+) -> Membership:
+    """Give the learner a club membership with fixed dates.
+
+    Args:
+        club: The club or course space.
+        learner: The member.
+        joined: The approval instant.
+        state: Membership state.
+        changed: When the row last changed. Used as the leave day for a left membership.
+
+    Returns:
+        The membership.
+    """
+    membership = Membership.objects.create(
+        organization=club,
+        user=learner,
+        role=Membership.Role.MEMBER,
+        state=state,
+        decision_at=joined,
+    )
+    if changed is not None:
+        Membership.objects.filter(pk=membership.pk).update(updated_at=changed)
+    return membership
+
+
+def _awards(badge: BadgeClass, learner: User) -> list[BadgeAward]:
+    """Return the award rows for one student and badge.
+
+    Args:
+        badge: The badge.
+        learner: The student.
+
+    Returns:
+        The rows, which may be empty.
+    """
+    return list(BadgeAward.objects.filter(badge=badge, user=learner))
+
+
+# ---------------------------------------------------------------------------
+# Rule: checked-in events
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_events_rule_awards_at_the_count_and_not_one_below(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Two check-ins earn a badge that needs two. One check-in does not."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2)
+    _attend(staff, robotics, learner, title="One", starts=datetime(2026, 10, 1, 18, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+    _attend(staff, robotics, learner, title="Two", starts=datetime(2026, 10, 8, 18, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 1
+    award = BadgeAward.objects.get(badge=badge, user=learner)
+    assert len(award.evidence["attendance_ids"]) == 2
+
+
+@pytest.mark.django_db
+def test_events_rule_evidence_is_the_earliest_counted_check_ins(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """The evidence holds exactly rule_count attendance ids, earliest event first."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2)
+    _attend(staff, robotics, learner, title="Late", starts=datetime(2026, 11, 1, tzinfo=UTC))
+    early = _attend(
+        staff, robotics, learner, title="Early", starts=datetime(2026, 9, 1, tzinfo=UTC)
+    )
+    middle = _attend(
+        staff, robotics, learner, title="Middle", starts=datetime(2026, 10, 1, tzinfo=UTC)
+    )
+
+    evaluate_badges(today=TODAY)
+
+    award = BadgeAward.objects.get(badge=badge, user=learner)
+    assert award.evidence == {"attendance_ids": [str(early.pk), str(middle.pk)]}
+
+
+@pytest.mark.django_db
+def test_voided_check_in_does_not_count(staff: User, learner: User, robotics: Organization) -> None:
+    """A voided check-in is left out, so the count stays one short of the badge."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2)
+    _attend(staff, robotics, learner, title="Kept", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    voided = _attend(
+        staff, robotics, learner, title="Voided", starts=datetime(2026, 10, 8, tzinfo=UTC)
+    )
+    void_attendance(staff, voided)
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_events_rule_category_filters_check_ins(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """With a category set, only check-ins at events of that category count."""
+    badge = _badge(
+        rule_type=BadgeClass.RuleType.ATTENDED_EVENTS,
+        rule_count=2,
+        category=Event.Category.SPEAKER,
+    )
+    _attend(
+        staff,
+        robotics,
+        learner,
+        title="Talk",
+        starts=datetime(2026, 10, 1, tzinfo=UTC),
+        category=Event.Category.SPEAKER,
+    )
+    _attend(staff, robotics, learner, title="Build", starts=datetime(2026, 10, 8, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+
+    _attend(
+        staff,
+        robotics,
+        learner,
+        title="Second talk",
+        starts=datetime(2026, 10, 15, tzinfo=UTC),
+        category=Event.Category.SPEAKER,
+    )
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert len(_awards(badge, learner)) == 1
+
+
+@pytest.mark.django_db
+def test_club_badge_counts_only_its_own_club(
+    staff: User, learner: User, robotics: Organization, chess: Organization
+) -> None:
+    """A badge issued by one club ignores check-ins at other clubs."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2, issuer=robotics)
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    _attend(staff, chess, learner, title="Opening", starts=datetime(2026, 10, 8, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+
+    _attend(staff, robotics, learner, title="Robots 2", starts=datetime(2026, 10, 15, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert len(_awards(badge, learner)) == 1
+
+
+@pytest.mark.django_db
+def test_campus_badge_counts_every_club_but_never_a_course_space(
+    staff: User, learner: User, robotics: Organization, chess: Organization
+) -> None:
+    """A campus badge counts club check-ins at any club, and course space check-ins never count."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2)
+    course = Organization.objects.create(
+        slug="bio-101", name="Biology 101", kind=Organization.Kind.COURSE_SPACE, created_by=staff
+    )
+    _member(course, learner, joined=datetime(2026, 9, 10, 12, tzinfo=UTC))
+    _attend(staff, course, learner, title="Lab", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    _attend(staff, course, learner, title="Lab 2", starts=datetime(2026, 10, 8, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 15, tzinfo=UTC))
+    assert evaluate_badges(today=TODAY) == 0
+    _attend(staff, chess, learner, title="Chess", starts=datetime(2026, 10, 22, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert len(_awards(badge, learner)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Rule: officer seats in distinct terms
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_officer_rule_counts_distinct_terms_including_past_seats(
+    staff: User, learner: User, robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A current seat and a past seat in two terms earn a badge that needs two terms."""
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=2)
+    _seat(robotics, learner, fall)
+
+    assert evaluate_badges(today=TODAY) == 0
+
+    OfficerTermRecord.objects.create(
+        user=learner,
+        organization=robotics,
+        title="Secretary",
+        started_on=date(2027, 1, 20),
+        ended_on=date(2027, 2, 10),
+    )
+
+    assert evaluate_badges(today=TODAY) == 1
+    award = BadgeAward.objects.get(badge=badge, user=learner)
+    assert award.evidence == {"term_ids": [str(fall.pk), str(spring.pk)]}
+
+
+@pytest.mark.django_db
+def test_officer_rule_two_seats_in_one_term_count_once(
+    staff: User, learner: User, robotics: Organization, chess: Organization, fall: Term
+) -> None:
+    """Two officer seats in the same term are one term, so they do not reach a count of two."""
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=2)
+    _seat(robotics, learner, fall)
+    Membership.objects.create(
+        organization=chess,
+        user=learner,
+        role=Membership.Role.OFFICER,
+        state=Membership.State.ACTIVE,
+        officer_title="Treasurer",
+        term=fall,
+        decision_at=datetime(2026, 9, 1, 12, tzinfo=UTC),
+    )
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_officer_seat_without_a_term_does_not_count(
+    learner: User, robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A seat that has no term cannot be placed in a term, so it does not count."""
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+    _seat(robotics, learner, None)
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_officer_rule_issuer_scope_ignores_other_clubs(
+    learner: User, robotics: Organization, chess: Organization, fall: Term, spring: Term
+) -> None:
+    """A club's officer badge ignores seats held at other clubs."""
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=2, issuer=robotics)
+    _seat(chess, learner, fall)
+    OfficerTermRecord.objects.create(
+        user=learner,
+        organization=chess,
+        title="Secretary",
+        started_on=date(2027, 1, 20),
+        ended_on=date(2027, 2, 10),
+    )
+
+    assert evaluate_badges(today=TODAY) == 0
+
+    _seat(robotics, learner, spring, title="Captain")
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+# ---------------------------------------------------------------------------
+# Rule: club membership across terms (approximate)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_member_rule_active_since_fall_counts_both_terms(
+    learner: User, robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A member who joined in fall and is still active is a member in both terms."""
+    badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2)
+    _member(robotics, learner, joined=datetime(2026, 9, 10, 12, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert BadgeAward.objects.get(badge=badge, user=learner).evidence == {
+        "term_ids": [str(fall.pk), str(spring.pk)]
+    }
+
+
+@pytest.mark.django_db
+def test_member_rule_one_term_is_one_below_the_count(
+    learner: User, robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A member who joined in spring is in one term, which is one short of two."""
+    badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2)
+    _member(robotics, learner, joined=datetime(2027, 2, 1, 12, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_member_rule_a_left_membership_ends_on_its_last_change(
+    learner: User, robotics: Organization, fall: Term, spring: Term
+) -> None:
+    """A member who left in fall covers fall only, so they are one term short of two."""
+    badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2)
+    _member(
+        robotics,
+        learner,
+        joined=datetime(2026, 9, 10, 12, tzinfo=UTC),
+        state=Membership.State.LEFT,
+        changed=datetime(2026, 11, 20, 12, tzinfo=UTC),
+    )
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_member_rule_removed_pending_and_course_memberships_never_count(
+    learner: User, robotics: Organization, chess: Organization, fall: Term, spring: Term
+) -> None:
+    """Removed, pending and course-space memberships never count toward a member badge."""
+    badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=1)
+    _member(
+        robotics,
+        learner,
+        joined=datetime(2026, 9, 10, 12, tzinfo=UTC),
+        state=Membership.State.REMOVED,
+    )
+    Membership.objects.create(
+        organization=chess,
+        user=learner,
+        role=Membership.Role.MEMBER,
+        state=Membership.State.PENDING,
+    )
+    course = Organization.objects.create(
+        slug="bio-101", name="Biology 101", kind=Organization.Kind.COURSE_SPACE, created_by=None
+    )
+    _member(course, learner, joined=datetime(2026, 9, 10, 12, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_member_rule_club_badge_needs_membership_of_that_club(
+    learner: User, robotics: Organization, chess: Organization, fall: Term, spring: Term
+) -> None:
+    """A club badge counts memberships of that club, and a campus badge counts any club."""
+    club_badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2, issuer=robotics)
+    campus_badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2, name="Campus")
+    _member(chess, learner, joined=datetime(2026, 9, 10, 12, tzinfo=UTC))
+
+    evaluate_badges(today=TODAY)
+
+    assert _awards(club_badge, learner) == []
+    assert len(_awards(campus_badge, learner)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Evaluator: idempotence, revocation, activity, accounts, notices
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_evaluation_is_idempotent(staff: User, learner: User, robotics: Organization) -> None:
+    """Running the evaluator again gives nothing new: one award, one notice, one audit row."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 1
+    assert evaluate_badges(today=TODAY) == 0
+    assert evaluate_badges(today=TODAY) == 0
+
+    assert len(_awards(badge, learner)) == 1
+    assert (
+        Notification.objects.filter(user=learner, kind=NotificationKind.BADGE_AWARDED).count() == 1
+    )
+    assert AuditEvent.objects.filter(action="badge_award.granted").count() == 1
+
+
+@pytest.mark.django_db
+def test_award_notifies_the_student_in_app_and_by_email(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """The student gets an inbox item that links to the record, and an email when they allow it."""
+    _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1, name="Robot regular")
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+
+    evaluate_badges(today=TODAY)
+
+    notice = Notification.objects.get(user=learner, kind=NotificationKind.BADGE_AWARDED)
+    assert notice.title == "You earned Robot regular"
+    assert notice.url == "/me/record"
+    assert OutboundEmail.objects.filter(user=learner, kind=NotificationKind.BADGE_AWARDED).exists()
+
+
+@pytest.mark.django_db
+def test_revoked_award_is_never_given_again(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A revoked award stays revoked, and the evaluator never writes it again."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    evaluate_badges(today=TODAY)
+    award = BadgeAward.objects.get(badge=badge, user=learner)
+    assert revoke_badge_award(staff, award) is True
+
+    assert evaluate_badges(today=TODAY) == 0
+
+    rows = _awards(badge, learner)
+    assert len(rows) == 1
+    assert rows[0].revoked_at is not None
+    assert (
+        Notification.objects.filter(user=learner, kind=NotificationKind.BADGE_AWARDED).count() == 1
+    )
+
+
+@pytest.mark.django_db
+def test_inactive_badge_gives_no_new_awards(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """Deactivating a badge stops new awards for it."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1, active=False)
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert _awards(badge, learner) == []
+
+
+@pytest.mark.django_db
+def test_erased_and_inactive_students_never_receive_a_badge(
+    staff: User, robotics: Organization
+) -> None:
+    """Accounts that are erased or deactivated are skipped by the evaluator."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    erased = User.objects.create_user(email="erased-badge@example.edu")
+    inactive = User.objects.create_user(email="inactive-badge@example.edu")
+    for person in (erased, inactive):
+        _attend(staff, robotics, person, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    User.objects.filter(pk=erased.pk).update(deleted_at=timezone.now())
+    User.objects.filter(pk=inactive.pk).update(is_active=False)
+
+    assert evaluate_badges(today=TODAY) == 0
+    assert BadgeAward.objects.filter(badge=badge).count() == 0
+
+
+@pytest.mark.django_db
+def test_evidence_keeps_only_the_ids_the_rule_needed(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """With more check-ins than the count, the evidence holds only the counted ones."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=2)
+    for day in (1, 8, 15):
+        _attend(
+            staff,
+            robotics,
+            learner,
+            title=f"Week {day}",
+            starts=datetime(2026, 10, day, tzinfo=UTC),
+        )
+
+    evaluate_badges(today=TODAY)
+
+    award = BadgeAward.objects.get(badge=badge, user=learner)
+    assert len(award.evidence["attendance_ids"]) == 2
+
+
+@pytest.mark.django_db
+def test_daily_run_claims_each_campus_day_once(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """The daily step evaluates once per day. A second call that day does nothing."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+
+    assert run_daily_badge_evaluation(today=TODAY) == 1
+    assert run_daily_badge_evaluation(today=TODAY) == 0
+    assert BadgeEvaluationRun.objects.filter(day=TODAY).count() == 1
+    assert len(_awards(badge, learner)) == 1
+
+    # The next day runs again and catches up with new data.
+    other = User.objects.create_user(email="second-badge@example.edu")
+    _attend(staff, robotics, other, title="Robots", starts=datetime(2026, 10, 2, tzinfo=UTC))
+
+    assert run_daily_badge_evaluation(today=TODAY + timedelta(days=1)) == 1
+
+
+@pytest.mark.django_db
+def test_failed_daily_run_is_not_retried_the_same_day(
+    staff: User, learner: User, robotics: Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A day whose evaluation raised stays claimed, so the worker does not retry it all day."""
+    _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    calls: list[date] = []
+
+    def broken(*, today: date | None = None) -> int:
+        calls.append(today or TODAY)
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(badge_services, "evaluate_badges", broken)
+    with pytest.raises(RuntimeError):
+        run_daily_badge_evaluation(today=TODAY)
+    assert run_daily_badge_evaluation(today=TODAY) == 0
+
+    assert calls == [TODAY]
+
+
+@pytest.mark.django_db
+def test_management_command_evaluates_now(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """The command evaluates every active badge and reports the count."""
+    _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    _attend(
+        staff,
+        robotics,
+        learner,
+        title="Robots",
+        starts=timezone.now() - timedelta(days=1),
+    )
+    out = StringIO()
+
+    call_command("engage_evaluate_badges", stdout=out)
+
+    assert "Awarded 1 badge(s)." in out.getvalue()
+    assert BadgeAward.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_worker_step_runs_the_daily_evaluation(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """The recovery and enqueue pass runs the badge evaluator for the current campus day."""
+    _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    _attend(
+        staff,
+        robotics,
+        learner,
+        title="Robots",
+        starts=timezone.now() - timedelta(days=1),
+    )
+
+    worker_module.recover_and_enqueue()
+
+    assert BadgeAward.objects.filter(user=learner).count() == 1
+    assert BadgeEvaluationRun.objects.filter(day=timezone.localdate()).exists()
+
+
+# ---------------------------------------------------------------------------
+# Staff writes: save and revoke are audited
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_save_records_the_creator_and_audits_the_change(
+    staff: User, robotics: Organization
+) -> None:
+    """A new badge records its creator and writes one created audit row."""
+    badge = BadgeClass(name="Robot regular", rule_type=BadgeClass.RuleType.ATTENDED_EVENTS)
+
+    save_badge_class(staff, badge, created=True)
+
+    badge.refresh_from_db()
+    assert badge.created_by == staff
+    assert AuditEvent.objects.filter(action="badge_class.created", object_id=str(badge.pk)).exists()
+
+    badge.rule_count = 3
+    save_badge_class(staff, badge, created=False)
+
+    updated = AuditEvent.objects.get(action="badge_class.updated", object_id=str(badge.pk))
+    assert updated.changes == {"rule_count": [1, 3]}
+
+
+@pytest.mark.django_db
+def test_category_is_refused_for_rules_other_than_events(staff: User) -> None:
+    """A category only makes sense for the checked-in events rule."""
+    badge = BadgeClass(
+        name="Officer",
+        rule_type=BadgeClass.RuleType.OFFICER_TERM,
+        rule_category=Event.Category.SPEAKER,
+    )
+
+    with pytest.raises(ValidationError):
+        save_badge_class(staff, badge, created=True)
+    assert not BadgeClass.objects.filter(name="Officer").exists()
+
+
+@pytest.mark.django_db
+def test_revoke_is_audited_once(staff: User, learner: User, robotics: Organization) -> None:
+    """Revoking sets the time and audits once. A second revoke changes nothing."""
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    award = BadgeAward.objects.create(badge=badge, user=learner)
+
+    assert revoke_badge_award(staff, award) is True
+    assert revoke_badge_award(staff, award) is False
+
+    award.refresh_from_db()
+    assert award.revoked_at is not None
+    assert award.is_revoked
+    assert (
+        AuditEvent.objects.filter(action="badge_award.revoked", object_id=str(award.pk)).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
+def test_replacing_the_image_releases_the_old_asset(staff: User, robotics: Organization) -> None:
+    """The asset a badge stops using is marked orphaned, and the new one is kept."""
+    old = _asset(robotics, "a" * 64)
+    new = _asset(robotics, "b" * 64)
+    MediaAsset.objects.filter(pk=new.pk).update(orphaned_at=timezone.now())
+    badge = BadgeClass(name="Logo", rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, image=old)
+    save_badge_class(staff, badge, created=True)
+
+    badge.image = new
+    save_badge_class(staff, badge, created=False)
+
+    old.refresh_from_db()
+    new.refresh_from_db()
+    assert old.orphaned_at is not None
+    assert new.orphaned_at is None
+
+
+def _asset(club: Organization, digest: str) -> MediaAsset:
+    """Create a stored logo asset row for a club without going through the upload service.
+
+    Args:
+        club: The club the asset belongs to.
+        digest: A 64-character hash used as the stored name.
+
+    Returns:
+        The saved asset.
+    """
+    return MediaAsset.objects.create(
+        kind=MediaAsset.Kind.ORG_LOGO,
+        organization=club,
+        file=f"{digest}.webp",
+        content_type="image/webp",
+        width=10,
+        height=10,
+        bytes=100,
+        sha256=digest,
+    )
+
+
+@pytest.mark.django_db
+def test_purge_keeps_an_image_that_a_badge_uses(robotics: Organization, staff: User) -> None:
+    """An old logo used only by a badge survives the purge. An unused one is deleted."""
+    now = timezone.now()
+    used = _asset(robotics, "c" * 64)
+    unused = _asset(robotics, "d" * 64)
+    for asset in (used, unused):
+        MediaAsset.objects.filter(pk=asset.pk).update(created_at=now - timedelta(days=90))
+    save_badge_class(
+        staff,
+        BadgeClass(name="Logo", rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, image=used),
+        created=True,
+    )
+
+    assert purge_unreferenced_media(now=now) == 1
+
+    assert MediaAsset.objects.filter(pk=used.pk).exists()
+    assert not MediaAsset.objects.filter(pk=unused.pk).exists()
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL: two evaluators at once give one award
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_evaluators_give_one_award_one_notice_and_one_audit_row(
+    staff: User, learner: User, robotics: Organization, race: Any
+) -> None:
+    """Two workers evaluating at once write one award, one inbox item and one audit row."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    badge = _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+
+    outcomes = race(
+        partial(evaluate_badges, today=TODAY),
+        partial(evaluate_badges, today=TODAY),
+    )
+
+    assert all(outcome is None for outcome in outcomes), outcomes
+    assert len(_awards(badge, learner)) == 1
+    assert (
+        Notification.objects.filter(user=learner, kind=NotificationKind.BADGE_AWARDED).count() == 1
+    )
+    assert AuditEvent.objects.filter(action="badge_award.granted").count() == 1
