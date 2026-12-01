@@ -1462,7 +1462,18 @@ export interface paths {
      */
     put: operations["organizations_update"];
     post?: never;
-    delete?: never;
+    /**
+     * @description Refuse to delete a club. Clubs are archived instead.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Raises:
+     *         MethodNotAllowed: Always.
+     */
+    delete: operations["organizations_destroy"];
     options?: never;
     head?: never;
     /** @description List, retrieve, create, and manage campus organizations. */
@@ -1858,6 +1869,83 @@ export interface paths {
     options?: never;
     head?: never;
     patch?: never;
+    trace?: never;
+  };
+  "/api/v1/organizations/{id}/positions/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List the club's officer positions, with their handover notes.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response containing the positions in display order.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is neither an active officer nor campus staff.
+     */
+    get: operations["organizations_positions_list"];
+    put?: never;
+    /**
+     * @description Add an officer position to the club (campus staff only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *
+     *     Returns:
+     *         Response containing the new position, with status 201.
+     */
+    post: operations["organizations_positions_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/organizations/{id}/positions/{position_id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * @description Delete a position that no officer holds (campus staff only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *         position_id: Officer position primary key.
+     *
+     *     Returns:
+     *         Empty response with status 204.
+     */
+    delete: operations["organizations_positions_destroy"];
+    options?: never;
+    head?: never;
+    /**
+     * @description Change a position. Campus staff may change any field; an officer, its handover notes.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Organization primary key or slug.
+     *         position_id: Officer position primary key.
+     *
+     *     Returns:
+     *         Response containing the updated position.
+     */
+    patch: operations["organizations_positions_partial_update"];
     trace?: never;
   };
   "/api/v1/organizations/{id}/remove-member/": {
@@ -2728,6 +2816,25 @@ export interface components {
     };
     /** @enum {unknown} */
     NullEnum: null;
+    /** @description Read shape of an officer position, with its handover notes. */
+    OfficerPosition: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly title: string;
+      readonly sort: number;
+      readonly is_primary_contact: boolean;
+      readonly handover_notes: string;
+    };
+    /** @description Input for adding an officer position. */
+    OfficerPositionWrite: {
+      title: string;
+      /** @default 0 */
+      sort: number;
+      /** @default false */
+      is_primary_contact: boolean;
+      /** @default  */
+      handover_notes: string;
+    };
     /**
      * @description * `academic` - Academic
      *     * `engineering_tech` - Engineering & Tech
@@ -3015,6 +3122,21 @@ export interface components {
       previous?: string | null;
       results: components["schemas"]["Notification"][];
     };
+    PaginatedOfficerPositionList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["OfficerPosition"][];
+    };
     PaginatedOrganizationListList: {
       /** @example 123 */
       count: number;
@@ -3081,6 +3203,13 @@ export interface components {
     /** @description Body of a preferences PATCH: a list of channel changes. */
     PatchedNotificationPreferenceUpdate: {
       preferences?: components["schemas"]["NotificationPreferenceChange"][];
+    };
+    /** @description Input for changing an officer position. Every field is optional. */
+    PatchedOfficerPositionEdit: {
+      title?: string;
+      sort?: number;
+      is_primary_contact?: boolean;
+      handover_notes?: string;
     };
     /** @description Update payload for an organization; ``logo_id`` and ``cover_id`` attach uploaded images. */
     PatchedOrganizationUpdate: {
@@ -4963,6 +5092,27 @@ export interface operations {
       };
     };
   };
+  organizations_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
   organizations_partial_update: {
     parameters: {
       query?: never;
@@ -5388,6 +5538,110 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["OrganizationDetail"];
+        };
+      };
+    };
+  };
+  organizations_positions_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedOfficerPositionList"];
+        };
+      };
+    };
+  };
+  organizations_positions_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OfficerPositionWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["OfficerPositionWrite"];
+        "multipart/form-data": components["schemas"]["OfficerPositionWrite"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OfficerPosition"];
+        };
+      };
+    };
+  };
+  organizations_positions_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+        position_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  organizations_positions_partial_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this organization. */
+        id: string;
+        position_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedOfficerPositionEdit"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedOfficerPositionEdit"];
+        "multipart/form-data": components["schemas"]["PatchedOfficerPositionEdit"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OfficerPosition"];
         };
       };
     };

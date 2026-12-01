@@ -41,7 +41,13 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import (
+    APIException,
+    MethodNotAllowed,
+    NotFound,
+    PermissionDenied,
+    ValidationError,
+)
 from rest_framework.generics import ListAPIView, get_object_or_404
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
@@ -123,7 +129,14 @@ from engage.notifications.services import (
     mark_notifications_read,
     set_channel_preference,
 )
-from engage.organizations.models import Announcement, Follow, Membership, Organization, Term
+from engage.organizations.models import (
+    Announcement,
+    Follow,
+    Membership,
+    OfficerPosition,
+    Organization,
+    Term,
+)
 from engage.organizations.services import (
     ANNOUNCEMENT_FEED_LIMIT,
     appoint_officer,
@@ -131,11 +144,14 @@ from engage.organizations.services import (
     archive_organization,
     associate_organization,
     can_manage_organization,
+    create_officer_position,
     create_organization,
     decline_membership,
+    delete_officer_position,
     edit_announcement,
     follow_organization,
     leave_membership,
+    list_officer_positions,
     managed_organizations_for,
     post_announcement,
     recommended_organizations_for,
@@ -146,6 +162,7 @@ from engage.organizations.services import (
     restore_membership,
     roster_is_visible_to,
     unfollow_organization,
+    update_officer_position,
     update_organization,
     visible_announcements_for,
     visible_organizations_for,
@@ -194,6 +211,9 @@ from .serializers import (
     NotificationPreferenceUpdateSerializer,
     NotificationReadSerializer,
     NotificationSerializer,
+    OfficerPositionEditSerializer,
+    OfficerPositionSerializer,
+    OfficerPositionWriteSerializer,
     OrganizationDetailSerializer,
     OrganizationListSerializer,
     OrganizationUpdateSerializer,
@@ -1363,8 +1383,10 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     queryset = Organization.objects.none()
     permission_classes = [IsAuthenticated]
-    # Organizations are archived, never deleted: membership and history rows reference them.
-    http_method_names = ["get", "post", "put", "patch", "head", "options"]
+    # Organizations are archived, never deleted: membership and history rows reference them. The
+    # delete method is listed only so that destroy can refuse it; officer positions delete on
+    # their own route.
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
     filterset_fields = ["category", "visibility", "status", "membership_policy", "slug"]
     search_fields = ["name", "description", "tagline", "slug"]
     ordering_fields = ["name", "created_at"]
@@ -2039,6 +2061,135 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         removed = remove_announcement(user, post)
         context = {"request": request, "manages": can_manage_organization(user, org)}
         return Response(AnnouncementSerializer(removed, context=context).data)
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Refuse to delete a club. Clubs are archived instead.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Raises:
+            MethodNotAllowed: Always.
+        """
+        raise MethodNotAllowed(request.method or "")
+
+    def _position_in(self, org: Organization, position_id: str | None) -> OfficerPosition:
+        """Find one of the club's officer positions by id.
+
+        Args:
+            org: The club the position must belong to.
+            position_id: The position's primary key from the URL.
+
+        Returns:
+            The matching OfficerPosition.
+
+        Raises:
+            NotFound: If the club has no position with that id.
+        """
+        position = (
+            OfficerPosition.objects.filter(pk=position_id, organization=org).first()
+            if position_id is not None
+            else None
+        )
+        if position is None:
+            raise NotFound("Position not found.")
+        return position
+
+    @extend_schema(responses=OfficerPositionSerializer(many=True))
+    @action(detail=True, methods=["get"], url_path="positions", filter_backends=[])
+    def positions(self, request: Request, pk: str | None = None) -> Response:
+        """List the club's officer positions, with their handover notes.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response containing the positions in display order.
+
+        Raises:
+            PermissionDenied: If the caller is neither an active officer nor campus staff.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        if not can_manage_organization(user, org):
+            raise PermissionDenied("Only officers and campus staff can see officer positions.")
+        return Response(OfficerPositionSerializer(list_officer_positions(org), many=True).data)
+
+    @positions.mapping.post
+    @extend_schema(
+        request=OfficerPositionWriteSerializer,
+        responses={201: OfficerPositionSerializer},
+    )
+    def create_position(self, request: Request, pk: str | None = None) -> Response:
+        """Add an officer position to the club (campus staff only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+
+        Returns:
+            Response containing the new position, with status 201.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        serializer = OfficerPositionWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        position = create_officer_position(user, org, **serializer.validated_data)
+        return Response(OfficerPositionSerializer(position).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        request=OfficerPositionEditSerializer,
+        responses={200: OfficerPositionSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["patch"],
+        url_path=r"positions/(?P<position_id>[0-9a-fA-F-]{36})",
+        filter_backends=[],
+    )
+    def update_position(
+        self, request: Request, pk: str | None = None, position_id: str | None = None
+    ) -> Response:
+        """Change a position. Campus staff may change any field; an officer, its handover notes.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+            position_id: Officer position primary key.
+
+        Returns:
+            Response containing the updated position.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        position = self._position_in(org, position_id)
+        serializer = OfficerPositionEditSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_officer_position(user, position, **serializer.validated_data)
+        return Response(OfficerPositionSerializer(updated).data)
+
+    @extend_schema(responses={204: None})
+    @update_position.mapping.delete
+    def delete_position(
+        self, request: Request, pk: str | None = None, position_id: str | None = None
+    ) -> Response:
+        """Delete a position that no officer holds (campus staff only).
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Organization primary key or slug.
+            position_id: Officer position primary key.
+
+        Returns:
+            Empty response with status 204.
+        """
+        user = cast(User, request.user)
+        org = self.get_object()
+        delete_officer_position(user, self._position_in(org, position_id))
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _target_membership(self, request: Request, org: Organization) -> Membership:
         """Resolve the membership named by `membership_id` or `user_id` in the request body.

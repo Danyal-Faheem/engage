@@ -57,7 +57,7 @@ from engage.organizations.models import (
     Membership,
     Organization,
 )
-from engage.organizations.services import ensure_can_erase_account
+from engage.organizations.services import clear_officer_seat, ensure_can_erase_account
 
 logger = logging.getLogger(__name__)
 
@@ -844,7 +844,7 @@ def _end_memberships_for_erasure(user: User, *, actor: User | None, now: datetim
         old_role = membership.role
         membership.state = Membership.State.LEFT
         membership.role = Membership.Role.MEMBER
-        membership.officer_title = ""
+        clear_officer_seat(membership)
         if old_role != membership.role:
             membership.role_changed_by = actor
             membership.role_changed_at = now

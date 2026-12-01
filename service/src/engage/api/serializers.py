@@ -29,8 +29,11 @@ from engage.notifications.services import TRANSACTIONAL_KINDS
 from engage.organizations.models import (
     ANNOUNCEMENT_BODY_MAX_LENGTH,
     ANNOUNCEMENT_TITLE_MAX_LENGTH,
+    HANDOVER_NOTES_MAX_LENGTH,
+    OFFICER_POSITION_TITLE_MAX_LENGTH,
     Announcement,
     Membership,
+    OfficerPosition,
     Organization,
     Term,
 )
@@ -1449,3 +1452,34 @@ class TermSerializer(serializers.ModelSerializer):
         """
         today = timezone.localdate()
         return obj.starts_on <= today <= obj.ends_on
+
+
+class OfficerPositionSerializer(serializers.ModelSerializer):
+    """Read shape of an officer position, with its handover notes."""
+
+    class Meta:
+        model = OfficerPosition
+        fields = ("id", "title", "sort", "is_primary_contact", "handover_notes")
+        read_only_fields = fields
+
+
+class OfficerPositionWriteSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for adding an officer position."""
+
+    title = serializers.CharField(max_length=OFFICER_POSITION_TITLE_MAX_LENGTH)
+    sort = serializers.IntegerField(min_value=0, required=False, default=0)
+    is_primary_contact = serializers.BooleanField(required=False, default=False)
+    handover_notes = serializers.CharField(
+        max_length=HANDOVER_NOTES_MAX_LENGTH, required=False, allow_blank=True, default=""
+    )
+
+
+class OfficerPositionEditSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for changing an officer position. Every field is optional."""
+
+    title = serializers.CharField(max_length=OFFICER_POSITION_TITLE_MAX_LENGTH, required=False)
+    sort = serializers.IntegerField(min_value=0, required=False)
+    is_primary_contact = serializers.BooleanField(required=False)
+    handover_notes = serializers.CharField(
+        max_length=HANDOVER_NOTES_MAX_LENGTH, required=False, allow_blank=True
+    )

@@ -33,6 +33,7 @@ from .models import (
     ContextOrganization,
     Follow,
     Membership,
+    OfficerPosition,
     Organization,
     Term,
 )
@@ -576,6 +577,8 @@ def reconcile_space_memberships(
                 elif m.state == Membership.State.ACTIVE:
                     if m.role != desired_role:
                         m.role = desired_role
+                        if desired_role == Membership.Role.MEMBER:
+                            clear_officer_seat(m)
                         m.role_changed_at = now
                         m.updated_at = now
                         to_update.append(m)
@@ -592,6 +595,7 @@ def reconcile_space_memberships(
             ):
                 m.state = Membership.State.REMOVED
                 m.role = Membership.Role.MEMBER
+                clear_officer_seat(m)
                 m.removed_at = now
                 m.removed_by = None
                 m.updated_at = now
@@ -608,6 +612,11 @@ def reconcile_space_memberships(
             fields=[
                 "state",
                 "role",
+                "officer_title",
+                "position",
+                "term",
+                "starts_on",
+                "ends_on",
                 "restored_at",
                 "restored_by",
                 "removed_at",
@@ -721,7 +730,7 @@ def request_membership(organization: Organization, user: User) -> Membership:
         membership = Membership(organization=locked_org, user=user)
     membership.role = Membership.Role.MEMBER
     membership.state = state
-    membership.officer_title = ""
+    clear_officer_seat(membership)
     membership.decision_by = None
     membership.decision_at = None
     membership.removed_by = None
@@ -735,7 +744,23 @@ def request_membership(organization: Organization, user: User) -> Membership:
     return membership
 
 
-def _pin_manual_for_staff(membership: Membership, actor: User) -> None:
+def clear_officer_seat(membership: Membership) -> None:
+    """Empty the officer fields of a membership that is no longer an officer.
+
+    The caller saves the row. Every path that takes a membership out of the officer role calls
+    this, so a stale title, position or end date never survives on a member row.
+
+    Args:
+        membership: Membership whose officer fields are cleared in place.
+    """
+    membership.officer_title = ""
+    membership.position = None
+    membership.term = None
+    membership.starts_on = None
+    membership.ends_on = None
+
+
+def _pin_manual_for_staff(membership: Membership, actor: User | None) -> None:
     """Pin a synced row to manual, but only when campus staff made the change.
 
     Staff decisions override the upstream roster, so sync stops owning the row. An officer's
@@ -925,7 +950,7 @@ def leave_membership(user: User, membership: Membership) -> Membership:
     old_role = locked.role
     locked.state = Membership.State.LEFT
     locked.role = Membership.Role.MEMBER
-    locked.officer_title = ""
+    clear_officer_seat(locked)
     locked.role_changed_by = user
     locked.role_changed_at = timezone.now()
     locked.save()
@@ -968,7 +993,7 @@ def remove_member(actor: User, membership: Membership) -> Membership:
     old_role = locked.role
     locked.state = Membership.State.REMOVED
     locked.role = Membership.Role.MEMBER
-    locked.officer_title = ""
+    clear_officer_seat(locked)
     locked.removed_by = actor
     locked.removed_at = timezone.now()
     if old_role != locked.role:
@@ -1017,7 +1042,7 @@ def restore_membership(actor: User, membership: Membership) -> Membership:
         raise ValidationError("Archived organizations cannot restore members.")
     locked.state = Membership.State.ACTIVE
     locked.role = Membership.Role.MEMBER
-    locked.officer_title = ""
+    clear_officer_seat(locked)
     locked.restored_by = actor
     locked.restored_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
@@ -1116,26 +1141,295 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
         raise PermissionDenied("Only campus staff can change officer roles.")
     if locked.role != Membership.Role.OFFICER:
         return locked
+    return _demote_locked(locked, actor)
+
+
+def _demote_locked(locked: Membership, actor: User | None, *, reason: str = "") -> Membership:
+    """Make a locked officer a standard member, clear the seat and record the change.
+
+    The caller holds the organization and membership locks and has checked that the row is an
+    officer. ``actor`` is None when the worker ends a term, and the audit row then records a
+    system change. A system demotion also pins a sync-owned row to manual, so the next roster sync
+    cannot re-appoint an officer whose term has ended.
+
+    Args:
+        locked: Locked officer Membership with its organization and user loaded.
+        actor: Staff user making the change, or None for the system.
+        reason: Why the seat ended, such as ``term_ended``. Empty for a manual change.
+
+    Returns:
+        The saved Membership, now a standard member.
+    """
     old_title = locked.officer_title
     locked.role = Membership.Role.MEMBER
-    locked.officer_title = ""
+    clear_officer_seat(locked)
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
+    if actor is None:
+        locked.origin = Membership.Origin.MANUAL
     locked.save()
+    changes: dict[str, Any] = {
+        "user_id": locked.user_id,
+        "display_name": locked.user.display_name,
+        "role": [Membership.Role.OFFICER, Membership.Role.MEMBER],
+        "officer_title": [old_title, ""],
+    }
+    if reason:
+        changes["reason"] = reason
     record(
         "membership.role_changed",
         locked,
         actor=actor,
         organization=locked.organization,
-        changes={
-            "user_id": locked.user_id,
-            "display_name": locked.user.display_name,
-            "role": [Membership.Role.OFFICER, Membership.Role.MEMBER],
-            "officer_title": [old_title, ""],
-        },
+        changes=changes,
     )
     return locked
+
+
+POSITION_HELD_REFUSAL = "Officers hold this position. End their terms before deleting it."
+_POSITION_ARCHIVED_REFUSAL = "Archived clubs cannot change officer positions."
+_POSITION_STAFF_FIELDS = frozenset({"title", "sort", "is_primary_contact"})
+
+
+def list_officer_positions(organization: Organization) -> QuerySet[OfficerPosition]:
+    """Return a club's officer positions in display order.
+
+    Args:
+        organization: The club.
+
+    Returns:
+        QuerySet of positions ordered by sort order, then title.
+    """
+    return OfficerPosition.objects.filter(organization=organization).order_by("sort", "title", "id")
+
+
+def _require_club_positions(organization: Organization) -> None:
+    """Refuse position writes for course spaces and archived clubs.
+
+    Args:
+        organization: The locked organization.
+
+    Raises:
+        ValidationError: If the organization is a course space or is archived.
+    """
+    if organization.kind != Organization.Kind.CLUB:
+        raise ValidationError("Officer positions are for clubs. Course spaces are not changed.")
+    if organization.status != Organization.Status.ACTIVE:
+        raise ValidationError(_POSITION_ARCHIVED_REFUSAL)
+
+
+def _clean_position_title(
+    organization: Organization, title: str, *, exclude_pk: uuid.UUID | None
+) -> str:
+    """Strip a position title, refusing a blank one or one another position in the club uses.
+
+    Args:
+        organization: The club the title must be unique within.
+        title: The title as entered.
+        exclude_pk: The position being renamed, which may keep its own title.
+
+    Returns:
+        The stripped title.
+
+    Raises:
+        ValidationError: If the title is blank, or another position in the club has it.
+    """
+    cleaned = title.strip()
+    if not cleaned:
+        raise ValidationError("Enter a title for the position.")
+    clashes = OfficerPosition.objects.filter(organization=organization, title__iexact=cleaned)
+    if exclude_pk is not None:
+        clashes = clashes.exclude(pk=exclude_pk)
+    if clashes.exists():
+        raise ValidationError("Another position in this club already has this title.")
+    return cleaned
+
+
+def _make_only_primary(organization: Organization, position: OfficerPosition) -> None:
+    """Clear the primary-contact flag on the club's other positions before one is set.
+
+    The caller holds the organization lock, and the partial unique constraint backs this up.
+
+    Args:
+        organization: The locked club.
+        position: The position about to become the primary contact.
+    """
+    OfficerPosition.objects.filter(organization=organization, is_primary_contact=True).exclude(
+        pk=position.pk
+    ).update(is_primary_contact=False, updated_at=timezone.now())
+
+
+@transaction.atomic
+def create_officer_position(
+    actor: User,
+    organization: Organization,
+    *,
+    title: str,
+    sort: int = 0,
+    is_primary_contact: bool = False,
+    handover_notes: str = "",
+) -> OfficerPosition:
+    """Add an officer position to a club. Only campus staff may add one.
+
+    Args:
+        actor: Campus staff user adding the position.
+        organization: The club that gets the position.
+        title: The position title, such as President. Unique within the club, ignoring case.
+        sort: Display order. Lower numbers come first.
+        is_primary_contact: Whether this is the club's primary contact position.
+        handover_notes: Notes for whoever takes the seat next.
+
+    Returns:
+        The saved OfficerPosition.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If the club is a course space or archived, or the title is not valid.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can add officer positions.")
+    locked = Organization.objects.select_for_update().get(pk=organization.pk)
+    _require_club_positions(locked)
+    cleaned = _clean_position_title(locked, title, exclude_pk=None)
+    position = OfficerPosition(
+        organization=locked,
+        title=cleaned,
+        sort=sort,
+        is_primary_contact=is_primary_contact,
+        handover_notes=handover_notes,
+    )
+    if is_primary_contact:
+        _make_only_primary(locked, position)
+    position.full_clean()
+    position.save()
+    record(
+        "officer_position.created",
+        position,
+        actor=actor,
+        organization=locked,
+        changes={"title": cleaned, "sort": sort, "is_primary_contact": is_primary_contact},
+    )
+    return position
+
+
+@transaction.atomic
+def update_officer_position(
+    actor: User, position: OfficerPosition, **changes: Any
+) -> OfficerPosition:
+    """Change a position's title, order, primary flag or handover notes.
+
+    Campus staff may change any of them. An officer of the club may change only the handover
+    notes. Renaming a position also retitles the officers who hold it, in the same transaction.
+
+    Args:
+        actor: Campus staff user, or an officer of the club, making the change.
+        position: The position to change.
+        **changes: New values for ``title``, ``sort``, ``is_primary_contact`` or
+            ``handover_notes``. A field that is not given keeps its value.
+
+    Returns:
+        The saved OfficerPosition.
+
+    Raises:
+        PermissionDenied: If the actor may not make these changes.
+        ValidationError: If a value is not valid, the club is archived, or the position is gone.
+    """
+    unknown = set(changes) - (_POSITION_STAFF_FIELDS | {"handover_notes"})
+    if unknown:
+        raise ValidationError(f"Unknown position fields: {', '.join(sorted(unknown))}.")
+    if not _is_staff(actor):
+        if not can_manage_organization(actor, position.organization):
+            raise PermissionDenied("Only officers and campus staff can change officer positions.")
+        if set(changes) - {"handover_notes"}:
+            raise PermissionDenied(
+                "Only campus staff can rename a position or change its order or primary contact."
+            )
+    locked_org = Organization.objects.select_for_update().get(pk=position.organization_id)
+    if locked_org.status != Organization.Status.ACTIVE:
+        raise ValidationError(_POSITION_ARCHIVED_REFUSAL)
+    locked = OfficerPosition.objects.select_for_update().filter(pk=position.pk).first()
+    if locked is None:
+        raise ValidationError("This position no longer exists.")
+
+    before: dict[str, Any] = {
+        "title": locked.title,
+        "sort": locked.sort,
+        "is_primary_contact": locked.is_primary_contact,
+        "handover_notes": locked.handover_notes,
+    }
+    if "title" in changes:
+        locked.title = _clean_position_title(locked_org, changes["title"], exclude_pk=locked.pk)
+    if "sort" in changes:
+        locked.sort = int(changes["sort"])
+    if "handover_notes" in changes:
+        locked.handover_notes = str(changes["handover_notes"])
+    if "is_primary_contact" in changes:
+        locked.is_primary_contact = bool(changes["is_primary_contact"])
+        if locked.is_primary_contact:
+            _make_only_primary(locked_org, locked)
+
+    diff: dict[str, Any] = {
+        key: [before[key], value]
+        for key, value in (
+            ("title", locked.title),
+            ("sort", locked.sort),
+            ("is_primary_contact", locked.is_primary_contact),
+        )
+        if before[key] != value
+    }
+    if before["handover_notes"] != locked.handover_notes:
+        # The note text stays on the position. The audit row records only how long it changed.
+        diff["handover_notes"] = [len(before["handover_notes"]), len(locked.handover_notes)]
+    if not diff:
+        return locked
+
+    locked.full_clean()
+    locked.save()
+    if "title" in diff:
+        Membership.objects.filter(position=locked).update(
+            officer_title=locked.title, updated_at=timezone.now()
+        )
+    action = (
+        "officer_position.handover_updated"
+        if set(diff) == {"handover_notes"}
+        else "officer_position.updated"
+    )
+    record(action, locked, actor=actor, organization=locked_org, changes=diff)
+    return locked
+
+
+@transaction.atomic
+def delete_officer_position(actor: User, position: OfficerPosition) -> None:
+    """Delete an officer position that no officer holds. Only campus staff may delete one.
+
+    Args:
+        actor: Campus staff user deleting the position.
+        position: The position to delete.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If an officer holds the position, the club is archived, or the
+            position no longer exists.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can delete officer positions.")
+    locked_org = Organization.objects.select_for_update().get(pk=position.organization_id)
+    if locked_org.status != Organization.Status.ACTIVE:
+        raise ValidationError(_POSITION_ARCHIVED_REFUSAL)
+    locked = OfficerPosition.objects.select_for_update().filter(pk=position.pk).first()
+    if locked is None:
+        raise ValidationError("This position no longer exists.")
+    if Membership.objects.filter(position=locked).exists():
+        raise ValidationError(POSITION_HELD_REFUSAL)
+    record(
+        "officer_position.deleted",
+        locked,
+        actor=actor,
+        organization=locked_org,
+        changes={"title": locked.title},
+    )
+    locked.delete()
 
 
 @transaction.atomic

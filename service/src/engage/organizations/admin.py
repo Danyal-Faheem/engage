@@ -11,7 +11,15 @@ from django.http import HttpRequest
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
 
-from .models import Announcement, ContextOrganization, Follow, Membership, Organization, Term
+from .models import (
+    Announcement,
+    ContextOrganization,
+    Follow,
+    Membership,
+    OfficerPosition,
+    Organization,
+    Term,
+)
 from .services import (
     admin_update_membership,
     archive_organization,
@@ -161,8 +169,14 @@ class MembershipAdmin(ServiceErrorAdminMixin):
     list_display = ("organization", "user", "role", "state", "origin", "officer_title")
     list_filter = ("role", "state", "origin")
     search_fields = ("organization__name", "user__email", "user__display_name")
+    # The seat fields are set through the appointment API. save_model passes only the title on, so
+    # they are read-only here rather than silently dropped on save.
     readonly_fields = (
         "origin",
+        "position",
+        "term",
+        "starts_on",
+        "ends_on",
         "decision_by",
         "decision_at",
         "removed_by",
@@ -312,6 +326,54 @@ class AnnouncementAdmin(admin.ModelAdmin):
         Args:
             request: The admin request.
             obj: The announcement, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(OfficerPosition)
+class OfficerPositionAdmin(admin.ModelAdmin):
+    """Read-only view of officer positions. Staff change them in the club's Members tab."""
+
+    list_display = ("title", "organization", "sort", "is_primary_contact")
+    search_fields = ("title", "organization__name")
+    readonly_fields = ("organization", "title", "sort", "is_primary_contact", "handover_notes")
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding positions here; the positions API and service are the writers.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(
+        self, request: HttpRequest, obj: OfficerPosition | None = None
+    ) -> bool:
+        """Keep positions read-only in admin.
+
+        Args:
+            request: The admin request.
+            obj: The position, if any.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_delete_permission(
+        self, request: HttpRequest, obj: OfficerPosition | None = None
+    ) -> bool:
+        """Refuse deleting positions here; the service checks that no officer holds one.
+
+        Args:
+            request: The admin request.
+            obj: The position, if any.
 
         Returns:
             Always False.

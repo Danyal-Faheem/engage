@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -13,6 +14,9 @@ from django.utils import timezone
 # Limits for announcement text. The service and the API check them; the model validator backs up.
 ANNOUNCEMENT_TITLE_MAX_LENGTH = 200
 ANNOUNCEMENT_BODY_MAX_LENGTH = 5000
+# Limits for an officer position's title and its handover notes.
+OFFICER_POSITION_TITLE_MAX_LENGTH = 120
+HANDOVER_NOTES_MAX_LENGTH = 5000
 
 
 class Organization(models.Model):
@@ -228,7 +232,27 @@ class Membership(models.Model):
         choices=Origin.choices,
         default=Origin.MANUAL,
     )
+    # Copied from the position's title when a position is set, so every reader sees one title.
     officer_title = models.CharField(max_length=120, blank=True)
+    # The seat this officer holds. All four seat fields are cleared when the member stops being an
+    # officer (services.clear_officer_seat). A position delete is blocked while it is held.
+    position = models.ForeignKey(
+        "organizations.OfficerPosition",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="officer_memberships",
+    )
+    term = models.ForeignKey(
+        "organizations.Term",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="officer_memberships",
+    )
+    starts_on = models.DateField(null=True, blank=True)
+    # The last day of the seat. When this is blank, the term's last day ends the seat.
+    ends_on = models.DateField(null=True, blank=True)
     decision_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -298,6 +322,19 @@ class Membership(models.Model):
             True if membership is active and role is officer, False otherwise.
         """
         return self.is_active and self.role == self.Role.OFFICER
+
+    @property
+    def term_ends_on(self) -> date | None:
+        """Return the last day of this officer's seat.
+
+        Returns:
+            The seat's own end date, else its term's last day, else None for an open-ended seat.
+        """
+        if self.ends_on is not None:
+            return self.ends_on
+        if self.term is not None:
+            return self.term.ends_on
+        return None
 
 
 class ContextOrganization(models.Model):
@@ -465,3 +502,45 @@ class Term(models.Model):
         ).exclude(pk=self.pk)
         if overlapping.exists():
             raise ValidationError("These dates overlap another term.")
+
+
+class OfficerPosition(models.Model):
+    """A named officer seat in a club, such as President, that an officer holds for a term.
+
+    A club has at most one primary contact position, and each title is unique within its club.
+    Handover notes are club data for the club's officers and campus staff only.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="officer_positions",
+    )
+    title = models.CharField(max_length=OFFICER_POSITION_TITLE_MAX_LENGTH)
+    sort = models.PositiveIntegerField(default=0)
+    is_primary_contact = models.BooleanField(default=False)
+    handover_notes = models.TextField(
+        blank=True,
+        validators=[MaxLengthValidator(HANDOVER_NOTES_MAX_LENGTH)],
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("sort", "title", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("organization", "title"),
+                name="organizations_position_title_uniq",
+            ),
+            models.UniqueConstraint(
+                fields=("organization",),
+                condition=models.Q(is_primary_contact=True),
+                name="organizations_position_one_primary",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """Return the position title and club name."""
+        return f"{self.title} ({self.organization})"
