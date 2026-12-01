@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
@@ -27,6 +28,7 @@ from engage.events.models import (
 from engage.events.recurrence import RecurrenceError, parse_rule
 from engage.events.services import (
     REVIEW_COMMENT_MAX,
+    can_manage_event,
     revealed_checkin_pin,
     viewer_waitlist_position,
     waitlist_position,
@@ -57,6 +59,7 @@ from engage.organizations.services import (
     announcement_can_remove,
     can_manage_organization,
     can_start_club_application,
+    organization_is_visible_to,
 )
 
 
@@ -677,12 +680,14 @@ class EventReviewQueueSerializer(serializers.ModelSerializer):
     """An event waiting for review, as the staff queue shows it, with what the reviewer needs."""
 
     organization = OrganizationShortSerializer(read_only=True)
+    co_hosts = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
         fields = (
             "id",
             "organization",
+            "co_hosts",
             "title",
             "description",
             "category",
@@ -695,6 +700,22 @@ class EventReviewQueueSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    @extend_schema_field(OrganizationShortSerializer(many=True))
+    def get_co_hosts(self, obj: Event) -> list[dict[str, Any]]:
+        """Return the active clubs that co-host the event, so the reviewer sees its reach.
+
+        Args:
+            obj: The Event instance, with ``hosts__organization`` prefetched.
+
+        Returns:
+            One short organization payload per active co-host, in the order they were added.
+        """
+        return [
+            OrganizationShortSerializer(host.organization, context=self.context).data
+            for host in obj.hosts.all()
+            if host.organization.status == Organization.Status.ACTIVE
+        ]
 
 
 class EventCoHostRequestSerializer(serializers.Serializer[dict[str, Any]]):
@@ -729,15 +750,22 @@ class EventDetailSerializer(EventViewerSerializer):
     def get_co_hosts(self, obj: Event) -> list[dict[str, Any]]:
         """Return the clubs that co-host the event, in the order they were added.
 
+        A club the viewer cannot see is left out, so an unlisted or archived co-host is named only
+        to its own members. The event's managers see every co-host.
+
         Args:
             obj: The Event instance, with ``hosts`` prefetched.
 
         Returns:
-            One short organization payload per co-host.
+            One short organization payload per co-host the viewer may see.
         """
+        request = self.context.get("request")
+        viewer: User | AnonymousUser = request.user if request is not None else AnonymousUser()
+        manages = can_manage_event(viewer, obj)
         return [
             OrganizationShortSerializer(host.organization, context=self.context).data
             for host in obj.hosts.all()
+            if manages or organization_is_visible_to(viewer, host.organization)
         ]
 
     def get_is_host_manager(self, obj: Event) -> bool:

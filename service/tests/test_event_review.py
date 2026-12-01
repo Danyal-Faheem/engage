@@ -276,6 +276,26 @@ def test_queue_lists_only_events_waiting_for_review(
     assert str(live.pk) not in ids
 
 
+def test_review_queue_names_the_co_hosts_and_leaves_out_archived_clubs(
+    staff: User, officer: User, club: Organization, waiting: Event
+) -> None:
+    """A reviewer sees who else runs a waiting event, and an archived club's event is not queued."""
+    co = create_organization(staff, slug="co-club", name="Co Club")
+    added = _client(officer).post(
+        f"/api/v1/events/{waiting.pk}/co-hosts/",
+        {"organization": str(co.pk)},
+        format="json",
+    )
+    assert added.status_code == 200
+
+    row = next(item for item in _client(staff).get(QUEUE).json() if item["id"] == str(waiting.pk))
+    assert [club_row["name"] for club_row in row["co_hosts"]] == ["Co Club"]
+
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.ARCHIVED)
+    queued = {item["id"] for item in _client(staff).get(QUEUE).json()}
+    assert str(waiting.pk) not in queued
+
+
 def test_approval_publishes_once_tells_the_officers_and_is_audited(
     staff: User, officer: User, member: User, waiting: Event
 ) -> None:

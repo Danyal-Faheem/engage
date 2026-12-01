@@ -328,6 +328,33 @@ def test_co_host_officers_keep_running_a_published_event(
     assert client.get(f"/api/v1/events/{event.pk}/checkin-display/").status_code == 200
 
 
+def test_an_unlisted_co_host_is_named_only_to_people_who_can_see_that_club(
+    host_officer: User,
+    host_club: Organization,
+    co_club: Organization,
+    co_member: User,
+    learner: User,
+) -> None:
+    """Event detail names an unlisted or archived co-host only to its own members and managers."""
+    event = _live_event(host_officer, host_club)
+    _add(_client(host_officer), event, co_club)
+    Organization.objects.filter(pk=co_club.pk).update(visibility=Organization.Visibility.UNLISTED)
+
+    def named(user: User) -> list[str]:
+        response = _client(user).get(f"/api/v1/events/{event.pk}/")
+        assert response.status_code == 200
+        return [club["name"] for club in response.json()["co_hosts"]]
+
+    assert named(learner) == []
+    assert named(co_member) == ["Co Club"]
+    assert named(host_officer) == ["Co Club"]
+
+    Organization.objects.filter(pk=co_club.pk).update(
+        visibility=Organization.Visibility.LISTED, status=Organization.Status.ARCHIVED
+    )
+    assert named(learner) == []
+
+
 def test_co_host_members_hear_about_a_campus_event_once(
     host_officer: User,
     host_club: Organization,

@@ -3210,6 +3210,7 @@ export interface components {
       /** Format: uuid */
       readonly id: string;
       readonly organization: components["schemas"]["OrganizationShort"];
+      readonly co_hosts: components["schemas"]["OrganizationShort"][];
       readonly title: string;
       readonly description: string;
       readonly category: components["schemas"]["EventCategoryEnum"];

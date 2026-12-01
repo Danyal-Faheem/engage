@@ -3220,8 +3220,12 @@ class EventViewSet(viewsets.ModelViewSet):
         if not cast(User, request.user).is_staff:
             raise PermissionDenied("Only campus staff can review events.")
         waiting = (
-            Event.objects.filter(status=Event.Status.PENDING_REVIEW)
+            Event.objects.filter(
+                status=Event.Status.PENDING_REVIEW,
+                organization__status=Organization.Status.ACTIVE,
+            )
             .select_related("organization")
+            .prefetch_related("hosts__organization")
             .order_by("updated_at", "pk")
         )
         return Response(

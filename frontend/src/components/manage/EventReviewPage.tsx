@@ -8,6 +8,7 @@ import type React from "react";
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { useEventReviewQueue, useReviewEvent } from "../../hooks/useEvents";
+import { joinNames } from "../../lib/eventReview";
 import { formatEventTimeRange } from "../../lib/eventTime";
 import type { EventReviewQueueItem } from "../../types";
 import { Alert } from "../common/Alert";
@@ -84,7 +85,11 @@ export const EventReviewPage: React.FC = () => {
       key: "club",
       header: "Club",
       sortValue: (row) => row.organization.name,
-      cell: (row) => row.organization.name,
+      // Co-hosts are named so the reviewer sees the full reach of the event.
+      cell: (row) =>
+        row.co_hosts.length > 0
+          ? `${row.organization.name} with ${joinNames(row.co_hosts.map((club) => club.name))}`
+          : row.organization.name,
     },
     {
       key: "when",
