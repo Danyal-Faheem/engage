@@ -40,6 +40,7 @@ from engage.notifications.models import (
     ReminderOffset,
 )
 from engage.notifications.services import (
+    REMINDER_BATCH_SIZE,
     TRANSACTIONAL_KINDS,
     InvalidUnsubscribeTokenError,
     dispatch_due_reminders,
@@ -394,34 +395,122 @@ def _registered(staff: User, club: Organization, email: str, starts_at: datetime
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("starts_in", "offset", "expected"),
+    ("starts_in", "offset"),
     [
-        (timedelta(hours=23, minutes=58), ReminderOffset.H24, True),
-        (timedelta(hours=24), ReminderOffset.H24, True),
-        (timedelta(hours=23, minutes=55), ReminderOffset.H24, False),
-        (timedelta(hours=24, minutes=1), ReminderOffset.H24, False),
-        (timedelta(minutes=58), ReminderOffset.H1, True),
-        (timedelta(minutes=60), ReminderOffset.H1, True),
-        (timedelta(minutes=55), ReminderOffset.H1, False),
-        (timedelta(minutes=61), ReminderOffset.H1, False),
+        (timedelta(hours=24), ReminderOffset.H24),
+        (timedelta(hours=23, minutes=59), ReminderOffset.H24),
+        (timedelta(hours=1, minutes=1), ReminderOffset.H24),
+        (timedelta(hours=1), ReminderOffset.H1),
+        (timedelta(minutes=59), ReminderOffset.H1),
+        (timedelta(minutes=1), ReminderOffset.H1),
+        (timedelta(hours=24, minutes=1), None),
     ],
 )
 def test_reminder_windows_use_absolute_time(
     staff: User,
     club: Organization,
     starts_in: timedelta,
-    offset: ReminderOffset,
-    expected: bool,
+    offset: ReminderOffset | None,
 ) -> None:
     now = timezone.now()
-    registration = _registered(staff, club, f"win-{starts_in.seconds}@example.edu", now + starts_in)
+    registration = _registered(
+        staff, club, f"win-{starts_in.total_seconds():.0f}@example.edu", now + starts_in
+    )
 
     sent = dispatch_due_reminders(now=now)
 
-    assert sent == (1 if expected else 0)
-    assert ReminderDispatch.objects.filter(registration=registration, offset=offset).exists() == (
-        expected
+    assert sent == (0 if offset is None else 1)
+    dispatched = ReminderDispatch.objects.filter(registration=registration)
+    assert list(dispatched.values_list("offset", flat=True)) == ([] if offset is None else [offset])
+
+
+def _crowd(staff: User, club: Organization, starts_at: datetime, count: int) -> Event:
+    """Publish one event and register ``count`` new learners for it."""
+    event = create_event(
+        staff,
+        club,
+        title="Crowded event",
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(hours=1),
     )
+    publish_event(staff, event)
+    for index in range(count):
+        learner = User.objects.create_user(email=f"crowd-{index}-{event.pk}@example.edu")
+        Registration.objects.create(
+            event=event, user=learner, status=Registration.Status.REGISTERED
+        )
+    return event
+
+
+@pytest.mark.django_db
+def test_day_before_reminder_is_sent_for_an_event_six_hours_away(
+    staff: User, club: Organization
+) -> None:
+    now = timezone.now()
+    registration = _registered(staff, club, "six-hours@example.edu", now + timedelta(hours=6))
+
+    assert dispatch_due_reminders(now=now) == 1
+
+    assert ReminderDispatch.objects.filter(
+        registration=registration, offset=ReminderOffset.H24
+    ).exists()
+    [row] = _inbox(registration.user, NotificationKind.REMINDER_24H)
+    assert row.title == "Reminder event starts in 6 hours"
+
+
+@pytest.mark.django_db
+def test_reminder_is_caught_up_after_the_worker_was_down(staff: User, club: Organization) -> None:
+    """A worker that was down through the old 5-minute slot still sends the reminder."""
+    start = timezone.now() + timedelta(hours=20)
+    registration = _registered(staff, club, "gap@example.edu", start)
+
+    assert dispatch_due_reminders(now=start - timedelta(hours=10)) == 1
+
+    [row] = _inbox(registration.user, NotificationKind.REMINDER_24H)
+    assert row.title == "Reminder event starts in 10 hours"
+
+
+@pytest.mark.django_db
+def test_every_registrant_gets_a_reminder_in_one_call_past_the_batch_size(
+    staff: User, club: Organization
+) -> None:
+    now = timezone.now()
+    event = _crowd(staff, club, now + timedelta(hours=6), REMINDER_BATCH_SIZE + 1)
+
+    assert dispatch_due_reminders(now=now) == REMINDER_BATCH_SIZE + 1
+
+    assert ReminderDispatch.objects.filter(
+        registration__event=event, offset=ReminderOffset.H24
+    ).count() == (REMINDER_BATCH_SIZE + 1)
+
+
+@pytest.mark.django_db
+def test_one_call_keeps_batching_until_nothing_is_due(
+    monkeypatch: pytest.MonkeyPatch, staff: User, club: Organization
+) -> None:
+    monkeypatch.setattr("engage.notifications.services.REMINDER_BATCH_SIZE", 2)
+    now = timezone.now()
+    event = _crowd(staff, club, now + timedelta(hours=6), 5)
+
+    assert dispatch_due_reminders(now=now) == 5
+    assert ReminderDispatch.objects.filter(registration__event=event).count() == 5
+
+
+@pytest.mark.django_db
+def test_a_registration_with_the_one_hour_reminder_never_gets_the_day_before_one(
+    staff: User, club: Organization
+) -> None:
+    now = timezone.now()
+    registration = _registered(staff, club, "guard@example.edu", now + timedelta(hours=6))
+    ReminderDispatch.objects.create(
+        registration=registration, offset=ReminderOffset.H1, sent_at=now
+    )
+
+    assert dispatch_due_reminders(now=now) == 0
+
+    assert not ReminderDispatch.objects.filter(
+        registration=registration, offset=ReminderOffset.H24
+    ).exists()
 
 
 @pytest.mark.django_db

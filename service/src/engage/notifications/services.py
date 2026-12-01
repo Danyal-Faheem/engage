@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -58,19 +59,17 @@ UNSUBSCRIBE_PATH = "/unsubscribe/"
 REMINDER_BATCH_SIZE = 200
 # Recipients written per ``notify_many`` call when fanning out to a large audience.
 NOTIFY_BATCH_SIZE = 200
-# Reminder windows as (earliest, latest) offsets from now. A reminder is due when an event starts
-# in (now + earliest, now + latest]. The worker runs every loop, so each window is covered.
+# Reminder windows as (earliest, latest) offsets from now. An event is due for a reminder when it
+# starts in (now + earliest, now + latest]. The windows are not slots: any registration without
+# the reminder yet is due for as long as its event is in the window, so a worker that was down or
+# slow catches up on its next loop instead of skipping the reminder.
 REMINDER_WINDOWS: dict[str, tuple[timedelta, timedelta]] = {
-    ReminderOffset.H24: (timedelta(hours=23, minutes=55), timedelta(hours=24)),
-    ReminderOffset.H1: (timedelta(minutes=55), timedelta(minutes=60)),
+    ReminderOffset.H24: (timedelta(hours=1), timedelta(hours=24)),
+    ReminderOffset.H1: (timedelta(0), timedelta(hours=1)),
 }
 _REMINDER_KIND: dict[str, str] = {
     ReminderOffset.H24: NotificationKind.REMINDER_24H,
     ReminderOffset.H1: NotificationKind.REMINDER_1H,
-}
-_REMINDER_LEAD: dict[str, str] = {
-    ReminderOffset.H24: "in 24 hours",
-    ReminderOffset.H1: "in 1 hour",
 }
 
 
@@ -480,6 +479,24 @@ def _local_start(event: Event) -> str:
     return f"{local:%a %d %b %Y, %H:%M} {zone.key}"
 
 
+def _starts_in(starts_at: datetime, now: datetime) -> str:
+    """Describe the time left before an event starts, using the real remaining time.
+
+    Args:
+        starts_at: Event start, timezone-aware.
+        now: Reference time of the reminder.
+
+    Returns:
+        Text such as ``in 45 minutes``, ``in 1 hour`` or ``in 6 hours``.
+    """
+    seconds = (starts_at - now).total_seconds()
+    minutes = math.ceil(seconds / 60)
+    if minutes < 60:
+        return f"in {minutes} minute{'' if minutes == 1 else 's'}"
+    hours = round(seconds / 3600)
+    return f"in {hours} hour{'' if hours == 1 else 's'}"
+
+
 def _send_reminder(registration: Registration, offset: str, now: datetime) -> bool:
     """Record a reminder dispatch and notify the attendee, unless another worker already did.
 
@@ -495,8 +512,9 @@ def _send_reminder(registration: Registration, offset: str, now: datetime) -> bo
         True if this call sent the reminder, False if it was already sent.
     """
     event = registration.event
-    title = f"{event.title} starts {_REMINDER_LEAD[offset]}"
-    body = f"{event.title} starts {_REMINDER_LEAD[offset]}, on {_local_start(event)}."
+    lead = _starts_in(event.starts_at, now)
+    title = f"{event.title} starts {lead}"
+    body = f"{event.title} starts {lead}, on {_local_start(event)}."
     with transaction.atomic():
         try:
             with transaction.atomic():
@@ -523,7 +541,10 @@ def dispatch_due_reminders(*, now: datetime | None = None) -> int:
     """Send 24-hour and 1-hour reminders to registrations whose event start is in the window.
 
     Registrations are only picked if they are REGISTERED, the event is PUBLISHED, and the user is
-    active. A registration that already has a dispatch for the offset is skipped.
+    active. A registration that already has a dispatch for the offset is skipped, and a
+    registration that already got the 1-hour reminder never gets the 24-hour one. Each offset is
+    walked in primary-key batches until a batch comes back empty, so one call sends every due
+    reminder however many there are.
 
     Args:
         now: Optional reference time (UTC-aware). Defaults to the current time.
@@ -544,11 +565,21 @@ def dispatch_due_reminders(*, now: datetime | None = None) -> int:
                 user__is_active=True,
             )
             .exclude(reminder_dispatches__offset=offset)
-            .order_by("event__starts_at", "pk")[:REMINDER_BATCH_SIZE]
         )
-        for registration in list(due):
-            if _send_reminder(registration, offset, current):
-                sent += 1
+        if offset == ReminderOffset.H24:
+            due = due.exclude(reminder_dispatches__offset=ReminderOffset.H1)
+        last_pk: UUID | None = None
+        while True:
+            page = due.order_by("pk")
+            if last_pk is not None:
+                page = page.filter(pk__gt=last_pk)
+            batch = list(page[:REMINDER_BATCH_SIZE])
+            if not batch:
+                break
+            last_pk = batch[-1].pk
+            for registration in batch:
+                if _send_reminder(registration, offset, current):
+                    sent += 1
     return sent
 
 
