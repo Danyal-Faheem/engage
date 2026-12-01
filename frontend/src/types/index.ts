@@ -317,10 +317,44 @@ export interface CampusEvent {
   created_at?: string;
   /** The repeating series this date belongs to, or null for a one-off event (list and detail). */
   series?: EventSeriesRef | null;
+  /** The RSVP questions in display order. Detail only; an empty array means none. */
+  questions?: EventQuestion[];
+  /** Whether the RSVP asks at least one question. List only. */
+  has_questions?: boolean;
+}
+
+/** The kinds of RSVP question, as the API names them. */
+export type EventQuestionKind = components["schemas"]["Kind2aaEnum"];
+
+/**
+ * An RSVP question as attendees see it. `options` lists the choices of a single or multi choice
+ * question and is empty for the other kinds. For an agreement, `label` is the checkbox text and
+ * `help_text` is the agreement text. Answers never appear here.
+ */
+export interface EventQuestion {
+  id: string;
+  kind: EventQuestionKind;
+  label: string;
+  help_text: string;
+  options: string[];
+  required: boolean;
+  sort: number;
 }
 
 /**
- * Event attendee registration record.
+ * One attendee's answer to one question, as the officer roster shows it. `value` is text, a list
+ * of chosen options, or `true` for an agreement.
+ */
+export interface RegistrationAnswer {
+  question: string;
+  label: string;
+  kind: EventQuestionKind;
+  value: unknown;
+}
+
+/**
+ * Event attendee registration record. Roster rows also carry the answers the attendee gave; other
+ * responses, including the attendee's own RSVP, leave `answers` out.
  */
 export interface Registration {
   id: string;
@@ -336,6 +370,8 @@ export interface Registration {
   waitlist_position: number | null;
   /** ISO 8601 deadline for claiming an offered spot, or null when there is no open offer. */
   offer_expires_at: string | null;
+  /** Answers to the event's questions, in question order. Roster rows only. */
+  answers?: RegistrationAnswer[];
 }
 
 /**
@@ -425,8 +461,12 @@ export interface MediaAsset {
 
 /**
  * Request body for creating an event. `status` is server-owned: new events always start as drafts.
+ * `questions`, when sent, is saved with the event or the whole create is refused.
  */
-export type EventWrite = Omit<components["schemas"]["EventWrite"], "status">;
+export type EventWrite = Omit<components["schemas"]["EventCreate"], "status">;
+
+/** One RSVP question in a create request: the fields an officer sends, with no id. */
+export type EventQuestionWrite = components["schemas"]["EventQuestionWrite"];
 
 /** A repeating event as its managers see it: the rule, the shared details and the summary. */
 export type EventSeries = components["schemas"]["EventSeriesDetail"];
