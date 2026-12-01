@@ -109,6 +109,18 @@ function loadWorker(network: (input: string | FakeRequest) => Promise<Response>)
     await pending;
   };
 
+  /** Dispatches an activate event and resolves once the worker has finished cleaning its caches. */
+  const dispatchActivate = async (): Promise<void> => {
+    let pending: Promise<unknown> | undefined;
+    const event: FakeEvent = {
+      waitUntil: (value) => {
+        pending = value;
+      },
+    };
+    for (const listener of listeners.activate ?? []) listener(event);
+    await pending;
+  };
+
   /** Dispatches a fetch event and returns the promise the worker handed to respondWith, if any. */
   const dispatchFetch = async (req: FakeRequest): Promise<Response | undefined> => {
     let responded: Promise<Response> | undefined;
@@ -122,30 +134,24 @@ function loadWorker(network: (input: string | FakeRequest) => Promise<Response>)
     return responded ? await responded : undefined;
   };
 
-  return { dispatchFetch, dispatchInstall, fetchMock, stores, listeners };
+  return { dispatchActivate, dispatchFetch, dispatchInstall, fetchMock, stores, listeners };
 }
 
 describe("service worker: what may be answered from the cache", () => {
-  it("caches the learner's upcoming and mine event lists", async () => {
-    const worker = loadWorker(async () => basicResponse(200, "events"));
-    const req = request("/api/v1/events/?tab=upcoming");
-    const response = await worker.dispatchFetch(req);
-    expect(response?.status).toBe(200);
-    expect(worker.stores.get("engage-data-v1")?.has(req.url)).toBe(true);
-    await worker.dispatchFetch(request("/api/v1/events/?tab=mine"));
-    expect(worker.stores.get("engage-data-v1")?.size).toBe(2);
-  });
-
-  it("caches check-in passes and nothing else under the events API", async () => {
+  it("never stores API responses, so event lists and check-in passes stay off a shared device", async () => {
     const eventId = "9f3f1c2a-1111-4444-8888-0123456789ab";
-    const worker = loadWorker(async () => basicResponse(200, "pass"));
-    await worker.dispatchFetch(request(`/api/v1/events/${eventId}/pass/`));
-    expect(worker.stores.get("engage-data-v1")?.size).toBe(1);
-    await worker.dispatchFetch(request(`/api/v1/events/${eventId}/`));
-    await worker.dispatchFetch(request("/api/v1/events/?tab=past"));
-    await worker.dispatchFetch(request("/api/v1/me/record/"));
-    await worker.dispatchFetch(request("/api/v1/me/notifications/"));
-    expect(worker.stores.get("engage-data-v1")?.size).toBe(1);
+    const worker = loadWorker(async () => basicResponse(200, "private"));
+    for (const path of [
+      "/api/v1/events/?tab=upcoming",
+      "/api/v1/events/?tab=mine",
+      `/api/v1/events/${eventId}/pass/`,
+      `/api/v1/events/${eventId}/`,
+      "/api/v1/me/record/",
+    ]) {
+      expect(await worker.dispatchFetch(request(path))).toBeUndefined();
+    }
+    expect(worker.fetchMock).not.toHaveBeenCalled();
+    expect(worker.stores.size).toBe(0);
   });
 
   it("does not handle writes, requests with credentials, or other origins", async () => {
@@ -166,36 +172,11 @@ describe("service worker: what may be answered from the cache", () => {
     expect(worker.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("serves the cached copy only when the network request fails", async () => {
-    let online = true;
-    const worker = loadWorker(async () => {
-      if (!online) throw new TypeError("Failed to fetch");
-      return basicResponse(200, "fresh");
-    });
-    const req = request("/api/v1/events/?tab=upcoming");
-    await worker.dispatchFetch(req);
-    online = false;
-    const offline = await worker.dispatchFetch(req);
-    expect(await offline?.text()).toBe("fresh");
-  });
-
-  it("evicts the cached copy on 401 or 403 instead of serving stale data", async () => {
-    let status = 200;
-    const worker = loadWorker(async () => basicResponse(status, "data"));
-    const req = request("/api/v1/events/?tab=mine");
-    await worker.dispatchFetch(req);
-    expect(worker.stores.get("engage-data-v1")?.has(req.url)).toBe(true);
-    status = 401;
-    const denied = await worker.dispatchFetch(req);
-    expect(denied?.status).toBe(401);
-    expect(worker.stores.get("engage-data-v1")?.has(req.url)).toBe(false);
-  });
-
   it("answers page navigations from the app shell and leaves server paths to the network", async () => {
     const worker = loadWorker(async () => basicResponse(200, "<html></html>"));
     const page = await worker.dispatchFetch(request("/events/12", { mode: "navigate" }));
     expect(page?.status).toBe(200);
-    expect(worker.stores.get("engage-shell-v1")?.has(`${ORIGIN}/`)).toBe(true);
+    expect(worker.stores.get("engage-shell-v2")?.has(`${ORIGIN}/`)).toBe(true);
     for (const path of [
       "/admin/",
       "/lti/launch/",
@@ -216,8 +197,24 @@ describe("service worker: what may be answered from the cache", () => {
       return basicResponse(200, url.endsWith("/") ? shell : "bundle");
     });
     await worker.dispatchInstall();
-    expect(worker.stores.get("engage-assets-v1")?.size).toBe(2);
-    expect(worker.stores.get("engage-shell-v1")?.has(`${ORIGIN}/`)).toBe(true);
+    expect(worker.stores.get("engage-assets-v2")?.size).toBe(2);
+    expect(worker.stores.get("engage-shell-v2")?.has(`${ORIGIN}/`)).toBe(true);
+  });
+
+  it("deletes every cache outside the current version when it activates", async () => {
+    const worker = loadWorker(async () => basicResponse(200));
+    for (const name of [
+      "engage-data-v1",
+      "engage-shell-v1",
+      "engage-assets-v1",
+      "engage-shell-v2",
+      "engage-assets-v2",
+      "other-app",
+    ]) {
+      worker.stores.set(name, new Map());
+    }
+    await worker.dispatchActivate();
+    expect([...worker.stores.keys()].sort()).toEqual(["engage-assets-v2", "engage-shell-v2"]);
   });
 
   it("keeps hashed bundles in their own cache, served cache-first", async () => {
@@ -226,6 +223,6 @@ describe("service worker: what may be answered from the cache", () => {
     await worker.dispatchFetch(bundle);
     await worker.dispatchFetch(bundle);
     expect(worker.fetchMock).toHaveBeenCalledTimes(1);
-    expect(worker.stores.get("engage-assets-v1")?.has(bundle.url)).toBe(true);
+    expect(worker.stores.get("engage-assets-v2")?.has(bundle.url)).toBe(true);
   });
 });

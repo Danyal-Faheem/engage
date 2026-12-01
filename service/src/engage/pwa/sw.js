@@ -1,43 +1,31 @@
 /*
  * Engage service worker. Hand-written, no build step. Django serves it at /sw.js (scope /).
  *
- * What it keeps offline:
- *  - the app shell (the HTML at "/", which the SPA renders for every route) and the hashed
- *    bundles it names, so the app opens with no network;
- *  - GET responses of the signed-in learner's event lists (tab=upcoming and tab=mine) and their
- *    check-in passes, so they can be read offline.
- * Nothing else under /api/ is cached, and nothing that carries an Authorization header. Writes are
- * never queued. The page clears every "engage-" cache on sign-out.
+ * What it keeps offline: the app shell only (the HTML at "/", which the SPA renders for every
+ * route, and the hashed bundles it names), so the installed app opens with no network. It never
+ * stores API responses: a shared device must not show one learner's events or passes to the next.
+ * Nothing that carries an Authorization header is handled, and writes are never queued. On
+ * activate, every cache this version does not name is deleted, including caches from older
+ * versions.
  */
 
-const VERSION = "v1";
+const VERSION = "v2";
 const CACHE_PREFIX = "engage-";
 const SHELL_CACHE = `${CACHE_PREFIX}shell-${VERSION}`;
 const ASSET_CACHE = `${CACHE_PREFIX}assets-${VERSION}`;
-const DATA_CACHE = `${CACHE_PREFIX}data-${VERSION}`;
-const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE, DATA_CACHE];
+const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE];
 
 const SHELL_URL = "/";
 const ICON_URL = "/static/icon-192.png";
 // Vite writes hashed bundles under /static/assets/ (base "/static/" in production builds).
 const ASSET_PATH = /^\/static\/assets\//;
 const ASSET_REFERENCE = /(?:src|href)="(\/static\/assets\/[^"]+)"/g;
-const EVENTS_PATH = "/api/v1/events/";
-const PASS_PATH = /^\/api\/v1\/events\/[0-9a-fA-F-]{36}\/pass\/$/;
 // Paths that belong to the server, not the SPA. Navigations to them are left to the network.
 const SERVER_PATH =
   /^\/(?:api|admin|lti|auth|media|unsubscribe|static|fake_oauth|fake_lms|fake_canvas|fake_sso|healthz|metrics|sw\.js|manifest\.webmanifest)(?:\/|$)/;
 
 function isCacheable(response) {
   return response.ok && response.type === "basic" && !response.redirected;
-}
-
-function isCachedApi(url) {
-  if (url.pathname === EVENTS_PATH) {
-    const tab = url.searchParams.get("tab");
-    return tab === "upcoming" || tab === "mine";
-  }
-  return PASS_PATH.test(url.pathname);
 }
 
 /**
@@ -159,9 +147,7 @@ self.addEventListener("activate", (event) => {
     (async () => {
       const names = await caches.keys();
       await Promise.all(
-        names
-          .filter((name) => name.startsWith(CACHE_PREFIX) && !CURRENT_CACHES.includes(name))
-          .map((name) => caches.delete(name)),
+        names.filter((name) => !CURRENT_CACHES.includes(name)).map((name) => caches.delete(name)),
       );
       await self.clients.claim();
     })(),
@@ -185,10 +171,6 @@ self.addEventListener("fetch", (event) => {
   }
   if (ASSET_PATH.test(url.pathname)) {
     event.respondWith(cacheFirst(request, ASSET_CACHE));
-    return;
-  }
-  if (isCachedApi(url)) {
-    event.respondWith(networkFirst(request, DATA_CACHE, request));
   }
 });
 
