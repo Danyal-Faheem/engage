@@ -850,32 +850,34 @@ def _officer_seat_started_on(membership: Membership, today: date) -> date:
 
 
 def _record_past_seat(membership: Membership, *, today: date) -> None:
-    """Write the seat a membership holds now to ``OfficerTermRecord``, ending on ``today``.
+    """Write the seat a membership holds now to ``OfficerTermRecord``, ending by ``today``.
 
     Callers hold the membership lock and read the seat fields before they change them, because the
     start day falls back on the role and decision dates. A seat whose term has not begun was never
-    held, so nothing is written for it.
+    held, so nothing is written for it. The seat ends on its own last day when that comes first,
+    so a term-end check that runs late still dates the seat to the day it really ended.
 
     Args:
         membership: The membership whose current seat is ending.
-        today: The campus day the seat ends.
+        today: The campus day the seat is checked against. Defaults to the campus day of the call.
     """
     if membership.user_id is None or membership.organization_id is None:
         return
     term = membership.term
     if term is not None and term.starts_on > today:
         return
+    seat_end = membership.term_ends_on
     OfficerTermRecord.objects.create(
         user_id=membership.user_id,
         organization_id=membership.organization_id,
         term=term,
         title=membership.officer_title,
         started_on=_officer_seat_started_on(membership, today),
-        ended_on=today,
+        ended_on=today if seat_end is None else min(today, seat_end),
     )
 
 
-def clear_officer_seat(membership: Membership) -> None:
+def clear_officer_seat(membership: Membership, *, today: date | None = None) -> None:
     """Empty the officer fields of a membership that is no longer an officer.
 
     The caller saves the row. Every path that takes a membership out of the officer role calls
@@ -886,8 +888,10 @@ def clear_officer_seat(membership: Membership) -> None:
 
     Args:
         membership: Membership whose officer fields are cleared in place.
+        today: The campus day the seat ends, for a worker that checks a day other than today.
+            Defaults to today.
     """
-    today = timezone.localdate()
+    today = today or timezone.localdate()
     seat_fields_set = any(
         (
             membership.position_id,
@@ -1366,7 +1370,9 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
     return _demote_locked(locked, actor)
 
 
-def _demote_locked(locked: Membership, actor: User | None, *, reason: str = "") -> Membership:
+def _demote_locked(
+    locked: Membership, actor: User | None, *, reason: str = "", today: date | None = None
+) -> Membership:
     """Make a locked officer a standard member, clear the seat and record the change.
 
     The caller holds the organization and membership locks and has checked that the row is an
@@ -1378,12 +1384,13 @@ def _demote_locked(locked: Membership, actor: User | None, *, reason: str = "") 
         locked: Locked officer Membership with its organization and user loaded.
         actor: Staff user making the change, or None for the system.
         reason: Why the seat ended, such as ``term_ended``. Empty for a manual change.
+        today: The campus day the seat ends. Defaults to today.
 
     Returns:
         The saved Membership, now a standard member.
     """
     old_title = locked.officer_title
-    clear_officer_seat(locked)
+    clear_officer_seat(locked, today=today)
     locked.role = Membership.Role.MEMBER
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
@@ -1711,7 +1718,7 @@ def _end_officer_term(membership_pk: uuid.UUID, day: date) -> Organization | Non
     if not _seat_has_ended(locked, day):
         return None
     organization = locked.organization
-    _demote_locked(locked, None, reason="term_ended")
+    _demote_locked(locked, None, reason="term_ended", today=day)
     text = f"Your officer term with {organization.name} has ended, so you are a member again."
     notify(
         locked.user,

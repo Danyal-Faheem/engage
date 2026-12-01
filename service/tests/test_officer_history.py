@@ -110,7 +110,8 @@ def test_term_end_demotion_keeps_the_past_role_on_the_record(
     seat = OfficerTermRecord.objects.get(user=learner, organization=robotics)
     assert seat.title == "Treasurer"
     assert seat.started_on == date(2026, 9, 1)
-    assert seat.ended_on == timezone.localdate()
+    # The check ran two days after the term ended, so the seat ends on the term's last day.
+    assert seat.ended_on == date(2026, 12, 18)
     assert _past_roles(build_involvement_record(learner)) == [
         {
             "term": "Fall 2026",
@@ -118,7 +119,7 @@ def test_term_end_demotion_keeps_the_past_role_on_the_record(
             "organization_slug": "robotics",
             "position_title": "Treasurer",
             "started_on": date(2026, 9, 1),
-            "ended_on": timezone.localdate(),
+            "ended_on": date(2026, 12, 18),
         }
     ]
 
@@ -303,6 +304,32 @@ def test_a_seat_whose_term_has_not_started_is_not_recorded(
     remove_officer_role(staff, membership)
 
     assert not OfficerTermRecord.objects.filter(user=learner).exists()
+
+
+@pytest.mark.django_db
+def test_a_term_end_check_that_runs_late_dates_the_past_role_to_the_term_end(
+    staff: User, learner: User, robotics: Organization
+) -> None:
+    """A term-end check that runs after the term ends dates the past role to the term's last day."""
+    today = timezone.localdate()
+    ending = Term.objects.create(
+        name="Ending term",
+        starts_on=today - timedelta(days=30),
+        ends_on=today + timedelta(days=10),
+    )
+    _officer_membership(
+        staff,
+        robotics,
+        learner,
+        title="Treasurer",
+        term=ending,
+        started_on=today - timedelta(days=30),
+    )
+
+    assert end_expired_officer_terms(today=today + timedelta(days=15)) == 1
+
+    seat = OfficerTermRecord.objects.get(user=learner, organization=robotics)
+    assert seat.ended_on == today + timedelta(days=10)
 
 
 @pytest.mark.django_db
