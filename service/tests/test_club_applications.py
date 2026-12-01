@@ -11,6 +11,7 @@ from django.db import connection
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
 from engage.organizations.models import (
@@ -572,3 +573,21 @@ def test_a_founder_notice_names_the_club_in_at_most_eighty_characters_on_one_lin
     email = OutboundEmail.objects.get(to=founders[0].email, kind="club_application")
     assert email.subject == notice.title
     assert "\n" not in email.subject
+
+
+@pytest.mark.django_db
+def test_approval_is_refused_when_erasure_leaves_too_few_confirmed_founders(
+    settings: Any, staff: User, submitter: User, founders: list[User]
+) -> None:
+    """A founder erases their account after submission. Approval rechecks the founder minimum."""
+    settings.ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS = 3
+    application = _ready(submitter, founders)
+    submit_club_application(submitter, application)
+    erase_user(founders[0], reason="gdpr_test")
+
+    with pytest.raises(ValidationError, match="Only 2 confirmed founders are left"):
+        review_club_application(staff, application, decision="approve")
+
+    application.refresh_from_db()
+    assert application.status == Status.SUBMITTED
+    assert not Organization.objects.filter(slug="chess-society").exists()

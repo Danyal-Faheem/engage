@@ -3283,13 +3283,22 @@ def _approve_application(actor: User, locked: OrganizationApplication) -> Organi
         The approved application, linked to the new club.
 
     Raises:
-        ValidationError: If the submitter has closed their account, or the name or web address is
-            now taken by a club.
+        ValidationError: If the submitter has closed their account, fewer confirmed founders remain
+            than the minimum, or the name or web address is now taken by a club.
     """
     submitter = locked.submitted_by
     if submitter is None or not (submitter.is_active and submitter.deleted_at is None):
         raise ValidationError(
             "The person who sent this application has closed their account. Decline it instead."
+        )
+    # A founder may have erased their account since submission. Their confirmation no longer
+    # counts, and the user locks taken by the caller make this count final.
+    minimum = settings.ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS
+    confirmed = _confirmed_live_founder_count(locked)
+    if confirmed < minimum:
+        raise ValidationError(
+            f"Only {confirmed} confirmed founders are left, and a club needs at least {minimum}. "
+            "Request changes so the applicant can add founders, or decline it."
         )
     if Organization.objects.filter(
         Q(name__iexact=locked.proposed_name) | Q(slug__iexact=locked.proposed_slug)
