@@ -12,7 +12,14 @@ from engage.accounts.models import User
 from engage.audit.models import AuditEvent
 from engage.branding import PRESETS
 from engage.connectors.models import Course, SiteGroup
-from engage.events.models import Attendance, Event, EventSeries, Registration
+from engage.events.models import (
+    Attendance,
+    Event,
+    EventQuestion,
+    EventSeries,
+    Registration,
+    RegistrationAnswer,
+)
 from engage.events.recurrence import RecurrenceError, parse_rule
 from engage.events.services import revealed_checkin_pin, viewer_waitlist_position, waitlist_position
 from engage.media.models import MediaAsset
@@ -548,10 +555,41 @@ class EventViewerSerializer(serializers.ModelSerializer):
         return max(obj.capacity - held, 0)
 
 
+class EventQuestionSerializer(serializers.ModelSerializer):
+    """An RSVP question as attendees see it. Answers are never part of this."""
+
+    class Meta:
+        model = EventQuestion
+        fields = ("id", "kind", "label", "help_text", "options", "required", "sort")
+        read_only_fields = fields
+
+
+class EventQuestionWriteSerializer(serializers.Serializer[dict[str, Any]]):
+    """Fields an event manager sends for an RSVP question. Partial on PATCH."""
+
+    kind = serializers.ChoiceField(choices=EventQuestion.Kind.choices)
+    label = serializers.CharField(max_length=300)
+    help_text = serializers.CharField(max_length=2000, allow_blank=True, required=False)
+    options = serializers.ListField(
+        child=serializers.CharField(max_length=200, allow_blank=True),
+        max_length=20,
+        required=False,
+    )
+    required = serializers.BooleanField(required=False)
+    sort = serializers.IntegerField(min_value=0, max_value=1000, required=False)
+
+
+class EventRsvpRequestSerializer(serializers.Serializer[dict[str, Any]]):
+    """Body of an RSVP: answers to the event's questions, keyed by question id."""
+
+    answers = serializers.DictField(child=serializers.JSONField(), required=False)
+
+
 class EventListSerializer(EventViewerSerializer):
     """Serializer for listing campus events with per-viewer registration flags."""
 
     series = EventSeriesRefSerializer(read_only=True)
+    has_questions = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -567,14 +605,30 @@ class EventListSerializer(EventViewerSerializer):
             "spots_left",
             "checkin_pin",
             "series",
+            "has_questions",
         )
         read_only_fields = fields
+
+    def get_has_questions(self, obj: Event) -> bool:
+        """Say whether the RSVP asks questions, so the list can open the event to answer them.
+
+        Args:
+            obj: The event. The list annotates ``has_questions``; a single event asks once.
+
+        Returns:
+            True when the event has at least one question.
+        """
+        annotated = getattr(obj, "has_questions", None)
+        if annotated is not None:
+            return bool(annotated)
+        return obj.questions.exists()
 
 
 class EventDetailSerializer(EventViewerSerializer):
     """Detailed serializer for campus event with caller registration state and PIN."""
 
     series = EventSeriesRefSerializer(read_only=True)
+    questions = EventQuestionSerializer(many=True, read_only=True)
 
     class Meta:
         model = Event
@@ -606,6 +660,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "spots_left",
             "active_registrations_count",
             "series",
+            "questions",
         )
         read_only_fields = fields
 
@@ -865,6 +920,32 @@ class RegistrationSerializer(serializers.ModelSerializer):
         if queued is not None:
             return int(queued)
         return waitlist_position(obj)
+
+
+class RegistrationAnswerSerializer(serializers.ModelSerializer):
+    """One attendee answer with the question it answers. Shown on the manager roster only."""
+
+    question = serializers.UUIDField(source="question_id", read_only=True)
+    label = serializers.CharField(source="question.label", read_only=True)
+    kind = serializers.CharField(source="question.kind", read_only=True)
+
+    class Meta:
+        model = RegistrationAnswer
+        fields = ("question", "label", "kind", "value")
+        read_only_fields = fields
+
+
+class RosterRegistrationSerializer(RegistrationSerializer):
+    """Roster row for event managers: the registration and the answers it gave.
+
+    Answers stay off RegistrationSerializer, which attendees also receive for their own RSVP.
+    """
+
+    answers = RegistrationAnswerSerializer(many=True, read_only=True)
+
+    class Meta(RegistrationSerializer.Meta):
+        fields = (*RegistrationSerializer.Meta.fields, "answers")
+        read_only_fields = fields
 
 
 class AttendanceSerializer(serializers.ModelSerializer):

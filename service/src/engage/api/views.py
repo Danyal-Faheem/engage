@@ -19,7 +19,17 @@ from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, transaction
-from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Subquery, Window
+from django.db.models import (
+    Count,
+    Exists,
+    F,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Window,
+)
 from django.db.models.functions import RowNumber
 from django.http import Http404, HttpResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
@@ -54,8 +64,10 @@ from engage.events.models import (
     Attendance,
     CalendarFeedToken,
     Event,
+    EventQuestion,
     EventSeries,
     Registration,
+    RegistrationAnswer,
 )
 from engage.events.services import (
     SERIES_SCOPE_ALL,
@@ -64,6 +76,7 @@ from engage.events.services import (
     SERIES_SCOPES,
     _require_event_manager,
     active_calendar_feed_token,
+    add_event_question,
     associate_event,
     cancel_event,
     cancel_event_series,
@@ -75,6 +88,7 @@ from engage.events.services import (
     create_event,
     create_event_series,
     current_checkin_display,
+    delete_event_question,
     discovery_events,
     mark_event_interest,
     pass_for_registration,
@@ -89,6 +103,7 @@ from engage.events.services import (
     self_check_in,
     split_event_series,
     update_event,
+    update_event_question,
     update_event_series_occurrence,
     update_event_series_template,
     visible_events_for,
@@ -159,6 +174,9 @@ from .serializers import (
     DeepLinkSessionSerializer,
     EventDetailSerializer,
     EventListSerializer,
+    EventQuestionSerializer,
+    EventQuestionWriteSerializer,
+    EventRsvpRequestSerializer,
     EventSeriesDetailSerializer,
     EventSeriesOccurrenceSerializer,
     EventSeriesScheduleSerializer,
@@ -182,6 +200,7 @@ from .serializers import (
     PublicMemberSerializer,
     RecommendationSerializer,
     RegistrationSerializer,
+    RosterRegistrationSerializer,
     ThemeSerializer,
     UserAccountDeleteRequestSerializer,
     UserAccountDeleteResponseSerializer,
@@ -770,6 +789,24 @@ def _sanitize_csv_cell(value: Any) -> str:
     return text
 
 
+def _answer_text(value: Any) -> str:
+    """Render one stored answer as the text a spreadsheet cell shows.
+
+    Args:
+        value: The stored answer, or None when the attendee gave none.
+
+    Returns:
+        "Yes" or "No" for a tick box, choices joined with "; ", and the text otherwise.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, list):
+        return "; ".join(str(item) for item in value)
+    return str(value)
+
+
 class EventAttendanceCsvView(APIView):
     """Streaming CSV export of event attendance records."""
 
@@ -859,6 +896,19 @@ class EventAttendanceCsvView(APIView):
                 "registered_at", "id"
             )
 
+        # One column per RSVP question, headed by its label. Answers load in one query, keyed by
+        # (registration, question), so the roster stays at a fixed number of queries.
+        questions = list(event.questions.all())
+        answers: dict[tuple[uuid.UUID, uuid.UUID], Any] = {}
+        if questions:
+            answers = {
+                (registration_id, question_id): value
+                for registration_id, question_id, value in RegistrationAnswer.objects.filter(
+                    registration__event=event
+                ).values_list("registration_id", "question_id", "value")
+            }
+        columns = [*columns, *(_sanitize_csv_cell(question.label) for question in questions)]
+
         try:
             tz = ZoneInfo(event.timezone)
         except Exception:
@@ -895,6 +945,10 @@ class EventAttendanceCsvView(APIView):
                         _sanitize_csv_cell(checked_in_str),
                         _sanitize_csv_cell(voided_str),
                     ]
+                row.extend(
+                    _sanitize_csv_cell(_answer_text(answers.get((reg.pk, question.pk))))
+                    for question in questions
+                )
                 yield writer.writerow(row)
 
         response = StreamingHttpResponse(generate_csv(), content_type="text/csv; charset=utf-8")
@@ -2233,6 +2287,9 @@ class EventViewSet(viewsets.ModelViewSet):
         qs = visible_events_for(user).select_related(
             "organization__logo", "organization__cover", "series"
         )
+        qs = qs.annotate(
+            has_questions=Exists(EventQuestion.objects.filter(event_id=OuterRef("pk")))
+        )
         context_param = self.request.query_params.get("context")
         if context_param and self.action != "associate_context":
             grant = grant_for_context(self.request, context_param)
@@ -2414,6 +2471,9 @@ class EventViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        question_data = request.data.get("questions", []) if hasattr(request.data, "get") else []
+        questions = EventQuestionWriteSerializer(data=question_data, many=True)
+        questions.is_valid(raise_exception=True)
         event = create_event(
             actor=user,
             organization=data["organization"],
@@ -2430,6 +2490,7 @@ class EventViewSet(viewsets.ModelViewSet):
             waitlist_enabled=data.get("waitlist_enabled", False),
             waitlist_mode=data.get("waitlist_mode", Event.WaitlistMode.AUTO),
             offer_hours=data.get("offer_hours", 24),
+            questions=questions.validated_data,
         )
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data,
@@ -2459,12 +2520,13 @@ class EventViewSet(viewsets.ModelViewSet):
             EventDetailSerializer(self._reloaded(updated), context={"request": request}).data
         )
 
+    @extend_schema(request=EventRsvpRequestSerializer)
     @action(detail=True, methods=["post"])
     def rsvp(self, request: Request, pk: str | None = None) -> Response:
-        """Register the caller as an attendee for the event.
+        """Register the caller as an attendee for the event, with answers to its questions.
 
         Args:
-            request: The incoming HTTP request.
+            request: The incoming HTTP request; body may carry ``answers``.
             pk: Event primary key.
 
         Returns:
@@ -2473,8 +2535,10 @@ class EventViewSet(viewsets.ModelViewSet):
         user = cast(User, request.user)
         if not isinstance(request.data, dict):
             raise ValidationError("Expected a JSON object in request body.")
+        body = EventRsvpRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
         event = self.get_object()
-        reg = register_for_event(event, user)
+        reg = register_for_event(event, user, answers=body.validated_data.get("answers"))
         return Response(
             RegistrationSerializer(reg, context={"request": request}).data,
             status=status.HTTP_200_OK,
@@ -2571,6 +2635,87 @@ class EventViewSet(viewsets.ModelViewSet):
             return Response({"is_interested": False})
         mark_event_interest(user, self.get_object())
         return Response({"is_interested": True})
+
+    @extend_schema(methods=["GET"], responses=EventQuestionSerializer(many=True))
+    @extend_schema(
+        methods=["POST"],
+        request=EventQuestionWriteSerializer,
+        responses={status.HTTP_201_CREATED: EventQuestionSerializer},
+    )
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        filter_backends=[],
+        pagination_class=None,
+    )
+    def questions(self, request: Request, pk: str | None = None) -> Response:
+        """List the RSVP questions, or add one (event managers only for the add).
+
+        Once any attendee has answered, questions can be added but not changed or removed.
+
+        Args:
+            request: The incoming HTTP request; POST body is one question.
+            pk: Event primary key.
+
+        Returns:
+            The questions in order, or the question just added.
+        """
+        user = cast(User, request.user)
+        event = self.get_object()
+        if request.method == "GET":
+            return Response(EventQuestionSerializer(event.questions.all(), many=True).data)
+        serializer = EventQuestionWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        question = add_event_question(
+            user,
+            event,
+            kind=data["kind"],
+            label=data["label"],
+            help_text=data.get("help_text", ""),
+            options=data.get("options", []),
+            required=data.get("required", False),
+        )
+        return Response(EventQuestionSerializer(question).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        methods=["PATCH"],
+        request=EventQuestionWriteSerializer,
+        responses=EventQuestionSerializer,
+    )
+    @extend_schema(methods=["DELETE"], request=None, responses={status.HTTP_204_NO_CONTENT: None})
+    @action(
+        detail=True,
+        methods=["patch", "delete"],
+        url_path=r"questions/(?P<question_id>[0-9a-fA-F-]{36})",
+        http_method_names=["patch", "delete", "options"],
+    )
+    def question(
+        self,
+        request: Request,
+        pk: str | None = None,
+        question_id: str | None = None,
+    ) -> Response:
+        """Change or remove one RSVP question (event managers only).
+
+        Args:
+            request: The incoming HTTP request; PATCH body holds the changed fields.
+            pk: Event primary key.
+            question_id: Question primary key.
+
+        Returns:
+            The changed question, or an empty 204 response after a removal.
+        """
+        user = cast(User, request.user)
+        event = self.get_object()
+        target = get_object_or_404(EventQuestion, pk=question_id, event=event)
+        if request.method == "DELETE":
+            delete_event_question(user, target)
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        serializer = EventQuestionWriteSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_event_question(user, target, **serializer.validated_data)
+        return Response(EventQuestionSerializer(updated).data)
 
     @action(detail=True, methods=["post"], url_path="claim-offer")
     def claim_offer_action(self, request: Request, pk: str | None = None) -> Response:
@@ -2884,6 +3029,14 @@ class EventViewSet(viewsets.ModelViewSet):
         event = self.get_object()
         _require_event_manager(user, event)
         regs = event.registrations.all().select_related("user", "event__organization")
+        regs = regs.prefetch_related(
+            Prefetch(
+                "answers",
+                queryset=RegistrationAnswer.objects.select_related("question").order_by(
+                    "question__sort", "question__created_at", "question__pk"
+                ),
+            )
+        )
         wanted = request.query_params.get("status")
         if wanted is not None:
             statuses = {choice.value: choice for choice in Registration.Status}
@@ -2898,7 +3051,9 @@ class EventViewSet(viewsets.ModelViewSet):
                     order_by=[F("waitlisted_at").asc(), F("pk").asc()],
                 )
             )
-        return Response(RegistrationSerializer(regs, many=True, context={"request": request}).data)
+        return Response(
+            RosterRegistrationSerializer(regs, many=True, context={"request": request}).data
+        )
 
     @action(detail=True, methods=["get"])
     def attendances(self, request: Request, pk: str | None = None) -> Response:

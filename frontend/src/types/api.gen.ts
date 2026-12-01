@@ -700,6 +700,84 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/questions/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List the RSVP questions, or add one (event managers only for the add).
+     *
+     *     Once any attendee has answered, questions can be added but not changed or removed.
+     *
+     *     Args:
+     *         request: The incoming HTTP request; POST body is one question.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         The questions in order, or the question just added.
+     */
+    get: operations["events_questions_list"];
+    put?: never;
+    /**
+     * @description List the RSVP questions, or add one (event managers only for the add).
+     *
+     *     Once any attendee has answered, questions can be added but not changed or removed.
+     *
+     *     Args:
+     *         request: The incoming HTTP request; POST body is one question.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         The questions in order, or the question just added.
+     */
+    post: operations["events_questions_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/{id}/questions/{question_id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * @description Change or remove one RSVP question (event managers only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request; PATCH body holds the changed fields.
+     *         pk: Event primary key.
+     *         question_id: Question primary key.
+     *
+     *     Returns:
+     *         The changed question, or an empty 204 response after a removal.
+     */
+    delete: operations["events_questions_destroy"];
+    options?: never;
+    head?: never;
+    /**
+     * @description Change or remove one RSVP question (event managers only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request; PATCH body holds the changed fields.
+     *         pk: Event primary key.
+     *         question_id: Question primary key.
+     *
+     *     Returns:
+     *         The changed question, or an empty 204 response after a removal.
+     */
+    patch: operations["events_questions_partial_update"];
+    trace?: never;
+  };
   "/api/v1/events/{id}/registrations/": {
     parameters: {
       query?: never;
@@ -818,10 +896,10 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * @description Register the caller as an attendee for the event.
+     * @description Register the caller as an attendee for the event, with answers to its questions.
      *
      *     Args:
-     *         request: The incoming HTTP request.
+     *         request: The incoming HTTP request; body may carry ``answers``.
      *         pk: Event primary key.
      *
      *     Returns:
@@ -2219,6 +2297,7 @@ export interface components {
       readonly spots_left: number | null;
       readonly active_registrations_count: number;
       readonly series: components["schemas"]["EventSeriesRef"];
+      readonly questions: components["schemas"]["EventQuestion"][];
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
@@ -2283,6 +2362,42 @@ export interface components {
        */
       readonly checkin_pin: string;
       readonly series: components["schemas"]["EventSeriesRef"];
+      /**
+       * @description Say whether the RSVP asks questions, so the list can open the event to answer them.
+       *
+       *     Args:
+       *         obj: The event. The list annotates ``has_questions``; a single event asks once.
+       *
+       *     Returns:
+       *         True when the event has at least one question.
+       */
+      readonly has_questions: boolean;
+    };
+    /** @description An RSVP question as attendees see it. Answers are never part of this. */
+    EventQuestion: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly kind: components["schemas"]["Kind2aaEnum"];
+      readonly label: string;
+      readonly help_text: string;
+      readonly options: unknown;
+      readonly required: boolean;
+      readonly sort: number;
+    };
+    /** @description Fields an event manager sends for an RSVP question. Partial on PATCH. */
+    EventQuestionWrite: {
+      kind: components["schemas"]["Kind2aaEnum"];
+      label: string;
+      help_text?: string;
+      options?: string[];
+      required?: boolean;
+      sort?: number;
+    };
+    /** @description Body of an RSVP: answers to the event's questions, keyed by question id. */
+    EventRsvpRequest: {
+      answers?: {
+        [key: string]: unknown;
+      };
     };
     /** @description A repeating event as its managers see it: the rule, the shared details and the summary. */
     EventSeriesDetail: {
@@ -2420,6 +2535,15 @@ export interface components {
     InterestState: {
       is_interested: boolean;
     };
+    /**
+     * @description * `short_text` - Short text
+     *     * `long_text` - Long text
+     *     * `single_choice` - One choice
+     *     * `multi_choice` - Several choices
+     *     * `checkbox_ack` - Agreement checkbox
+     * @enum {string}
+     */
+    Kind2aaEnum: "short_text" | "long_text" | "single_choice" | "multi_choice" | "checkbox_ack";
     /**
      * @description * `org_logo` - Organization logo
      *     * `org_cover` - Organization cover
@@ -2854,6 +2978,15 @@ export interface components {
     PatchedAnnouncementEdit: {
       title?: string;
       body?: string;
+    };
+    /** @description Fields an event manager sends for an RSVP question. Partial on PATCH. */
+    PatchedEventQuestionWrite: {
+      kind?: components["schemas"]["Kind2aaEnum"];
+      label?: string;
+      help_text?: string;
+      options?: string[];
+      required?: boolean;
+      sort?: number;
     };
     /** @description Shared details, under the "all events" scope. */
     PatchedEventSeriesTemplate: {
@@ -3847,6 +3980,107 @@ export interface operations {
       };
     };
   };
+  events_questions_list: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventQuestion"][];
+        };
+      };
+    };
+  };
+  events_questions_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EventQuestionWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventQuestionWrite"];
+        "multipart/form-data": components["schemas"]["EventQuestionWrite"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventQuestion"];
+        };
+      };
+    };
+  };
+  events_questions_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+        question_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  events_questions_partial_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+        question_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["PatchedEventQuestionWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["PatchedEventQuestionWrite"];
+        "multipart/form-data": components["schemas"]["PatchedEventQuestionWrite"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventQuestion"];
+        };
+      };
+    };
+  };
   events_registrations_retrieve: {
     parameters: {
       query?: never;
@@ -3965,9 +4199,9 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        "application/json": components["schemas"]["EventDetail"];
-        "application/x-www-form-urlencoded": components["schemas"]["EventDetail"];
-        "multipart/form-data": components["schemas"]["EventDetail"];
+        "application/json": components["schemas"]["EventRsvpRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventRsvpRequest"];
+        "multipart/form-data": components["schemas"]["EventRsvpRequest"];
       };
     };
     responses: {
