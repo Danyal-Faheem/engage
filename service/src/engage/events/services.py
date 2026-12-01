@@ -2960,11 +2960,14 @@ def split_event_series(
             continue
         target = new_instants[offset]
         target_end = target + new_duration
-        # Cancelled dates only hold their place, and detached dates keep the time they were given.
-        # update_event refuses cancelled dates, so both skip the reschedule.
+        # The pivot starts the new series, so it is attached even if it was edited on its own. Other
+        # detached dates keep the time they were given. Cancelled dates only hold their place, and
+        # update_event refuses them, so they skip the reschedule too.
+        is_pivot = row.pk == occurrence.pk
+        keeps_own_time = row.series_detached and not is_pivot
         if (
             row.status != Event.Status.CANCELLED
-            and not row.series_detached
+            and not keeps_own_time
             and (
                 row.starts_at != target
                 or row.ends_at != target_end
@@ -2972,7 +2975,10 @@ def split_event_series(
             )
         ):
             update_event(actor, row, starts_at=target, ends_at=target_end, timezone=new_zone_name)
-        Event.objects.filter(pk=row.pk).update(series=new_series, series_original_start=target)
+        fields: dict[str, Any] = {"series": new_series, "series_original_start": target}
+        if is_pivot:
+            fields["series_detached"] = False
+        Event.objects.filter(pk=row.pk).update(**fields)
 
     _materialise(new_series, now)
     _record_series(

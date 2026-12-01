@@ -591,6 +591,26 @@ def test_following_edit_keeps_a_later_date_edited_on_its_own_as_it_is(
 
 
 @pytest.mark.django_db
+def test_following_edit_from_a_date_edited_on_its_own_makes_that_date_attached(
+    staff: User, club: Organization, clock: Callable[[datetime], None]
+) -> None:
+    series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=4")
+    _publish_all(staff, series)
+    _, second, *_ = _dates(series)
+    update_event_series_occurrence(staff, series, second.pk, location="Room 9")
+    assert Event.objects.get(pk=second.pk).series_detached is True
+
+    new_series = split_event_series(staff, series, second.pk)
+
+    # The date that starts the new series is part of it again, so later "all" edits reach it.
+    pivot = Event.objects.get(pk=second.pk)
+    assert pivot.series_id == new_series.pk
+    assert pivot.series_detached is False
+    update_event_series_template(staff, new_series, title="Renamed")
+    assert Event.objects.get(pk=second.pk).title == "Renamed"
+
+
+@pytest.mark.django_db
 def test_following_edit_without_a_new_rule_keeps_the_remaining_count(
     staff: User, club: Organization, clock: Callable[[datetime], None]
 ) -> None:
