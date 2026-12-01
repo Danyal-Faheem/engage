@@ -18,6 +18,8 @@ from .models import (
     Membership,
     OfficerPosition,
     Organization,
+    OrganizationApplication,
+    OrganizationRenewal,
     Term,
 )
 from .services import (
@@ -420,3 +422,88 @@ class FollowAdmin(admin.ModelAdmin):
             Always False.
         """
         return False
+
+
+class _ReadOnlyClubRegistrationAdmin(admin.ModelAdmin):
+    """Read-only base for club registration rows. Staff decide them in the review queue."""
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        """Refuse adding rows here; the club registration API is the only writer.
+
+        Args:
+            request: The admin request.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: Any | None = None) -> bool:
+        """Refuse changing rows here, so decisions and their audit trail stay in the services.
+
+        Args:
+            request: The admin request.
+            obj: The row, or None for the list.
+
+        Returns:
+            Always False. The rows stay viewable.
+        """
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any | None = None) -> bool:
+        """Refuse deleting rows here.
+
+        Args:
+            request: The admin request.
+            obj: The row, or None for the list.
+
+        Returns:
+            Always False.
+        """
+        return False
+
+
+@admin.register(OrganizationApplication)
+class OrganizationApplicationAdmin(_ReadOnlyClubRegistrationAdmin):
+    """Read-only view of club applications, for support."""
+
+    list_display = ("proposed_name", "status", "submitted_at", "reviewed_at")
+    list_filter = ("status",)
+    search_fields = ("proposed_name", "proposed_slug")
+    readonly_fields = (
+        "proposed_name",
+        "proposed_slug",
+        "purpose",
+        "category",
+        "advisor_name",
+        "advisor_email",
+        "status",
+        "submitted_by",
+        "reviewer",
+        "review_comment",
+        "created_organization",
+        "submitted_at",
+        "reviewed_at",
+        "created_at",
+    )
+
+
+@admin.register(OrganizationRenewal)
+class OrganizationRenewalAdmin(_ReadOnlyClubRegistrationAdmin):
+    """Read-only view of club renewals, for support."""
+
+    list_display = ("organization", "term", "status", "submitted_at", "reviewed_at")
+    list_filter = ("status", "term")
+    list_select_related = ("organization", "term")
+    search_fields = ("organization__name",)
+    readonly_fields = (
+        "organization",
+        "term",
+        "status",
+        "submitted_by",
+        "reviewer",
+        "comment",
+        "submitted_at",
+        "reviewed_at",
+        "created_at",
+    )
