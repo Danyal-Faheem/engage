@@ -20,7 +20,7 @@ from typing import Any, TypedDict
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -38,6 +38,8 @@ from .models import BadgeAward, BadgeClass, BadgeEvaluationRun
 logger = logging.getLogger("engage.badges")
 
 BADGE_RECORD_PATH = "/me/record"
+# Most new awards one worker pass writes. A pass that reaches it resumes on the next loop.
+BADGE_AWARDS_PER_RUN = 500
 _AWARD_REFUSAL = "This account is closed. Erased or inactive users cannot receive a badge."
 # Fields that staff changes are audited on. They hold ids and plain settings, never learner data.
 _AUDITED_FIELDS: tuple[str, ...] = (
@@ -109,8 +111,8 @@ def _term_midpoint(term: Term) -> date:
     return term.starts_on + (term.ends_on - term.starts_on) // 2
 
 
-def _attendance_evidence(badge: BadgeClass) -> dict[uuid.UUID, list[str]]:
-    """Return, per student, the counted check-in ids in the order they happened.
+def _counted_attendance(badge: BadgeClass) -> QuerySet[Attendance]:
+    """Return the check-ins that count toward a badge's checked-in events rule.
 
     A check-in counts when it is not voided, the event belongs to a club, and the event matches the
     badge's issuer club and category when it has them.
@@ -119,7 +121,7 @@ def _attendance_evidence(badge: BadgeClass) -> dict[uuid.UUID, list[str]]:
         badge: The badge whose rule is counted.
 
     Returns:
-        Attendance ids by student, earliest event first.
+        The counted check-ins.
     """
     attendances = Attendance.objects.filter(
         checked_in_at__isnull=False,
@@ -130,13 +132,56 @@ def _attendance_evidence(badge: BadgeClass) -> dict[uuid.UUID, list[str]]:
         attendances = attendances.filter(registration__event__organization_id=badge.issuer_id)
     if badge.rule_category:
         attendances = attendances.filter(registration__event__category=badge.rule_category)
-    rows = attendances.order_by("registration__event__starts_at", "id").values_list(
-        "registration__user_id", "id"
+    return attendances
+
+
+def _attended_user_ids(badge: BadgeClass) -> QuerySet[Any]:
+    """Return the students whose counted check-ins reach the badge's count, as a subquery.
+
+    The count is one aggregate in SQL, so no check-in rows are loaded to find the students.
+
+    Args:
+        badge: The badge whose events rule is counted.
+
+    Returns:
+        A queryset of student ids, one row for each student who qualifies.
+    """
+    return (
+        _counted_attendance(badge)
+        .order_by()
+        .values("registration__user_id")
+        .annotate(total=Count("id"))
+        .filter(total__gte=badge.rule_count)
+        .values("registration__user_id")
+    )
+
+
+def _attendance_evidence_for(
+    badge: BadgeClass, user_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, list[str]]]:
+    """Return the counted check-in ids for some students, earliest event first.
+
+    Only the first ``rule_count`` ids are kept, so the evidence holds the ids that earned the badge.
+    Students who are not in ``user_ids`` are not read.
+
+    Args:
+        badge: The badge whose events rule is counted.
+        user_ids: The students whose check-ins are read.
+
+    Returns:
+        Evidence by student, under ``attendance_ids``.
+    """
+    rows = (
+        _counted_attendance(badge)
+        .filter(registration__user_id__in=list(user_ids))
+        .order_by("registration__event__starts_at", "id")
+        .values_list("registration__user_id", "id")
     )
     counted: dict[uuid.UUID, list[str]] = defaultdict(list)
     for user_id, attendance_id in rows:
-        counted[user_id].append(str(attendance_id))
-    return counted
+        if len(counted[user_id]) < badge.rule_count:
+            counted[user_id].append(str(attendance_id))
+    return {user_id: {"attendance_ids": ids} for user_id, ids in counted.items()}
 
 
 def _officer_term_evidence(
@@ -224,34 +269,28 @@ def _member_term_evidence(
     return {user_id: _ordered_ids(ordered_terms, ids) for user_id, ids in held.items()}
 
 
-def qualifying_evidence(badge: BadgeClass, *, today: date) -> dict[uuid.UUID, dict[str, list[str]]]:
-    """Return the students who meet a badge's rule, with the ids that earn it.
+def _term_evidence(badge: BadgeClass, *, today: date) -> dict[uuid.UUID, dict[str, list[str]]]:
+    """Return the term evidence for students who meet an officer or membership rule.
 
     Args:
-        badge: The badge to evaluate. Its active flag is not checked here.
+        badge: The badge whose term rule is counted.
         today: The campus day, used by the membership rule.
 
     Returns:
-        Evidence by student. Each entry holds the first ``rule_count`` counted ids under
-        ``attendance_ids`` for the events rule, or ``term_ids`` for the term rules.
+        Evidence by student, under ``term_ids``. Only the first ``rule_count`` terms are kept.
 
     Raises:
-        ValueError: If the badge has an unknown rule type.
+        ValueError: If the badge has a rule that is not a term rule.
     """
     terms = list(Term.objects.order_by("-starts_on", "name", "id"))
-    if badge.rule_type == BadgeClass.RuleType.ATTENDED_EVENTS:
-        counted = _attendance_evidence(badge)
-        key = "attendance_ids"
-    elif badge.rule_type == BadgeClass.RuleType.OFFICER_TERM:
+    if badge.rule_type == BadgeClass.RuleType.OFFICER_TERM:
         counted = _officer_term_evidence(badge, terms, today=today)
-        key = "term_ids"
     elif badge.rule_type == BadgeClass.RuleType.MEMBER_TERMS:
         counted = _member_term_evidence(badge, terms, today=today)
-        key = "term_ids"
     else:
         raise ValueError(f"Unknown badge rule: {badge.rule_type}")
     return {
-        user_id: {key: ids[: badge.rule_count]}
+        user_id: {"term_ids": ids[: badge.rule_count]}
         for user_id, ids in counted.items()
         if len(ids) >= badge.rule_count
     }
@@ -301,11 +340,103 @@ def _award_once(badge: BadgeClass, user: User, evidence: dict[str, list[str]]) -
     return True
 
 
+def _awarding_badges() -> QuerySet[BadgeClass]:
+    """Return the badges that give new awards: active, and issued by a campus-wide or active club.
+
+    Returns:
+        The badges, with their issuer loaded, in primary-key order.
+    """
+    return (
+        BadgeClass.objects.filter(active=True)
+        .filter(Q(issuer__isnull=True) | Q(issuer__status=Organization.Status.ACTIVE))
+        .select_related("issuer")
+        .order_by("pk")
+    )
+
+
+def _pending_users(badge: BadgeClass, qualifying: Any) -> QuerySet[User]:
+    """Return the open accounts that meet a rule and hold no award row for the badge.
+
+    Students who hold the badge, revoked or not, are excluded in SQL, so they are never loaded.
+
+    Args:
+        badge: The badge being given.
+        qualifying: The ids of the students who meet the rule, as a list or a subquery.
+
+    Returns:
+        The students, lowest primary key first.
+    """
+    holders = BadgeAward.objects.filter(badge=badge, user_id=OuterRef("pk"))
+    return (
+        User.objects.filter(pk__in=qualifying, is_active=True, deleted_at__isnull=True)
+        .filter(~Exists(holders))
+        .order_by("pk")
+    )
+
+
+def _evaluate_badge(badge: BadgeClass, *, today: date, budget: int | None) -> tuple[int, bool]:
+    """Give one badge to the students who now meet its rule, writing at most ``budget`` awards.
+
+    Args:
+        badge: The badge to evaluate.
+        today: The campus day, used by the membership rule.
+        budget: The most awards this call may write, or None for no limit.
+
+    Returns:
+        The number of awards written, and whether every student who qualifies was reached.
+    """
+    attended = badge.rule_type == BadgeClass.RuleType.ATTENDED_EVENTS
+    term_evidence: dict[uuid.UUID, dict[str, list[str]]] = (
+        {} if attended else _term_evidence(badge, today=today)
+    )
+    qualifying: Any = _attended_user_ids(badge) if attended else list(term_evidence)
+    pending = _pending_users(badge, qualifying)
+    if budget is None:
+        page, more = list(pending), False
+    else:
+        page = list(pending[: budget + 1])
+        more = len(page) > budget
+        page = page[:budget]
+    if not page:
+        return 0, True
+    evidence = (
+        _attendance_evidence_for(badge, [user.pk for user in page]) if attended else term_evidence
+    )
+    awarded = 0
+    for user in page:
+        if user.pk in evidence and _award_once(badge, user, evidence[user.pk]):
+            awarded += 1
+    return awarded, not more
+
+
+def _evaluate_pass(day: date, *, limit: int | None) -> tuple[int, bool]:
+    """Evaluate every awarding badge in turn, stopping once the award limit is reached.
+
+    Args:
+        day: The campus day to evaluate as.
+        limit: The most new awards this pass may write, or None for no limit.
+
+    Returns:
+        The number of awards written, and whether every badge was finished within the limit.
+    """
+    awarded = 0
+    for badge in _awarding_badges():
+        budget = None if limit is None else limit - awarded
+        if budget == 0:
+            return awarded, False
+        count, finished = _evaluate_badge(badge, today=day, budget=budget)
+        awarded += count
+        if not finished:
+            return awarded, False
+    return awarded, True
+
+
 def evaluate_badges(*, today: date | None = None) -> int:
     """Give every badge to each student who meets an active badge's rule and does not have it yet.
 
-    Running it twice gives nothing new the second time. A revoked award is never given again, and
-    a student who has an award row of any kind is skipped. Erased and inactive accounts are skipped.
+    Running it twice gives nothing new the second time. A student who has an award row of any kind,
+    revoked or not, is skipped. Erased and inactive accounts are skipped. This call has no limit;
+    the nightly worker uses ``run_daily_badge_evaluation``, which is capped.
 
     Args:
         today: The campus day to evaluate as. Defaults to today in the campus time zone.
@@ -314,45 +445,34 @@ def evaluate_badges(*, today: date | None = None) -> int:
         The number of awards written in this call.
     """
     day = today or timezone.localdate()
-    awarded = 0
-    active_badges = BadgeClass.objects.filter(active=True).filter(
-        Q(issuer__isnull=True) | Q(issuer__status=Organization.Status.ACTIVE)
-    )
-    for badge in active_badges.select_related("issuer").order_by("pk"):
-        evidence_by_user = qualifying_evidence(badge, today=day)
-        if not evidence_by_user:
-            continue
-        already = set(BadgeAward.objects.filter(badge=badge).values_list("user_id", flat=True))
-        pending = set(evidence_by_user) - already
-        if not pending:
-            continue
-        users = User.objects.filter(
-            pk__in=pending, is_active=True, deleted_at__isnull=True
-        ).order_by("pk")
-        for user in users:
-            if _award_once(badge, user, evidence_by_user[user.pk]):
-                awarded += 1
+    awarded, _ = _evaluate_pass(day, limit=None)
     logger.info("Badge evaluation for %s wrote %d awards", day.isoformat(), awarded)
     return awarded
 
 
 def run_daily_badge_evaluation(*, today: date | None = None) -> int:
-    """Run the badge evaluator once for a campus day, and do nothing when that day already ran.
+    """Run one capped pass of the badge evaluator for a campus day, and do nothing once it is done.
 
-    The day's marker is written before evaluating. A run that fails is not retried until the next
-    day, and the next run catches up, because every run checks every student.
+    A pass writes at most ``BADGE_AWARDS_PER_RUN`` awards. The day is marked finished only when
+    every badge was reached, so a pass that hit the cap resumes on the next worker loop. Students
+    who already hold a badge are excluded in SQL, so each resumed pass starts where the last one
+    stopped.
 
     Args:
         today: The campus day. Defaults to today in the campus time zone.
 
     Returns:
-        The number of awards written, or 0 when the day was already claimed.
+        The number of awards written by this pass, or 0 when the day is already finished.
     """
     day = today or timezone.localdate()
-    _, claimed = BadgeEvaluationRun.objects.get_or_create(day=day)
-    if not claimed:
+    run, _ = BadgeEvaluationRun.objects.get_or_create(day=day)
+    if run.finished_at is not None:
         return 0
-    return evaluate_badges(today=day)
+    awarded, finished = _evaluate_pass(day, limit=BADGE_AWARDS_PER_RUN)
+    if finished:
+        BadgeEvaluationRun.objects.filter(day=day).update(finished_at=timezone.now())
+    logger.info("Badge evaluation for %s wrote %d awards (finished: %s)", day, awarded, finished)
+    return awarded
 
 
 def revoke_badge_award(actor: User, award: BadgeAward) -> bool:

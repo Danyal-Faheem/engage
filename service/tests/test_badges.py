@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from io import StringIO
@@ -751,23 +752,25 @@ def test_daily_run_claims_each_campus_day_once(
 
 
 @pytest.mark.django_db
-def test_failed_daily_run_is_not_retried_the_same_day(
+def test_failed_pass_leaves_the_day_open_for_the_next_loop(
     staff: User, learner: User, robotics: Organization, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A day whose evaluation raised stays claimed, so the worker does not retry it all day."""
+    """A pass that fails outside any badge leaves the day unfinished, so the next loop resumes it."""
     _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
-    calls: list[date] = []
+    _attend(staff, robotics, learner, title="Robots", starts=datetime(2026, 10, 1, tzinfo=UTC))
+    original = badge_services._evaluate_pass
 
-    def broken(*, today: date | None = None) -> int:
-        calls.append(today or TODAY)
+    def broken(day: date, *, limit: int | None) -> tuple[int, bool]:
         raise RuntimeError("database went away")
 
-    monkeypatch.setattr(badge_services, "evaluate_badges", broken)
+    monkeypatch.setattr(badge_services, "_evaluate_pass", broken)
     with pytest.raises(RuntimeError):
         run_daily_badge_evaluation(today=TODAY)
-    assert run_daily_badge_evaluation(today=TODAY) == 0
+    assert BadgeEvaluationRun.objects.get(day=TODAY).finished_at is None
 
-    assert calls == [TODAY]
+    monkeypatch.setattr(badge_services, "_evaluate_pass", original)
+    assert run_daily_badge_evaluation(today=TODAY) == 1
+    assert BadgeEvaluationRun.objects.get(day=TODAY).finished_at is not None
 
 
 @pytest.mark.django_db

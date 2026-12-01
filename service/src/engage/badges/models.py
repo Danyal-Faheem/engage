@@ -155,14 +155,15 @@ class BadgeAward(models.Model):
 
 
 class BadgeEvaluationRun(models.Model):
-    """The campus day the nightly badge evaluator has claimed.
+    """The campus day the nightly badge evaluator works through.
 
-    One row per day. The worker inserts it before evaluating, so a day runs at most once even when
-    several workers start, and a run that fails is not retried until the next day.
+    One row per day. The worker inserts it before evaluating. ``finished_at`` is set only when
+    every badge was reached, so a pass that stopped at the award cap resumes on the next loop.
     """
 
     day = models.DateField(primary_key=True)
     created_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self) -> str:
         """Return the day that was evaluated."""
