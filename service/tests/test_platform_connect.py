@@ -1135,6 +1135,14 @@ def test_staff_enable_then_disable_after_disconnect_stays_off_after_reconnect(
     assert _disconnect().status_code == 200
     provider = LoginProvider.objects.get()
     connector = Connector.objects.get()
+    # Staff can see the marker on both change forms, so a row turned off by Moodle is visible.
+    for url in (
+        reverse("admin:identity_loginprovider_change", args=[provider.pk]),
+        reverse("admin:connectors_connector_change", args=[connector.pk]),
+    ):
+        page = admin_client.get(url)
+        assert page.status_code == 200
+        assert b"field-disabled_by_platform_at" in page.content
     _admin_save_enabled(admin_client, provider, connector, registration, enabled=True)
     provider.refresh_from_db()
     connector.refresh_from_db()

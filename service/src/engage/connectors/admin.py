@@ -51,7 +51,7 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
     )
     list_filter = ("kind", "enabled")
     search_fields = ("name", "base_url", "client_id")
-    readonly_fields = ("created_at", "updated_at", "secret_status")
+    readonly_fields = ("created_at", "updated_at", "secret_status", "disabled_by_platform_at")
     fieldsets = (
         (
             None,
@@ -60,6 +60,7 @@ class ConnectorAdmin(ServiceErrorAdminMixin):
                     "name",
                     "kind",
                     "enabled",
+                    "disabled_by_platform_at",
                     "login_provider",
                     "registration",
                     "base_url",

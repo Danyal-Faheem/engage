@@ -216,12 +216,12 @@ class LoginProviderAdmin(admin.ModelAdmin):
     )
     list_filter = ("kind", "enabled")
     search_fields = ("name", "base_url", "issuer", "client_id")
-    readonly_fields = ("created_at", "updated_at", "secret_status")
+    readonly_fields = ("created_at", "updated_at", "secret_status", "disabled_by_platform_at")
     fieldsets = (
         (
             None,
             {
-                "fields": ("name", "kind", "enabled"),
+                "fields": ("name", "kind", "enabled", "disabled_by_platform_at"),
             },
         ),
         (
