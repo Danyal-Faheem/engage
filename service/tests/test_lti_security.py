@@ -1228,6 +1228,16 @@ def test_launch_presentation_return_url_persisted_and_exposed_in_auth_me(
         ("canvas", "https://lms.example.test", "course-v1:Engage+ENG101+Demo", ""),
         ("openedx", "https://lms.example.test", "opaque-context-id", ""),
         ("openedx", "https://lms.example.test", "course-v1:Engage+ENG101+Demo/../admin", ""),
+        # Dot segments climb out of /courses/ in the courseware URL. Only the dot-segment rule
+        # rejects this key: the three plain segments would pass the old pattern.
+        ("openedx", "https://lms.example.test", "edX/../Demo", ""),
+        ("openedx", "https://lms.example.test", "edX/./Demo", ""),
+        (
+            "openedx",
+            "https://lms.example.test",
+            "course-v1:Engage+Demo.X+2024",
+            "https://lms.example.test/courses/course-v1:Engage+Demo.X+2024/courseware/",
+        ),
         ("openedx", "https://lms.example.test", "course-v1:Engage+ENG101+Demo?x=1", ""),
         ("openedx", "http://lms.example.test", "course-v1:Engage+ENG101+Demo", ""),
     ],

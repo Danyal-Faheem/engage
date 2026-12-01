@@ -71,9 +71,12 @@ JWKS_CONNECT_TIMEOUT = 3.0
 JWKS_READ_TIMEOUT = 5.0
 JWKS_MAX_BYTES = 256 * 1024
 _CANVAS_COURSE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,254}")
+# Each key segment must hold a letter or digit, so "." and ".." can never be a path segment: a
+# course key is placed in the courseware URL path, and dot segments would climb out of /courses/.
+_OPENEDX_KEY_SEGMENT = r"(?=[A-Za-z0-9._~-]*[A-Za-z0-9])[A-Za-z0-9._~-]+"
 _OPENEDX_COURSE_KEY = re.compile(
-    r"course-v1:[A-Za-z0-9._~-]+\+[A-Za-z0-9._~-]+\+[A-Za-z0-9._~-]+"
-    r"|[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+/[A-Za-z0-9._~-]+"
+    rf"course-v1:{_OPENEDX_KEY_SEGMENT}\+{_OPENEDX_KEY_SEGMENT}\+{_OPENEDX_KEY_SEGMENT}"
+    rf"|{_OPENEDX_KEY_SEGMENT}/{_OPENEDX_KEY_SEGMENT}/{_OPENEDX_KEY_SEGMENT}"
 )
 
 LTI_VERSION_CLAIM = "https://purl.imsglobal.org/spec/lti/claim/version"
