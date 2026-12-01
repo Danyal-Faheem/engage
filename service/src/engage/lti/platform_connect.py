@@ -47,6 +47,7 @@ from engage.identity.models import LoginProvider
 from engage.secret_store import SecretStoreError, encrypt, key_problem
 
 from .models import ConnectAssertion, LTIRegistration
+from .provider_sites import provider_matches_issuer_site
 
 logger = logging.getLogger(__name__)
 
@@ -756,8 +757,14 @@ def handle_push(authorization: str, body: bytes, client_address: str = "") -> Co
                 clear_connector_provider = True
             elif locked.login_provider is not None and locked.login_provider.kind == "moodle_core":
                 # Moodle 5.3+ core sign-in is configured on the site, so a pushed oauth block is
-                # ignored and the paired provider is left as it is.
-                provider = None
+                # not applied. The connector links the paired provider only on the registration's
+                # own site, so a sign-in cannot reach the roster of another site.
+                provider = (
+                    locked.login_provider
+                    if provider_matches_issuer_site(locked.login_provider, locked.issuer)
+                    else None
+                )
+                clear_connector_provider = provider is None
             elif credentials.oauth_client_id:
                 provider = _apply_provider(locked, credentials, name)
             else:

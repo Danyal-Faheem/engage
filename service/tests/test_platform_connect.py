@@ -26,9 +26,11 @@ from jwt.algorithms import RSAAlgorithm
 from engage import secret_store
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
-from engage.connectors.models import Connector, Course, SyncJob
+from engage.connectors.models import Connector, Course, Enrollment, ExternalUser, SyncJob
 from engage.http_guard import GuardedResponse, GuardError
+from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider
+from engage.identity.services import resolve_provider_user
 from engage.lti import platform_connect, views
 from engage.lti.models import ConnectAssertion, LTIIdentity, LTIRegistration
 from engage.lti.services import approve_registration
@@ -961,11 +963,12 @@ def test_moodle_connect_push_clears_stale_connector_login_provider_after_sso_swi
     connector.full_clean()
 
 
-def _pair_moodle_core(registration: LTIRegistration) -> LoginProvider:
-    """Pair the registration with a Moodle 5.3+ core sign-in provider on the same site.
+def _pair_moodle_core(registration: LTIRegistration, base_url: str = ISSUER) -> LoginProvider:
+    """Pair the registration with a Moodle 5.3+ core sign-in provider.
 
     Args:
         registration: The dynamic registration to pair.
+        base_url: The site the core provider is configured for. Defaults to the registration's.
 
     Returns:
         The saved moodle_core provider.
@@ -973,7 +976,7 @@ def _pair_moodle_core(registration: LTIRegistration) -> LoginProvider:
     provider = LoginProvider.objects.create(
         kind="moodle_core",
         name="Moodle core",
-        base_url=ISSUER,
+        base_url=base_url,
         client_id="core-oauth-client",
         client_secret_env="ENGAGE_TEST_CORE_SECRET",
         enabled=True,
@@ -997,8 +1000,66 @@ def test_moodle_core_pairing_ignores_a_pushed_oauth_block(registration: LTIRegis
     provider.refresh_from_db()
     assert provider.kind == "moodle_core"
     assert provider.client_id == "core-oauth-client"
-    assert response.json()["login_provider_id"] is None
+    assert response.json()["login_provider_id"] == str(provider.pk)
     _assert_no_secret(response)
+
+
+@pytest.mark.django_db
+def test_a_moodle_core_sign_in_links_the_roster_after_a_push(
+    registration: LTIRegistration, django_capture_on_commit_callbacks: Callable[..., Any]
+) -> None:
+    """After a push from a core-paired site, the learner's roster rows link on sign-in.
+
+    The push sets the connector's login provider to the paired core provider, so the sign-in
+    finds the roster rows and queues the launch sync for the tracked course.
+    """
+    provider = _pair_moodle_core(registration)
+    body = _body(oauth=None)
+    with django_capture_on_commit_callbacks(execute=True):
+        assert _post(body, _token(body)).status_code == 200
+    connector = Connector.objects.get(registration=registration)
+    assert connector.login_provider == provider
+
+    course = Course.objects.create(
+        connector=connector, external_id="42", title="Moodle 101", tracked=True
+    )
+    roster_row = ExternalUser.objects.create(
+        connector=connector, external_user_id="learner-7", username="learner7"
+    )
+    Enrollment.objects.create(course=course, external_user=roster_row, role=Enrollment.Role.LEARNER)
+    learner = resolve_provider_user(
+        provider,
+        Profile(
+            external_user_id="learner-7",
+            username="learner7",
+            email="learner7@example.edu",
+            name="Learner Seven",
+        ),
+    )
+
+    roster_row.refresh_from_db()
+    assert roster_row.user == learner
+    assert SyncJob.objects.filter(
+        connector=connector, course=course, reason=SyncJob.Reason.LAUNCH
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_a_core_provider_for_another_site_is_not_linked_to_the_connector(
+    registration: LTIRegistration,
+) -> None:
+    """A core provider configured for a different site stays paired but is not linked.
+
+    The connector only takes the provider when it belongs to the registration's own site, so a
+    sign-in cannot reach roster rows from another site.
+    """
+    _pair_moodle_core(registration, base_url="https://other.example.edu")
+    body = _body(oauth=None)
+    response = _post(body, _token(body))
+
+    assert response.status_code == 200, response.content
+    assert response.json()["login_provider_id"] is None
+    assert Connector.objects.get(registration=registration).login_provider is None
 
 
 def _disconnect_body(base_url: str = ISSUER, action: str | None = "disconnect") -> bytes:
