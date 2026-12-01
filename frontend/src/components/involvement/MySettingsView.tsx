@@ -104,8 +104,8 @@ export const MySettingsView: React.FC = () => {
           </h2>
           <p className="text-body text-muted">
             Save a JSON file containing your profile, club memberships, event RSVPs, attendance
-            records, mirrored course data, calendar feed metadata, and audit activity. Secrets and
-            password hashes are never included.
+            records, mirrored course data, calendar feed metadata, notifications and reminder
+            settings, and audit activity. Secrets and password hashes are never included.
           </p>
         </div>
 
