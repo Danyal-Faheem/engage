@@ -214,6 +214,18 @@ def test_dates_outside_the_storable_range_are_a_bad_request(
 
 
 @pytest.mark.django_db
+def test_a_range_that_starts_during_an_event_still_lists_it(
+    api: APIClient, learner: User, events: dict[str, Event]
+) -> None:
+    # The rover workshop runs from 12:00 to 13:00 UTC, so a range that opens at 12:30 still has it.
+    during = (_at(0) + timedelta(minutes=30)).isoformat()
+    after_it_ends = (_at(0) + timedelta(hours=2)).isoformat()
+
+    assert "Rover workshop" in _list(api, learner, **{"from": during})
+    assert "Rover workshop" not in _list(api, learner, **{"from": after_it_ends})
+
+
+@pytest.mark.django_db
 def test_following_shows_only_the_clubs_the_student_follows(
     api: APIClient, learner: User, robotics: Organization, events: dict[str, Event]
 ) -> None:

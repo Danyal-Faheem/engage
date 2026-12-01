@@ -1937,13 +1937,13 @@ def discovery_events(
     """Narrow a visible-event queryset for the events list: date range, follows and interest.
 
     The queryset must already be limited to what the user may see, so these filters only narrow it.
-    The date range is half-open: an event that starts at ``starts_from`` is in, one that starts at
-    ``starts_before`` is out.
+    The date range is half-open: an event still running at ``starts_from`` is in, and one that
+    starts at ``starts_before`` is out.
 
     Args:
         queryset: Events the user may see, from ``visible_events_for``.
         user: The requesting user.
-        starts_from: Keep events starting at or after this instant.
+        starts_from: Keep events that have not ended before this instant.
         starts_before: Keep events starting before this instant.
         following: Keep only events of clubs the user follows.
         interested: Keep only events the user marked interested.
@@ -1952,7 +1952,7 @@ def discovery_events(
         The narrowed queryset. Anonymous users match nothing for ``following`` or ``interested``.
     """
     if starts_from is not None:
-        queryset = queryset.filter(starts_at__gte=starts_from)
+        queryset = queryset.filter(ends_at__gte=starts_from)
     if starts_before is not None:
         queryset = queryset.filter(starts_at__lt=starts_before)
     viewer = user if isinstance(user, User) else None

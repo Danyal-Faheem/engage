@@ -2339,10 +2339,10 @@ class EventViewSet(viewsets.ModelViewSet):
     def _discovery_queryset(self, queryset: QuerySet[Any]) -> QuerySet[Any]:
         """Narrow the events list by the query parameters the student set.
 
-        Supported: ``from`` and ``to`` (a half-open range of start instants), ``following=1``,
-        ``interested=1`` and ``q`` (text search of title and description). ``category`` is
-        handled by the DRF filter backend. A date without a time means midnight in the campus
-        time zone.
+        Supported: ``from`` and ``to``, a half-open range that keeps events running at ``from`` or
+        starting before ``to``; ``following=1``, ``interested=1`` and ``q`` (text search of title,
+        description and location). ``category`` is handled by the DRF filter backend. A date
+        without a time means midnight in the campus time zone.
 
         Args:
             queryset: The visible-event queryset.
