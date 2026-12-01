@@ -22,9 +22,7 @@ describe("buildRepeatRule", () => {
   });
 
   it("builds a monthly rule that keeps the day of the first date", () => {
-    expect(buildRepeatRule("monthly", "2027-03-03", by("6")).rrule).toBe(
-      "FREQ=MONTHLY;COUNT=6",
-    );
+    expect(buildRepeatRule("monthly", "2027-03-03", by("6")).rrule).toBe("FREQ=MONTHLY;COUNT=6");
   });
 
   it("ends on a date as the last local second of that day", () => {
@@ -52,12 +50,8 @@ describe("buildRepeatRule", () => {
   });
 
   it("refuses an end date before the first date, or one that is not a date", () => {
-    expect(buildRepeatRule("weekly", TUESDAY, until("2027-02-01")).problem?.target).toBe(
-      "until",
-    );
-    expect(buildRepeatRule("weekly", TUESDAY, until("2027-02-31")).problem?.target).toBe(
-      "until",
-    );
+    expect(buildRepeatRule("weekly", TUESDAY, until("2027-02-01")).problem?.target).toBe("until");
+    expect(buildRepeatRule("weekly", TUESDAY, until("2027-02-31")).problem?.target).toBe("until");
   });
 
   it("refuses monthly repeats that start after day 28, where the server would skip months", () => {
