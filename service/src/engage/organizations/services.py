@@ -3056,6 +3056,21 @@ def update_club_application(
     return locked
 
 
+def _founder_notice_name(name: str) -> str:
+    """Return the club name as it may appear in a founder notice's subject.
+
+    The subject is the only place a user-written name reaches an email header, so it is made one
+    line and cut to 80 characters.
+
+    Args:
+        name: The proposed club name.
+
+    Returns:
+        The name on one line, at most 80 characters long.
+    """
+    return single_line(name)[:80]
+
+
 @transaction.atomic
 def add_application_founder(
     actor: User, application: OrganizationApplication, *, email: str
@@ -3111,13 +3126,14 @@ def add_application_founder(
     text = (
         f"{actor.display_name} named you a founder of {locked.proposed_name}. Confirm it in Engage."
     )
+    subject = f"Confirm you're a founder of {_founder_notice_name(locked.proposed_name)}"
     notify(
         candidate,
         NotificationKind.CLUB_APPLICATION,
-        title=f"Confirm you're a founder of {locked.proposed_name}",
+        title=subject,
         body=text,
         url=f"/club-applications/{locked.pk}",
-        email_subject=f"Confirm you're a founder of {locked.proposed_name}",
+        email_subject=subject,
         email_body=text,
     )
     return founder

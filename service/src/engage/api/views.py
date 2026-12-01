@@ -2487,6 +2487,8 @@ class ClubApplicationViewSet(
     permission_classes = [IsAuthenticated]
     filter_backends: list[Any] = []
     http_method_names = ["get", "post", "patch", "head", "options"]
+    # Set per action: only the founders action is throttled.
+    throttle_scope = None
 
     def get_queryset(self) -> QuerySet[OrganizationApplication]:
         """Return the applications the caller may read, newest first.
@@ -2587,7 +2589,7 @@ class ClubApplicationViewSet(
         request=ClubApplicationFounderAddSerializer,
         responses={status.HTTP_201_CREATED: ClubApplicationSerializer},
     )
-    @action(detail=True, methods=["post"])
+    @action(detail=True, methods=["post"], throttle_scope="club_founder")
     def founders(self, request: Request, pk: str | None = None) -> Response:
         """Add a founder by the exact email of their account. The founder is asked to confirm.
 

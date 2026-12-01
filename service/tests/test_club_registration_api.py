@@ -386,3 +386,17 @@ def test_only_campus_staff_reactivate_an_inactive_club_over_the_api(
     assert renewing_club.status == Organization.Status.ACTIVE
 
     assert api.post(url, **_as(staff)).status_code == 400
+
+
+@pytest.mark.django_db
+def test_adding_founders_is_throttled_per_student(api: APIClient, student: User) -> None:
+    """A student may send thirty founder requests an hour. Refused requests count too."""
+    application = create_club_application(
+        student, name="Throttle Club", slug="throttle-club", purpose="Yes."
+    )
+    url = f"/api/v1/applications/{application.pk}/founders/"
+    body = {"email": "nobody@example.edu"}
+
+    statuses = [api.post(url, body, format="json", **_as(student)).status_code for _ in range(30)]
+    assert statuses == [400] * 30
+    assert api.post(url, body, format="json", **_as(student)).status_code == 429

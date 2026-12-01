@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
-from engage.notifications.models import Notification, NotificationKind
+from engage.notifications.models import Notification, NotificationKind, OutboundEmail
 from engage.organizations.models import (
     ApplicationFounder,
     Membership,
@@ -554,3 +554,21 @@ def test_postgres_two_drafts_with_one_web_address_at_once_keep_one(
     assert len(failures) == 1
     assert isinstance(failures[0], ValidationError)
     assert OrganizationApplication.objects.filter(proposed_slug__iexact="race-address").count() == 1
+
+
+@pytest.mark.django_db
+def test_a_founder_notice_names_the_club_in_at_most_eighty_characters_on_one_line(
+    submitter: User, founders: list[User]
+) -> None:
+    """The club name is the only user text in a founder notice's subject, cut and made one line."""
+    application = _draft(submitter, name="Chess " + "x" * 200 + "\nBcc: someone@example.edu")
+
+    add_application_founder(submitter, application, email=founders[0].email or "")
+
+    notice = Notification.objects.get(user=founders[0], kind=NotificationKind.CLUB_APPLICATION)
+    assert notice.title == "Confirm you're a founder of " + ("Chess " + "x" * 200)[:80].replace(
+        "\n", " "
+    )
+    email = OutboundEmail.objects.get(to=founders[0].email, kind="club_application")
+    assert email.subject == notice.title
+    assert "\n" not in email.subject

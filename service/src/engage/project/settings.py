@@ -487,6 +487,8 @@ REST_FRAMEWORK = {
         "export": ENGAGE_THROTTLE_EXPORT,
         # Image uploads are expensive to decode, so each client gets a small fixed budget.
         "media_upload": "20/hour",
+        # Founder requests look up an account by email, so each student gets a small hourly budget.
+        "club_founder": "30/hour",
     },
 }
 
