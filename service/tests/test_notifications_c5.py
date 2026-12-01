@@ -563,6 +563,57 @@ def test_reminder_dispatch_is_recorded_even_when_every_channel_is_off(
     assert not OutboundEmail.objects.filter(user=registration.user, kind=reminder).exists()
 
 
+@pytest.mark.django_db
+def test_rescheduling_an_event_sends_its_reminder_again(staff: User, club: Organization) -> None:
+    now = timezone.now()
+    registration = _registered(staff, club, "moved@example.edu", now + timedelta(hours=6))
+    assert dispatch_due_reminders(now=now) == 1
+
+    update_event(
+        staff,
+        registration.event,
+        starts_at=now + timedelta(hours=20),
+        ends_at=now + timedelta(hours=21),
+    )
+
+    assert dispatch_due_reminders(now=now) == 1
+    assert len(_inbox(registration.user, NotificationKind.REMINDER_24H)) == 2
+
+
+@pytest.mark.django_db
+def test_cancelling_and_registering_again_sends_the_reminder_again(
+    staff: User, club: Organization
+) -> None:
+    now = timezone.now()
+    registration = _registered(staff, club, "again@example.edu", now + timedelta(hours=6))
+    learner = registration.user
+    assert dispatch_due_reminders(now=now) == 1
+    cancel_registration(learner, registration)
+
+    register_for_event(registration.event, learner)
+
+    assert dispatch_due_reminders(now=now) == 1
+    assert len(_inbox(learner, NotificationKind.REMINDER_24H)) == 2
+
+
+@pytest.mark.django_db
+def test_a_stale_dispatch_on_a_cancelled_row_does_not_block_the_next_reminder(
+    staff: User, club: Organization
+) -> None:
+    """A dispatch written after a cancel (a race with the worker) must not block a re-register."""
+    now = timezone.now()
+    registration = _registered(staff, club, "stale@example.edu", now + timedelta(hours=6))
+    learner = registration.user
+    cancel_registration(learner, registration)
+    ReminderDispatch.objects.create(
+        registration=registration, offset=ReminderOffset.H24, sent_at=now
+    )
+
+    register_for_event(registration.event, learner)
+
+    assert dispatch_due_reminders(now=now) == 1
+
+
 @pytest.mark.django_db(transaction=True)
 def test_postgres_two_workers_send_each_reminder_once(
     race: Any, staff: User, club: Organization

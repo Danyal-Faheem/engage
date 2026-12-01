@@ -27,7 +27,7 @@ from engage.jobs.services import enqueue
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
-from engage.notifications.models import NotificationKind
+from engage.notifications.models import NotificationKind, ReminderDispatch
 from engage.notifications.services import notify, notify_many, notify_queryset
 from engage.organizations.models import Follow, Membership, Organization
 from engage.organizations.services import (
@@ -656,6 +656,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         raise ValidationError("Cancelled events are immutable.")
 
     old_status = locked.status
+    old_start = locked.starts_at
     requested_status = changes.pop("status", locked.status)
     if (
         locked.organization.status != Organization.Status.ACTIVE
@@ -691,6 +692,9 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if calendar_changed and requested_status != Event.Status.CANCELLED:
         locked.calendar_sequence += 1
     locked.save()
+    if locked.starts_at != old_start:
+        # A reminder sent for the old time must not stop the one for the new time.
+        ReminderDispatch.objects.filter(registration__event=locked).delete()
     if locked.status == Event.Status.PUBLISHED:
         # A larger capacity, or a waitlist turned on, can open seats. Promotion is a no-op when no
         # seat is free, so a capacity decrease never moves anyone off the waitlist.
@@ -821,6 +825,7 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         .filter(event=event, status__in=_LIVE_STATUSES)
     )
     users: list[User] = []
+    cancelled_pks: list[UUID] = []
     for registration in registrations:
         registration.status = Registration.Status.CANCELLED
         registration.cancelled_by = actor
@@ -829,6 +834,8 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         registration.offer_expires_at = None
         registration.save()
         users.append(registration.user)
+        cancelled_pks.append(registration.pk)
+    ReminderDispatch.objects.filter(registration_id__in=cancelled_pks).delete()
     notify_many(
         users,
         NotificationKind.EVENT_CANCELLED,
@@ -879,6 +886,10 @@ def register_for_event(event: Event, user: User) -> Registration:
         return registration
     if locked_event.status != Event.Status.PUBLISHED:
         raise ValidationError("This event is not open for registration.")
+    if registration is not None:
+        # A row coming back from CANCELLED keeps the reminders of its earlier registration. Drop
+        # them, so this registration gets its own reminders.
+        ReminderDispatch.objects.filter(registration=registration).delete()
 
     now = timezone.now()
     _promote_waitlist(locked_event)
@@ -960,6 +971,7 @@ def cancel_registration(actor: User, registration: Registration) -> Registration
     locked.waitlisted_at = None
     locked.offer_expires_at = None
     locked.save()
+    ReminderDispatch.objects.filter(registration=locked).delete()
     if previous == Registration.Status.REGISTERED:
         notify_many(
             [locked.user],
