@@ -32,7 +32,7 @@ from django.views.decorators.debug import sensitive_variables
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.connectors.models import Connector
-from engage.connectors.services import request_sync, save_connector
+from engage.connectors.services import request_nudge_sync, request_sync, save_connector
 from engage.http_guard import (
     STREAM_CHUNK_SIZE,
     GuardError,
@@ -67,6 +67,8 @@ MIN_JTI_LENGTH = 16
 MAX_SECRET_LENGTH = 512
 APPLIED_ACTION = "platform_connect.applied"
 DISCONNECT_ACTION = "platform_connect.disconnected"
+NUDGE_CHANNEL = "nudge"
+NUDGE_REASONS = frozenset({"enrolment", "group", "cohort"})
 
 _ERRORS: dict[str, tuple[int, str]] = {
     "invalid_json": (400, "The body is not a JSON object."),
@@ -873,3 +875,81 @@ def handle_disconnect(authorization: str, body: bytes, client_address: str = "")
         )
     logger.info("Accepted a disconnect push for registration %s", registration.pk)
     return len(provider_ids) + len(connector_ids)
+
+
+def _json_object(body: bytes) -> dict[str, Any]:
+    """Parse a request body that must be a JSON object.
+
+    Args:
+        body: The raw request body.
+
+    Returns:
+        The decoded object.
+
+    Raises:
+        ConnectError: ``invalid_json`` if the body is not a JSON object.
+    """
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        raise ConnectError("invalid_json") from None
+    if not isinstance(data, dict):
+        raise ConnectError("invalid_json")
+    return data
+
+
+@sensitive_variables("authorization", "body")
+def handle_nudge(authorization: str, body: bytes, client_address: str = "") -> int:
+    """Queue the connector syncs that a platform says it needs after a membership change.
+
+    The nudge only asks for a sync: it never changes a row, creates a course or touches a
+    credential. A course nudge queues a sync of that tracked course. A cohort nudge carries no
+    course, and it queues the connector's catalogue job, which refreshes site groups. Repeats
+    collapse into the queued job (see ``request_nudge_sync``). The nudge is not audited: a busy
+    site would fill the append-only log with changes that the sync records anyway.
+
+    Args:
+        authorization: The ``Authorization`` header value.
+        body: The raw request body: ``{"action": "nudge", "base_url": ..., "reason": ...}`` with
+            ``course_id`` (digits) for enrolment and group changes.
+        client_address: The caller's address, for the pre-authentication rate limit.
+
+    Returns:
+        How many jobs were queued. Zero when no tracked course or connector matches.
+
+    Raises:
+        ConnectError: For every refusal, with a stable code.
+    """
+    registration = _authenticate(authorization, body, client_address, channel=NUDGE_CHANNEL)
+    data = _json_object(body)
+    if data.get("action") != "nudge":
+        raise ConnectError("invalid_payload")
+    base_url = _text(data.get("base_url"), max_length=500)
+    reason = data.get("reason")
+    if base_url is None or not isinstance(reason, str) or reason not in NUDGE_REASONS:
+        raise ConnectError("invalid_payload")
+    _issuer_base_url(base_url, registration)
+    course_id = data.get("course_id")
+    external_course_id: str | None = None
+    if course_id is not None:
+        external_course_id = _text(course_id, max_length=20)
+        if external_course_id is None or not external_course_id.isdigit():
+            raise ConnectError("invalid_payload")
+    if reason != "cohort" and external_course_id is None:
+        raise ConnectError("invalid_payload")
+    if registration.source != LTIRegistration.Source.DYNAMIC:
+        raise ConnectError("not_dynamic")
+    if not registration.enabled:
+        raise ConnectError("pending_approval")
+    queued = 0
+    connectors = Connector.objects.filter(
+        kind=Connector.Kind.MOODLE, registration=registration, enabled=True
+    )
+    for connector in connectors:
+        queued += request_nudge_sync(
+            connector,
+            external_course_id=external_course_id,
+            refresh_site_groups=reason == "cohort",
+        )
+    logger.info("Accepted a %s nudge for registration %s", reason, registration.pk)
+    return queued

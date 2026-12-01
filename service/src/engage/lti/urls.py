@@ -11,6 +11,7 @@ from .views import (
     login_view,
     platform_connect_view,
     platform_disconnect_view,
+    platform_nudge_view,
     register_view,
 )
 
@@ -23,6 +24,7 @@ urlpatterns = [
     path("continue/<str:token>/", continue_view, name="continue"),
     path("platform/connect/", platform_connect_view, name="platform_connect"),
     path("platform/disconnect/", platform_disconnect_view, name="platform_disconnect"),
+    path("platform/nudge/", platform_nudge_view, name="platform_nudge"),
     path("register/<str:invite_token>/", register_view, name="register"),
     path("deep-link/<str:token>/picker", deep_link_picker_view, name="deep_link_picker"),
     path("deep-link/<uuid:session_id>/return/", deep_link_return_view, name="deep_link_return"),

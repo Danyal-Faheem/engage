@@ -8,6 +8,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ from jwt.algorithms import RSAAlgorithm
 from engage import secret_store
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
-from engage.connectors.models import Connector, SyncJob
+from engage.connectors.models import Connector, Course, SyncJob
 from engage.http_guard import GuardedResponse, GuardError
 from engage.identity.models import LoginProvider
 from engage.lti import platform_connect, views
@@ -1248,3 +1249,159 @@ def test_push_keeps_a_provider_that_staff_disabled_without_a_disconnect(
     rotated = _body(ws_token="rotated-after-staff-disable-012")
     assert _post(rotated, _token(rotated)).status_code == 200
     assert LoginProvider.objects.get().enabled is False
+
+
+NUDGE_URL = "/lti/platform/nudge/"
+
+
+def _nudge_body(
+    course_id: str | None = "42",
+    reason: str = "enrolment",
+    base_url: str = ISSUER,
+    action: str | None = "nudge",
+) -> bytes:
+    data: dict[str, Any] = {"base_url": base_url, "reason": reason}
+    if action is not None:
+        data["action"] = action
+    if course_id is not None:
+        data["course_id"] = course_id
+    return json.dumps(data).encode()
+
+
+def _nudge(body: bytes | None = None) -> Any:
+    payload = _nudge_body() if body is None else body
+    return _post(payload, _token(payload), NUDGE_URL)
+
+
+def _queued_nudges() -> list[SyncJob]:
+    return list(SyncJob.objects.filter(reason=SyncJob.Reason.NUDGE, status="queued"))
+
+
+@pytest.fixture
+def connected(registration: LTIRegistration) -> Connector:
+    """A paired Moodle connector with one tracked course, Moodle course id 42."""
+    body = _body()
+    assert _post(body, _token(body)).status_code == 200
+    connector = Connector.objects.get()
+    Course.objects.create(connector=connector, external_id="42", tracked=True)
+    return connector
+
+
+def test_nudge_without_an_assertion_is_refused(connected: Connector) -> None:
+    response = Client().post(NUDGE_URL, data=_nudge_body(), content_type="application/json")
+    assert (response.status_code, _error(response)) == (401, "missing_assertion")
+    assert not _queued_nudges()
+
+
+def test_nudge_signed_by_another_key_is_refused(connected: Connector) -> None:
+    body = _nudge_body()
+    response = _post(body, _token(body, _key=_OTHER), NUDGE_URL)
+    assert (response.status_code, _error(response)) == (401, "bad_signature")
+    assert not _queued_nudges()
+
+
+def test_replayed_nudge_is_refused(connected: Connector) -> None:
+    body = _nudge_body()
+    token = _token(body)
+    assert _post(body, token, NUDGE_URL).status_code == 200
+    response = _post(body, token, NUDGE_URL)
+    assert (response.status_code, _error(response)) == (401, "replayed")
+
+
+def test_a_burst_of_nudges_queues_one_course_sync_after_a_delay(connected: Connector) -> None:
+    course = Course.objects.get(external_id="42")
+    for _ in range(3):
+        response = _nudge()
+        assert response.status_code == 200
+        assert response.json() == {"status": "nudged"}
+    jobs = _queued_nudges()
+    assert [job.course_id for job in jobs] == [course.pk]
+    assert jobs[0].connector_id == connected.pk
+    assert timedelta(seconds=30) < jobs[0].not_before - timezone.now() <= timedelta(seconds=60)
+
+
+def test_a_nudge_queues_only_the_course_it_names(connected: Connector) -> None:
+    other = Course.objects.create(connector=connected, external_id="43", tracked=True)
+    assert _nudge().status_code == 200
+    assert [job.course_id for job in _queued_nudges()] == [Course.objects.get(external_id="42").pk]
+    assert other.pk not in [job.course_id for job in _queued_nudges()]
+
+
+def test_a_nudge_for_an_untracked_or_unknown_course_queues_nothing(connected: Connector) -> None:
+    Course.objects.create(connector=connected, external_id="44", tracked=False)
+    for course_id in ("44", "999"):
+        assert _nudge(_nudge_body(course_id=course_id)).status_code == 200
+    assert not _queued_nudges()
+
+
+def test_a_cohort_nudge_queues_one_catalogue_job_for_site_groups(connected: Connector) -> None:
+    for _ in range(2):
+        response = _nudge(_nudge_body(course_id=None, reason="cohort"))
+        assert response.status_code == 200
+    jobs = _queued_nudges()
+    assert len(jobs) == 1
+    assert jobs[0].course_id is None
+    assert jobs[0].program_id is None
+    assert jobs[0].connector_id == connected.pk
+
+
+def test_a_nudge_for_a_disabled_connector_queues_nothing(connected: Connector) -> None:
+    Connector.objects.filter(pk=connected.pk).update(enabled=False)
+    assert _nudge().status_code == 200
+    assert not _queued_nudges()
+
+
+def test_a_nudge_for_a_pending_registration_is_refused(
+    connected: Connector, registration: LTIRegistration
+) -> None:
+    LTIRegistration.objects.filter(pk=registration.pk).update(enabled=False)
+    response = _nudge()
+    assert (response.status_code, _error(response)) == (409, "pending_approval")
+    assert not _queued_nudges()
+
+
+def test_a_nudge_with_a_bad_payload_is_refused(connected: Connector) -> None:
+    cases = [
+        (_nudge_body(base_url="https://other.example.edu"), "base_url_mismatch"),
+        (_nudge_body(reason="roles"), "invalid_payload"),
+        (_nudge_body(course_id=None, reason="enrolment"), "invalid_payload"),
+        (_nudge_body(course_id="4x2"), "invalid_payload"),
+        (_nudge_body(action=None), "invalid_payload"),
+        (_nudge_body(action="disconnect"), "invalid_payload"),
+    ]
+    for body, code in cases:
+        response = _nudge(body)
+        assert _error(response) == code, body
+        assert response.status_code == 400, body
+    assert not _queued_nudges()
+
+
+def test_nudge_bodies_are_refused_by_connect_and_disconnect(connected: Connector) -> None:
+    body = _nudge_body()
+    connect = _post(body, _token(body))
+    assert (connect.status_code, _error(connect)) == (400, "invalid_payload")
+    disconnect = _disconnect(body)
+    assert (disconnect.status_code, _error(disconnect)) == (400, "invalid_payload")
+    assert Connector.objects.get().enabled is True
+
+
+def test_push_and_disconnect_bodies_are_refused_by_nudge(connected: Connector) -> None:
+    for body in (_disconnect_body(), _body()):
+        response = _nudge(body)
+        assert (response.status_code, _error(response)) == (400, "invalid_payload")
+    assert not _queued_nudges()
+
+
+def test_nudges_are_throttled_without_blocking_a_connect_push(
+    connected: Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = int(time.time())
+    monkeypatch.setattr(platform_connect.time, "time", lambda: 1_700_000_000.0)
+    for _ in range(platform_connect.NUDGE_ATTEMPTS):
+        body = _nudge_body()
+        assert _post(body, _token(body, iat=now, exp=now + 120), NUDGE_URL).status_code == 200
+    body = _nudge_body()
+    response = _post(body, _token(body, iat=now, exp=now + 120), NUDGE_URL)
+    assert (response.status_code, _error(response)) == (429, "rate_limited")
+    push = _body()
+    assert _post(push, _token(push, iat=now, exp=now + 120)).status_code == 200

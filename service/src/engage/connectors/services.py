@@ -2343,6 +2343,8 @@ def claim_next_job(worker_id: str, now: datetime.datetime | None = None) -> Sync
 # A learner that the last successful sync did not map can trigger another launch sync after this
 # long. It matches the 5-minute debounce that link_external_users_for uses on login.
 USER_LAUNCH_RETRY_WINDOW = datetime.timedelta(minutes=5)
+# A nudged sync waits this long, so a burst of changes is picked up by one job.
+NUDGE_DELAY = datetime.timedelta(seconds=60)
 
 
 def note_launch(context: LTIContext, *, user: User | None = None) -> None:
@@ -2716,6 +2718,61 @@ def request_sync(connector: Connector) -> int:
         ignore_conflicts=True,
     )
     return len(courses)
+
+
+def request_nudge_sync(
+    connector: Connector,
+    *,
+    external_course_id: str | None = None,
+    refresh_site_groups: bool = False,
+) -> int:
+    """Queue the syncs that a platform change nudge asks for, without repeating queued ones.
+
+    A nudge says that enrolments or groups changed in one course, or that cohorts changed. It
+    queues a sync of that tracked course, and the connector's catalogue job when cohorts changed
+    and the adapter mirrors site groups (the catalogue job is what refreshes them). Each job waits
+    one minute, so a burst of changes lands on one queued job. A target that already has a queued
+    job gets no second one; the queued-job constraint only covers some databases, so this is
+    checked here too.
+
+    Args:
+        connector: Connector to nudge. A disabled connector queues nothing.
+        external_course_id: Upstream course id to sync, or None for no course sync.
+        refresh_site_groups: Whether cohorts changed, so the catalogue job should run.
+
+    Returns:
+        The number of jobs queued by this call.
+    """
+    if not connector.enabled:
+        return 0
+    targets: list[Course | None] = []
+    if external_course_id is not None:
+        targets.extend(
+            Course.objects.filter(connector=connector, tracked=True, external_id=external_course_id)
+        )
+    if refresh_site_groups and _supports_site_groups(connector):
+        targets.append(None)
+    queued = SyncJob.objects.filter(
+        connector=connector, status=SyncJob.Status.QUEUED, program__isnull=True
+    )
+    queued_course_ids = set(queued.filter(course__isnull=False).values_list("course_id", flat=True))
+    catalogue_queued = queued.filter(course__isnull=True).exists()
+    not_before = timezone.now() + NUDGE_DELAY
+    jobs = [
+        SyncJob(
+            connector=connector,
+            course=course,
+            reason=SyncJob.Reason.NUDGE,
+            status=SyncJob.Status.QUEUED,
+            not_before=not_before,
+        )
+        for course in targets
+        if (course is None and not catalogue_queued)
+        or (course is not None and course.pk not in queued_course_ids)
+    ]
+    if jobs:
+        SyncJob.objects.bulk_create(jobs, ignore_conflicts=True)
+    return len(jobs)
 
 
 def set_course_tracked(course: Course, *, tracked: bool, actor: User) -> Course:

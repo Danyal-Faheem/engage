@@ -47,7 +47,13 @@ from .models import (
     OIDCLoginAttempt,
     PendingLaunch,
 )
-from .platform_connect import MAX_BODY_BYTES, ConnectError, handle_disconnect, handle_push
+from .platform_connect import (
+    MAX_BODY_BYTES,
+    ConnectError,
+    handle_disconnect,
+    handle_nudge,
+    handle_push,
+)
 from .registration import RegistrationError, frame_origin_for, register_platform
 from .services import (
     CORRELATION_COOKIE,
@@ -887,3 +893,29 @@ def platform_disconnect_view(request: HttpRequest) -> JsonResponse:
     except ConnectError as error:
         return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
     return JsonResponse({"status": "disconnected"})
+
+
+@csrf_exempt
+@require_POST
+@sensitive_post_parameters()
+@never_cache
+@sensitive_variables("body")
+def platform_nudge_view(request: HttpRequest) -> JsonResponse:
+    """Queue a connector sync for a registered platform's membership change, by its JWT.
+
+    Args:
+        request: Incoming POST request with a JSON body and a bearer assertion.
+
+    Returns:
+        JSON: ``{"status": "nudged"}`` or ``{"error": code, "detail": text}``.
+    """
+    declared = request.META.get("CONTENT_LENGTH", "")
+    if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        error = ConnectError("too_large")
+        return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
+    body = request.read(MAX_BODY_BYTES + 1)
+    try:
+        handle_nudge(request.META.get("HTTP_AUTHORIZATION", ""), body, _client_address(request))
+    except ConnectError as error:
+        return JsonResponse({"error": error.code, "detail": error.detail}, status=error.status_code)
+    return JsonResponse({"status": "nudged"})
