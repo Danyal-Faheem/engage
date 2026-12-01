@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
 from engage.jobs.models import Job
-from engage.jobs.services import run_pending_jobs
+from engage.jobs.services import enqueue, run_pending_jobs
 from engage.notifications import push as push_module
 from engage.notifications.models import NotificationKind, NotificationPreference, PushSubscription
 from engage.notifications.push import (
@@ -513,10 +513,10 @@ def test_no_push_jobs_at_all_when_vapid_is_unset(learner: User, settings: Any) -
     assert _push_jobs() == []
 
 
-def test_push_job_payload_carries_only_a_subscription_id_title_and_url(
+def test_push_job_payload_carries_only_device_owner_title_and_url(
     learner: User, vapid: None
 ) -> None:
-    """The queued job names a device, not the endpoint, and holds only the title and path."""
+    """The queued job names a device and its owner, not the endpoint: only title and path travel."""
     _subscribe(learner)
     notify(
         learner,
@@ -527,7 +527,8 @@ def test_push_job_payload_carries_only_a_subscription_id_title_and_url(
         email_body="private body",
     )
     (job,) = _push_jobs()
-    assert set(job.payload) == {"subscription_id", "title", "url"}
+    assert set(job.payload) == {"subscription_id", "user_id", "title", "url"}
+    assert job.payload["user_id"] == str(learner.pk)
     assert job.payload["title"] == "Mixer moved"
     assert job.payload["url"] == "/events/abc"
 
@@ -653,6 +654,46 @@ def test_a_successful_push_records_the_time(
     run_pending_jobs()
     subscription.refresh_from_db()
     assert subscription.last_success_at is not None
+
+
+def test_a_queued_push_is_skipped_once_the_device_belongs_to_someone_else(
+    monkeypatch: pytest.MonkeyPatch, learner: User, other_learner: User, vapid: None
+) -> None:
+    """A push queued for one learner is not sent after the device signs in as another.
+
+    Args:
+        monkeypatch: Replaces the pywebpush call with one that records the sends.
+        learner: The learner the push was queued for.
+        other_learner: The learner who signs in on the device before the job runs.
+        vapid: Turns the configuration on.
+    """
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(push_module, "webpush", lambda **kwargs: sent.append(kwargs))
+    _subscribe(learner)
+    notify(learner, KIND, title="Mixer moved", body="", url="/events/1")
+    _subscribe(other_learner)
+    run_pending_jobs()
+    assert sent == []
+    (job,) = Job.objects.filter(kind=PUSH_SEND_JOB)
+    assert job.status == Job.Status.SUCCEEDED
+
+
+def test_a_job_without_an_owner_is_never_sent(
+    monkeypatch: pytest.MonkeyPatch, learner: User, vapid: None
+) -> None:
+    """A job that does not name the device's owner is skipped, so it cannot reach a stranger.
+
+    Args:
+        monkeypatch: Replaces the pywebpush call with one that records the sends.
+        learner: The device owner.
+        vapid: Turns the configuration on.
+    """
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(push_module, "webpush", lambda **kwargs: sent.append(kwargs))
+    subscription = _subscribe(learner)
+    enqueue(PUSH_SEND_JOB, {"subscription_id": str(subscription.pk), "title": "t", "url": "/"})
+    run_pending_jobs()
+    assert sent == []
 
 
 def test_a_device_removed_before_its_job_runs_is_skipped(

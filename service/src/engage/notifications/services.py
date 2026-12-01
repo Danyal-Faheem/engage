@@ -259,6 +259,7 @@ def notify_many(
                     PUSH_SEND_JOB,
                     {
                         "subscription_id": str(subscription_id),
+                        "user_id": str(user.pk),
                         "title": title[:255],
                         "url": url[:255],
                     },
@@ -616,12 +617,13 @@ def unsubscribe_device(user: User, *, endpoint: str) -> int:
 def deliver_push(payload: dict[str, Any]) -> None:
     """Job handler: send one push to one device, then record it or drop the dead subscription.
 
-    A subscription that was removed after the job was queued is skipped. A permanent refusal from
+    A subscription that was removed after the job was queued is skipped, and so is one that now
+    belongs to another learner or whose job names no owner. A permanent refusal from
     the push service deletes the subscription. Any other failure is raised so the job queue retries
     it.
 
     Args:
-        payload: ``subscription_id``, ``title`` and ``url`` as queued by ``notify_many``.
+        payload: ``subscription_id``, ``user_id``, ``title`` and ``url``, as ``notify_many`` queues.
     """
     if not push_enabled():
         return
@@ -632,7 +634,7 @@ def deliver_push(payload: dict[str, Any]) -> None:
         subscription = PushSubscription.objects.filter(pk=UUID(raw_id)).first()
     except ValueError:
         return
-    if subscription is None:
+    if subscription is None or str(subscription.user_id) != payload.get("user_id"):
         return
     try:
         validate_subscription_keys(subscription.p256dh, subscription.auth)
