@@ -523,6 +523,9 @@ def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
     """
     if event.organization.status != Organization.Status.ACTIVE:
         return False
+    if can_manage_event(user, event):
+        # Officers who run the event, of the hosting club or a co-host, see it at every status.
+        return True
     if not organization_is_visible_to(user, event.organization):
         return False
     if event.status != Event.Status.PUBLISHED:
@@ -2690,8 +2693,8 @@ def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
     Published events follow audience and organization visibility. Cancelled events remain
     visible to anyone registered for them. Drafts, events waiting for review and cancelled events
     are visible only to the officers who run them: officers of the hosting club and of a co-host
-    club. Staff see every event of an active organization. Course associations are discovery hints
-    and never widen visibility.
+    club. Those officers see every event they run, at any status. Staff see every event of an
+    active organization. Course associations are discovery hints and never widen visibility.
 
     Args:
         user: The requesting user.
@@ -2721,13 +2724,7 @@ def visible_events_for(user: User | AnonymousUser | object) -> QuerySet[Event]:
     registered = Q(pk__in=Registration.objects.filter(user=user_obj).values("event"))
     published = Q(status=Event.Status.PUBLISHED) | (Q(status=Event.Status.CANCELLED) & registered)
     managed = _manages_event_q(user_obj) if user_obj is not None else Q(pk__in=[])
-    return queryset.filter(
-        (published & audience_visible & organization_visible)
-        | (
-            Q(status__in=[Event.Status.DRAFT, Event.Status.PENDING_REVIEW, Event.Status.CANCELLED])
-            & managed
-        )
-    )
+    return queryset.filter((published & audience_visible & organization_visible) | managed)
 
 
 def _grant_has_instructor_role(grant: LaunchGrant | object) -> bool:

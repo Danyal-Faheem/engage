@@ -297,6 +297,37 @@ def test_waiting_co_hosted_event_is_visible_to_co_host_officers_only(
         assert _client(outsider).get(f"/api/v1/events/{event.pk}/").status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("audience", "host_visibility"),
+    [
+        (Event.Audience.MEMBER, Organization.Visibility.LISTED),
+        (Event.Audience.CAMPUS, Organization.Visibility.UNLISTED),
+    ],
+)
+def test_co_host_officers_keep_running_a_published_event(
+    host_officer: User,
+    host_club: Organization,
+    co_club: Organization,
+    co_officer: User,
+    audience: str,
+    host_visibility: str,
+) -> None:
+    """Once published, a co-host's officers still see the event, its roster and its check-in.
+
+    A members-only event, and a campus event of an unlisted host, are both outside what the
+    co-host's own members can see. The co-host's officers run them all the same.
+    """
+    Organization.objects.filter(pk=host_club.pk).update(visibility=host_visibility)
+    event = _live_event(host_officer, host_club, audience=audience)
+    _add(_client(host_officer), event, co_club)
+    client = _client(co_officer)
+
+    assert client.get(f"/api/v1/events/{event.pk}/").status_code == 200
+    assert str(event.pk) in {row["id"] for row in _rows(client.get("/api/v1/events/"))}
+    assert client.get(f"/api/v1/events/{event.pk}/registrations/").status_code == 200
+    assert client.get(f"/api/v1/events/{event.pk}/checkin-display/").status_code == 200
+
+
 def test_co_host_members_hear_about_a_campus_event_once(
     host_officer: User,
     host_club: Organization,
