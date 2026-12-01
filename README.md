@@ -20,6 +20,7 @@ Engage adheres to strict architectural boundaries designed for institution-grade
 - **Involvement Record & Sharing**: Students see their clubs, attended events and officer seats by term at `/me/record`, with a print view. A learner can share a read-only link (up to five live at a time). Only a hash of the link token is stored, and the public page is not indexed or cached.
 - **Staff & Officer Reports**: Daily campus and organization rollups, built by the background worker, feed `/manage/reports` for staff and `/clubs/<slug>/reports` for officers. Campus breakdowns hide counts of 1 to 4.
 - **Badges (Phase 1)**: Staff define badge classes and rules in the Django admin. A nightly job evaluates them, awards badges and notifies each learner who receives one. Awards appear on the involvement record and in `GET /api/v1/me/badges/`.
+- **Installable, Offline App Shell Only**: The web app installs to a home screen and opens with no network, but only its app shell (the page and its bundles) is kept offline. Event lists and check-in passes are never stored on the device, so a shared computer shows nothing from the previous learner. Web push alerts need the VAPID settings below.
 - **Top-Level Window Execution**: Engage deliberately executes in top-level browser tabs rather than embedded LMS iframes, safeguarding user sessions against modern browser third-party cookie restrictions (Chrome Privacy Sandbox, Apple Safari ITP, Firefox ETP).
 
 ---

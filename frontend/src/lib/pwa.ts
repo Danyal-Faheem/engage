@@ -1,6 +1,7 @@
 /**
- * Service worker registration and the offline cache clean-up that runs on sign-out. The worker
- * itself is hand-written and served by the backend at /sw.js (service/src/engage/pwa/sw.js).
+ * Service worker registration and the offline cache clean-up that runs on sign-out and when the
+ * session is anonymous. The worker keeps only the app shell offline, never API data. It is
+ * hand-written and served by the backend at /sw.js (service/src/engage/pwa/sw.js).
  */
 
 /** Every cache the service worker creates starts with this prefix, so sign-out can find them. */

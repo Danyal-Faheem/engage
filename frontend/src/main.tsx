@@ -22,5 +22,5 @@ if (rootElement) {
   );
 }
 
-// Production builds only: offline copies of the events and passes, and push alerts.
+// Production builds only: the offline app shell and push alerts.
 registerServiceWorker();

@@ -250,7 +250,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     ) {
       const currentPath = window.location.pathname + window.location.search;
       const next = encodeURIComponent(currentPath);
-      // The session is gone, so the offline copy of the learner's data goes with it.
+      // The session is gone, so the offline app shell is cleared with it.
       await clearOfflineCaches();
       window.location.href = `/login?next=${next}`;
     }
