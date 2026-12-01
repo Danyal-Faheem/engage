@@ -357,10 +357,15 @@ else:
 
 if ENGAGE_MEDIA_BACKEND == "s3":
     # Media objects live under media/ in the bucket. Their names are content hashes, so the URLs
-    # are plain public URLs; the bucket policy must allow public reads of that prefix.
+    # are plain public URLs; the bucket policy must allow public reads of that prefix. Names must
+    # never be overwritten: a second row with the same name would share, and could lose, the file.
     media_storage: dict[str, object] = {
         "BACKEND": "storages.backends.s3.S3Storage",
-        "OPTIONS": {"location": "media", "querystring_auth": False},
+        "OPTIONS": {
+            "location": "media",
+            "querystring_auth": False,
+            "file_overwrite": False,
+        },
     }
 else:
     media_storage = {"BACKEND": "django.core.files.storage.FileSystemStorage"}

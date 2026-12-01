@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
@@ -539,6 +540,40 @@ def test_purge_deletes_old_unused_assets_and_their_files(
     assert not MediaAsset.objects.filter(pk=unused.pk).exists()
     assert not file_path.exists()
     assert MediaAsset.objects.filter(pk=used.pk).exists()  # still referenced
+
+
+def test_purge_keeps_a_file_that_another_row_still_names(
+    officer: User,
+    club: Organization,
+    media_root: Path,
+    django_capture_on_commit_callbacks: Any,
+) -> None:
+    """Two rows can name one file, as with a storage that overwrites. Purging one keeps the file."""
+    name = default_storage.save("shared-digest.png", ContentFile(_png((40, 30))))
+    rows = [
+        MediaAsset.objects.create(
+            kind=MediaAsset.Kind.ORG_LOGO,
+            organization=club,
+            file=name,
+            content_type="image/png",
+            width=40,
+            height=30,
+            bytes=len(_png((40, 30))),
+            sha256="0" * 64,
+            uploaded_by=officer,
+        )
+        for _ in range(2)
+    ]
+    expired, fresh = rows
+    _backdate(expired, 40)
+    file_path = Path(default_storage.path(name))
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert purge_unreferenced_media(now=timezone.now()) == 1
+
+    assert not MediaAsset.objects.filter(pk=expired.pk).exists()
+    assert MediaAsset.objects.filter(pk=fresh.pk).exists()
+    assert file_path.exists()
 
 
 def test_recently_replaced_images_wait_thirty_days_after_replacement(

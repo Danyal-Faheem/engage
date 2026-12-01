@@ -330,6 +330,9 @@ def _delete_file(name: str) -> None:
 def _purge_one(pk: uuid.UUID, cutoff: datetime) -> int:
     """Delete one expired, unreferenced asset and its file, after re-checking under a lock.
 
+    The file is kept when another row still names it. Two rows can share a name when the storage
+    overwrites an existing key, and deleting the file would break the other row.
+
     Args:
         pk: Primary key of the candidate asset.
         cutoff: Expiry cutoff passed to ``_is_expired``.
@@ -343,7 +346,8 @@ def _purge_one(pk: uuid.UUID, cutoff: datetime) -> int:
             return 0
         name = str(asset.file.name)
         asset.delete()
-        transaction.on_commit(lambda: _delete_file(name))
+        if not MediaAsset.objects.filter(file=name).exists():
+            transaction.on_commit(lambda: _delete_file(name))
     return 1
 
 
