@@ -42,6 +42,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.connectors.services import (
+    NUDGE_DELAY,
     claim_next_job,
     discover_courses,
     link_external_users_for,
@@ -4771,3 +4772,34 @@ def test_a_cohort_nudge_waits_ten_minutes_after_a_catalogue_run(
     assert (
         SyncJob.objects.filter(course__isnull=True, status=SyncJob.Status.QUEUED).count() == queued
     )
+
+
+@pytest.mark.django_db
+def test_a_nudge_pulls_a_far_future_queued_job_forward(
+    connector: Connector, course: Course, cohorts_supported: None
+) -> None:
+    """A queued job due hours later does not swallow a nudge; it is pulled forward to nudge time."""
+    later = timezone.now() + datetime.timedelta(hours=6)
+    course_job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=later,
+    )
+    catalogue_job = SyncJob.objects.create(
+        connector=connector,
+        reason=SyncJob.Reason.SCHEDULE,
+        status=SyncJob.Status.QUEUED,
+        not_before=later,
+    )
+
+    queued_now = request_nudge_sync(
+        connector, external_course_id=course.external_id, refresh_site_groups=True
+    )
+
+    assert queued_now == 0
+    for job in (course_job, catalogue_job):
+        job.refresh_from_db()
+        assert job.not_before <= timezone.now() + NUDGE_DELAY
+    assert SyncJob.objects.filter(connector=connector, status=SyncJob.Status.QUEUED).count() == 2

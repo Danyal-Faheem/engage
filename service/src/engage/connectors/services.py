@@ -2799,17 +2799,19 @@ def request_nudge_sync(
     for course in targets:
         if course is None and catalogue_busy:
             continue
-        if queued.filter(course=course).exists():
-            continue
-        jobs.append(
-            SyncJob(
-                connector=connector,
-                course=course,
-                reason=SyncJob.Reason.NUDGE,
-                status=SyncJob.Status.QUEUED,
-                not_before=not_before,
+        pending = queued.filter(course=course).first()
+        if pending is None:
+            jobs.append(
+                SyncJob(
+                    connector=connector,
+                    course=course,
+                    reason=SyncJob.Reason.NUDGE,
+                    status=SyncJob.Status.QUEUED,
+                    not_before=not_before,
+                )
             )
-        )
+        elif pending.not_before > not_before:
+            queued.filter(pk=pending.pk).update(not_before=not_before)
     if jobs:
         SyncJob.objects.bulk_create(jobs, ignore_conflicts=True)
     return len(jobs)
