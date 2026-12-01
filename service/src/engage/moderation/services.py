@@ -303,7 +303,7 @@ def _outcome_text(target_type: str, action: str, *, restored: bool) -> tuple[str
     Args:
         target_type: A ``ContentReport.TargetType`` value.
         action: A ``ContentReport.ResolveAction`` value.
-        restored: True when this resolution showed a hidden update again.
+        restored: True when this resolution actually showed a hidden update again.
 
     Returns:
         ``(title, body)`` for the notification.
@@ -317,8 +317,8 @@ def _outcome_text(target_type: str, action: str, *, restored: bool) -> tuple[str
     if action == ContentReport.ResolveAction.ACTIONED:
         return title, f"Campus staff reviewed the {noun} you reported and took action."
     if restored:
-        return title, f"Campus staff reviewed the {noun} you reported. It is visible again."
-    return title, f"Campus staff reviewed the {noun} you reported, and it stays up."
+        return title, f"Campus staff reviewed the {noun} you reported, and it is visible again."
+    return title, f"Campus staff reviewed the {noun} you reported and took no action."
 
 
 def _tell_reporters(
@@ -412,7 +412,12 @@ def resolve_content_reports(
 
     restored = False
     if action == ContentReport.ResolveAction.DISMISS:
-        if isinstance(target, Announcement) and target.hidden_pending_review_at is not None:
+        # A removed update stays removed. Only a hidden, live update comes back.
+        if (
+            isinstance(target, Announcement)
+            and target.hidden_pending_review_at is not None
+            and target.removed_at is None
+        ):
             restore_hidden_announcement(actor, target)
             restored = True
     elif action == ContentReport.ResolveAction.REMOVE_CONTENT:

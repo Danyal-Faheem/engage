@@ -33,6 +33,7 @@ from engage.organizations.services import (
     create_membership_for_staff,
     create_organization,
     post_announcement,
+    remove_announcement,
     visible_announcements_for,
 )
 
@@ -299,12 +300,33 @@ def test_dismissing_restores_a_hidden_update_and_members_get_it_again(
     assert Notification.objects.filter(user=members[3], announcement=announcement).count() == 1
     outcome = _inbox(members[0])
     assert len(outcome) == 1
-    assert outcome[0].body == "Campus staff reviewed the update you reported. It is visible again."
+    assert (
+        outcome[0].body == "Campus staff reviewed the update you reported, and it is visible again."
+    )
 
 
 # ---------------------------------------------------------------------------
 # Resolution
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_dismissing_reports_on_an_update_removed_while_hidden_does_not_restore_it(
+    officer: User, staff: User, club: Organization, members: list[User]
+) -> None:
+    announcement = _update(officer, club)
+    reports = _report_update(members[:3], announcement)
+    remove_announcement(staff, announcement)
+
+    resolve_content_reports(staff, reports[0], action=Action.DISMISS)
+
+    announcement.refresh_from_db()
+    assert announcement.removed_at is not None
+    assert not AuditEvent.objects.filter(
+        action="announcement.restored", object_id=str(announcement.pk)
+    ).exists()
+    [notice] = _inbox(members[0])
+    assert notice.body == "Campus staff reviewed the update you reported and took no action."
 
 
 @pytest.mark.django_db
@@ -463,7 +485,7 @@ def test_reporters_are_told_the_outcome_without_the_staff_name_or_note(
 
     [notice] = _inbox(members[0])
     assert notice.title == "Update on your report"
-    assert notice.body == "Campus staff reviewed the update you reported, and it stays up."
+    assert notice.body == "Campus staff reviewed the update you reported and took no action."
     assert notice.url == f"/clubs/{club.slug}"
     email = OutboundEmail.objects.get(user=members[0], kind=NotificationKind.REPORT_OUTCOME)
     for text in (notice.body, notice.title, email.subject, email.text):
