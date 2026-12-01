@@ -12,6 +12,7 @@ import type {
   AuditEvent,
   CalendarTokenResponse,
   CampusEvent,
+  CampusReport,
   CheckInDisplay,
   ClubApplication,
   ClubApplicationReview,
@@ -45,6 +46,7 @@ import type {
   OfficerPositionWrite,
   Organization,
   OrganizationCategory,
+  OrganizationReport,
   OrganizationUpdate,
   OrganizationWrite,
   PaginatedResponse,
@@ -52,12 +54,14 @@ import type {
   Recommendation,
   Registration,
   RegistrationStatus,
+  Term,
   Theme,
   UserAccountDeleteResponse,
   UserMe,
   UserPreferences,
 } from "../types";
 import { type EventDiscoveryQuery, eventDiscoveryParams } from "./eventFilters";
+import type { ReportRange } from "./reportRanges";
 
 /**
  * Reads the Django CSRF token from the `engage_csrftoken` cookie.
@@ -280,6 +284,47 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   }
 
   return (await response.json()) as T;
+}
+
+/**
+ * Builds the query string for a report range.
+ *
+ * @param range - Inclusive first and last day as YYYY-MM-DD.
+ * @returns The encoded query string without a leading question mark.
+ */
+function reportQuery(range: ReportRange): string {
+  return new URLSearchParams({ from: range.from, to: range.to }).toString();
+}
+
+/**
+ * Downloads one table of a report as CSV.
+ *
+ * @param path - The report endpoint, for example `/api/v1/reports/campus/`.
+ * @param range - The date range the table covers.
+ * @param table - The table name the endpoint offers.
+ * @returns The CSV body and the filename the server suggests.
+ * @throws ApiError when the caller may not download the report or the request fails.
+ */
+export async function fetchReportCsv(
+  path: string,
+  range: ReportRange,
+  table: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const params = new URLSearchParams({ from: range.from, to: range.to, format: "csv", table });
+  const response = await fetch(`${path}?${params.toString()}`, { credentials: "same-origin" });
+  if (!response.ok) {
+    let message = `Download failed (HTTP ${response.status}). Try again.`;
+    if (response.status === 403) {
+      message = "You do not have permission to download this report.";
+    } else if (response.status === 429) {
+      message = "You have downloaded several reports this hour. Try again later.";
+    }
+    throw new ApiError(response.status, undefined, undefined, message);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  return { blob, filename: match?.[1] ?? `report-${table}.csv` };
 }
 
 /**
@@ -999,6 +1044,33 @@ export const api = {
       return request<CalendarTokenResponse>("/api/v1/me/calendar-token/revoke/", {
         method: "POST",
       });
+    },
+  },
+
+  /**
+   * Analytics reports: the campus report for staff, and one organization's report for its staff
+   * and officers. Dates are campus calendar days.
+   */
+  reports: {
+    campus: async (range: ReportRange): Promise<CampusReport> => {
+      return request<CampusReport>(`/api/v1/reports/campus/?${reportQuery(range)}`);
+    },
+    organization: async (
+      organizationId: string,
+      range: ReportRange,
+    ): Promise<OrganizationReport> => {
+      return request<OrganizationReport>(
+        `/api/v1/reports/organizations/${organizationId}/?${reportQuery(range)}`,
+      );
+    },
+  },
+
+  /**
+   * Academic terms, used to offer the "This term" report preset.
+   */
+  terms: {
+    list: async (): Promise<Term[]> => {
+      return request<Term[]>("/api/v1/terms/");
     },
   },
 

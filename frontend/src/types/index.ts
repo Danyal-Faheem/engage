@@ -555,6 +555,18 @@ export type NotificationPreferenceChange = components["schemas"]["NotificationPr
  */
 export type CourseAttendanceSummary = components["schemas"]["CourseAttendanceSummary"];
 
+/** Campus analytics for staff (GET /api/v1/reports/campus/). Suppressed counts are null. */
+export type CampusReport = components["schemas"]["CampusReport"];
+
+/** One club or course space in the report (GET /api/v1/reports/organizations/{id}/). */
+export type OrganizationReport = components["schemas"]["OrganizationReport"];
+
+/** One bucket of a report series: a day, or a week starting on Monday. */
+export type ReportSeriesPoint = components["schemas"]["ReportSeriesPoint"];
+
+/** An academic term (GET /api/v1/terms/), used by the "This term" report preset. */
+export type Term = components["schemas"]["Term"];
+
 /**
  * LTI Deep Linking session metadata (GET /api/v1/deep-links/{id}/).
  */
