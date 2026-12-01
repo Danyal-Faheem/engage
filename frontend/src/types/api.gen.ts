@@ -1033,6 +1033,35 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/review/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Approve an event waiting for review, or send it back to its officers (campus staff only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request, with ``decision`` and an optional ``comment``.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Response containing the event after the decision.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is not campus staff.
+     */
+    post: operations["events_review_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/{id}/rotate-pin/": {
     parameters: {
       query?: never;
@@ -1131,6 +1160,34 @@ export interface paths {
      *         Response containing the voided attendance record.
      */
     post: operations["events_void_attendance_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/review-queue/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List the events waiting for staff review, longest unchanged first (campus staff only).
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response containing the waiting events.
+     *
+     *     Raises:
+     *         PermissionDenied: If the caller is not campus staff.
+     */
+    get: operations["events_review_queue_retrieve"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -2776,6 +2833,12 @@ export interface components {
       readonly title: string;
       readonly code: string;
     };
+    /**
+     * @description * `approved` - Approved
+     *     * `changes_requested` - Changes requested
+     * @enum {string}
+     */
+    DecisionEnum: "approved" | "changes_requested";
     /** @description Candidate organization or event item available for deep link selection. */
     DeepLinkCandidate: {
       /** Format: uuid */
@@ -2942,6 +3005,7 @@ export interface components {
       readonly active_registrations_count: number;
       readonly series: components["schemas"]["EventSeriesRef"];
       readonly questions: components["schemas"]["EventQuestion"][];
+      readonly latest_review: components["schemas"]["EventReviewSummary"] | null;
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
@@ -3037,6 +3101,19 @@ export interface components {
       required?: boolean;
       sort?: number;
     };
+    /** @description Body of a review decision: approve, or request changes with a comment. */
+    EventReviewRequest: {
+      decision: components["schemas"]["DecisionEnum"];
+      /** @default  */
+      comment: string;
+    };
+    /** @description A reviewer's decision as the officers who run the event see it. The reviewer is not named. */
+    EventReviewSummary: {
+      readonly decision: components["schemas"]["DecisionEnum"];
+      readonly comment: string;
+      /** Format: date-time */
+      readonly created_at: string;
+    };
     /** @description Body of an RSVP: answers to the event's questions, keyed by question id. */
     EventRsvpRequest: {
       answers?: {
@@ -3127,11 +3204,12 @@ export interface components {
     };
     /**
      * @description * `draft` - Draft
+     *     * `pending_review` - Waiting for review
      *     * `published` - Published
      *     * `cancelled` - Cancelled
      * @enum {string}
      */
-    EventStatusEnum: "draft" | "published" | "cancelled";
+    EventStatusEnum: "draft" | "pending_review" | "published" | "cancelled";
     /** @description Compact campus event representation nested in registrations and attendances. */
     EventSummary: {
       /** Format: uuid */
@@ -3275,6 +3353,7 @@ export interface components {
      *     * `reminder_24h` - Reminders one day before an event
      *     * `reminder_1h` - Reminders one hour before an event
      *     * `new_event` - New events from clubs you belong to or follow
+     *     * `event_review` - Decisions on events you submitted for review
      *     * `waitlist_promoted` - A place opened for you from a waitlist
      *     * `waitlist_offer` - A spot is offered to you from a waitlist
      *     * `announcement` - Updates from clubs and course spaces you belong to
@@ -3293,6 +3372,7 @@ export interface components {
       | "reminder_24h"
       | "reminder_1h"
       | "new_event"
+      | "event_review"
       | "waitlist_promoted"
       | "waitlist_offer"
       | "announcement"
@@ -4487,10 +4567,11 @@ export interface operations {
         search?: string;
         /**
          * @description * `draft` - Draft
+         *     * `pending_review` - Waiting for review
          *     * `published` - Published
          *     * `cancelled` - Cancelled
          */
-        status?: "cancelled" | "draft" | "published";
+        status?: "cancelled" | "draft" | "pending_review" | "published";
         /** @description Filter events by tab */
         tab?: "mine" | "past" | "upcoming";
         /** @description End of the range, excluded: a date or a date and time */
@@ -5119,6 +5200,34 @@ export interface operations {
       };
     };
   };
+  events_review_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EventReviewRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventReviewRequest"];
+        "multipart/form-data": components["schemas"]["EventReviewRequest"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
   events_rotate_pin_create: {
     parameters: {
       query?: never;
@@ -5220,6 +5329,25 @@ export interface operations {
         "multipart/form-data": components["schemas"]["EventDetail"];
       };
     };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventDetail"];
+        };
+      };
+    };
+  };
+  events_review_queue_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
     responses: {
       200: {
         headers: {

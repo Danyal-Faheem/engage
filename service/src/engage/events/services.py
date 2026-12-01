@@ -49,6 +49,7 @@ from .models import (
     EventHost,
     EventInterest,
     EventQuestion,
+    EventReview,
     EventSeries,
     Registration,
     RegistrationAnswer,
@@ -879,6 +880,106 @@ def cancel_event(actor: User, event: Event) -> Event:
     if locked.status == Event.Status.CANCELLED:
         return locked
     return update_event(actor, locked, status=Event.Status.CANCELLED)
+
+
+REVIEW_COMMENT_MAX = 2000
+
+
+def _managing_officers(event: Event) -> QuerySet[User]:
+    """List the people who run an event and should hear about a review decision.
+
+    Args:
+        event: The event under review.
+
+    Returns:
+        Active, not erased officers of the hosting club.
+    """
+    return User.objects.filter(
+        pk__in=Membership.objects.filter(
+            organization=event.organization,
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+        ).values("user_id"),
+        is_active=True,
+        deleted_at__isnull=True,
+    )
+
+
+@transaction.atomic
+def review_event(actor: User, event: Event, *, decision: str, comment: str = "") -> EventReview:
+    """Record a staff decision on an event that is waiting for review.
+
+    Approval publishes the event through ``update_event``, so the new-event notice is queued in
+    the same transaction as the decision. Requesting changes sends the event back to draft with
+    the reviewer's comment. Either way the officers who run the event are told, and the decision
+    is audited.
+
+    Args:
+        actor: The reviewer. Must be campus staff.
+        event: The event, waiting for review.
+        decision: ``approved`` or ``changes_requested``.
+        comment: Reviewer's note. Required when changes are requested.
+
+    Returns:
+        The EventReview row written for the decision.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If the decision or comment is invalid, or the event is not waiting.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can review events.")
+    if decision not in EventReview.Decision.values:
+        raise ValidationError({"decision": "Choose approve or request changes."})
+    text = comment.strip()
+    if len(text) > REVIEW_COMMENT_MAX:
+        raise ValidationError(
+            {"comment": f"Keep the comment under {REVIEW_COMMENT_MAX} characters."}
+        )
+    if decision == EventReview.Decision.CHANGES_REQUESTED and not text:
+        raise ValidationError({"comment": "Say what needs to change before the event can go live."})
+    locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
+    if locked.status != Event.Status.PENDING_REVIEW:
+        raise ValidationError("This event is not waiting for review.")
+    review = EventReview.objects.create(
+        event=locked, reviewer=actor, decision=decision, comment=text
+    )
+    audit = {"title": locked.title, "decision": decision, "comment": text}
+    if decision == EventReview.Decision.APPROVED:
+        update_event(actor, locked, status=Event.Status.PUBLISHED)
+        record(
+            "event.review_approved",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes=audit,
+        )
+        title = f"Approved: {locked.title}"
+        body = f"{locked.title} is published. Members can now see it."
+    else:
+        locked.status = Event.Status.DRAFT
+        locked.save(update_fields=["status", "updated_at"])
+        record(
+            "event.review_changes_requested",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes=audit,
+        )
+        title = f"Changes requested: {locked.title}"
+        body = f"Before {locked.title} can go live: {text}"
+    notify_many(
+        _managing_officers(locked),
+        NotificationKind.EVENT_REVIEW,
+        title=title,
+        body=body,
+        url=f"/events/{locked.pk}",
+        organization=locked.organization,
+        event=locked,
+        email_subject=title,
+        email_body=body,
+    )
+    return review
 
 
 @transaction.atomic

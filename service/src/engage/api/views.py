@@ -104,6 +104,7 @@ from engage.events.services import (
     register_for_event,
     restore_attendance,
     revealed_calendar_feed_token,
+    review_event,
     revoke_calendar_feed_token,
     rotate_calendar_feed_token,
     rotate_checkin_pin,
@@ -218,6 +219,8 @@ from .serializers import (
     EventListSerializer,
     EventQuestionSerializer,
     EventQuestionWriteSerializer,
+    EventReviewQueueSerializer,
+    EventReviewRequestSerializer,
     EventRsvpRequestSerializer,
     EventSeriesDetailSerializer,
     EventSeriesOccurrenceSerializer,
@@ -3138,6 +3141,61 @@ class EventViewSet(viewsets.ModelViewSet):
         published = publish_event(user, self.get_object())
         return Response(
             EventDetailSerializer(self._reloaded(published), context={"request": request}).data
+        )
+
+    @action(detail=False, methods=["get"], url_path="review-queue")
+    def review_queue(self, request: Request) -> Response:
+        """List the events waiting for staff review, longest unchanged first (campus staff only).
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing the waiting events.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+        """
+        if not cast(User, request.user).is_staff:
+            raise PermissionDenied("Only campus staff can review events.")
+        waiting = (
+            Event.objects.filter(status=Event.Status.PENDING_REVIEW)
+            .select_related("organization")
+            .order_by("updated_at", "pk")
+        )
+        return Response(
+            EventReviewQueueSerializer(waiting, many=True, context={"request": request}).data
+        )
+
+    @extend_schema(request=EventReviewRequestSerializer, responses=EventDetailSerializer)
+    @action(detail=True, methods=["post"])
+    def review(self, request: Request, pk: str | None = None) -> Response:
+        """Approve an event waiting for review, or send it back to its officers (campus staff only).
+
+        Args:
+            request: The incoming HTTP request, with ``decision`` and an optional ``comment``.
+            pk: Event primary key.
+
+        Returns:
+            Response containing the event after the decision.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+        """
+        user = cast(User, request.user)
+        if not user.is_staff:
+            raise PermissionDenied("Only campus staff can review events.")
+        body = EventReviewRequestSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        event = self.get_object()
+        review_event(
+            user,
+            event,
+            decision=body.validated_data["decision"],
+            comment=body.validated_data["comment"],
+        )
+        return Response(
+            EventDetailSerializer(self._reloaded(event), context={"request": request}).data
         )
 
     @action(detail=True, methods=["post"])

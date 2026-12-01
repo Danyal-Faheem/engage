@@ -8,6 +8,7 @@ from typing import Any
 
 from django.conf import settings
 from django.utils import timezone
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from engage.accounts.models import User
@@ -18,12 +19,18 @@ from engage.events.models import (
     Attendance,
     Event,
     EventQuestion,
+    EventReview,
     EventSeries,
     Registration,
     RegistrationAnswer,
 )
 from engage.events.recurrence import RecurrenceError, parse_rule
-from engage.events.services import revealed_checkin_pin, viewer_waitlist_position, waitlist_position
+from engage.events.services import (
+    REVIEW_COMMENT_MAX,
+    revealed_checkin_pin,
+    viewer_waitlist_position,
+    waitlist_position,
+)
 from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind
 from engage.notifications.services import TRANSACTIONAL_KINDS
@@ -656,11 +663,71 @@ class EventListSerializer(EventViewerSerializer):
         return obj.questions.exists()
 
 
+class EventReviewSummarySerializer(serializers.ModelSerializer):
+    """A reviewer's decision as the officers who run the event see it. The reviewer is not named."""
+
+    class Meta:
+        model = EventReview
+        fields = ("decision", "comment", "created_at")
+        read_only_fields = fields
+
+
+class EventReviewQueueSerializer(serializers.ModelSerializer):
+    """An event waiting for review, as the staff queue shows it, with what the reviewer needs."""
+
+    organization = OrganizationShortSerializer(read_only=True)
+
+    class Meta:
+        model = Event
+        fields = (
+            "id",
+            "organization",
+            "title",
+            "description",
+            "category",
+            "audience",
+            "starts_at",
+            "ends_at",
+            "timezone",
+            "location",
+            "capacity",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class EventReviewRequestSerializer(serializers.Serializer[dict[str, Any]]):
+    """Body of a review decision: approve, or request changes with a comment."""
+
+    decision = serializers.ChoiceField(choices=EventReview.Decision.choices)
+    comment = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=REVIEW_COMMENT_MAX
+    )
+
+
 class EventDetailSerializer(EventViewerSerializer):
     """Detailed serializer for campus event with caller registration state and PIN."""
 
     series = EventSeriesRefSerializer(read_only=True)
     questions = EventQuestionSerializer(many=True, read_only=True)
+    latest_review = serializers.SerializerMethodField()
+
+    @extend_schema_field(EventReviewSummarySerializer(allow_null=True))
+    def get_latest_review(self, obj: Event) -> dict[str, Any] | None:
+        """Return the latest staff decision, for the people who run the event only.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            The decision, comment and time, or None for other viewers and unreviewed events.
+        """
+        if not self.get_can_manage(obj):
+            return None
+        review = obj.reviews.first()
+        if review is None:
+            return None
+        return EventReviewSummarySerializer(review).data
 
     class Meta:
         model = Event
@@ -693,6 +760,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "active_registrations_count",
             "series",
             "questions",
+            "latest_review",
         )
         read_only_fields = fields
 

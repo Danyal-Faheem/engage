@@ -1,0 +1,274 @@
+"""Staff review of events waiting for approval: the queue, decisions, notices and permissions."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from functools import partial
+from typing import Any
+
+import pytest
+from django.core.exceptions import ValidationError
+from django.db import connection
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from engage.accounts.models import User
+from engage.accounts.privacy import export_user_data
+from engage.audit.models import AuditEvent
+from engage.events.models import Event, EventReview
+from engage.events.services import NEW_EVENT_FANOUT_JOB, create_event, publish_event, review_event
+from engage.jobs.models import Job
+from engage.notifications.models import Notification, NotificationKind
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import create_organization
+
+QUEUE = "/api/v1/events/review-queue/"
+
+
+@pytest.fixture
+def staff(db: Any) -> User:
+    """A campus staff reviewer."""
+    return User.objects.create_user(
+        email="review-staff@example.edu", display_name="Reviewer", is_staff=True
+    )
+
+
+@pytest.fixture
+def other_staff(db: Any) -> User:
+    """A second reviewer, for the race test."""
+    return User.objects.create_user(
+        email="review-staff-2@example.edu", display_name="Reviewer two", is_staff=True
+    )
+
+
+@pytest.fixture
+def club(staff: User) -> Organization:
+    """A listed club."""
+    return create_organization(staff, slug="review-club", name="Review Club")
+
+
+@pytest.fixture
+def officer(club: Organization) -> User:
+    """An officer of the club."""
+    user = User.objects.create_user(email="review-officer@example.edu", display_name="Officer")
+    Membership.objects.create(
+        organization=club,
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    return user
+
+
+@pytest.fixture
+def member(club: Organization) -> User:
+    """A member of the club who is not an officer."""
+    user = User.objects.create_user(email="review-member@example.edu", display_name="Member")
+    Membership.objects.create(
+        organization=club,
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.MEMBER,
+    )
+    return user
+
+
+@pytest.fixture
+def waiting(settings: Any, club: Organization, officer: User) -> Event:
+    """A campus event an officer published under approval, so it waits for review."""
+    settings.ENGAGE_EVENT_APPROVAL = "all"
+    start = timezone.now() + timedelta(days=4)
+    event = create_event(
+        officer,
+        club,
+        title="Robotics showcase",
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+        audience=Event.Audience.CAMPUS,
+    )
+    publish_event(officer, event)
+    event.refresh_from_db()
+    assert event.status == Event.Status.PENDING_REVIEW
+    return event
+
+
+def _client(user: User) -> APIClient:
+    """Return an API client signed in as ``user``."""
+    client = APIClient()
+    client.force_authenticate(user=user)
+    return client
+
+
+def _review(client: APIClient, event: Event, decision: str, comment: str = "") -> Any:
+    """Post a review decision for ``event``."""
+    return client.post(
+        f"/api/v1/events/{event.pk}/review/",
+        {"decision": decision, "comment": comment},
+        format="json",
+    )
+
+
+def _fanout_jobs() -> int:
+    """Count queued new-event notices."""
+    return Job.objects.filter(kind=NEW_EVENT_FANOUT_JOB).count()
+
+
+def _review_notices(user: User) -> list[Notification]:
+    """Return the review decisions told to ``user``, newest first."""
+    return list(
+        Notification.objects.filter(user=user, kind=NotificationKind.EVENT_REVIEW).order_by(
+            "-created_at"
+        )
+    )
+
+
+def test_only_staff_can_see_the_queue_or_decide(
+    waiting: Event, officer: User, member: User
+) -> None:
+    """Officers and members get 403 on the queue and on decisions; anonymous callers are refused."""
+    assert _client(officer).get(QUEUE).status_code == 403
+    assert _client(member).get(QUEUE).status_code == 403
+    assert APIClient().get(QUEUE).status_code in (401, 403)
+    assert _review(_client(officer), waiting, "approved").status_code == 403
+    assert _review(_client(member), waiting, "approved").status_code == 403
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PENDING_REVIEW
+    assert EventReview.objects.count() == 0
+
+
+def test_queue_lists_only_events_waiting_for_review(
+    staff: User, waiting: Event, club: Organization
+) -> None:
+    """The staff queue holds events waiting for review and nothing that is already live."""
+    start = timezone.now() + timedelta(days=9)
+    live = publish_event(
+        staff,
+        create_event(
+            staff, club, title="Already live", starts_at=start, ends_at=start + timedelta(hours=1)
+        ),
+    )
+
+    response = _client(staff).get(QUEUE)
+
+    assert response.status_code == 200
+    ids = {row["id"] for row in response.json()}
+    assert str(waiting.pk) in ids
+    assert str(live.pk) not in ids
+
+
+def test_approval_publishes_once_tells_the_officers_and_is_audited(
+    staff: User, officer: User, member: User, waiting: Event
+) -> None:
+    """Approve publishes through the publish path, queues one notice and tells the officers."""
+    response = _review(_client(staff), waiting, "approved", " Looks good. ")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == Event.Status.PUBLISHED
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PUBLISHED
+    review = EventReview.objects.get(event=waiting)
+    assert review.reviewer == staff
+    assert review.decision == EventReview.Decision.APPROVED
+    assert review.comment == "Looks good."
+    assert _fanout_jobs() == 1
+    assert [n.title for n in _review_notices(officer)] == ["Approved: Robotics showcase"]
+    assert _review_notices(member) == []
+    assert AuditEvent.objects.filter(action="event.review_approved", object_id=waiting.pk).exists()
+
+
+def test_approving_again_is_refused_and_queues_nothing_more(
+    staff: User, officer: User, waiting: Event
+) -> None:
+    """A second decision on a live event is refused, so the notice is never sent twice."""
+    _review(_client(staff), waiting, "approved")
+
+    again = _review(_client(staff), waiting, "approved")
+
+    assert again.status_code == 400
+    assert EventReview.objects.filter(event=waiting).count() == 1
+    assert _fanout_jobs() == 1
+    assert len(_review_notices(officer)) == 1
+
+
+def test_changes_requested_returns_the_event_to_draft_with_the_comment(
+    staff: User, officer: User, member: User, waiting: Event
+) -> None:
+    """Changes requested sends the event back to draft, tells the officers and shows the comment."""
+    refused = _review(_client(staff), waiting, "changes_requested", "   ")
+    assert refused.status_code == 400
+    assert "comment" in refused.json()
+
+    response = _review(
+        _client(staff), waiting, "changes_requested", "Add the room number to the location."
+    )
+
+    assert response.status_code == 200
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.DRAFT
+    assert _fanout_jobs() == 0
+    notices = _review_notices(officer)
+    assert len(notices) == 1
+    assert notices[0].title == "Changes requested: Robotics showcase"
+    assert "Add the room number to the location." in notices[0].body
+    assert AuditEvent.objects.filter(
+        action="event.review_changes_requested", object_id=waiting.pk
+    ).exists()
+
+    detail = _client(officer).get(f"/api/v1/events/{waiting.pk}/").json()
+    assert detail["latest_review"]["decision"] == "changes_requested"
+    assert detail["latest_review"]["comment"] == "Add the room number to the location."
+    assert _client(member).get(f"/api/v1/events/{waiting.pk}/").status_code == 404
+
+    republished = _client(officer).post(f"/api/v1/events/{waiting.pk}/publish/")
+    assert republished.json()["status"] == Event.Status.PENDING_REVIEW
+
+
+def test_review_refuses_unknown_decisions_and_long_comments(staff: User, waiting: Event) -> None:
+    """Only the two decisions are accepted, and the comment has a length limit."""
+    assert _review(_client(staff), waiting, "maybe").status_code == 400
+    assert _review(_client(staff), waiting, "approved", "x" * 2001).status_code == 400
+    waiting.refresh_from_db()
+    assert waiting.status == Event.Status.PENDING_REVIEW
+
+
+def test_a_published_event_cannot_be_reviewed(staff: User, club: Organization) -> None:
+    """Only events waiting for review can be decided on."""
+    start = timezone.now() + timedelta(days=5)
+    live = publish_event(
+        staff,
+        create_event(
+            staff, club, title="Live", starts_at=start, ends_at=start + timedelta(hours=1)
+        ),
+    )
+
+    with pytest.raises(ValidationError, match="not waiting for review"):
+        review_event(staff, live, decision=EventReview.Decision.APPROVED)
+
+
+def test_the_reviewer_is_part_of_the_privacy_export(staff: User, waiting: Event) -> None:
+    """A reviewer's decisions appear in their own personal data export."""
+    review = review_event(staff, waiting, decision=EventReview.Decision.APPROVED)
+
+    exported = export_user_data(staff)
+
+    assert str(review.pk) in exported["acted_references"]["event_reviews"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_approvals_record_one_decision_and_queue_one_notice(
+    staff: User, other_staff: User, officer: User, waiting: Event, race: Any
+) -> None:
+    """Two reviewers approving at once: one decision lands, the other is refused, one notice."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+
+    outcomes = race(
+        partial(review_event, staff, waiting, decision=EventReview.Decision.APPROVED),
+        partial(review_event, other_staff, waiting, decision=EventReview.Decision.APPROVED),
+    )
+
+    assert sum(outcome is None for outcome in outcomes) == 1
+    assert all(isinstance(o, ValidationError) for o in outcomes if o is not None)
+    assert EventReview.objects.filter(event=waiting).count() == 1
+    assert _fanout_jobs() == 1
+    assert len(_review_notices(officer)) == 1
