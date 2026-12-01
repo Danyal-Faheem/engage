@@ -887,7 +887,8 @@ make typecheck
 make frontend-qa
 
 # Run the Playwright end-to-end suite in Chromium, Firefox and WebKit (CI runs Chromium, Firefox and WebKit)
-# (starts the backend with ENGAGE_TEST_FAKE_OAUTH=1 and ENGAGE_TEST_FAKE_LMS=1; DJANGO_DEBUG=1 only)
+# (starts the backend with the four test flags ENGAGE_TEST_FAKE_OAUTH=1, ENGAGE_TEST_FAKE_LMS=1,
+# ENGAGE_TEST_FAKE_CANVAS=1 and ENGAGE_TEST_FAKE_SSO=1, plus DJANGO_DEBUG=1 only)
 # Ports 5173 (frontend) and 8002 (backend, ENGAGE_BACKEND_PORT) must be free; no server is reused.
 make frontend-e2e
 
@@ -897,6 +898,31 @@ make frontend-e2e E2E_ARGS="--project=chromium"
 # Run complete full-stack QA verification
 make qa
 ```
+
+### Fake LMS and fake Canvas for manual testing
+
+The four `ENGAGE_TEST_FAKE_*` flags are test-only and need `DJANGO_DEBUG=1`: `_OAUTH` (a fake OAuth2
+provider), `_LMS` (a test LTI 1.3 platform that launches Engage with signed id_tokens), `_CANVAS`
+(fake Canvas OAuth and REST API) and `_SSO` (a fake OIDC and SAML identity provider).
+`engage_seed_fake_canvas` needs a running backend, so start the server first, in one shell:
+
+```bash
+# Throwaway base directory: it holds the SQLite database
+export ENGAGE_BASE_DIR="$(mktemp -d)" DJANGO_DEBUG=1 DJANGO_SECRET_KEY=local-development-only
+uv run --package engage-service python service/manage.py migrate
+ENGAGE_TEST_FAKE_OAUTH=1 ENGAGE_TEST_FAKE_LMS=1 ENGAGE_TEST_FAKE_CANVAS=1 ENGAGE_TEST_FAKE_SSO=1 \
+  uv run --package engage-service python service/manage.py runserver 127.0.0.1:8002
+```
+
+In a second shell, configure the fake Canvas connector and track course `101`:
+
+```bash
+uv run --package engage-service python service/manage.py engage_seed_fake_canvas
+```
+
+The command checks the backend before it writes anything. If the server is not running, it exits
+with `start the dev server first: ...` and leaves the database unchanged. Browser sign-in also needs
+the frontend on port 5173 (`cd frontend && npm run dev`).
 
 ---
 

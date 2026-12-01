@@ -535,6 +535,11 @@ def test_engage_seed_fake_canvas_succeeds_without_preexported_env_vars(
         return CanvasConnectorAdapter(target_connector, client=http_client)
 
     monkeypatch.setattr("engage.connectors.services.get_adapter", bridged_adapter)
+    # The test client stands in for the running backend, so there is no socket to probe.
+    monkeypatch.setattr(
+        "engage.fake_canvas.management.commands.engage_seed_fake_canvas._require_backend",
+        lambda backend_url: None,
+    )
 
     call_command(
         SeedFakeCanvasCommand(),
@@ -546,3 +551,19 @@ def test_engage_seed_fake_canvas_succeeds_without_preexported_env_vars(
     assert connector.enabled is True
     assert connector.courses.filter(external_id="101", tracked=True).exists()
     assert LoginProvider.objects.filter(kind="canvas", enabled=True).exists()
+
+
+@pytest.mark.django_db
+def test_engage_seed_fake_canvas_fails_before_writing_when_the_backend_is_down(
+    settings: Any,
+) -> None:
+    """engage_seed_fake_canvas names the dev server to start and writes nothing when it is down."""
+    settings.DEBUG = True
+    settings.ENABLE_FAKE_CANVAS = True
+
+    # Port 1 refuses connections, so nothing answers at the backend URL.
+    with pytest.raises(CommandError, match="start the dev server first"):
+        call_command(SeedFakeCanvasCommand(), backend_url="http://127.0.0.1:1")
+
+    assert not Connector.objects.filter(kind=Connector.Kind.CANVAS).exists()
+    assert not LoginProvider.objects.filter(kind="canvas").exists()
