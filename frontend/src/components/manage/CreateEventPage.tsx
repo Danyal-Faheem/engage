@@ -19,6 +19,13 @@ import {
   zonedWallClockToIso,
 } from "../../lib/eventTime";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
+import {
+  DEFAULT_OFFER_HOURS,
+  MAX_OFFER_HOURS,
+  offerHoursError,
+  type WaitlistChoice,
+  waitlistWrite,
+} from "../../lib/waitlist";
 import type { EventAudience, EventCategory, EventWrite } from "../../types";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -38,6 +45,10 @@ interface EventFormValues {
   location: string;
   /** Blank means no limit. */
   capacity: string;
+  /** What happens when the event is full; only asked when a capacity is set. */
+  waitlist: WaitlistChoice;
+  /** Hours to claim an offered spot, as typed. */
+  offer_hours: string;
 }
 
 type EventFormKey = keyof EventFormValues;
@@ -53,6 +64,7 @@ const FORM_FIELDS: readonly string[] = [
   "ends_at",
   "location",
   "capacity",
+  "offer_hours",
 ];
 
 /** Field key, control id and label for the error summary, in form order. */
@@ -67,6 +79,26 @@ const FIELD_LABELS: readonly [EventFormKey, string, string][] = [
   ["ends_at", "event-ends", "Ends"],
   ["location", "event-location", "Location"],
   ["capacity", "event-capacity", "Capacity"],
+  ["offer_hours", "event-offer-hours", "Hours to claim the spot"],
+];
+
+/** The three answers to "When the event is full", with the plain line each one explains. */
+const WAITLIST_OPTIONS: { value: WaitlistChoice; label: string; hint: string }[] = [
+  {
+    value: "closed",
+    label: "Close registration",
+    hint: "No one can sign up once the event is full.",
+  },
+  {
+    value: "auto",
+    label: "Waitlist, promote automatically",
+    hint: "The next person on the waitlist gets the spot as soon as one opens.",
+  },
+  {
+    value: "offer",
+    label: "Waitlist, offer the spot",
+    hint: "When a spot opens, the next person is offered it and has a set time to claim it.",
+  },
 ];
 
 const CATEGORY_OPTIONS = Object.keys(EVENT_CATEGORY_LABELS) as EventCategory[];
@@ -99,6 +131,8 @@ function initialValues(zone: string): EventFormValues {
     ends_at: toWallClockInput(new Date(start.getTime() + TWO_HOURS_MS), zone),
     location: "",
     capacity: "",
+    waitlist: "closed",
+    offer_hours: String(DEFAULT_OFFER_HOURS),
   };
 }
 
@@ -158,6 +192,11 @@ export const CreateEventPage: React.FC = () => {
     if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
       errors.ends_at = "The event must end after it starts.";
     }
+    const hasCapacity = values.capacity.trim() !== "";
+    if (hasCapacity && values.waitlist === "offer") {
+      const hoursError = offerHoursError(values.offer_hours);
+      if (hoursError) errors.offer_hours = hoursError;
+    }
     setClientErrors(errors);
     if (!startsAt || !endsAt || Object.keys(errors).length > 0) return;
 
@@ -171,7 +210,8 @@ export const CreateEventPage: React.FC = () => {
       ends_at: endsAt,
       timezone: values.timezone,
       location: values.location,
-      capacity: values.capacity.trim() === "" ? null : Number(values.capacity),
+      capacity: hasCapacity ? Number(values.capacity) : null,
+      ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
     };
     createMutation.mutate(payload, {
       onSuccess: (created) => {
@@ -419,6 +459,57 @@ export const CreateEventPage: React.FC = () => {
                 />
               )}
             </FormField>
+
+            {values.capacity.trim() !== "" && (
+              <fieldset className="min-w-0 space-y-3 border-0 p-0">
+                <legend className="mb-2 text-body font-semibold text-text">
+                  When the event is full
+                </legend>
+                <div className="space-y-1">
+                  {WAITLIST_OPTIONS.map((option) => (
+                    <label
+                      key={option.value}
+                      className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control px-1 py-2"
+                    >
+                      <input
+                        type="radio"
+                        name="event-waitlist"
+                        value={option.value}
+                        checked={values.waitlist === option.value}
+                        onChange={() => update("waitlist", option.value)}
+                        className="mt-1 size-4 shrink-0 accent-primary"
+                      />
+                      <span className="min-w-0 space-y-0.5">
+                        <span className="block text-body text-text">{option.label}</span>
+                        <span className="block text-small text-muted">{option.hint}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {values.waitlist === "offer" && (
+                  <FormField
+                    id="event-offer-hours"
+                    label="Hours to claim the spot"
+                    hint={`Between 1 and ${MAX_OFFER_HOURS} hours.`}
+                    error={messageFor("offer_hours")}
+                  >
+                    {(a11y) => (
+                      <input
+                        {...a11y}
+                        type="number"
+                        min={1}
+                        max={MAX_OFFER_HOURS}
+                        step={1}
+                        inputMode="numeric"
+                        value={values.offer_hours}
+                        onChange={(e) => update("offer_hours", e.target.value)}
+                        className={controlClassName}
+                      />
+                    )}
+                  </FormField>
+                )}
+              </fieldset>
+            )}
           </FormSection>
 
           <FormFooter note="Saved as a draft until you publish it.">
