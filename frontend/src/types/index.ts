@@ -541,6 +541,15 @@ export interface MediaAsset {
  */
 export type EventWrite = Omit<components["schemas"]["EventCreate"], "status">;
 
+/** A student's feedback on one event: whether they can still send it, and what they sent. */
+export type EventFeedbackState = components["schemas"]["EventFeedbackState"];
+
+/**
+ * The anonymous feedback summary for officers. Average, distribution and comments are null
+ * until enough people have answered.
+ */
+export type EventFeedbackSummary = components["schemas"]["EventFeedbackSummary"];
+
 /** One RSVP question in a create request: the fields an officer sends, with no id. */
 export type EventQuestionWrite = components["schemas"]["EventQuestionWrite"];
 

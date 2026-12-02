@@ -59,6 +59,8 @@ import { ReportContentModal } from "../moderation/ReportContentModal";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { eventCategoryIcon } from "./categoryIcon";
+import { EventFeedbackPrompt } from "./EventFeedbackPrompt";
+import { EventFeedbackSummary } from "./EventFeedbackSummary";
 import { EventOfficerTools } from "./EventOfficerTools";
 import { MyPassDialog } from "./MyPassDialog";
 import {
@@ -366,6 +368,7 @@ export const EventDetailView: React.FC = () => {
   const state = deriveEventRowState(event, checkedIn, now);
   const waitlist = waitlistAction(event, now);
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
+  const hasEnded = new Date(event.ends_at) < now;
   const canShowPass =
     Boolean(event.is_registered) && event.status === "published" && now < new Date(event.ends_at);
   const clubPath = contextId
@@ -503,6 +506,7 @@ export const EventDetailView: React.FC = () => {
             Details
           </h2>
           <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
+          {hasEnded && checkedIn && <EventFeedbackPrompt eventId={event.id} />}
           <div className="flex flex-wrap items-center gap-3">
             {event.status === "published" && (
               <Button
@@ -575,6 +579,7 @@ export const EventDetailView: React.FC = () => {
             <div className="hidden rounded-card border border-border p-4 md:block">{actions}</div>
           )}
           {isOfficerOrAdmin && <EventOfficerTools event={event} />}
+          {event.can_manage && hasEnded && <EventFeedbackSummary eventId={event.id} />}
         </aside>
       </div>
 

@@ -36,6 +36,8 @@ import type {
   DeviceSubscription,
   EventAudience,
   EventCategory,
+  EventFeedbackState,
+  EventFeedbackSummary,
   EventReviewQueueItem,
   EventReviewRequest,
   EventSeries,
@@ -866,6 +868,45 @@ export const api = {
       return request<{ is_interested: boolean }>(`/api/v1/events/${id}/interest/`, {
         method: interested ? "POST" : "DELETE",
       });
+    },
+
+    /**
+     * The signed-in student's feedback on an event: whether they can still send it, and what they
+     * sent. Only a student who checked in can send feedback, for 14 days after the event ends.
+     *
+     * @param id - Event UUID.
+     * @returns The feedback state for the caller.
+     */
+    feedback: async (id: string): Promise<EventFeedbackState> => {
+      return request<EventFeedbackState>(`/api/v1/events/${id}/feedback/`);
+    },
+
+    /**
+     * Sends or changes the signed-in student's rating and comment on an event.
+     *
+     * @param id - Event UUID.
+     * @param data - A whole rating from 1 to 5, and a comment of up to 500 characters.
+     * @returns The feedback state after the save.
+     */
+    saveFeedback: async (
+      id: string,
+      data: { rating: number; comment: string },
+    ): Promise<EventFeedbackState> => {
+      return request<EventFeedbackState>(`/api/v1/events/${id}/feedback/`, {
+        method: "PUT",
+        body: JSON.stringify(data),
+      });
+    },
+
+    /**
+     * The anonymous feedback summary for the officers and staff who run an event. Officers see
+     * the results only once five people have answered; before that the summary holds counts only.
+     *
+     * @param id - Event UUID.
+     * @returns The summary. Managers only.
+     */
+    feedbackSummary: async (id: string): Promise<EventFeedbackSummary> => {
+      return request<EventFeedbackSummary>(`/api/v1/events/${id}/feedback-summary/`);
     },
 
     getDetail: async (id: string, context?: string): Promise<CampusEvent> => {
