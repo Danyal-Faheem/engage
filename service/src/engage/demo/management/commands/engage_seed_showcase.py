@@ -10,6 +10,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from importlib import resources
+from pathlib import PurePath
 from typing import Any
 
 from django.conf import settings
@@ -109,6 +110,14 @@ class Clubs:
     culinary: Organization
 
 
+_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
 def _asset(name: str) -> SimpleUploadedFile:
     """Read a bundled demo image as an upload, so it goes through the same checks as a real one.
 
@@ -118,9 +127,23 @@ def _asset(name: str) -> SimpleUploadedFile:
     Returns:
         The image as an uploaded file.
     """
-    content_type = "image/png" if name.endswith(".png") else "image/jpeg"
+    content_type = _CONTENT_TYPES.get(PurePath(name).suffix, "application/octet-stream")
     data = (resources.files("engage.demo") / "assets" / name).read_bytes()
     return SimpleUploadedFile(name, data, content_type=content_type)
+
+
+def _event_cover(actor: User, club: Organization, name: str) -> MediaAsset:
+    """Upload a bundled picture as a club's event cover, with the checks an officer gets.
+
+    Args:
+        actor: An officer or staff member of the club, who may upload its event covers.
+        club: The club that hosts the event.
+        name: File name inside ``engage/demo/assets``.
+
+    Returns:
+        The stored asset, ready to attach to an event.
+    """
+    return upload_media(actor, club, kind=MediaAsset.Kind.EVENT_COVER, upload=_asset(name))
 
 
 def _person(email: str, name: str, *, staff: bool = False) -> User:
@@ -276,29 +299,29 @@ def _clubs(cast: Cast) -> Clubs:
         robotics,
         cast.officer,
         MediaAsset.Kind.ORG_LOGO,
-        "robotics-logo.png",
+        "robotics-logo.webp",
         "Robotics society logo: a rover on a yellow disc",
     )
     _set_image(
         robotics,
         cast.officer,
         MediaAsset.Kind.ORG_COVER,
-        "robotics-cover.jpg",
-        "A grid of floor tiles with a rover and its sensor sweep",
+        "robotics-cover.webp",
+        "A rover crossing a sunlit field under a dotted sky",
     )
     _set_image(
         culinary,
         cast.culinary_officer,
         MediaAsset.Kind.ORG_LOGO,
-        "culinary-logo.png",
+        "culinary-logo.webp",
         "Culinary guild logo: a bowl with rising dough",
     )
     _set_image(
         culinary,
         cast.culinary_officer,
         MediaAsset.Kind.ORG_COVER,
-        "culinary-cover.jpg",
-        "A row of fermentation jars",
+        "culinary-cover.webp",
+        "A row of jars on a counter, with a loaf of bread",
     )
     return Clubs(robotics=robotics, culinary=culinary)
 
@@ -325,6 +348,7 @@ def _upcoming(
     capacity: int | None = None,
     waitlist: bool = False,
     pin: str | None = None,
+    cover: MediaAsset | None = None,
 ) -> Event:
     """Create a published event through the same services an officer uses.
 
@@ -340,6 +364,7 @@ def _upcoming(
         capacity: Seats, or None for no limit.
         waitlist: Whether a full event takes a waitlist.
         pin: The check-in PIN to show on the Present screen; random when None.
+        cover: The event's picture, uploaded for the club, or None for no picture.
 
     Returns:
         The published event.
@@ -356,6 +381,7 @@ def _upcoming(
         capacity=capacity,
         waitlist_enabled=waitlist,
         waitlist_mode=Event.WaitlistMode.AUTO,
+        cover_id=cover.pk if cover else None,
     )
     Event.objects.filter(pk=event.pk).update(
         checkin_pin=seal_checkin_value(pin or _pin()),
@@ -377,6 +403,7 @@ def _past(
     description: str,
     attendees: list[User],
     no_shows: int = 0,
+    cover: MediaAsset | None = None,
 ) -> Event:
     """Create a past published event with registrations and check-ins, for the reports.
 
@@ -391,6 +418,7 @@ def _past(
         description: Plain-text description.
         attendees: People who registered. The first ``len - no_shows`` checked in.
         no_shows: How many of the last registrants did not come.
+        cover: The event's picture, uploaded for the club, or None for no picture.
 
     Returns:
         The event.
@@ -399,6 +427,7 @@ def _past(
         organization=organization,
         title=title,
         defaults={
+            "cover": cover,
             "category": category,
             "status": Event.Status.PUBLISHED,
             "starts_at": starts_at,
@@ -466,6 +495,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         "anything.",
         capacity=50,
         pin=ROVER_PIN,
+        cover=_event_cover(officer, robotics, "event-rover-showcase.webp"),
     )
     for person in [student, *peers[:14]]:
         Registration.objects.update_or_create(
@@ -484,6 +514,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         description="Hands-on: build and launch your first ROS 2 node on a simulated rover.",
         capacity=12,
         waitlist=True,
+        cover=_event_cover(officer, robotics, "event-build-night.webp"),
     )
     for person in peers[:12]:
         Registration.objects.update_or_create(
@@ -512,6 +543,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         location="Auditorium B",
         description="A guest talk on learning-based navigation for planetary rovers.",
         capacity=100,
+        cover=_event_cover(officer, robotics, "event-space-talk.webp"),
     )
 
     # A weekly series on Fridays. Every date is an ordinary event, and members hear about it once.
@@ -530,6 +562,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         category=Event.Category.WORKSHOP,
         location="Engineering Quad Lab 101",
         capacity=20,
+        cover_id=_event_cover(officer, robotics, "event-rover-lab.webp").pk,
     )
     publish_event_series(officer, series)
 
@@ -543,6 +576,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         location="Kitchen 2, Student Union",
         description="Bring a jar and leave with a starter you can feed at home.",
         capacity=16,
+        cover=_event_cover(cast.culinary_officer, culinary, "event-sourdough.webp"),
     )
     for person in [student, *peers[6:12]]:
         Registration.objects.update_or_create(
@@ -560,6 +594,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
             "timezone": "UTC",
             "location": "Campus Quad Lawn",
             "description": "Cancelled because the quad lawn is being resurfaced.",
+            "cover": _event_cover(officer, robotics, "event-cancelled-social.webp"),
             "creator": officer,
             "cancelled_by": officer,
             "cancelled_at": now - timedelta(days=1),
@@ -580,6 +615,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         description="Hands-on session configuring Nav2 for mobile robots.",
         attendees=[student, *peers[:10]],
         no_shows=1,
+        cover=_event_cover(officer, robotics, "event-ros2-nav.webp"),
     )
     _past(
         robotics,
@@ -592,6 +628,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         description="How rovers combine wheel odometry with cameras and an IMU.",
         attendees=[student, *peers[:12]],
         no_shows=2,
+        cover=_event_cover(officer, robotics, "event-sensor-fusion.webp"),
     )
     _past(
         robotics,
@@ -604,6 +641,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         description="Pre-flight checks, geofencing and the club's flying rules.",
         attendees=peers[2:14],
         no_shows=3,
+        cover=_event_cover(officer, robotics, "event-drone-safety.webp"),
     )
     _past(
         robotics,
@@ -616,6 +654,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         description="Timed rover course with the whole club.",
         attendees=[student, *peers[:15]],
         no_shows=2,
+        cover=_event_cover(officer, robotics, "event-field-day.webp"),
     )
     _past(
         culinary,
@@ -628,6 +667,7 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         description="Why lactic acid bacteria make bread and kimchi taste the way they do.",
         attendees=peers[:10],
         no_shows=1,
+        cover=_event_cover(cast.culinary_officer, culinary, "event-fermentation.webp"),
     )
 
 

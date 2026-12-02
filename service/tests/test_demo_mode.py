@@ -24,6 +24,7 @@ from engage.badges.services import active_awards_for
 from engage.demo.management.commands.engage_seed_showcase import Command as ShowcaseSeed
 from engage.demo.personas import OFFICER, STAFF, STUDENT
 from engage.events.models import Attendance, Event, Registration
+from engage.media.models import MediaAsset
 from engage.organizations.models import Announcement, Organization
 from engage.reports.models import CampusDailyStats
 
@@ -297,6 +298,18 @@ def test_seed_builds_the_showcase_and_runs_once(settings: Any, tmp_path: Path) -
         build_night.registrations.get(user=student).status == Registration.Status.WAITLISTED
     )
     assert Event.objects.filter(title="Friday Rover Lab", series__isnull=False).count() >= 2
+    # Every demo event has a picture uploaded for its own club, and each series date has its cover.
+    showcase_events = Event.objects.filter(organization__in=[robotics, culinary]).select_related(
+        "cover"
+    )
+    assert showcase_events.count() >= 10
+    assert not showcase_events.filter(cover__isnull=True).exists()
+    for event in showcase_events:
+        assert event.cover is not None
+        assert event.cover.kind == MediaAsset.Kind.EVENT_COVER
+        assert event.cover.organization_id == event.organization_id
+        assert default_storage.exists(event.cover.file.name)
+    assert not Event.objects.filter(series__isnull=False, cover__isnull=True).exists()
     assert Announcement.objects.count() == 4
     assert Attendance.objects.filter(registration__user=student).exists()
     assert active_awards_for(student).exists()
