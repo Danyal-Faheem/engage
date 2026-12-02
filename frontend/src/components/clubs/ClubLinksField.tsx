@@ -101,7 +101,7 @@ export const ClubLinksField: React.FC<ClubLinksFieldProps> = ({ id, rows, onChan
           <Button
             type="button"
             variant="tertiary"
-            className="min-h-11"
+            className="min-h-11 justify-self-start"
             onClick={() => removeRow(index)}
           >
             Remove

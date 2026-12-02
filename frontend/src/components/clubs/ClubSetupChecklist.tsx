@@ -103,15 +103,35 @@ const ChecklistForClub: React.FC<ClubSetupChecklistProps> = ({ organization, onE
       data-density="compact"
       className="space-y-3 rounded-control border border-border p-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 id="club-checklist-heading" className="text-heading text-text">
-            Get your club page ready
-          </h2>
-          <p className="text-small text-muted">
-            {checklist.done} of {checklist.total} done
-          </p>
-        </div>
+      <div>
+        <h2 id="club-checklist-heading" className="text-heading text-text">
+          Get your club page ready
+        </h2>
+        <p className="text-small text-muted">
+          {checklist.done} of {checklist.total} done
+        </p>
+      </div>
+
+      <ul className="border-t border-border">
+        {checklist.items.map((item) => (
+          <ChecklistRow key={item.id} item={item} />
+        ))}
+      </ul>
+
+      <div className="flex flex-wrap items-center gap-3">
+        {needsDetails && (
+          <Button variant="outline" onClick={onEdit}>
+            Edit club
+          </Button>
+        )}
+        {needsEvent && (
+          <Link
+            to={`/manage/events/new?organization=${organization.id}`}
+            className="inline-flex min-h-11 items-center text-link hover:underline"
+          >
+            Create event
+          </Link>
+        )}
         <Button
           variant="tertiary"
           onClick={() => {
@@ -123,30 +143,6 @@ const ChecklistForClub: React.FC<ClubSetupChecklistProps> = ({ organization, onE
           <span className="sr-only"> the checklist</span>
         </Button>
       </div>
-
-      <ul className="border-t border-border">
-        {checklist.items.map((item) => (
-          <ChecklistRow key={item.id} item={item} />
-        ))}
-      </ul>
-
-      {(needsDetails || needsEvent) && (
-        <div className="flex flex-wrap items-center gap-3">
-          {needsDetails && (
-            <Button variant="outline" onClick={onEdit}>
-              Edit club
-            </Button>
-          )}
-          {needsEvent && (
-            <Link
-              to={`/manage/events/new?organization=${organization.id}`}
-              className="inline-flex min-h-11 items-center text-link hover:underline"
-            >
-              Create event
-            </Link>
-          )}
-        </div>
-      )}
     </section>
   );
 };
