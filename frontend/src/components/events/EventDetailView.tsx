@@ -506,9 +506,11 @@ export const EventDetailView: React.FC = () => {
             Details
           </h2>
           <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
-          {hasEnded && checkedIn && <EventFeedbackPrompt eventId={event.id} />}
+          {hasEnded && checkedIn && (
+            <EventFeedbackPrompt eventId={event.id} timeZone={event.timezone} />
+          )}
           <div className="flex flex-wrap items-center gap-3">
-            {event.status === "published" && (
+            {event.status === "published" && !hasEnded && (
               <Button
                 variant={event.is_interested ? "secondary" : "outline"}
                 aria-pressed={Boolean(event.is_interested)}
@@ -579,7 +581,9 @@ export const EventDetailView: React.FC = () => {
             <div className="hidden rounded-card border border-border p-4 md:block">{actions}</div>
           )}
           {isOfficerOrAdmin && <EventOfficerTools event={event} />}
-          {event.can_manage && hasEnded && <EventFeedbackSummary eventId={event.id} />}
+          {event.can_manage && hasEnded && event.status === "published" && (
+            <EventFeedbackSummary eventId={event.id} />
+          )}
         </aside>
       </div>
 
