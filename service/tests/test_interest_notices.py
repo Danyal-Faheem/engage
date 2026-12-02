@@ -16,10 +16,12 @@ from engage.events.services import (
     cancel_event,
     cancel_registration,
     create_event,
+    create_event_series,
     mark_event_interest,
     publish_event,
     register_for_event,
     update_event,
+    update_event_series_template,
 )
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
 from engage.notifications.services import set_channel_preference
@@ -106,6 +108,73 @@ def test_a_description_change_alone_sends_no_interest_notice(
 
     update_event(staff, event, description="Bring a laptop.")
 
+    assert _interest_notices(learner) == []
+    assert _interest_emails(learner) == []
+
+
+@pytest.mark.django_db
+def test_a_join_link_change_alone_sends_no_interest_notice(staff: User, club: Organization) -> None:
+    event = _published(staff, club, "Link talk")
+    registrant = _person("ni-link-registrant@example.edu")
+    register_for_event(event, registrant)
+    learner = _person("ni-link-learner@example.edu")
+    mark_event_interest(learner, event)
+
+    update_event(staff, event, online_url="https://meet.example.org/link-talk")
+
+    [notice] = Notification.objects.filter(user=registrant, kind=NotificationKind.EVENT_UPDATED)
+    assert notice.title == "New join link: Link talk"
+    assert _interest_notices(learner) == []
+    assert _interest_emails(learner) == []
+
+
+@pytest.mark.django_db
+def test_a_time_change_notifies_both_the_registrant_and_the_interested_person(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, "Both moved")
+    registrant = _person("ni-moved-registrant@example.edu")
+    register_for_event(event, registrant)
+    learner = _person("ni-moved-learner@example.edu")
+    mark_event_interest(learner, event)
+
+    start = event.starts_at + timedelta(hours=1)
+    update_event(staff, event, starts_at=start, ends_at=start + timedelta(hours=2))
+
+    [registrant_notice] = Notification.objects.filter(
+        user=registrant, kind=NotificationKind.EVENT_UPDATED
+    )
+    assert registrant_notice.title == "Time or place changed: Both moved"
+    [interest_notice] = _interest_notices(learner)
+    assert interest_notice.title == "Time or place changed: Both moved"
+
+
+@pytest.mark.django_db
+def test_a_join_link_change_to_all_events_in_a_series_sends_no_interest_notice(
+    staff: User, club: Organization
+) -> None:
+    start = timezone.now() + timedelta(days=3)
+    series = create_event_series(
+        staff,
+        club,
+        rrule="FREQ=DAILY;COUNT=2",
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
+        title="Weekly link",
+        event_timezone="UTC",
+        audience=Event.Audience.CAMPUS,
+    )
+    drafts = Event.objects.filter(series=series).order_by("starts_at")
+    first, *_rest = [publish_event(staff, row) for row in drafts]
+    registrant = _person("ni-series-registrant@example.edu")
+    register_for_event(first, registrant)
+    learner = _person("ni-series-learner@example.edu")
+    mark_event_interest(learner, first)
+
+    update_event_series_template(staff, series, online_url="https://meet.example.org/weekly")
+
+    [notice] = Notification.objects.filter(user=registrant, kind=NotificationKind.EVENT_UPDATED)
+    assert notice.title == "New join link: Weekly link"
     assert _interest_notices(learner) == []
     assert _interest_emails(learner) == []
 

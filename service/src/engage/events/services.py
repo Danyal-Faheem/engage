@@ -487,6 +487,9 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
 def _notify_event_updated(event: Event, reason: Literal["time_or_place", "join_link"]) -> None:
     """Tell active registrants that a published event's time, place or join link changed.
 
+    People who marked the event Interested hear about a time or place change only. A new join
+    link is not news for them, so it sends them nothing.
+
     Args:
         event: The published Event after the change, with its organization loaded.
         reason: ``time_or_place`` for a new time or place, or ``join_link`` for a new join link.
@@ -519,7 +522,8 @@ def _notify_event_updated(event: Event, reason: Literal["time_or_place", "join_l
         email_subject=email_subject,
         email_body=email_body,
     )
-    _notify_interested(event, cancelled=False, already_told={user.pk for user in users})
+    if reason == "time_or_place":
+        _notify_interested(event, cancelled=False, already_told={user.pk for user in users})
 
 
 def _notify_interested(event: Event, *, cancelled: bool, already_told: Collection[UUID]) -> None:
