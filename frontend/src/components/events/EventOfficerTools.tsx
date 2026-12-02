@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Pencil,
   Presentation,
   Radio,
   RotateCw,
@@ -84,6 +85,8 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const draftPublish = draftPublishAction(event);
   // Cancelling and changing co-hosts belong to the hosting club. A co-host's officers may not.
   const isHostManager = event.is_host_manager === true;
+  // Officers of the hosting or a co-host club may edit the details of a live or draft event.
+  const canEdit = event.can_manage === true && event.status !== "cancelled";
   const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
@@ -210,6 +213,14 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           data-density="compact"
           className="space-y-4 border-t border-border px-4 py-4"
         >
+          {canEdit && (
+            <div className="flex flex-wrap gap-3">
+              <Button variant="outline" onClick={() => navigate(`/manage/events/${event.id}/edit`)}>
+                <Pencil className="size-4" aria-hidden="true" />
+                <span>Edit event</span>
+              </Button>
+            </div>
+          )}
           {notice && (
             <Alert variant={notice.variant} title={notice.title}>
               {notice.body}

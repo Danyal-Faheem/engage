@@ -355,6 +355,19 @@ export interface CampusEvent {
   is_host_manager?: boolean;
   /** The latest staff decision, for the people who run the event. Detail only; null if none. */
   latest_review?: EventReviewSummary | null;
+  /** Whether the event has an online join link. Detail only; the link itself is shown after RSVP. */
+  has_online_link?: boolean;
+  /**
+   * The online join link. Shown only to people registered for the event and to its managers, so
+   * it is null for everyone else. Detail only.
+   */
+  online_url?: string | null;
+  /** Plain-text notes on access and accommodations. Detail only. */
+  accessibility_notes?: string;
+  /** Whether food is provided at the event. */
+  free_food?: boolean;
+  /** The cover's asset id, for the people who run the event, so a copy can reuse it. Detail only. */
+  cover_id?: string | null;
 }
 
 /** The kinds of RSVP question, as the API names them. */
@@ -597,6 +610,12 @@ export type ContentReportResolved = components["schemas"]["ContentReportResolved
  * date.
  */
 export type EventSeriesScope = "this" | "following" | "all";
+
+/**
+ * Body of `PATCH /api/v1/event-series/{id}/`. The fields the scope accepts are the ones the form
+ * sends: one date takes its schedule, and every date takes the shared details only.
+ */
+export type EventSeriesUpdate = Partial<EventWrite>;
 
 /**
  * Personalized peer-based organization recommendation (GET /api/v1/me/recommendations/).

@@ -29,6 +29,14 @@ export interface EventFieldGroupProps {
   messageFor: EventFormMessage;
 }
 
+/** Props for {@link EventScheduleFields}, which the edit page can lock and annotate. */
+export interface EventScheduleFieldsProps extends EventFieldGroupProps {
+  /** Locks the time zone, start and end, for an "all events" change that never moves dates. */
+  timesDisabled?: boolean;
+  /** A note under Starts and Location, such as the RSVP notice a time or place change sends. */
+  changeHint?: string;
+}
+
 /** Field key, control id and label for the error summary, in form order. */
 export const EVENT_FIELD_LABELS: readonly [EventFormKey, string, string][] = [
   ["organization", "event-organization", "Club"],
@@ -177,10 +185,12 @@ export const EventBasicsFields: React.FC<EventFieldGroupProps> = ({
  * @param props - The form's values, its update function and its messages.
  * @returns The fields, for the page's Schedule section.
  */
-export const EventScheduleFields: React.FC<EventFieldGroupProps> = ({
+export const EventScheduleFields: React.FC<EventScheduleFieldsProps> = ({
   values,
   update,
   messageFor,
+  timesDisabled = false,
+  changeHint,
 }) => {
   const zones = useMemo(() => listTimeZones(), []);
   return (
@@ -194,6 +204,7 @@ export const EventScheduleFields: React.FC<EventFieldGroupProps> = ({
         {(a11y) => (
           <select
             {...a11y}
+            disabled={timesDisabled}
             value={values.timezone}
             onChange={(e) => update("timezone", e.target.value)}
             className={controlClassName}
@@ -208,12 +219,18 @@ export const EventScheduleFields: React.FC<EventFieldGroupProps> = ({
       </FormField>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-        <FormField id="event-starts" label="Starts" error={messageFor("starts_at")}>
+        <FormField
+          id="event-starts"
+          label="Starts"
+          hint={changeHint}
+          error={messageFor("starts_at")}
+        >
           {(a11y) => (
             <input
               {...a11y}
               type="datetime-local"
               required
+              disabled={timesDisabled}
               value={values.starts_at}
               onChange={(e) => update("starts_at", e.target.value)}
               className={controlClassName}
@@ -227,6 +244,7 @@ export const EventScheduleFields: React.FC<EventFieldGroupProps> = ({
               {...a11y}
               type="datetime-local"
               required
+              disabled={timesDisabled}
               value={values.ends_at}
               onChange={(e) => update("ends_at", e.target.value)}
               className={controlClassName}
@@ -235,7 +253,13 @@ export const EventScheduleFields: React.FC<EventFieldGroupProps> = ({
         </FormField>
       </div>
 
-      <FormField id="event-location" label="Location" optional error={messageFor("location")}>
+      <FormField
+        id="event-location"
+        label="Location"
+        optional
+        hint={changeHint}
+        error={messageFor("location")}
+      >
         {(a11y) => (
           <input
             {...a11y}

@@ -4,10 +4,21 @@
  * the event's own time zone until they are sent, when they become UTC instants.
  */
 
-import type { EventAudience, EventCategory, EventSeriesWrite, EventWrite } from "../types";
+import type {
+  CampusEvent,
+  EventAudience,
+  EventCategory,
+  EventSeriesWrite,
+  EventWrite,
+} from "../types";
 import { toWallClockInput, zonedWallClockToIso } from "./eventTime";
 import type { RepeatFrequency } from "./recurrence";
-import { DEFAULT_OFFER_HOURS, type WaitlistChoice, waitlistWrite } from "./waitlist";
+import {
+  DEFAULT_OFFER_HOURS,
+  offerHoursError,
+  type WaitlistChoice,
+  waitlistWrite,
+} from "./waitlist";
 
 /** Editable event fields. Date and time values are wall clock times in `timezone`. */
 export interface EventFormValues {
@@ -127,4 +138,120 @@ export function formValuesToEventWrite(values: EventFormValues): EventWrite {
  */
 export function formValuesToSeriesWrite(values: EventFormValues, rrule: string): EventSeriesWrite {
   return { ...sharedBody(values), rrule };
+}
+
+/**
+ * The form values of an existing event. Its times are read in `zone`, which is the event's own
+ * time zone unless the caller says otherwise, so the times show as the organiser set them.
+ *
+ * @param event - The event as its managers see it.
+ * @param zone - The zone the times are read in. Defaults to the event's own time zone.
+ * @returns The values the edit form starts from.
+ */
+export function eventToFormValues(
+  event: CampusEvent,
+  zone: string = event.timezone,
+): EventFormValues {
+  const waitlist: WaitlistChoice =
+    event.waitlist_enabled && event.capacity !== null
+      ? event.waitlist_mode === "offer"
+        ? "offer"
+        : "auto"
+      : "closed";
+  return {
+    organization: event.organization.id,
+    title: event.title,
+    description: event.description,
+    category: event.category,
+    audience: event.audience,
+    timezone: zone,
+    starts_at: toWallClockInput(new Date(event.starts_at), zone),
+    ends_at: toWallClockInput(new Date(event.ends_at), zone),
+    location: event.location,
+    online_url: event.online_url ?? "",
+    accessibility_notes: event.accessibility_notes ?? "",
+    free_food: event.free_food ?? false,
+    capacity: event.capacity === null ? "" : String(event.capacity),
+    waitlist,
+    offer_hours: String(event.offer_hours ?? DEFAULT_OFFER_HOURS),
+    repeat: "none",
+    repeatEnd: "count",
+    repeatCount: "4",
+    repeatUntil: "",
+  };
+}
+
+/** The fields a single event, or one date of a repeating event, accepts from the edit form. */
+export const EVENT_EDIT_KEYS = [
+  "title",
+  "description",
+  "category",
+  "audience",
+  "starts_at",
+  "ends_at",
+  "timezone",
+  "location",
+  "online_url",
+  "accessibility_notes",
+  "free_food",
+  "capacity",
+  "waitlist_enabled",
+  "waitlist_mode",
+  "offer_hours",
+] as const satisfies readonly (keyof EventWrite)[];
+
+/**
+ * The shared details a repeating event takes under the "all events" scope. The times and the zone
+ * change one date at a time, so they are not here.
+ */
+export const SERIES_TEMPLATE_EDIT_KEYS = EVENT_EDIT_KEYS.filter(
+  (key) => key !== "starts_at" && key !== "ends_at" && key !== "timezone",
+);
+
+/**
+ * The fields of a body whose values differ between two bodies, with their new values. Only these
+ * are sent, so an unchanged field never triggers a change or a notice.
+ *
+ * @param before - The body built from the values the form started with.
+ * @param after - The body built from the values now in the form.
+ * @param keys - The fields to compare.
+ * @returns The changed fields and their new values.
+ */
+export function changedFields<T extends object, K extends keyof T>(
+  before: T,
+  after: T,
+  keys: readonly K[],
+): Pick<T, K> {
+  const changed = {} as Pick<T, K>;
+  for (const key of keys) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+      changed[key] = after[key];
+    }
+  }
+  return changed;
+}
+
+/**
+ * The messages for the schedule and the waitlist fields that the form can check before it sends:
+ * both times must read, the end must come after the start, and the offer hours must be a whole
+ * number when a full event offers its spots.
+ *
+ * @param values - The form's values.
+ * @returns One message per field that fails, keyed by field. Empty when the values are fine.
+ */
+export function scheduleProblems(values: EventFormValues): Partial<Record<EventFormKey, string>> {
+  const problems: Partial<Record<EventFormKey, string>> = {};
+  const startsAt = zonedWallClockToIso(values.starts_at, values.timezone);
+  const endsAt = zonedWallClockToIso(values.ends_at, values.timezone);
+  if (!startsAt) problems.starts_at = "Enter a start date and time.";
+  if (!endsAt) problems.ends_at = "Enter an end date and time.";
+  if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
+    problems.ends_at = "The event must end after it starts.";
+  }
+  const hasCapacity = values.capacity.trim() !== "";
+  if (hasCapacity && values.waitlist === "offer") {
+    const hoursError = offerHoursError(values.offer_hours);
+    if (hoursError) problems.offer_hours = hoursError;
+  }
+  return problems;
 }
