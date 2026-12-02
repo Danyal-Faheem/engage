@@ -158,11 +158,13 @@ def test_a_new_link_on_a_published_event_notifies_registrants(
 
     assert len(_inbox(learner, NotificationKind.EVENT_UPDATED)) == 1
     [queued] = OutboundEmail.objects.filter(user=learner, kind=NotificationKind.EVENT_UPDATED)
-    assert queued.subject == "Mixer: time or place changed"
+    assert queued.subject == "Mixer: new join link"
     # The link itself never goes out in the notice.
     assert LINK not in queued.text
     assert LINK not in queued.subject
     [inbox] = _inbox(learner, NotificationKind.EVENT_UPDATED)
+    assert inbox.title == "New join link: Mixer"
+    assert inbox.body == "Mixer has a new join link. Check the event page."
     assert LINK not in inbox.body
     assert LINK not in inbox.title
 
@@ -606,3 +608,54 @@ def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
         format="json",
     )
     assert too_long.status_code == 403
+
+
+def test_a_time_change_keeps_its_own_notice_next_to_the_link_notice(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _published(staff, club)
+    register_for_event(event, learner)
+    update_event(staff, event, online_url=LINK)
+
+    later = event.starts_at + timedelta(hours=1)
+    update_event(staff, event, starts_at=later, ends_at=later + timedelta(hours=1))
+
+    inbox = {row.title: row.body for row in _inbox(learner, NotificationKind.EVENT_UPDATED)}
+    assert inbox == {
+        "New join link: Mixer": "Mixer has a new join link. Check the event page.",
+        "Time or place changed: Mixer": (
+            "Mixer has a new time or place. Check the event page for details."
+        ),
+    }
+
+
+def test_removing_the_link_notifies_nobody(staff: User, club: Organization, learner: User) -> None:
+    event = _published(staff, club, online_url=LINK)
+    register_for_event(event, learner)
+    OutboundEmail.objects.all().delete()
+
+    update_event(staff, event, online_url="")
+
+    event.refresh_from_db()
+    assert event.online_url == ""
+    assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+    assert not OutboundEmail.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+
+
+def test_a_change_to_an_event_that_has_ended_notifies_nobody(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _published(staff, club)
+    register_for_event(event, learner)
+    # The event is moved into the past after people signed up, so the change comes after it ended.
+    ended = timezone.now() - timedelta(hours=3)
+    Event.objects.filter(pk=event.pk).update(starts_at=ended, ends_at=ended + timedelta(hours=1))
+
+    update_event(staff, event, online_url=LINK)
+    update_event(staff, event, location="Hall B")
+
+    event.refresh_from_db()
+    assert event.online_url == LINK
+    assert event.location == "Hall B"
+    # A place change after the end is not news either, so the time or place notice is held back too.
+    assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()

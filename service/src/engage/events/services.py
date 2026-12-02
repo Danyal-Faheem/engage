@@ -9,7 +9,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -484,11 +484,13 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
         )
 
 
-def _notify_event_updated(event: Event) -> None:
-    """Tell active registrants that the time or place of a published event changed.
+def _notify_event_updated(event: Event, reason: Literal["time_or_place", "join_link"]) -> None:
+    """Tell active registrants that a published event's time, place or join link changed.
 
     Args:
         event: The published Event after the change, with its organization loaded.
+        reason: ``time_or_place`` for a new time or place, or ``join_link`` for a new join link.
+            Each reason has its own notice. The link itself never goes out in a notice.
     """
     users = [
         registration.user
@@ -496,16 +498,26 @@ def _notify_event_updated(event: Event) -> None:
             event=event, status=Registration.Status.REGISTERED
         )
     ]
+    if reason == "join_link":
+        title = f"New join link: {event.title}"
+        body = f"{event.title} has a new join link. Check the event page."
+        email_subject = f"{event.title}: new join link"
+        email_body = f"{event.title} ({event.starts_at.isoformat()}) — has a new join link."
+    else:
+        title = f"Time or place changed: {event.title}"
+        body = f"{event.title} has a new time or place. Check the event page for details."
+        email_subject = f"{event.title}: time or place changed"
+        email_body = f"{event.title} ({event.starts_at.isoformat()}) — time or place changed."
     notify_many(
         users,
         NotificationKind.EVENT_UPDATED,
-        title=f"Time or place changed: {event.title}",
-        body=f"{event.title} has a new time or place. Check the event page for details.",
+        title=title,
+        body=body,
         url=f"/events/{event.pk}",
         organization=event.organization,
         event=event,
-        email_subject=f"{event.title}: time or place changed",
-        email_body=f"{event.title} ({event.starts_at.isoformat()}) — time or place changed.",
+        email_subject=email_subject,
+        email_body=email_body,
     )
 
 
@@ -1053,6 +1065,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
 
     old_status = locked.status
     old_start = locked.starts_at
+    old_online_url = locked.online_url
     requested_status = changes.pop("status", locked.status)
     if requested_status == Event.Status.CANCELLED and not can_manage_organization(
         actor, locked.organization
@@ -1100,11 +1113,10 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         elif field in DETAIL_FIELDS:
             if field == "online_url":
                 value = _clean_online_url(value)
-                # A new join link is news for registrants, like a new time or place. It does not
-                # bump the calendar sequence, because the calendar never carries the link.
-                if value != locked.online_url:
-                    schedule_or_place_changed = True
             setattr(locked, field, value)
+    # A new join link is news for registrants, like a new time or place. It does not bump the
+    # calendar sequence, because the calendar never carries the link.
+    join_link_changed = locked.online_url != old_online_url
     locked.full_clean()
     if locked.capacity is not None:
         _check_capacity(locked)
@@ -1126,11 +1138,17 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
             actor, locked, once_per_series=old_status == Event.Status.PENDING_REVIEW
         )
     elif (
-        schedule_or_place_changed
+        (schedule_or_place_changed or join_link_changed)
         and old_status == Event.Status.PUBLISHED
         and locked.status == Event.Status.PUBLISHED
+        # Nobody needs a change notice about an event that has already ended.
+        and locked.ends_at >= timezone.now()
     ):
-        _notify_event_updated(locked)
+        if schedule_or_place_changed:
+            _notify_event_updated(locked, "time_or_place")
+        elif locked.online_url:
+            # Removing the link notifies nobody: there is nothing new to go to.
+            _notify_event_updated(locked, "join_link")
     if locked.status != old_status:
         record(
             "event.status_changed",
