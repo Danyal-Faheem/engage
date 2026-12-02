@@ -11,14 +11,33 @@ import { signInAs } from "./support/session";
  */
 
 const PAST = "ROS2 Navigation Workshop";
+const THANKS = "Thanks. Your feedback was sent.";
 
 /**
- * Fails when the page has serious or critical WCAG 2.0/2.1 A or AA violations.
+ * Waits until the page has stopped moving: its fonts have loaded and no CSS or Web Animation is
+ * still running. Axe reads colours and positions, so a scan taken mid-transition can report
+ * contrast failures that the settled page does not have.
+ *
+ * @param page - Page to wait on.
+ */
+async function waitForUiToSettle(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(
+      document.getAnimations().map((animation) => animation.finished.catch(() => undefined)),
+    );
+  });
+}
+
+/**
+ * Fails when the page has serious or critical WCAG 2.0/2.1 A or AA violations. The page is
+ * settled first, so the scan reads the final state.
  *
  * @param page - Page to audit in its current state.
  * @param screen - Name used in the failure message.
  */
 async function expectNoSeriousViolations(page: Page, screen: string) {
+  await waitForUiToSettle(page);
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
@@ -44,6 +63,7 @@ async function captureSizes(page: Page, testInfo: TestInfo, name: string) {
     await page.emulateMedia({ colorScheme });
     for (const width of [375, 1280]) {
       await page.setViewportSize({ width, height: 900 });
+      await waitForUiToSettle(page);
       await page.screenshot({
         path: testInfo.outputPath(`${name}-${width}-${colorScheme}.png`),
         fullPage: true,
@@ -65,20 +85,33 @@ test.describe("event feedback", () => {
     await page.getByRole("link", { name: PAST, exact: true }).click();
     const feedback = page.getByRole("heading", { name: "How was it?" });
     await expect(feedback).toBeVisible();
+    await expect(page.getByText(/^You can rate this event until /)).toBeVisible();
+    // An ended event takes no new Interested marks.
+    await expect(page.getByRole("button", { name: "Interested", exact: true })).toHaveCount(0);
     const eventPath = new URL(page.url()).pathname;
 
     // The rating is a radio group styled as buttons. Click the visible text, not the hidden input.
     await page.getByText("4 · Very good", { exact: true }).click();
     await expect(page.getByRole("radio", { name: "4 · Very good" })).toBeChecked();
+    await expect(page.getByText("Not sent yet")).toBeVisible();
     await page
       .getByLabel("Anything the club should know? (optional)")
       .fill("The Nav2 demo was the highlight.");
     await page.getByRole("button", { name: "Send feedback" }).click();
 
-    await expect(page.getByText("Thanks. Your feedback was sent.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Change it" })).toBeVisible();
+    // Focus moves to the confirmation, so a keyboard or screen-reader user hears it.
+    await expect(page.getByText(THANKS)).toBeVisible();
+    await expect(page.locator(":focus")).toHaveText(THANKS);
+    await expect(page.getByText("Not sent yet")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Change my rating" })).toBeVisible();
     await expectNoSeriousViolations(page, "the learner's event page");
     await captureSizes(page, testInfo, "learner");
+
+    // Changing the rating opens the choices again, with focus on the first one.
+    await page.getByRole("button", { name: "Change my rating" }).click();
+    await expect(page.getByRole("radio", { name: "1 · Poor" })).toBeFocused();
+    await page.getByRole("button", { name: "Send feedback" }).click();
+    await expect(page.getByText(THANKS)).toBeVisible();
 
     // A new session for the officer, so the learner's cookie does not carry over.
     await page.context().clearCookies();
