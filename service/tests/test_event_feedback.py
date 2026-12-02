@@ -396,6 +396,26 @@ def test_staff_who_hold_no_office_may_rate_and_are_counted(staff: User, club: Or
     assert EventFeedback.objects.filter(event=event, user=staff, rating=2).exists()
 
 
+def test_a_check_in_voided_after_rating_takes_that_rating_out_of_the_results(
+    staff: User, club: Organization
+) -> None:
+    event = _ended_event(staff, club, "Voided after rating")
+    peers = _peers(6, prefix="fb-void")
+    for person in peers:
+        _attend(staff, event, person)
+        save_feedback(person, event, rating=3, comment=f"Note from {person.email}")
+    Attendance.objects.filter(registration__user=peers[0]).update(voided_at=timezone.now())
+
+    summary = feedback_summary(staff, event)
+
+    assert summary["response_count"] == 5
+    assert summary["distribution"] is not None
+    assert sum(summary["distribution"].values()) == 5
+    assert summary["comments"] is not None
+    assert f"Note from {peers[0].email}" not in summary["comments"]
+    assert len(summary["comments"]) == 5
+
+
 def test_feedback_is_exported_and_erased_with_the_account(
     staff: User, club: Organization, learner: User
 ) -> None:

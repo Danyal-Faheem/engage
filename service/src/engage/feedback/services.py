@@ -13,7 +13,7 @@ from typing import Any, TypedDict
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Avg, Count, Q, QuerySet
+from django.db.models import Avg, Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -238,8 +238,9 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
 
     Results appear only once MIN_RESPONSES_SHOWN people have answered, so a few answers cannot be
     traced back to one person. The payload never carries ids, names or timestamps. Only people
-    officers of the hosting or a co-host club are left out of every figure, so the officers who
-    run the event cannot see their own ratings counted in the results.
+    with a check-in that is not voided count, and officers of the hosting or a co-host club are
+    left out of every figure, so the officers who run the event cannot see their own ratings
+    counted in the results.
 
     Args:
         actor: The signed-in user asking. Must run the event.
@@ -253,7 +254,11 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
     """
     if not can_manage_event(actor, event):
         raise PermissionDenied("You cannot see feedback for this event.")
-    rows = EventFeedback.objects.filter(event=event).exclude(user_id__in=_officer_user_ids(event))
+    rows = (
+        EventFeedback.objects.filter(event=event)
+        .filter(Exists(_checked_in(event).filter(registration__user=OuterRef("user"))))
+        .exclude(user_id__in=_officer_user_ids(event))
+    )
     count = rows.count()
     if count < MIN_RESPONSES_SHOWN:
         return {
