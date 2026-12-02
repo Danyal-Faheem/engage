@@ -61,7 +61,9 @@ export const ClubRow: React.FC<ClubRowProps> = ({ organization, peerBucketBadge 
       {facts}
     </span>
   );
-  const meta = peerBucketBadge ? [factsItem, peerBucketBadge] : [factsItem];
+  // A peer badge (on recommendations) takes the second slot. Otherwise the meeting time does.
+  const secondItem = peerBucketBadge || organization.meeting_info || null;
+  const meta = secondItem ? [factsItem, secondItem] : [factsItem];
 
   return (
     <ListRow
