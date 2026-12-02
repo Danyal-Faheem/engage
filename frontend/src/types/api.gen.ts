@@ -4218,7 +4218,7 @@ export interface components {
      * @description * `membership_update` - Club membership changes
      *     * `officer_appointed` - Officer appointments
      *     * `officer_term_ended` - Officer terms that end
-     *     * `event_updated` - Time or place changes to events you are going to
+     *     * `event_updated` - Time, place or join link changes to events you are going to
      *     * `event_cancelled` - Event cancellations
      *     * `interested_event_changed` - Changes to events you marked interested
      *     * `registration_confirmed` - Event registration confirmations

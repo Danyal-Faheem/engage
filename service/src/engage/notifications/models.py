@@ -15,7 +15,7 @@ class NotificationKind(models.TextChoices):
     MEMBERSHIP_UPDATE = "membership_update", "Club membership changes"
     OFFICER_APPOINTED = "officer_appointed", "Officer appointments"
     OFFICER_TERM_ENDED = "officer_term_ended", "Officer terms that end"
-    EVENT_UPDATED = "event_updated", "Time or place changes to events you are going to"
+    EVENT_UPDATED = "event_updated", "Time, place or join link changes to events you are going to"
     EVENT_CANCELLED = "event_cancelled", "Event cancellations"
     INTERESTED_EVENT_CHANGED = (
         "interested_event_changed",
