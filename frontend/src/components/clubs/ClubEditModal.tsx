@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useUploadMedia } from "../../hooks/useMedia";
 import { useUpdateOrganization } from "../../hooks/useOrganizations";
 import { apiFormErrors } from "../../lib/api";
+import { contactEmailError, requiredTextError, websiteError } from "../../lib/clubFormChecks";
 import {
   type ClubLinkRow,
   chatLinkError,
@@ -28,8 +29,30 @@ export interface ClubEditModalProps {
 /** Message for a cover saved without a description. Covers are read by screen readers. */
 const COVER_ALT_REQUIRED = "Describe the cover image for people who use screen readers.";
 
-/** Field-level messages for the new club details, from this form or from the server. */
-type DetailErrors = Partial<Record<"meeting_info" | "links" | "member_chat_url", string>>;
+/** Field-level messages for the club details, from this form or from the server. */
+type DetailErrors = Partial<
+  Record<
+    | "tagline"
+    | "description"
+    | "contact_email"
+    | "website_url"
+    | "meeting_info"
+    | "links"
+    | "member_chat_url",
+    string
+  >
+>;
+
+/** The field names the server may return errors for, so they reach the right box. */
+const DETAIL_FIELDS = [
+  "tagline",
+  "description",
+  "contact_email",
+  "website_url",
+  "meeting_info",
+  "links",
+  "member_chat_url",
+] as const;
 
 /**
  * Officer tools modal for updating club profile tagline, description, contact email, external
@@ -96,13 +119,17 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
     }
     setImageErrors({});
 
-    const linkProblem = linkRowsError(linkRows);
-    const chatProblem = chatLinkError(chatUrl);
-    if (linkProblem || chatProblem) {
-      setDetailErrors({
-        links: linkProblem ?? undefined,
-        member_chat_url: chatProblem ?? undefined,
-      });
+    // The form has no browser checks, so every field is checked here, in the app's own words.
+    const problems: DetailErrors = {
+      tagline: requiredTextError(tagline, "Add a short pitch for the club.") ?? undefined,
+      description: requiredTextError(description, "Describe what the club does.") ?? undefined,
+      contact_email: contactEmailError(contactEmail) ?? undefined,
+      website_url: websiteError(websiteUrl) ?? undefined,
+      links: linkRowsError(linkRows) ?? undefined,
+      member_chat_url: chatLinkError(chatUrl) ?? undefined,
+    };
+    if (Object.values(problems).some((message) => message !== undefined)) {
+      setDetailErrors(problems);
       return;
     }
     setDetailErrors({});
@@ -155,17 +182,9 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           onClose();
         },
         onError: (error) => {
-          const { fields, formError } = apiFormErrors(error, [
-            "meeting_info",
-            "links",
-            "member_chat_url",
-          ]);
+          const { fields, formError } = apiFormErrors(error, DETAIL_FIELDS);
           const hasFieldError = Object.keys(fields).length > 0;
-          setDetailErrors({
-            meeting_info: fields.meeting_info,
-            links: fields.links,
-            member_chat_url: fields.member_chat_url,
-          });
+          setDetailErrors(fields);
           setSaveError(formError ?? (hasFieldError ? "Check the highlighted fields." : null));
         },
       },
@@ -182,8 +201,9 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
       subtitle={organization.name}
       maxWidth="lg"
     >
-      <form onSubmit={handleSave} className="space-y-4">
-        <FormField id="club-tagline" label="Tagline (Short Pitch)">
+      {/* Browser checks are off, so every problem is reported with the message beside its box. */}
+      <form onSubmit={handleSave} noValidate className="space-y-4">
+        <FormField id="club-tagline" label="Tagline (Short Pitch)" error={detailErrors.tagline}>
           {(a11y) => (
             <Input
               {...a11y}
@@ -195,7 +215,11 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           )}
         </FormField>
 
-        <FormField id="club-description" label="Detailed Description">
+        <FormField
+          id="club-description"
+          label="Detailed Description"
+          error={detailErrors.description}
+        >
           {(a11y) => (
             <textarea
               {...a11y}
@@ -236,7 +260,11 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
         />
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <FormField id="club-contact-email" label="Officer Contact Email">
+          <FormField
+            id="club-contact-email"
+            label="Officer Contact Email"
+            error={detailErrors.contact_email}
+          >
             {(a11y) => (
               <Input
                 {...a11y}
@@ -248,7 +276,11 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
               />
             )}
           </FormField>
-          <FormField id="club-website" label="Official Website URL">
+          <FormField
+            id="club-website"
+            label="Official Website URL"
+            error={detailErrors.website_url}
+          >
             {(a11y) => (
               <Input
                 {...a11y}

@@ -52,6 +52,18 @@ function hasAcceptedShape(trimmed: string, href: string): boolean {
 }
 
 /**
+ * Whether a website is an http or https address with a host the API accepts.
+ *
+ * @param value - The website as typed, trimmed or not.
+ * @returns True for an absolute web address with an accepted host.
+ */
+export function isWebAddress(value: string): boolean {
+  const trimmed = value.trim();
+  const href = safeHttpUrl(trimmed);
+  return href !== null && hasAcceptedShape(trimmed, href);
+}
+
+/**
  * Whether a link is an https address that the browser may open and the API accepts.
  *
  * @param value - The link text, typed by an officer or saved by the club.
