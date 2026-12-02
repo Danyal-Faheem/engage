@@ -8,6 +8,7 @@ import type React from "react";
 import { Link, useParams } from "react-router-dom";
 import { useEvent } from "../../hooks/useEvents";
 import { useNow } from "../../hooks/useNow";
+import { posterWarning } from "../../lib/eventPoster";
 import { formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventToneKey } from "../../lib/tone";
 import { Alert } from "../common/Alert";
@@ -22,8 +23,9 @@ import { QrCode } from "./QrCode";
 
 /**
  * The poster page: controls above the sheet (hidden when printed), then a portrait sheet with the
- * event's picture, club, title, time, place and a QR code to the event page. Drafts and cancelled
- * events show a warning above the sheet, because the poster should not go up for them.
+ * event's picture, club, title, time, place and a QR code to the event page. Drafts, events
+ * waiting for review and cancelled events show a warning above the sheet, because students cannot
+ * open those event pages.
  *
  * @returns The poster for the event named in the URL.
  */
@@ -63,6 +65,7 @@ export const EventPoster: React.FC = () => {
   const eventPath = `/events/${event.id}`;
   const pageUrl = `${window.location.origin}${eventPath}`;
   const clubName = event.organization.name;
+  const warning = posterWarning(event.status);
 
   return (
     <div className="space-y-6">
@@ -74,14 +77,7 @@ export const EventPoster: React.FC = () => {
             { label: "Poster" },
           ]}
         />
-        {event.status === "draft" && (
-          <Alert variant="warning">
-            This event is a draft. Publish it before you put up posters.
-          </Alert>
-        )}
-        {event.status === "cancelled" && (
-          <Alert variant="danger">This event is cancelled. Don't put up posters for it.</Alert>
-        )}
+        {warning && <Alert variant={warning.variant}>{warning.message}</Alert>}
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" onClick={() => window.print()}>
             <Printer className="size-4" aria-hidden="true" />
