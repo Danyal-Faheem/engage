@@ -583,6 +583,10 @@ export interface paths {
      *
      *     Returns:
      *         Response containing updated event details.
+     *
+     *     Raises:
+     *         PermissionDenied: If the event is a repeating date and the caller is neither staff
+     *             nor an officer of the hosting club. A co-host's officers may not change a series.
      */
     put: operations["events_update"];
     post?: never;

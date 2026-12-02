@@ -741,3 +741,55 @@ def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
         format="json",
     )
     assert too_long.status_code == 403
+
+
+def test_a_co_host_officer_is_refused_a_repeating_date_through_the_api(
+    staff: User, club: Organization, officer: User, co_host_officer: User, other_club: Organization
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    first = Event.objects.filter(series=series).order_by("starts_at").first()
+    assert first is not None
+    add_co_host(officer, first, other_club)
+
+    refused = _client(co_host_officer).patch(
+        f"/api/v1/events/{first.pk}/", {"location": "Hall B"}, format="json"
+    )
+
+    assert refused.status_code == 403
+    first.refresh_from_db()
+    assert first.location != "Hall B"
+
+
+def test_a_co_host_officer_can_still_edit_a_single_event(
+    staff: User, club: Organization, officer: User, co_host_officer: User, other_club: Organization
+) -> None:
+    event = _published(staff, club)
+    add_co_host(officer, event, other_club)
+
+    saved = _client(co_host_officer).patch(
+        f"/api/v1/events/{event.pk}/", {"location": "Hall B"}, format="json"
+    )
+
+    assert saved.status_code == 200
+    event.refresh_from_db()
+    assert event.location == "Hall B"
+
+
+def test_a_host_officer_can_edit_a_repeating_date_through_the_api(
+    staff: User, club: Organization, officer: User
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    first = Event.objects.filter(series=series).order_by("starts_at").first()
+    assert first is not None
+
+    saved = _client(officer).patch(
+        f"/api/v1/events/{first.pk}/", {"location": "Hall B"}, format="json"
+    )
+
+    assert saved.status_code == 200
+    first.refresh_from_db()
+    assert first.location == "Hall B"

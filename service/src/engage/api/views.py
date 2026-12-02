@@ -3711,9 +3711,15 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
 
         Returns:
             Response containing updated event details.
+
+        Raises:
+            PermissionDenied: If the event is a repeating date and the caller is neither staff
+                nor an officer of the hosting club. A co-host's officers may not change a series.
         """
         user = cast(User, request.user)
         event = self.get_object()
+        if event.series_id is not None and not can_manage_organization(user, event.organization):
+            raise PermissionDenied("You cannot edit this event.")
         partial = kwargs.get("partial", False)
         serializer = self.get_serializer(event, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
