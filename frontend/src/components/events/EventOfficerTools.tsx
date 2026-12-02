@@ -237,9 +237,9 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                     disabled={isChangingPicture}
                     aria-describedby={pictureError ? `${pictureInputId}-error` : undefined}
                     className="block w-full text-small text-text file:mr-3 file:rounded-control file:border file:border-border file:bg-surface file:px-3 file:py-2 file:text-body"
-                    onChange={(event_) => {
-                      const file = event_.target.files?.[0];
-                      event_.target.value = "";
+                    onChange={(change) => {
+                      const file = change.target.files?.[0];
+                      change.target.value = "";
                       if (file) void changePicture(file);
                     }}
                   />
