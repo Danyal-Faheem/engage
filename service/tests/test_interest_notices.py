@@ -234,6 +234,29 @@ def test_a_registrant_who_is_also_interested_gets_only_the_cancellation_notice(
 
 
 @pytest.mark.django_db
+def test_cancelling_an_event_that_has_ended_sends_no_interest_notice(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, "Ended talk")
+    registrant = _person("ni-ended-registrant@example.edu")
+    register_for_event(event, registrant)
+    learner = _person("ni-ended-learner@example.edu")
+    mark_event_interest(learner, event)
+    # The event ends after people signed up and marked interest, and only then is it cancelled.
+    ended = timezone.now() - timedelta(hours=3)
+    Event.objects.filter(pk=event.pk).update(starts_at=ended, ends_at=ended + timedelta(hours=1))
+
+    cancel_event(staff, event)
+
+    assert _interest_notices(learner) == []
+    assert _interest_emails(learner) == []
+    assert (
+        Notification.objects.filter(user=registrant, kind=NotificationKind.EVENT_CANCELLED).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
 def test_a_person_who_withdrew_their_place_still_hears_about_a_change(
     staff: User, club: Organization
 ) -> None:

@@ -536,7 +536,8 @@ def _notify_interested(event: Event, *, cancelled: bool, already_told: Collectio
 
     A members-only event, or one whose hosting club is not listed, reaches only active members
     of the hosting club, the same people ``visible_events_for`` lets see it. A time or place
-    change sends nothing once the hosting club is no longer active.
+    change sends nothing once the hosting club is no longer active. Nothing is sent once the
+    event has ended, so cancelling a past event tells no one who marked it interested.
 
     Args:
         event: The event after the change. Its status is cancelled when ``cancelled`` is set.
@@ -544,6 +545,8 @@ def _notify_interested(event: Event, *, cancelled: bool, already_told: Collectio
         already_told: User ids that already got a notice about this change. A cancellation
             passes every live registrant here, since each one was told it was cancelled.
     """
+    if event.ends_at < timezone.now():
+        return
     organization = event.organization
     if not cancelled and organization.status != Organization.Status.ACTIVE:
         return
