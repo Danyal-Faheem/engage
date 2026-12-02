@@ -12,6 +12,7 @@ import type {
   EventSeriesWrite,
   EventWrite,
 } from "../types";
+import { hasEventStarted } from "./eventList";
 import type { QuestionDraft } from "./eventQuestions";
 import { toWallClockInput, zonedWallClockToIso } from "./eventTime";
 import type { RepeatFrequency } from "./recurrence";
@@ -344,4 +345,31 @@ export function duplicateFormValues(
     organization: clubIds.includes(source.organization.id) ? source.organization.id : "",
     repeat: "none",
   };
+}
+
+/** Why a date of a repeating event changes only itself, when it has been changed on its own. */
+export const DETACHED_DATE_REASON =
+  "This date was changed on its own, so changes here apply to this date only.";
+
+/** Why a date of a repeating event changes only itself, when it has already started. */
+export const STARTED_DATE_REASON =
+  "This date has already started, so changes here apply to this date only.";
+
+/**
+ * The plain reason a repeating event's date can change only itself, or null when its shared
+ * details can change for every upcoming date too. A date changed on its own has left the series'
+ * shared changes, and a date that has started is not reached by them.
+ *
+ * @param event - The date being edited.
+ * @param now - The reference instant for "already started".
+ * @returns The explanation to show instead of "All events in this series", or null to offer it.
+ */
+export function singleDateReason(
+  event: Pick<CampusEvent, "series" | "series_detached" | "starts_at">,
+  now: Date,
+): string | null {
+  if (!event.series) return null;
+  if (event.series_detached) return DETACHED_DATE_REASON;
+  if (hasEventStarted(event.starts_at, now)) return STARTED_DATE_REASON;
+  return null;
 }

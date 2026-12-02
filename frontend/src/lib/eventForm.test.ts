@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CampusEvent, EventQuestion } from "../types";
 import {
   changedFields,
+  DETACHED_DATE_REASON,
   duplicateFormValues,
   EVENT_EDIT_KEYS,
   type EventFormValues,
@@ -12,7 +13,9 @@ import {
   nextWeeklySlot,
   questionDraftsFromEvent,
   SERIES_TEMPLATE_EDIT_KEYS,
+  STARTED_DATE_REASON,
   scheduleProblems,
+  singleDateReason,
 } from "./eventForm";
 import { toWallClockInput } from "./eventTime";
 
@@ -297,5 +300,36 @@ describe("scheduleProblems", () => {
     expect(
       scheduleProblems({ ...base, capacity: "", waitlist: "offer", offer_hours: "0" }),
     ).toEqual({});
+  });
+});
+
+describe("singleDateReason", () => {
+  const NOW = new Date("2027-03-10T12:00:00Z");
+  const series = { id: "series-1", summary: "Every Tuesday", published: true };
+
+  it("offers the all-dates change for a date of a series that is still to come", () => {
+    const upcoming = tokyoEvent({ series, starts_at: "2027-03-20T09:00:00Z" });
+    expect(singleDateReason(upcoming, NOW)).toBeNull();
+  });
+
+  it("gives no reason for a single event, which has no series to change", () => {
+    expect(singleDateReason(tokyoEvent({ series: null }), NOW)).toBeNull();
+  });
+
+  it("explains that a date changed on its own is left out of the all-dates change", () => {
+    const detached = tokyoEvent({
+      series,
+      series_detached: true,
+      starts_at: "2027-03-20T09:00:00Z",
+    });
+    expect(singleDateReason(detached, NOW)).toBe(DETACHED_DATE_REASON);
+    expect(DETACHED_DATE_REASON).toBe(
+      "This date was changed on its own, so changes here apply to this date only.",
+    );
+  });
+
+  it("explains that a date which has started is left out of the all-dates change", () => {
+    const started = tokyoEvent({ series, starts_at: "2027-03-09T09:00:00Z" });
+    expect(singleDateReason(started, NOW)).toBe(STARTED_DATE_REASON);
   });
 });

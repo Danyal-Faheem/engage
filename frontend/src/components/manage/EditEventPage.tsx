@@ -20,6 +20,7 @@ import {
   formValuesToEventWrite,
   SERIES_TEMPLATE_EDIT_KEYS,
   scheduleProblems,
+  singleDateReason,
 } from "../../lib/eventForm";
 import type { CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
@@ -121,6 +122,8 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
   const [initial] = useState<EventFormValues>(() => eventToFormValues(event));
   const [values, setValues] = useState<EventFormValues>(initial);
   const [scope, setScope] = useState<EditScope>("this");
+  // The moment the form loaded, which decides whether a date has already started.
+  const [loadedAt] = useState(() => new Date());
   const [clientErrors, setClientErrors] = useState<Partial<Record<EventFormKey, string>>>({});
   const updateMutation = useUpdateEvent();
   const updateSeriesMutation = useUpdateEventSeries();
@@ -150,7 +153,11 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
   const series = event.series ?? null;
   // A co-host's officers may run the event but not its repeating dates, which the server refuses.
   const seriesLocked = series !== null && event.is_host_manager !== true;
-  const timesDisabled = series !== null && scope === "all";
+  // A date changed on its own, or one that has started, is not offered the "all events" change.
+  const singleDateOnly = singleDateReason(event, loadedAt);
+  const allDatesOffered = series !== null && singleDateOnly === null;
+  const effectiveScope: EditScope = allDatesOffered ? scope : "this";
+  const timesDisabled = series !== null && effectiveScope === "all";
   const changeHint =
     event.status === "published" && (event.active_registrations_count ?? 0) > 0
       ? RSVP_NOTICE
@@ -165,7 +172,7 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
     const before = formValuesToEventWrite(initial);
     const after = formValuesToEventWrite(values);
     const leave = () => navigate(`/events/${event.id}`);
-    if (series && scope === "all") {
+    if (series && effectiveScope === "all") {
       const data = changedFields(before, after, SERIES_TEMPLATE_EDIT_KEYS);
       if (Object.keys(data).length === 0) return leave();
       updateSeriesMutation.mutate(
@@ -215,24 +222,28 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
 
           {series && (
             <FormSection legend="Change">
-              <div className="space-y-1">
-                {SCOPE_OPTIONS.map((option) => (
-                  <label
-                    key={option.value}
-                    className="flex min-h-11 cursor-pointer items-center gap-3 rounded-control px-1 py-2"
-                  >
-                    <input
-                      type="radio"
-                      name="event-edit-scope"
-                      value={option.value}
-                      checked={scope === option.value}
-                      onChange={() => setScope(option.value)}
-                      className="size-4 shrink-0 accent-primary"
-                    />
-                    <span className="text-body text-text">{option.label}</span>
-                  </label>
-                ))}
-              </div>
+              {allDatesOffered ? (
+                <div className="space-y-1">
+                  {SCOPE_OPTIONS.map((option) => (
+                    <label
+                      key={option.value}
+                      className="flex min-h-11 cursor-pointer items-center gap-3 rounded-control px-1 py-2"
+                    >
+                      <input
+                        type="radio"
+                        name="event-edit-scope"
+                        value={option.value}
+                        checked={effectiveScope === option.value}
+                        onChange={() => setScope(option.value)}
+                        className="size-4 shrink-0 accent-primary"
+                      />
+                      <span className="text-body text-text">{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-small text-muted">{singleDateOnly}</p>
+              )}
             </FormSection>
           )}
 
