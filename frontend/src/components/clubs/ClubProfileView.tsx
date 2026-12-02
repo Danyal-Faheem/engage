@@ -310,14 +310,15 @@ export const ClubProfileView: React.FC = () => {
       <div {...tabPanelProps("club", activeTab)} className="pt-4">
         {activeTab === "overview" && (
           <div className="space-y-8">
-            {/* Updates are for members and managers, so visitors do not see the section. */}
-            {(isMember || canManage) && (
-              <ClubUpdates organization={organization} canManage={canManage} />
-            )}
+            {/* The checklist comes first, so an officer sees what the page still needs. */}
             <ClubSetupChecklist
               organization={organization}
               onEdit={() => setEditingOrg(organization)}
             />
+            {/* Updates are for members and managers, so visitors do not see the section. */}
+            {(isMember || canManage) && (
+              <ClubUpdates organization={organization} canManage={canManage} />
+            )}
             <ClubOverview
               showTermEnd={canManage}
               organization={organization}
