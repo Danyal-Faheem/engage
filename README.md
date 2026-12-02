@@ -8,7 +8,7 @@
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/Danyal-Faheem/engage)](https://github.com/Danyal-Faheem/engage/releases) [![CI](https://github.com/Danyal-Faheem/engage/actions/workflows/ci.yml/badge.svg)](https://github.com/Danyal-Faheem/engage/actions/workflows/ci.yml)
 
-![Engage on a 1280-pixel desktop, showing the student events list, beside a 375-pixel phone showing a full event and the learner's place on its waitlist, in the light theme](docs/images/hero-light.png)
+![Engage on a 1280-pixel desktop, showing the student events list with event pictures and a "3 spots left" label, beside a 375-pixel phone showing a full event with a picture, free food and the learner's place on its waitlist, in the light theme](docs/images/hero-light.png)
 
 </div>
 
@@ -38,20 +38,20 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
 ### For students
 
-- **Find and join events.** Browse and search upcoming events, filter by free food, RSVP, and follow clubs. After you RSVP to an online event, its page shows a join link, and every event can show accessibility notes. A full event takes a waitlist, and each person sees their place in line. Every event has an `.ics` download, and each learner can have a personal calendar feed that can be turned off.
+- **Find and join events.** Browse and search upcoming events, filter by free food, RSVP, and follow clubs. Events show their picture, or a coloured tile when they have none. After you RSVP to an online event, its page shows a join link, and every event can show accessibility notes. A full event takes a waitlist, and each person sees their place in line. Every event has an `.ics` download, and each learner can have a personal calendar feed that can be turned off.
 
-  ![Events list on a 375-pixel phone in the light theme, showing the Next up banner, filters and the first events of the list, one marked Checked in](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme for a full event, with the Join waitlist button](docs/images/event-detail-phone-375-light.png)
+  ![Events list on a 375-pixel phone in the light theme, scrolled to the first events, with a picture on each row and "3 spots left" on one of them](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme for a full event with a picture and free food, showing the learner's place on the waitlist](docs/images/event-detail-phone-375-light.png)
 
-- **Join clubs and follow them.** A student can follow a club without joining, or request to join and wait for an officer to approve. A student can see when a club meets, and members find the club's group chat link on its page.
+- **Join clubs and follow them.** A student can follow a club without joining, or request to join and wait for an officer to approve. A club page shows when the club meets and up to three links. Members, officers and staff also see the group chat link there, and everyone else does not.
 
-  ![Club page on a 1280-pixel screen in the light theme, as a member sees it, with the Member badge, Leave club and club updates](docs/images/club-page-1280-light.png)
+  ![Club page on a 1280-pixel screen in the light theme, full page, as a member sees it: the meeting time, the Member badge, club updates, and the About section with a build log link and the group chat link](docs/images/club-page-1280-light.png)
 
 - **Keep an involvement record.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. Badges appear there once a daily job awards them.
 
   ![Involvement record on a 1280-pixel screen in the light theme, listing a badge and a learner's clubs and officer seats by term](docs/images/involvement-record-1280-light.png)
 
 - **Get reminders and updates.** Learners get an inbox, email, reminders 24 hours and 1 hour before an event, a notice when an event they marked Interested is cancelled or moved, and web push on up to ten devices once the VAPID keys are set. Emails about registrations, cancellations, waitlists and event reviews cannot be turned off.
-- **What's on this week.** See what's happening this week on the Clubs page, with pictures. Event lists and event pages say how many spots are left once an event is nearly full.
+- **What's on this week.** The Clubs home has a Happening soon row with up to six of this week's events, soonest first, each with its picture. Event lists and event pages say how many spots are left once an event is nearly full.
 - **Rate an event you attended.** For 14 days after it ends, a student who checked in can rate it from 1 to 5 and leave an optional comment. Officers see ratings without names.
 - **Use it like an app.** The web app installs to a home screen. Only the app shell is kept offline. Event lists and check-in passes are never stored on the device.
 
