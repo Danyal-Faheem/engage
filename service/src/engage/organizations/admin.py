@@ -113,8 +113,18 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
     list_filter = ("kind", "status", "visibility", "membership_policy")
     search_fields = ("name", "slug")
     # logo and cover are attached by officers through the upload API, not picked from a list of
-    # every uploaded file here.
-    readonly_fields = ("created_by", "created_at", "updated_at", "logo", "cover")
+    # every uploaded file here. The meeting time, links and group chat link are edited by officers
+    # in the app, where they are validated; admin saves never send them to the service.
+    readonly_fields = (
+        "created_by",
+        "created_at",
+        "updated_at",
+        "logo",
+        "cover",
+        "meeting_info",
+        "links",
+        "member_chat_url",
+    )
 
     def get_readonly_fields(
         self, request: HttpRequest, obj: Organization | None = None

@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.test import Client
+from django.urls import reverse
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
@@ -300,3 +302,31 @@ def test_patch_endpoint_saves_details_and_refuses_bad_ones(
     assert refused.status_code == 403
     club.refresh_from_db()
     assert club.meeting_info == "Fridays"
+
+
+@pytest.mark.django_db
+def test_admin_shows_club_details_read_only_and_ignores_posted_values(
+    admin_client: Client, club_with_details: Organization
+) -> None:
+    """Officers edit the meeting time, links and chat link in the app, so admin only shows them."""
+    url = reverse("admin:organizations_organization_change", args=[club_with_details.pk])
+    page = admin_client.get(url)
+
+    assert page.status_code == 200
+    form = page.context["adminform"].form
+    assert not {"meeting_info", "links", "member_chat_url"} & set(form.fields)
+    assert "Tuesdays, 6 pm, Lab 101" in page.content.decode()
+
+    data = {name: form.initial.get(name) or "" for name in form.fields}
+    data.update(
+        meeting_info="Edited in admin",
+        links="[]",
+        member_chat_url="https://admin.example.org/chat",
+    )
+    saved = admin_client.post(url, data)
+
+    assert saved.status_code == 302
+    club_with_details.refresh_from_db()
+    assert club_with_details.meeting_info == "Tuesdays, 6 pm, Lab 101"
+    assert club_with_details.links == [BUILD_LOG]
+    assert club_with_details.member_chat_url == CHAT_URL
