@@ -90,8 +90,9 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
                 </a>
               </li>
             )}
-            {clubLinks.map((link) => (
-              <li key={`${link.href}-${link.label}`}>
+            {clubLinks.map((link, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: two links may have the same name and address.
+              <li key={index}>
                 <a
                   href={link.href}
                   target="_blank"
