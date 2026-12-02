@@ -3208,6 +3208,12 @@ export interface components {
       advisor_name?: string;
       advisor_email?: string;
     };
+    /** @description One link on a club profile: a short name and an https address. */
+    ClubLink: {
+      label: string;
+      /** Format: uri */
+      url: string;
+    };
     /** @description Read shape of a club renewal for a term. */
     ClubRenewal: {
       /** Format: uuid */
@@ -4184,6 +4190,7 @@ export interface components {
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
       readonly kind: components["schemas"]["OrganizationKindEnum"];
       readonly tagline: string;
+      readonly meeting_info: string;
       readonly logo_url: string;
       readonly logo_alt_text: string;
       readonly cover_image_url: string;
@@ -4192,6 +4199,8 @@ export interface components {
       readonly contact_email: string;
       /** Format: uri */
       readonly website_url: string;
+      readonly links: components["schemas"]["ClubLink"][];
+      readonly member_chat_url: string | null;
       readonly visibility: components["schemas"]["VisibilityEnum"];
       readonly status: components["schemas"]["OrganizationStatusEnum"];
       readonly membership_policy: components["schemas"]["MembershipPolicyEnum"];
@@ -4269,6 +4278,7 @@ export interface components {
       readonly category: components["schemas"]["OrganizationCategoryEnum"];
       readonly kind: components["schemas"]["OrganizationKindEnum"];
       readonly tagline: string;
+      readonly meeting_info: string;
       readonly logo_url: string;
       readonly visibility: components["schemas"]["VisibilityEnum"];
       readonly status: components["schemas"]["OrganizationStatusEnum"];
@@ -4367,10 +4377,13 @@ export interface components {
         | components["schemas"]["OrganizationCategoryEnum"]
         | components["schemas"]["BlankEnum"];
       tagline?: string;
+      meeting_info?: string;
       logo_url?: string;
       cover_image_url?: string;
       contact_email?: string;
       website_url?: string;
+      links?: components["schemas"]["ClubLink"][];
+      member_chat_url?: string;
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
       /** Format: uuid */
@@ -4625,10 +4638,13 @@ export interface components {
         | components["schemas"]["OrganizationCategoryEnum"]
         | components["schemas"]["BlankEnum"];
       tagline?: string;
+      meeting_info?: string;
       logo_url?: string;
       cover_image_url?: string;
       contact_email?: string;
       website_url?: string;
+      links?: components["schemas"]["ClubLink"][];
+      member_chat_url?: string;
       visibility?: components["schemas"]["VisibilityEnum"];
       membership_policy?: components["schemas"]["MembershipPolicyEnum"];
       /** Format: uuid */

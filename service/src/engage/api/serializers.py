@@ -49,6 +49,9 @@ from engage.organizations.models import (
     ANNOUNCEMENT_TITLE_MAX_LENGTH,
     CLUB_APPLICATION_ADVISOR_MAX_LENGTH,
     CLUB_APPLICATION_PURPOSE_MAX_LENGTH,
+    CLUB_LINK_LABEL_MAX_LENGTH,
+    CLUB_LINK_LIMIT,
+    CLUB_LINK_URL_MAX_LENGTH,
     CLUB_REVIEW_COMMENT_MAX_LENGTH,
     HANDOVER_NOTES_MAX_LENGTH,
     OFFICER_POSITION_TITLE_MAX_LENGTH,
@@ -62,6 +65,7 @@ from engage.organizations.models import (
     Term,
 )
 from engage.organizations.services import (
+    CLUB_LINKS_MESSAGE,
     RECORD_SHARE_EXPIRY_DAYS,
     _is_staff,
     announcement_can_edit,
@@ -258,6 +262,43 @@ class OrganizationFlagsSerializer(serializers.ModelSerializer):
         return state
 
 
+class ClubLinkListSerializer(serializers.ListSerializer[Any]):
+    """Reports any problem with a club's links as the one plain sentence the service uses.
+
+    DRF would otherwise nest errors by index, which the web client cannot show.
+    """
+
+    def to_internal_value(self, data: Any) -> Any:
+        """Validate the links, replacing any DRF error with the shared plain message.
+
+        Args:
+            data: The submitted list of link objects.
+
+        Returns:
+            The validated list of links.
+
+        Raises:
+            ValidationError: With the club links message, when any link or the count is invalid.
+        """
+        if isinstance(data, list) and len(data) > CLUB_LINK_LIMIT:
+            raise serializers.ValidationError(CLUB_LINKS_MESSAGE)
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError as exc:
+            raise serializers.ValidationError(CLUB_LINKS_MESSAGE) from exc
+
+
+class ClubLinkSerializer(serializers.Serializer[dict[str, Any]]):
+    """One link on a club profile: a short name and an https address."""
+
+    # DRF's Field base class already defines `label`; the public API name must stay `label`.
+    label = serializers.CharField(max_length=CLUB_LINK_LABEL_MAX_LENGTH)  # type: ignore[assignment]
+    url = serializers.URLField(max_length=CLUB_LINK_URL_MAX_LENGTH)
+
+    class Meta:
+        list_serializer_class = ClubLinkListSerializer
+
+
 class OrganizationListSerializer(OrganizationFlagsSerializer):
     """Serializer for organization catalog list items with member count and caller flags."""
 
@@ -272,6 +313,7 @@ class OrganizationListSerializer(OrganizationFlagsSerializer):
             "category",
             "kind",
             "tagline",
+            "meeting_info",
             "logo_url",
             "visibility",
             "status",
@@ -295,6 +337,8 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
     logo_alt_text = serializers.CharField(read_only=True)
     cover_alt_text = serializers.CharField(read_only=True)
     is_following = serializers.BooleanField(read_only=True)
+    links = ClubLinkSerializer(many=True, read_only=True)
+    member_chat_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Organization
@@ -306,12 +350,15 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "category",
             "kind",
             "tagline",
+            "meeting_info",
             "logo_url",
             "logo_alt_text",
             "cover_image_url",
             "cover_alt_text",
             "contact_email",
             "website_url",
+            "links",
+            "member_chat_url",
             "visibility",
             "status",
             "membership_policy",
@@ -327,6 +374,23 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "site_group",
         )
         read_only_fields = fields
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_member_chat_url(self, obj: Organization) -> str | None:
+        """Return the group chat link for active members, officers and campus staff only.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            The chat link, or None for everyone else and when the club has no chat link.
+        """
+        request = self.context.get("request")
+        is_staff = request is not None and _is_staff(request.user)
+        state, _ = _caller_membership(obj)
+        if not (is_staff or state == Membership.State.ACTIVE):
+            return None
+        return obj.member_chat_url or None
 
 
 class OrganizationWriteSerializer(serializers.ModelSerializer):
@@ -354,6 +418,7 @@ class OrganizationUpdateSerializer(OrganizationWriteSerializer):
 
     logo_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
     cover_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+    links = ClubLinkSerializer(many=True, required=False)
 
     class Meta:
         model = Organization
@@ -363,10 +428,13 @@ class OrganizationUpdateSerializer(OrganizationWriteSerializer):
             "description",
             "category",
             "tagline",
+            "meeting_info",
             "logo_url",
             "cover_image_url",
             "contact_email",
             "website_url",
+            "links",
+            "member_chat_url",
             "visibility",
             "membership_policy",
             "logo_id",
