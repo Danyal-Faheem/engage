@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -452,6 +453,23 @@ def _is_https_url(value: str) -> bool:
     return True
 
 
+def _is_visible_link_label(label: str) -> bool:
+    """Check that a link name has visible text and no control or hidden format characters.
+
+    Control characters (Cc, including line breaks) and format characters (Cf, including
+    zero-width characters and bidi overrides) can hide or reorder the text a student reads.
+
+    Args:
+        label: The stripped link name.
+
+    Returns:
+        True when the name has at least one visible character and none of the hidden kinds.
+    """
+    if any(unicodedata.category(char) in {"Cc", "Cf"} for char in label):
+        return False
+    return any(not char.isspace() for char in label)
+
+
 def _clean_club_links(value: object) -> list[dict[str, str]]:
     """Check and tidy the links shown on a club profile.
 
@@ -463,7 +481,8 @@ def _clean_club_links(value: object) -> list[dict[str, str]]:
 
     Raises:
         ValidationError: If there are more than three links, an item has other keys, a label is
-            not 1 to 40 characters, or a URL is not https or is longer than 500 characters.
+            not 1 to 40 characters or has hidden or no visible characters, or a URL is not https
+            or is longer than 500 characters.
     """
     if not isinstance(value, list) or len(value) > CLUB_LINK_LIMIT:
         raise ValidationError({"links": CLUB_LINKS_MESSAGE})
@@ -475,7 +494,7 @@ def _clean_club_links(value: object) -> list[dict[str, str]]:
         if not isinstance(label, str) or not isinstance(url, str):
             raise ValidationError({"links": CLUB_LINKS_MESSAGE})
         label, url = label.strip(), url.strip()
-        if not 1 <= len(label) <= CLUB_LINK_LABEL_MAX_LENGTH:
+        if not 1 <= len(label) <= CLUB_LINK_LABEL_MAX_LENGTH or not _is_visible_link_label(label):
             raise ValidationError({"links": CLUB_LINKS_MESSAGE})
         if len(url) > CLUB_LINK_URL_MAX_LENGTH or not _is_https_url(url):
             raise ValidationError({"links": CLUB_LINKS_MESSAGE})

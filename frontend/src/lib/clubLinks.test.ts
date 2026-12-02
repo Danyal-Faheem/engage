@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { chatLinkError, cleanLinkRows, isHttpsLink, linkRowsError, toLinkRows } from "./clubLinks";
+import {
+  chatLinkError,
+  cleanLinkRows,
+  isHttpsLink,
+  isVisibleLinkName,
+  linkRowsError,
+  toLinkRows,
+} from "./clubLinks";
 
 describe("toLinkRows", () => {
   it("copies saved links into rows in the same order", () => {
@@ -72,6 +79,14 @@ describe("linkRowsError", () => {
     expect(linkRowsError([{ label: "x".repeat(40), url: "https://example.org" }])).toBeNull();
   });
 
+  it("refuses a name with no visible text, a line break or a hidden character", () => {
+    const message =
+      "Use visible characters in the link name, with no line breaks or hidden characters.";
+    for (const label of ["\u200b", "\u200b \u200c", "Build\u202elog", "Build\nlog"]) {
+      expect(linkRowsError([{ label, url: "https://example.org" }])).toBe(message);
+    }
+  });
+
   it("refuses links that are not https", () => {
     for (const url of ["http://example.org", "javascript:alert(1)", "example.org"]) {
       expect(linkRowsError([{ label: "Site", url }])).toBe("Use a link that starts with https://.");
@@ -88,6 +103,19 @@ describe("chatLinkError", () => {
   it("accepts an https link and refuses anything else", () => {
     expect(chatLinkError(" https://chat.example.org/robotics ")).toBeNull();
     expect(chatLinkError("http://chat.example.org")).toBe("Use a link that starts with https://.");
+  });
+});
+
+describe("isVisibleLinkName", () => {
+  it("accepts ordinary names, including accents and symbols", () => {
+    expect(isVisibleLinkName("Build log")).toBe(true);
+    expect(isVisibleLinkName("Café & co.")).toBe(true);
+  });
+
+  it("refuses a blank name and hidden characters", () => {
+    expect(isVisibleLinkName("\u200b")).toBe(false);
+    expect(isVisibleLinkName("\t")).toBe(false);
+    expect(isVisibleLinkName("a\u202eb")).toBe(false);
   });
 });
 

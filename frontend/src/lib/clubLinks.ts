@@ -12,10 +12,24 @@ export const MAX_CLUB_LINKS = 3;
 /** Longest link name the API accepts. */
 export const CLUB_LINK_LABEL_MAX_LENGTH = 40;
 
+/** Control and format characters (line breaks, zero-width, bidi overrides) a name may not hold. */
+const HIDDEN_CHARACTER = /[\p{Cc}\p{Cf}]/u;
+
 /** One editable row in the links field. A new row starts with both boxes empty. */
 export interface ClubLinkRow {
   label: string;
   url: string;
+}
+
+/**
+ * Whether a link name has visible text and no hidden characters. Line breaks, zero-width characters
+ * and bidi overrides can hide or reorder what a student reads, so the API refuses them too.
+ *
+ * @param label - The trimmed link name.
+ * @returns True when the name can be shown as it is typed.
+ */
+export function isVisibleLinkName(label: string): boolean {
+  return !HIDDEN_CHARACTER.test(label) && /\S/.test(label);
 }
 
 /**
@@ -68,6 +82,9 @@ export function linkRowsError(rows: readonly ClubLinkRow[]): string | null {
     }
     if (link.label.length > CLUB_LINK_LABEL_MAX_LENGTH) {
       return `Keep link names to ${CLUB_LINK_LABEL_MAX_LENGTH} characters or fewer.`;
+    }
+    if (!isVisibleLinkName(link.label)) {
+      return "Use visible characters in the link name, with no line breaks or hidden characters.";
     }
     if (!isHttpsLink(link.url)) {
       return "Use a link that starts with https://.";
