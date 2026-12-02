@@ -24,6 +24,7 @@ import type {
   EventReviewRequest,
   EventSeriesScope,
   EventSeriesWrite,
+  EventUpdate,
   EventWrite,
   PaginatedResponse,
   Registration,
@@ -365,6 +366,20 @@ export function useCreateEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: EventWrite) => api.events.create(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for changing an event's details or cover image. Refreshes every event list and
+ * event page, so the new image shows wherever the event appears.
+ */
+export function useUpdateEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, data }: { id: string; data: EventUpdate }) => api.events.update(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
     },

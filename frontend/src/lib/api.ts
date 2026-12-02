@@ -41,6 +41,7 @@ import type {
   EventSeries,
   EventSeriesScope,
   EventSeriesWrite,
+  EventUpdate,
   EventWrite,
   InvolvementRecord,
   LoginProvider,
@@ -965,6 +966,22 @@ export const api = {
 
     rotatePin: async (id: string): Promise<CampusEvent> => {
       return request<CampusEvent>(`/api/v1/events/${id}/rotate-pin/`, { method: "POST" });
+    },
+
+    /**
+     * Changes an event's details or its cover image. Send `cover_id` to attach an uploaded event
+     * cover, or null to remove the current one. Only the hosting club's officers may change the
+     * cover, and a cancelled event cannot be changed.
+     *
+     * @param id - Event UUID.
+     * @param data - The fields to change.
+     * @returns The event as the caller now sees it.
+     */
+    update: async (id: string, data: EventUpdate): Promise<CampusEvent> => {
+      return request<CampusEvent>(`/api/v1/events/${id}/`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+      });
     },
 
     publish: async (id: string): Promise<CampusEvent> => {

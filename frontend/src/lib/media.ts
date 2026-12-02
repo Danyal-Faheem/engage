@@ -16,8 +16,11 @@ export const ACCEPTED_IMAGE_TYPES: readonly string[] = [
   "image/gif",
 ];
 
-/** Value of the `kind` field of a media upload. */
-export type MediaKind = "org_logo" | "org_cover";
+/**
+ * Value of the `kind` field of a media upload: a club logo, a club cover, or the picture of one
+ * event. An event cover belongs to the club that hosts the event.
+ */
+export type MediaKind = "org_logo" | "org_cover" | "event_cover";
 
 /**
  * Describes why a file cannot be uploaded, or returns null when it can.

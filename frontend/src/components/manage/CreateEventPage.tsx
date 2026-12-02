@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { useCreateEvent, useCreateEventSeries } from "../../hooks/useEvents";
+import { useUploadMedia } from "../../hooks/useMedia";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
 import { ApiError, apiFormErrors } from "../../lib/api";
 import {
@@ -30,6 +31,7 @@ import {
   zonedWallClockToIso,
 } from "../../lib/eventTime";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
+import { mediaUploadForm } from "../../lib/media";
 import {
   buildRepeatRule,
   MAX_REPEAT_COUNT,
@@ -51,6 +53,7 @@ import type {
   EventSeriesWrite,
   EventWrite,
 } from "../../types";
+import { ClubImageField, type ImageDraft } from "../clubs/ClubImageField";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
@@ -358,6 +361,12 @@ export const CreateEventPage: React.FC = () => {
   const clubs = useManageableOrganizations({ isStaff, enabled: true });
   const createMutation = useCreateEvent();
   const createSeriesMutation = useCreateEventSeries();
+  const uploadMutation = useUploadMedia();
+  // An optional cover, uploaded when the event is created. The server attaches it by id.
+  const [coverDraft, setCoverDraft] = useState<ImageDraft>({ kind: "keep" });
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const isSubmitting =
+    createMutation.isPending || createSeriesMutation.isPending || uploadMutation.isPending;
   const submitError = createMutation.error ?? createSeriesMutation.error;
   // The request helper flattens a nested question error into text no one can read, so it is
   // replaced by one plain message before the errors are mapped to fields.
@@ -488,10 +497,15 @@ export const CreateEventPage: React.FC = () => {
         capacity: hasCapacity ? Number(values.capacity) : null,
         ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
       };
-      createSeriesMutation.mutate(seriesPayload, {
-        onSuccess: () => {
-          navigate("/events");
-        },
+      void sendWithCover((coverId) => {
+        createSeriesMutation.mutate(
+          coverId ? { ...seriesPayload, cover_id: coverId } : seriesPayload,
+          {
+            onSuccess: () => {
+              navigate("/events");
+            },
+          },
+        );
       });
       return;
     }
@@ -511,11 +525,41 @@ export const CreateEventPage: React.FC = () => {
       ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
       ...(questionPayload.length > 0 ? { questions: questionPayload } : {}),
     };
-    createMutation.mutate(payload, {
-      onSuccess: (created) => {
-        navigate(`/events/${created.id}`);
-      },
+    void sendWithCover((coverId) => {
+      createMutation.mutate(coverId ? { ...payload, cover_id: coverId } : payload, {
+        onSuccess: (created) => {
+          navigate(`/events/${created.id}`);
+        },
+      });
     });
+  };
+
+  /**
+   * Uploads the chosen cover, then hands its id to `send`. Nothing is created when the upload
+   * fails, so the person can pick another picture and submit again.
+   *
+   * @param send - Creates the event; receives the uploaded cover id, or null for no cover.
+   */
+  const sendWithCover = async (send: (coverId: string | null) => void) => {
+    setCoverError(null);
+    if (coverDraft.kind !== "upload") {
+      send(null);
+      return;
+    }
+    try {
+      const asset = await uploadMutation.mutateAsync(
+        mediaUploadForm({
+          organization: values.organization,
+          kind: "event_cover",
+          file: coverDraft.file,
+          altText: "",
+        }),
+      );
+      send(asset.id);
+    } catch (error) {
+      const { fields, formError } = apiFormErrors(error, ["file", "kind"]);
+      setCoverError(fields.file ?? fields.kind ?? formError ?? "That image could not be uploaded.");
+    }
   };
 
   const clubsLoaded = !clubs.isPending && !clubs.isError;
@@ -736,6 +780,26 @@ export const CreateEventPage: React.FC = () => {
             </FormField>
           </FormSection>
 
+          <FormSection legend="Cover image">
+            <ClubImageField
+              imageKind="event_cover"
+              label="Picture"
+              hint="Shown at the top of the event page and as a small picture in event lists. Optional."
+              savedUrl={null}
+              savedAlt=""
+              altPlaceholder=""
+              askAlt={false}
+              pendingNote="It is uploaded when you create the event."
+              value={coverDraft}
+              onChange={(next) => {
+                setCoverDraft(next);
+                setCoverError(null);
+              }}
+              error={coverError ?? undefined}
+              disabled={isSubmitting}
+            />
+          </FormSection>
+
           <FormSection legend="Repeats">
             <FormField
               id="event-repeat"
@@ -942,7 +1006,7 @@ export const CreateEventPage: React.FC = () => {
             <Button
               type="submit"
               variant="primary"
-              isLoading={createMutation.isPending || createSeriesMutation.isPending}
+              isLoading={isSubmitting}
               disabled={clubs.isPending || clubs.isError}
             >
               Create event

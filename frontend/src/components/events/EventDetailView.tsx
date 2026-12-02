@@ -48,6 +48,7 @@ import {
 import type { CampusEvent, EventQuestion } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
+import { CoverImage } from "../common/CoverImage";
 import { EmptyState } from "../common/EmptyState";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
@@ -56,6 +57,7 @@ import { StickyActionBar } from "../common/StickyActionBar";
 import { ReportContentModal } from "../moderation/ReportContentModal";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
+import { eventCategoryIcon } from "./categoryIcon";
 import { EventOfficerTools } from "./EventOfficerTools";
 import { MyPassDialog } from "./MyPassDialog";
 import {
@@ -433,6 +435,15 @@ export const EventDetailView: React.FC = () => {
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <Breadcrumbs items={[{ label: "Events", to: backPath }, { label: event.title }]} />
+
+      <CoverImage
+        src={event.cover_url}
+        alt={event.title}
+        toneKey={event.id}
+        icon={eventCategoryIcon(event.category)}
+        iconClassName="size-12"
+        className="aspect-[16/5] w-full rounded-control border border-border"
+      />
 
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

@@ -279,6 +279,8 @@ export interface CampusEvent {
   id: string;
   /** Hosting organization summary. */
   organization: OrganizationShort;
+  /** URL of the event's cover image, or null when the event has none. */
+  cover_url?: string | null;
   /** Event title. */
   title: string;
   /** Detailed description or agenda. */
@@ -516,7 +518,7 @@ export interface MediaAsset {
   /** Pass as `logo_id` or `cover_id` when saving the club. */
   id: string;
   /** Where the image is shown. */
-  kind: "org_logo" | "org_cover";
+  kind: "org_logo" | "org_cover" | "event_cover";
   /** Path the image is served from. */
   url: string;
   /** MIME type of the stored file. */
@@ -547,6 +549,12 @@ export type EventSeries = components["schemas"]["EventSeriesDetail"];
 
 /** Request body for creating a repeating event. Its dates start as drafts. */
 export type EventSeriesWrite = components["schemas"]["EventSeriesWrite"];
+
+/**
+ * Body of `PATCH /api/v1/events/{id}/`. `cover_id` attaches an uploaded event cover of the hosting
+ * club, or removes it when null. Only the hosting club's officers may send it.
+ */
+export type EventUpdate = Partial<EventWrite>;
 
 /** The series an event belongs to, shown on each of its dates. */
 export type EventSeriesRef = components["schemas"]["EventSeriesRef"];

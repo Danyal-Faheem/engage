@@ -26,11 +26,15 @@ import {
   usePublishEvent,
   usePublishEventSeries,
   useRotatePin,
+  useUpdateEvent,
   useWithdrawEvent,
 } from "../../hooks/useEvents";
+import { useUploadMedia } from "../../hooks/useMedia";
 import { useNow } from "../../hooks/useNow";
+import { apiFormErrors } from "../../lib/api";
 import { hasEventStarted } from "../../lib/eventList";
 import { draftPublishAction, reviewNotice } from "../../lib/eventReview";
+import { ACCEPTED_IMAGE_TYPES, imageFileProblem, mediaUploadForm } from "../../lib/media";
 import { cn } from "../../lib/utils";
 import type { CampusEvent, EventSeriesScope } from "../../types";
 import { Alert } from "../common/Alert";
@@ -89,6 +93,10 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const contextId = useCourseContext();
 
   const rotatePinMutation = useRotatePin();
+  const uploadMutation = useUploadMedia();
+  const updateMutation = useUpdateEvent();
+  const pictureInputId = useId();
+  const [pictureError, setPictureError] = useState<string | null>(null);
   const publishMutation = usePublishEvent();
   const publishSeriesMutation = usePublishEventSeries();
   const cancelMutation = useCancelEvent();
@@ -105,6 +113,55 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const handleCopyPin = async () => {
     if (!event.checkin_pin) return;
     await copy(event.checkin_pin);
+  };
+
+  // The picture belongs to the hosting club, so only its officers change it, and not after a cancel.
+  const canChangePicture = isHostManager && event.status !== "cancelled";
+  const isChangingPicture = uploadMutation.isPending || updateMutation.isPending;
+
+  /**
+   * Uploads a new picture for the event and attaches it. Nothing changes when the upload fails.
+   *
+   * @param file - The picture the officer chose.
+   */
+  const changePicture = async (file: File) => {
+    setPictureError(null);
+    const problem = imageFileProblem(file);
+    if (problem) {
+      setPictureError(problem);
+      return;
+    }
+    try {
+      const asset = await uploadMutation.mutateAsync(
+        mediaUploadForm({
+          organization: event.organization.id,
+          kind: "event_cover",
+          file,
+          altText: "",
+        }),
+      );
+      await updateMutation.mutateAsync({ id: event.id, data: { cover_id: asset.id } });
+    } catch (error) {
+      const { fields, formError } = apiFormErrors(error, ["file", "kind", "cover_id"]);
+      setPictureError(
+        fields.file ??
+          fields.kind ??
+          fields.cover_id ??
+          formError ??
+          "That picture could not be saved. Try again.",
+      );
+    }
+  };
+
+  /** Detaches the event's picture. The picture stays on the club's account for 30 days. */
+  const removePicture = async () => {
+    setPictureError(null);
+    try {
+      await updateMutation.mutateAsync({ id: event.id, data: { cover_id: null } });
+    } catch (error) {
+      const { formError } = apiFormErrors(error, ["cover_id"]);
+      setPictureError(formError ?? "The picture could not be removed. Try again.");
+    }
   };
 
   const closeCancel = () => {
@@ -155,6 +212,59 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
             <Alert variant={notice.variant} title={notice.title}>
               {notice.body}
             </Alert>
+          )}
+          {canChangePicture && (
+            <div className="space-y-2">
+              <p className="text-small text-muted" aria-live="polite">
+                {isChangingPicture
+                  ? "Saving the picture…"
+                  : event.cover_url
+                    ? "Shown on the event page and in event lists."
+                    : "No picture yet. Add one to show it on the event page and in lists."}
+              </p>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="min-w-0 flex-1 basis-56 space-y-1">
+                  <label
+                    htmlFor={pictureInputId}
+                    className="block text-small font-medium text-text"
+                  >
+                    {event.cover_url ? "Change image" : "Add image"}
+                  </label>
+                  <input
+                    id={pictureInputId}
+                    type="file"
+                    accept={ACCEPTED_IMAGE_TYPES.join(",")}
+                    disabled={isChangingPicture}
+                    aria-describedby={pictureError ? `${pictureInputId}-error` : undefined}
+                    className="block w-full text-small text-text file:mr-3 file:rounded-control file:border file:border-border file:bg-surface file:px-3 file:py-2 file:text-body"
+                    onChange={(event_) => {
+                      const file = event_.target.files?.[0];
+                      event_.target.value = "";
+                      if (file) void changePicture(file);
+                    }}
+                  />
+                </div>
+                {event.cover_url && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    isLoading={updateMutation.isPending && !uploadMutation.isPending}
+                    onClick={() => void removePicture()}
+                  >
+                    Remove image
+                  </Button>
+                )}
+              </div>
+              {pictureError && (
+                <p
+                  id={`${pictureInputId}-error`}
+                  role="alert"
+                  className="text-small text-danger-text"
+                >
+                  {pictureError}
+                </p>
+              )}
+            </div>
           )}
           <div>
             <p className="text-small text-muted">Check-in code</p>

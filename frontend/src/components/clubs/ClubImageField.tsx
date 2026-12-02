@@ -22,7 +22,7 @@ export type ImageDraft =
   | { kind: "upload"; file: File; altText: string };
 
 export interface ClubImageFieldProps {
-  /** Which image this is. Covers need alt text before a new file can be saved. */
+  /** Which image this is. Club covers need alt text before a new file can be saved. */
   imageKind: MediaKind;
   /** Visible heading, e.g. "Logo". */
   label: string;
@@ -34,6 +34,13 @@ export interface ClubImageFieldProps {
   savedAlt: string;
   /** Alt text placeholder for a new upload, usually the club name. */
   altPlaceholder: string;
+  /**
+   * Whether a new upload asks for its own alt text. Off for event covers, whose picture is
+   * described by the event title. Defaults to on.
+   */
+  askAlt?: boolean;
+  /** What happens to a new upload when the form is saved. Defaults to the club's save. */
+  pendingNote?: string;
   /** Current draft, owned by the parent form. */
   value: ImageDraft;
   /** Called when the officer picks, edits, removes or restores the image. */
@@ -64,6 +71,8 @@ export const ClubImageField: React.FC<ClubImageFieldProps> = ({
   savedUrl,
   savedAlt,
   altPlaceholder,
+  askAlt = true,
+  pendingNote = "It is not saved until you save the club.",
   value,
   onChange,
   error,
@@ -88,10 +97,10 @@ export const ClubImageField: React.FC<ClubImageFieldProps> = ({
   const keepsSaved = value.kind === "keep";
   const removes = value.kind === "remove";
   const shownSrc = value.kind === "upload" ? previewUrl : keepsSaved ? savedSrc : null;
-  const isCover = imageKind === "org_cover";
+  const isCover = imageKind !== "org_logo";
   const statusText =
     value.kind === "upload"
-      ? "New image. It is not saved until you save the club."
+      ? `New image. ${pendingNote}`
       : removes
         ? "This image will be removed when you save the club."
         : savedSrc
@@ -158,7 +167,7 @@ export const ClubImageField: React.FC<ClubImageFieldProps> = ({
             )}
           </div>
 
-          {value.kind === "upload" && (
+          {value.kind === "upload" && askAlt && (
             <div className="space-y-1">
               <label htmlFor={`${id}-alt`} className="text-small font-medium text-text">
                 {isCover ? "Describe the cover image" : "Describe the logo (optional)"}

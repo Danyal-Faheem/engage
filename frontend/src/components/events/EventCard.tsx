@@ -10,8 +10,10 @@ import { deriveEventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventTimeRange } from "../../lib/eventTime";
 import type { CampusEvent } from "../../types";
 import { Button, buttonClasses } from "../common/Button";
+import { CoverImage } from "../common/CoverImage";
 import { ListRow } from "../common/ListRow";
 import { StatusBadge } from "../common/StatusBadge";
+import { eventCategoryIcon } from "./categoryIcon";
 
 /** Props for {@link EventCard}. */
 export interface EventCardProps {
@@ -27,10 +29,11 @@ export interface EventCardProps {
 }
 
 /**
- * Event list row: title, "6:00–8:00 PM UTC · place", a status label or the going count, and at
- * most one filled action (RSVP, or Check in once the window opens). A registered student whose
- * window has not opened sees a disabled Check in with the reason beside it. Officers also get
- * their PIN and a Roster shortcut under the row.
+ * Event list row: a small picture (the event's cover, or its category icon on a tone when there is
+ * none), title, "6:00–8:00 PM UTC · place", a status label or the going count, and at most one
+ * filled action (RSVP, or Check in once the window opens). A registered student whose window has
+ * not opened sees a disabled Check in with the reason beside it. Officers also get their PIN and a
+ * Roster shortcut under the row.
  *
  * Render inside a `ul`.
  *
@@ -131,6 +134,16 @@ export const EventCard: React.FC<EventCardProps> = ({
     <ListRow
       to={targetPath}
       title={event.title}
+      leading={
+        <CoverImage
+          src={event.cover_url}
+          alt={event.title}
+          toneKey={event.id}
+          icon={eventCategoryIcon(event.category)}
+          iconClassName="size-6"
+          className="size-12 rounded-control border border-border"
+        />
+      }
       meta={[
         formatEventTimeRange(event.starts_at, event.ends_at, event.timezone),
         ...(event.location ? [event.location] : []),
