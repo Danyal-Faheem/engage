@@ -23,6 +23,7 @@ import type {
   EventReviewQueueItem,
   EventReviewRequest,
   EventSeriesScope,
+  EventSeriesUpdate,
   EventSeriesWrite,
   EventUpdate,
   EventWrite,
@@ -53,6 +54,8 @@ export interface UseEventsOptions {
   following?: boolean;
   /** Only events the student marked interested. */
   interested?: boolean;
+  /** Only events that provide food. */
+  freeFood?: boolean;
 }
 
 /**
@@ -84,6 +87,7 @@ export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "pas
     thisWeek: normalizedOptions.thisWeek,
     following: normalizedOptions.following,
     interested: normalizedOptions.interested,
+    freeFood: normalizedOptions.freeFood,
   });
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({
@@ -380,6 +384,30 @@ export function useUpdateEvent() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: EventUpdate }) => api.events.update(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+}
+
+/**
+ * Mutation hook for changing one date of a repeating event, or the shared details of every upcoming
+ * date. Refreshes every event list and event page.
+ */
+export function useUpdateEventSeries() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      scope,
+      occurrenceId,
+      data,
+    }: {
+      id: string;
+      scope: "this" | "all";
+      occurrenceId: string | null;
+      data: EventSeriesUpdate;
+    }) => api.eventSeries.update(id, scope, occurrenceId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["events"] });
     },

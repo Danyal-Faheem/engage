@@ -131,6 +131,11 @@ export const EventCard: React.FC<EventCardProps> = ({
     state.checkInDisabledUntil !== null ||
     state.full;
 
+  // The second meta line keeps to two items: the place, with "Free food" after it when there is food.
+  const placeLine = [event.location, event.free_food ? "Free food" : ""]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <ListRow
       to={targetPath}
@@ -147,7 +152,7 @@ export const EventCard: React.FC<EventCardProps> = ({
       }
       meta={[
         formatEventTimeRange(event.starts_at, event.ends_at, event.timezone),
-        ...(event.location ? [event.location] : []),
+        ...(placeLine ? [placeLine] : []),
       ]}
       status={
         state.status ? (

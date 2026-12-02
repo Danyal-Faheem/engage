@@ -107,12 +107,14 @@ export const EventsFeed: React.FC = () => {
   const [thisWeek, setThisWeek] = useState(false);
   const [following, setFollowing] = useState(false);
   const [interested, setInterested] = useState(false);
+  const [freeFood, setFreeFood] = useState(false);
   const categoryId = useId();
   const filters: EventDiscoveryFilters = {
     q: debouncedSearch.trim() || undefined,
     thisWeek,
     following,
     interested,
+    freeFood,
   };
   const filtersActive = hasDiscoveryFilters(filters) || category !== "all";
   // Search results are ranked by relevance, not by day, so they are listed without day headings.
@@ -135,6 +137,7 @@ export const EventsFeed: React.FC = () => {
     setThisWeek(false);
     setFollowing(false);
     setInterested(false);
+    setFreeFood(false);
   };
 
   // "Next up" reads the Upcoming list (already loaded on that tab, so no extra request there).
@@ -224,6 +227,11 @@ export const EventsFeed: React.FC = () => {
               label="Interested"
               pressed={interested}
               onToggle={() => setInterested((value) => !value)}
+            />
+            <FilterToggle
+              label="Free food"
+              pressed={freeFood}
+              onToggle={() => setFreeFood((value) => !value)}
             />
           </div>
         </div>

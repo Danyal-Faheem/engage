@@ -88,6 +88,9 @@ export function formatAuditEvent(event: AuditEvent): FormattedAuditEvent {
       summary = eventTitle ? `${base} (${eventTitle})` : base;
       break;
     }
+    case "event.online_link_changed":
+      summary = eventTitle ? `Join link changed (${eventTitle})` : "Join link changed";
+      break;
     case "event.pin_rotated":
       summary = eventTitle ? `Check-in PIN rotated (${eventTitle})` : "Check-in PIN rotated";
       break;

@@ -35,6 +35,7 @@ import { ClubReviewQueuePage } from "./components/manage/ClubReviewQueuePage";
 import { ContentReportQueuePage } from "./components/manage/ContentReportQueuePage";
 import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
+import { EditEventPage } from "./components/manage/EditEventPage";
 import { EventReviewPage } from "./components/manage/EventReviewPage";
 import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
 import { ReportsPage } from "./components/manage/ReportsPage";
@@ -154,6 +155,14 @@ export default function App() {
                   element={
                     <RequireEventManager>
                       <CreateEventPage />
+                    </RequireEventManager>
+                  }
+                />
+                <Route
+                  path="/manage/events/:id/edit"
+                  element={
+                    <RequireEventManager>
+                      <EditEventPage />
                     </RequireEventManager>
                   }
                 />

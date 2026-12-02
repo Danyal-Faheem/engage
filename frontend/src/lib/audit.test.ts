@@ -43,6 +43,20 @@ describe("formatAuditEvent", () => {
     expect(rotated.summary).toBe("Check-in PIN rotated (Robotics Expo)");
   });
 
+  it("names a join link change by its event, and never shows the link", () => {
+    const changed = formatAuditEvent(
+      makeEvent({
+        action: "event.online_link_changed",
+        changes: {
+          title: "Robotics Expo",
+          online_url: ["", "https://meet.example.org/expo"],
+        },
+      }),
+    );
+    expect(changed.summary).toBe("Join link changed (Robotics Expo)");
+    expect(changed.summary).not.toContain("meet.example.org");
+  });
+
   it("names repeating event changes in plain words", () => {
     expect(
       formatAuditEvent(

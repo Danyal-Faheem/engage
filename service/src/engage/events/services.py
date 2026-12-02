@@ -9,13 +9,14 @@ import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import URLValidator
 from django.db import models, transaction
 from django.db.models import Count, Exists, Max, OuterRef, Q, QuerySet, Subquery, Sum
 from django.db.models.functions import Coalesce
@@ -97,6 +98,10 @@ SCHEDULE_OR_PLACE_FIELDS = frozenset({"starts_at", "ends_at", "timezone", "locat
 # Waitlist settings. Editing them does not change what attendees see in the calendar.
 WAITLIST_FIELDS = frozenset({"waitlist_enabled", "waitlist_mode", "offer_hours"})
 WAITLIST_OFFER_BATCH_SIZE = 200
+# Event details for the event page. They never reach the calendar, webhooks or the public API.
+# Only a change to the join link notifies registrants, as a time or place change does.
+DETAIL_FIELDS = frozenset({"online_url", "accessibility_notes", "free_food"})
+ONLINE_URL_MESSAGE = "Use a link that starts with https://."
 _LIVE_STATUSES: tuple[str, ...] = (
     Registration.Status.REGISTERED,
     *Registration.WAITING_STATUSES,
@@ -479,11 +484,13 @@ def deliver_new_event_fanout(payload: dict[str, Any]) -> None:
         )
 
 
-def _notify_event_updated(event: Event) -> None:
-    """Tell active registrants that the time or place of a published event changed.
+def _notify_event_updated(event: Event, reason: Literal["time_or_place", "join_link"]) -> None:
+    """Tell active registrants that a published event's time, place or join link changed.
 
     Args:
         event: The published Event after the change, with its organization loaded.
+        reason: ``time_or_place`` for a new time or place, or ``join_link`` for a new join link.
+            Each reason has its own notice. The link itself never goes out in a notice.
     """
     users = [
         registration.user
@@ -491,16 +498,26 @@ def _notify_event_updated(event: Event) -> None:
             event=event, status=Registration.Status.REGISTERED
         )
     ]
+    if reason == "join_link":
+        title = f"New join link: {event.title}"
+        body = f"{event.title} has a new join link. Check the event page."
+        email_subject = f"{event.title}: new join link"
+        email_body = f"{event.title} ({event.starts_at.isoformat()}) — has a new join link."
+    else:
+        title = f"Time or place changed: {event.title}"
+        body = f"{event.title} has a new time or place. Check the event page for details."
+        email_subject = f"{event.title}: time or place changed"
+        email_body = f"{event.title} ({event.starts_at.isoformat()}) — time or place changed."
     notify_many(
         users,
         NotificationKind.EVENT_UPDATED,
-        title=f"Time or place changed: {event.title}",
-        body=f"{event.title} has a new time or place. Check the event page for details.",
+        title=title,
+        body=body,
         url=f"/events/{event.pk}",
         organization=event.organization,
         event=event,
-        email_subject=f"{event.title}: time or place changed",
-        email_body=f"{event.title} ({event.starts_at.isoformat()}) — time or place changed.",
+        email_subject=email_subject,
+        email_body=email_body,
     )
 
 
@@ -759,10 +776,32 @@ def _check_capacity(event: Event) -> None:
         event: Target Event to check.
 
     Raises:
-        ValidationError: If capacity is below currently registered count.
+        ValidationError: If capacity is below currently registered count, on the capacity field.
     """
     if event.capacity is not None and _active_registration_count(event) > event.capacity:
-        raise ValidationError("Capacity cannot be below active registrations.")
+        raise ValidationError({"capacity": "Capacity cannot be below active registrations."})
+
+
+def _clean_online_url(value: str) -> str:
+    """Strip an event's join link and check that it is an https link, or blank.
+
+    Args:
+        value: The link as sent, which may be blank when the event has no online part.
+
+    Returns:
+        The link without surrounding spaces, or an empty string when there is none.
+
+    Raises:
+        ValidationError: If the link is not an https URL.
+    """
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    try:
+        URLValidator(schemes=["https"])(cleaned)
+    except ValidationError as exc:
+        raise ValidationError({"online_url": ONLINE_URL_MESSAGE}) from exc
+    return cleaned
 
 
 def _lock_event_cover(organization: Organization, asset_id: UUID | None) -> MediaAsset | None:
@@ -873,6 +912,9 @@ def create_event(
     offer_hours: int = 24,
     questions: Sequence[Mapping[str, Any]] = (),
     cover_id: UUID | None = None,
+    online_url: str = "",
+    accessibility_notes: str = "",
+    free_food: bool = False,
 ) -> Event:
     """Create a new event in draft status for an organization.
 
@@ -896,13 +938,16 @@ def create_event(
         offer_hours: Hours a waitlisted person has to claim an offered spot.
         questions: RSVP questions to add, in order. They are saved with the event or not at all.
         cover_id: An event cover uploaded for this club, or None for no cover.
+        online_url: Join link for an online part, https only, or blank.
+        accessibility_notes: Plain-text notes on access, shown on the event page.
+        free_food: Whether food is provided.
 
     Returns:
         Created Event model instance.
 
     Raises:
-        ValidationError: If organization is archived, the initial status is not draft, or the
-            cover is not an event cover uploaded for this club.
+        ValidationError: If organization is archived, the initial status is not draft, the
+            cover is not an event cover uploaded for this club, or the join link is not https.
         PermissionDenied: If actor cannot manage the organization.
     """
     if organization.status != Organization.Status.ACTIVE:
@@ -926,6 +971,9 @@ def create_event(
         ends_at=ends_at,
         timezone=event_timezone if timezone is None else timezone,
         location=location,
+        online_url=_clean_online_url(online_url),
+        accessibility_notes=accessibility_notes,
+        free_food=free_food,
         capacity=capacity,
         waitlist_enabled=waitlist_enabled,
         waitlist_mode=waitlist_mode,
@@ -1017,6 +1065,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
 
     old_status = locked.status
     old_start = locked.starts_at
+    old_online_url = locked.online_url
     requested_status = changes.pop("status", locked.status)
     if requested_status == Event.Status.CANCELLED and not can_manage_organization(
         actor, locked.organization
@@ -1061,6 +1110,13 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
                 schedule_or_place_changed = True
         elif field in WAITLIST_FIELDS:
             setattr(locked, field, value)
+        elif field in DETAIL_FIELDS:
+            if field == "online_url":
+                value = _clean_online_url(value)
+            setattr(locked, field, value)
+    # A new join link is news for registrants, like a new time or place. It does not bump the
+    # calendar sequence, because the calendar never carries the link.
+    join_link_changed = locked.online_url != old_online_url
     locked.full_clean()
     if locked.capacity is not None:
         _check_capacity(locked)
@@ -1082,11 +1138,17 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
             actor, locked, once_per_series=old_status == Event.Status.PENDING_REVIEW
         )
     elif (
-        schedule_or_place_changed
+        (schedule_or_place_changed or join_link_changed)
         and old_status == Event.Status.PUBLISHED
         and locked.status == Event.Status.PUBLISHED
+        # Nobody needs a change notice about an event that has already ended.
+        and locked.ends_at >= timezone.now()
     ):
-        _notify_event_updated(locked)
+        if schedule_or_place_changed:
+            _notify_event_updated(locked, "time_or_place")
+        elif locked.online_url:
+            # Removing the link notifies nobody: there is nothing new to go to.
+            _notify_event_updated(locked, "join_link")
     if locked.status != old_status:
         record(
             "event.status_changed",
@@ -1096,6 +1158,17 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
             changes={
                 "title": locked.title,
                 "status": [old_status, locked.status],
+            },
+        )
+    if join_link_changed:
+        record(
+            "event.online_link_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={
+                "title": locked.title,
+                "online_url": [old_online_url, locked.online_url],
             },
         )
     _announce_event_change(locked, old_status, calendar_changed=calendar_changed)
@@ -3266,19 +3339,22 @@ SERIES_SCOPES: frozenset[str] = frozenset(
     {SERIES_SCOPE_THIS, SERIES_SCOPE_FOLLOWING, SERIES_SCOPE_ALL}
 )
 # Shared details. They change for every date only under the "all" scope.
-SERIES_TEMPLATE_FIELDS = frozenset(
-    {
-        "title",
-        "description",
-        "category",
-        "audience",
-        "location",
-        "capacity",
-        "waitlist_enabled",
-        "waitlist_mode",
-        "offer_hours",
-        "cover_id",
-    }
+SERIES_TEMPLATE_FIELDS = (
+    frozenset(
+        {
+            "title",
+            "description",
+            "category",
+            "audience",
+            "location",
+            "capacity",
+            "waitlist_enabled",
+            "waitlist_mode",
+            "offer_hours",
+            "cover_id",
+        }
+    )
+    | DETAIL_FIELDS
 )
 # The worker creates new dates once fewer than this many days of dates are left.
 SERIES_HORIZON_LEAD = timedelta(days=14)
@@ -3392,6 +3468,9 @@ def _new_occurrence(series: EventSeries, instant: datetime) -> Event:
         ends_at=instant + series.duration,
         timezone=series.timezone,
         location=series.location,
+        online_url=series.online_url,
+        accessibility_notes=series.accessibility_notes,
+        free_food=series.free_food,
         capacity=series.capacity,
         waitlist_enabled=series.waitlist_enabled,
         waitlist_mode=series.waitlist_mode,
@@ -3637,6 +3716,9 @@ def create_event_series(
     waitlist_mode: str = Event.WaitlistMode.AUTO,
     offer_hours: int = 24,
     cover_id: UUID | None = None,
+    online_url: str = "",
+    accessibility_notes: str = "",
+    free_food: bool = False,
 ) -> EventSeries:
     """Create a repeating event: a series and its first dates, as drafts.
 
@@ -3657,6 +3739,9 @@ def create_event_series(
         waitlist_mode: ``auto`` or ``offer`` for seats that open.
         offer_hours: Hours to claim an offered seat.
         cover_id: Shared event cover uploaded for this club, or None. Every date takes it.
+        online_url: Shared join link, https only, or blank. Every date takes it.
+        accessibility_notes: Shared plain-text notes on access.
+        free_food: Shared flag for food. Every date takes it.
 
     Returns:
         The new EventSeries, with its dates created.
@@ -3664,7 +3749,7 @@ def create_event_series(
     Raises:
         PermissionDenied: If the actor cannot manage the organization.
         ValidationError: If the organization is archived, the rule, times or zone are unusable,
-            or the cover is not an event cover uploaded for this club.
+            the cover is not an event cover uploaded for this club, or the join link is not https.
     """
     if organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations cannot create events.")
@@ -3695,6 +3780,9 @@ def create_event_series(
         category=category,
         audience=_audience_for(organization, audience),
         location=location,
+        online_url=_clean_online_url(online_url),
+        accessibility_notes=accessibility_notes,
+        free_food=free_food,
         capacity=capacity,
         waitlist_enabled=waitlist_enabled,
         waitlist_mode=waitlist_mode,
@@ -3888,7 +3976,12 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
         raise ValidationError(
             {name: "Only the shared details change for all events." for name in unknown}
         )
+    # The manager check comes first, so a non-manager is refused with 403 whatever the link says.
     locked = _lock_series(actor, series.pk, active=True)
+    old_online_url = locked.online_url
+    if "online_url" in changes:
+        # The series row is saved directly, and with no upcoming dates nothing else checks the link.
+        changes["online_url"] = _clean_online_url(changes["online_url"])
     cover_given = "cover_id" in changes
     cover_id: UUID | None = changes.pop("cover_id", None)
     date_changes: dict[str, Any] = dict(changes)
@@ -3926,6 +4019,19 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
             updated += 1
     # Once every date has moved, the old series image stays in use only if a date still has it.
     _orphan_if_unused(replaced_cover_id)
+    if locked.online_url != old_online_url:
+        # Each date that moved has its own row from update_event. This one records the shared
+        # link on the series itself, which still changes when no upcoming date is left.
+        record(
+            "event.online_link_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={
+                "title": locked.title,
+                "online_url": [old_online_url, locked.online_url],
+            },
+        )
     if cover_given:
         changes["cover_id"] = cover_id
     _record_series(
@@ -4040,6 +4146,9 @@ def split_event_series(
         category=locked.category,
         audience=locked.audience,
         location=locked.location,
+        online_url=locked.online_url,
+        accessibility_notes=locked.accessibility_notes,
+        free_food=locked.free_food,
         capacity=locked.capacity,
         waitlist_enabled=locked.waitlist_enabled,
         waitlist_mode=locked.waitlist_mode,

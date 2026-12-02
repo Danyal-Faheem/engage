@@ -40,6 +40,7 @@ import type {
   EventReviewRequest,
   EventSeries,
   EventSeriesScope,
+  EventSeriesUpdate,
   EventSeriesWrite,
   EventUpdate,
   EventWrite,
@@ -824,6 +825,30 @@ export const api = {
       return request<EventSeries>(`/api/v1/event-series/${id}/cancel/?${params.toString()}`, {
         method: "POST",
       });
+    },
+
+    /**
+     * Changes one date of a repeating event (`scope` "this", with `occurrenceId` the date), or the
+     * shared details of every upcoming date (`scope` "all"). Only the hosting club's officers may.
+     *
+     * @param id - Series UUID.
+     * @param scope - "this" for one date, "all" for every upcoming date.
+     * @param occurrenceId - The date's event UUID, for "this"; null for "all".
+     * @param data - The fields to change, as the scope accepts them.
+     * @returns The date for "this", or the series for "all".
+     */
+    update: async (
+      id: string,
+      scope: "this" | "all",
+      occurrenceId: string | null,
+      data: EventSeriesUpdate,
+    ): Promise<CampusEvent | EventSeries> => {
+      const params = new URLSearchParams({ scope });
+      if (occurrenceId) params.set("occurrence", occurrenceId);
+      return request<CampusEvent | EventSeries>(
+        `/api/v1/event-series/${id}/?${params.toString()}`,
+        { method: "PATCH", body: JSON.stringify(data) },
+      );
     },
   },
 

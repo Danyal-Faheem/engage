@@ -38,7 +38,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
 ### For students
 
-- **Find and join events.** Browse and search upcoming events, RSVP, and follow clubs. A full event takes a waitlist, and each person sees their place in line. Every event has an `.ics` download, and each learner can have a personal calendar feed that can be turned off.
+- **Find and join events.** Browse and search upcoming events, filter by free food, RSVP, and follow clubs. After you RSVP to an online event, its page shows a join link, and every event can show accessibility notes. A full event takes a waitlist, and each person sees their place in line. Every event has an `.ics` download, and each learner can have a personal calendar feed that can be turned off.
 
   ![Events list on a 375-pixel phone in the light theme, showing the Next up banner, filters and the first events of the list, one marked Checked in](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme for a full event, with the Join waitlist button](docs/images/event-detail-phone-375-light.png)
 
@@ -60,6 +60,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
   ![Animated: the officer's Present screen shows a room code and a countdown, then a student's phone opens the check-in page, taps Check in and sees "You're checked in." 640 by 520 pixels, light theme](docs/images/checkin.gif)
 
 - **Manage members and the roster.** Members request to join, and officers approve or decline. Officers see the roster and the waitlist, check people in by hand, and can ask RSVP questions and waiver agreements.
+- **Edit and duplicate events.** Change an event's title, time, place, capacity or details after it is created, or copy it onto its next date as a new draft. People who RSVP'd get a notice when the time or place changes.
 - **Post updates to members.** Club announcements go to all members or to officers only.
 - **Hand over the role.** Officer positions have terms and handover notes. Past officer seats stay on the involvement record.
 
