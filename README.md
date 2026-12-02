@@ -51,6 +51,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
   ![Involvement record on a 1280-pixel screen in the light theme, listing a badge and a learner's clubs and officer seats by term](docs/images/involvement-record-1280-light.png)
 
 - **Get reminders and updates.** Learners get an inbox, email, reminders 24 hours and 1 hour before an event, and web push on up to ten devices once the VAPID keys are set. Emails about registrations, cancellations, waitlists and event reviews cannot be turned off.
+- **What's on this week.** See what's happening this week on the Clubs page, with pictures, and how many spots are left.
 - **Use it like an app.** The web app installs to a home screen. Only the app shell is kept offline. Event lists and check-in passes are never stored on the device.
 
 ### For club officers
@@ -59,6 +60,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
   ![Animated: the officer's Present screen shows a room code and a countdown, then a student's phone opens the check-in page, taps Check in and sees "You're checked in." 640 by 520 pixels, light theme](docs/images/checkin.gif)
 
+- **Print a poster for an event.** Its QR code opens the event page, never the check-in code.
 - **Manage members and the roster.** Members request to join, and officers approve or decline. Officers see the roster and the waitlist, check people in by hand, and can ask RSVP questions and waiver agreements.
 - **Post updates to members.** Club announcements go to all members or to officers only.
 - **Hand over the role.** Officer positions have terms and handover notes. Past officer seats stay on the involvement record.
@@ -76,6 +78,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
   ![Engage course space opened from the Open edX demo course on a 1280-pixel screen in the light theme, showing the course card and the message "No clubs are linked to this course yet."](docs/images/openedx-launch-1280-light.png)
 
+- **Link previews.** Optional link previews for public events and clubs (`ENGAGE_LINK_PREVIEWS`), off by default. See [privacy](docs/privacy.md), section 7.1.
 - **Issue API tokens and webhooks.** Read-only tokens and signed webhooks cover public campus events and listed clubs. Webhook signatures use HMAC-SHA256.
 - **Sign in with the institution's accounts.** Learners can sign in with an institutional OIDC or SAML 2.0 identity provider. That is tested so far only against a built-in test IdP. Moodle sign-in uses the `local_oauth2` plugin, or Moodle's core OAuth 2 server on a new Moodle 5.3+ site. See [Moodle](docs/lms/moodle.md#sign-in-options).
 

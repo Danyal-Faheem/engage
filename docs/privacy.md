@@ -221,6 +221,17 @@ Engage supports both self-service personal data export/deletion and operator era
 - **My Involvement** has a "Your courses" section. Its "Course data Engage holds" disclosure says Engage keeps the LMS username, the enrolment role and the group memberships, and does not keep email, name, grades or progress. It shows the last sync date. It does not mention the numeric LMS account ID or the link to the Engage account, which Engage also stores. Put both in your own user notice.
 - **The recommendation opt-out** is the switch "Count me in course recommendations" in the same section. It sets `share_course_signals`, which defaults to on. Turning it off removes the user from other people's peer counts from the next request. It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's recommendation rail is shown whenever the API returns clubs, so the switch does not hide it either. It does not change course-space membership or the course data the user sees. The code does not hide the rail after opt-out, and the e2e suite does not test that.
 
+### 7.1 Link previews
+
+With `ENGAGE_LINK_PREVIEWS` on, an event page and a club page carry Open Graph tags, so a chat app or a search engine can show a card when someone pastes the link. The setting is off by default, and the demo turns it on.
+
+- **Public events and clubs.** The card shows the event's title, its date and time in the event's own time zone, the club's name and a picture. A club card shows the club's tagline, or "A club on {brand}" when the club has none. The picture is the event's cover, else the club's cover, else the club's logo. Only what an anonymous visitor can already see gets a full card: a published campus event of a listed, active club, or a listed, active club.
+- **Members-only events.** The card is neutral: "Members-only event" and "Sign in to Engage to see this event." It has no title, date, club or picture.
+- **Everything else gets no tags,** and the page is served as it is: drafts, cancelled events, events and clubs that are unlisted or archived, and unknown links.
+- **Never shown:** the location, the description, the attendee or RSVP counts, the online link, the check-in code, and the names of officers or attendees.
+
+A course-context link, such as `/c/<context>/events/<id>`, gets the same card, and its `og:url` carries the context identifier. The picture and the link need `ENGAGE_PUBLIC_BASE_URL`; without it the card has a title but no picture or link. Anyone who opens a public event or club page can read these tags, so turn the setting on only where public listings are acceptable, as with `ENGAGE_PUBLIC_CALENDAR`.
+
 ## 8. Recommendations and minimum group size
 
 - **Threshold:** a club is recommended only when at least `ENGAGE_RECOMMENDATION_MIN_PEERS` peers (3 by default) are active members of it.
