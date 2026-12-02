@@ -53,6 +53,14 @@ class Event(models.Model):
         on_delete=models.PROTECT,
         related_name="events",
     )
+    # An uploaded image of the hosting club. The event page and its list rows show it.
+    cover = models.ForeignKey(
+        "media.MediaAsset",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True)
     category = models.CharField(
@@ -128,6 +136,17 @@ class Event(models.Model):
         """Return the event title."""
         return self.title
 
+    @property
+    def cover_url(self) -> str | None:
+        """Return the URL of the event's cover image.
+
+        Returns:
+            The ``/media/`` (or storage) URL of the cover, or None when the event has no cover.
+        """
+        if self.cover_id is None:
+            return None
+        return self.cover.url if self.cover is not None else None
+
     def clean(self) -> None:
         """Validate start, end, and timezone integrity.
 
@@ -169,6 +188,14 @@ class EventSeries(models.Model):
         "organizations.Organization",
         on_delete=models.PROTECT,
         related_name="event_series",
+    )
+    # Shared by every date: a date made from the series takes this cover.
+    cover = models.ForeignKey(
+        "media.MediaAsset",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
     )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -21,6 +21,7 @@ class MediaAsset(models.Model):
 
         ORG_LOGO = "org_logo", "Organization logo"
         ORG_COVER = "org_cover", "Organization cover"
+        EVENT_COVER = "event_cover", "Event cover"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=32, choices=Kind.choices)

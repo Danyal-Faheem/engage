@@ -100,6 +100,8 @@ class EventAdmin(ServiceErrorAdminMixin):
         "series",
         "series_original_start",
         "series_detached",
+        # Covers are attached through the API, which checks they belong to the hosting club.
+        "cover",
         "created_at",
         "updated_at",
     )
@@ -341,6 +343,7 @@ class EventSeriesAdmin(admin.ModelAdmin):
     readonly_fields = (
         "id",
         "organization",
+        "cover",
         "created_by",
         "rrule",
         "timezone",

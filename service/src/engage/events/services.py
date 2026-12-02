@@ -31,6 +31,7 @@ from engage.jobs.services import enqueue
 from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
+from engage.media.models import MediaAsset
 from engage.notifications.models import Notification, NotificationKind, ReminderDispatch
 from engage.notifications.services import notify, notify_many, notify_queryset
 from engage.organizations.models import Follow, Membership, Organization
@@ -763,6 +764,75 @@ def _check_capacity(event: Event) -> None:
         raise ValidationError("Capacity cannot be below active registrations.")
 
 
+def _lock_event_cover(organization: Organization, asset_id: UUID | None) -> MediaAsset | None:
+    """Lock an uploaded event cover of the hosting club, ready to attach.
+
+    The asset must be an event cover uploaded for this club, so an image of one club cannot be
+    used by another. Attaching it clears any orphan mark, so the purge keeps it.
+
+    Args:
+        organization: The hosting club.
+        asset_id: The asset to attach, or None for no cover.
+
+    Returns:
+        The locked asset, or None when no cover is wanted.
+
+    Raises:
+        ValidationError: If the asset is not an event cover uploaded for this club.
+    """
+    if asset_id is None:
+        return None
+    asset = (
+        MediaAsset.objects.select_for_update()
+        .filter(pk=asset_id, organization=organization, kind=MediaAsset.Kind.EVENT_COVER)
+        .first()
+    )
+    if asset is None:
+        raise ValidationError({"cover_id": "Choose an image uploaded for this club."})
+    if asset.orphaned_at is not None:
+        asset.orphaned_at = None
+        asset.save(update_fields=["orphaned_at"])
+    return asset
+
+
+def _change_event_cover(actor: User, locked: Event, asset_id: UUID | None) -> None:
+    """Attach or remove an event's cover, marking the replaced image as orphaned.
+
+    The purge deletes an orphaned image 30 days later, unless something still uses it. The caller
+    holds the event's row lock.
+
+    Args:
+        actor: Acting user, recorded in the audit event.
+        locked: The locked event, whose organization is loaded.
+        asset_id: The cover to attach, or None to remove the current one.
+
+    Raises:
+        PermissionDenied: If the actor cannot manage the hosting club's images.
+        ValidationError: If the asset is not an event cover uploaded for this club.
+    """
+    if not can_manage_organization(actor, locked.organization):
+        raise PermissionDenied("Only the hosting club's officers can change this event's image.")
+    old_id = locked.cover_id
+    if asset_id == old_id:
+        return
+    new_asset = _lock_event_cover(locked.organization, asset_id)
+    if old_id is not None:
+        MediaAsset.objects.filter(pk=old_id).update(orphaned_at=timezone.now())
+    locked.cover = new_asset
+    record(
+        "event.image_changed",
+        locked,
+        actor=actor,
+        organization=locked.organization,
+        changes={
+            "cover_id": [
+                str(old_id) if old_id else None,
+                str(asset_id) if asset_id else None,
+            ]
+        },
+    )
+
+
 @transaction.atomic
 def create_event(
     actor: User,
@@ -783,6 +853,7 @@ def create_event(
     waitlist_mode: str = Event.WaitlistMode.AUTO,
     offer_hours: int = 24,
     questions: Sequence[Mapping[str, Any]] = (),
+    cover_id: UUID | None = None,
 ) -> Event:
     """Create a new event in draft status for an organization.
 
@@ -805,12 +876,14 @@ def create_event(
         waitlist_mode: ``auto`` or ``offer`` for seats that open up.
         offer_hours: Hours a waitlisted person has to claim an offered spot.
         questions: RSVP questions to add, in order. They are saved with the event or not at all.
+        cover_id: An event cover uploaded for this club, or None for no cover.
 
     Returns:
         Created Event model instance.
 
     Raises:
-        ValidationError: If organization is archived or initial status is not draft.
+        ValidationError: If organization is archived, the initial status is not draft, or the
+            cover is not an event cover uploaded for this club.
         PermissionDenied: If actor cannot manage the organization.
     """
     if organization.status != Organization.Status.ACTIVE:
@@ -820,8 +893,10 @@ def create_event(
     audience = _audience_for(organization, audience)
     if status != Event.Status.DRAFT:
         raise ValidationError("New events must start as drafts.")
+    cover = _lock_event_cover(organization, cover_id)
     event = Event(
         organization=organization,
+        cover=cover,
         creator=actor,
         title=title,
         description=description,
@@ -901,20 +976,24 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     Args:
         actor: Acting user.
         event: Target Event to modify.
-        **changes: Keyword arguments of fields to update.
+        **changes: Keyword arguments of fields to update. ``cover_id`` attaches an uploaded event
+            cover of the hosting club, or removes it when None; only the hosting club may change it.
 
     Returns:
         Updated Event model instance.
 
     Raises:
-        PermissionDenied: If actor lacks management rights.
-        ValidationError: If event is cancelled, organization is archived, or capacity negative.
+        PermissionDenied: If actor lacks management rights, or may not change the cover.
+        ValidationError: If event is cancelled, organization is archived, capacity negative, or
+            the cover is not an event cover uploaded for the hosting club.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_manage_event(actor, locked):
         raise PermissionDenied("You cannot edit this event.")
     if locked.status == Event.Status.CANCELLED:
         raise ValidationError("Cancelled events are immutable.")
+    if "cover_id" in changes:
+        _change_event_cover(actor, locked, changes.pop("cover_id"))
 
     old_status = locked.status
     old_start = locked.starts_at
@@ -3177,6 +3256,7 @@ SERIES_TEMPLATE_FIELDS = frozenset(
         "waitlist_enabled",
         "waitlist_mode",
         "offer_hours",
+        "cover_id",
     }
 )
 # The worker creates new dates once fewer than this many days of dates are left.
@@ -3297,6 +3377,7 @@ def _new_occurrence(series: EventSeries, instant: datetime) -> Event:
         offer_hours=series.offer_hours,
         checkin_pin=_seal_checkin_value(_new_checkin_pin()),
         checkin_secret=_seal_checkin_value(_new_checkin_secret()),
+        cover_id=series.cover_id,
         series=series,
         series_original_start=instant,
     )
@@ -3517,6 +3598,7 @@ def create_event_series(
     waitlist_enabled: bool = False,
     waitlist_mode: str = Event.WaitlistMode.AUTO,
     offer_hours: int = 24,
+    cover_id: UUID | None = None,
 ) -> EventSeries:
     """Create a repeating event: a series and its first dates, as drafts.
 
@@ -3536,13 +3618,15 @@ def create_event_series(
         waitlist_enabled: Whether a full date takes a waitlist.
         waitlist_mode: ``auto`` or ``offer`` for seats that open.
         offer_hours: Hours to claim an offered seat.
+        cover_id: Shared event cover uploaded for this club, or None. Every date takes it.
 
     Returns:
         The new EventSeries, with its dates created.
 
     Raises:
         PermissionDenied: If the actor cannot manage the organization.
-        ValidationError: If the organization is archived, or the rule, times or zone are unusable.
+        ValidationError: If the organization is archived, the rule, times or zone are unusable,
+            or the cover is not an event cover uploaded for this club.
     """
     if organization.status != Organization.Status.ACTIVE:
         raise ValidationError("Archived organizations cannot create events.")
@@ -3559,8 +3643,10 @@ def create_event_series(
         check_start(parsed, to_local(starts_at, zone))
     except RecurrenceError as exc:
         raise ValidationError({"rrule": str(exc)}) from exc
+    cover = _lock_event_cover(organization, cover_id)
     series = EventSeries(
         organization=organization,
+        cover=cover,
         created_by=actor,
         rrule=str(parsed),
         timezone=event_timezone,
@@ -3765,6 +3851,14 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
             {name: "Only the shared details change for all events." for name in unknown}
         )
     locked = _lock_series(actor, series.pk, active=True)
+    # The cover is checked here, before any date is touched, so a bad id changes nothing.
+    cover_given = "cover_id" in changes
+    cover_id: UUID | None = changes.pop("cover_id", None)
+    if cover_given and cover_id != locked.cover_id:
+        new_cover = _lock_event_cover(locked.organization, cover_id)
+        if locked.cover_id is not None:
+            MediaAsset.objects.filter(pk=locked.cover_id).update(orphaned_at=timezone.now())
+        locked.cover = new_cover
     widening = (
         locked.published_at is not None
         and locked.audience == Event.Audience.MEMBER
@@ -3779,15 +3873,20 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
     locked.full_clean()
     locked.save()
     updated = 0
-    if changes:
+    date_changes: dict[str, Any] = dict(changes)
+    if cover_given:
+        date_changes["cover_id"] = cover_id
+    if date_changes:
         now = timezone.now()
         dates = Event.objects.filter(
             series=locked, series_detached=False, starts_at__gt=now
         ).exclude(status=Event.Status.CANCELLED)
         _lock_dates(dates)
         for row in dates.order_by("starts_at", "pk"):
-            update_event(actor, row, **changes)
+            update_event(actor, row, **date_changes)
             updated += 1
+    if cover_given:
+        changes["cover_id"] = cover_id
     _record_series(
         "event_series.updated",
         locked,
@@ -3889,6 +3988,7 @@ def split_event_series(
 
     new_series = EventSeries(
         organization=locked.organization,
+        cover_id=locked.cover_id,
         created_by=actor,
         rrule=str(new_rule),
         timezone=new_zone_name,

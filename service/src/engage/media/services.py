@@ -25,6 +25,7 @@ from PIL import Image, ImageOps, features
 from engage.accounts.models import User
 from engage.audit.services import record
 from engage.badges.models import BadgeClass
+from engage.events.models import Event, EventSeries
 from engage.organizations.models import Organization
 from engage.organizations.services import can_manage_organization
 
@@ -342,7 +343,7 @@ def _purge_one(pk: uuid.UUID, cutoff: datetime) -> int:
 
 
 def purge_unreferenced_media(*, now: datetime, dry_run: bool = False) -> int:
-    """Delete assets that no organization or badge uses and that have been orphaned for 30 days.
+    """Delete assets that no club, event, series or badge uses and that were orphaned 30 days ago.
 
     An asset that was never attached expires 30 days after upload. Each candidate is locked and
     checked again before deletion, so an attach that wins the race keeps its asset.
@@ -364,6 +365,8 @@ def purge_unreferenced_media(*, now: datetime, dry_run: bool = False) -> int:
                 Organization.objects.filter(Q(logo_id=OuterRef("pk")) | Q(cover_id=OuterRef("pk")))
             )
         )
+        .filter(~Exists(Event.objects.filter(cover_id=OuterRef("pk"))))
+        .filter(~Exists(EventSeries.objects.filter(cover_id=OuterRef("pk"))))
         .filter(~Exists(BadgeClass.objects.filter(image_id=OuterRef("pk"))))
     )
     if dry_run:
