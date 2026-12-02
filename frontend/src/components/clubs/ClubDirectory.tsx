@@ -16,6 +16,7 @@ import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
+import { HappeningSoon } from "../events/HappeningSoon";
 import { ClubRow } from "./ClubRow";
 import { CourseRecommendations } from "./CourseRecommendations";
 
@@ -61,6 +62,8 @@ export const ClubDirectory: React.FC = () => {
           </Link>
         )}
       </div>
+
+      {!contextId && !search.trim() && selectedCategory === "all" && <HappeningSoon />}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <search className="block w-full sm:max-w-sm">
