@@ -14,7 +14,7 @@ import type {
 } from "../types";
 import { hasEventStarted } from "./eventList";
 import type { QuestionDraft } from "./eventQuestions";
-import { toWallClockInput, zonedWallClockToIso } from "./eventTime";
+import { listTimeZones, toWallClockInput, zonedWallClockToIso } from "./eventTime";
 import type { RepeatFrequency } from "./recurrence";
 import {
   DEFAULT_OFFER_HOURS,
@@ -423,4 +423,18 @@ export function canOfferEventEdit(
 ): boolean {
   if (event.can_manage !== true || event.status === "cancelled") return false;
   return !event.series || event.is_host_manager === true;
+}
+
+/**
+ * The zones a time zone select offers: every supported zone, plus each given zone the runtime does
+ * not list. Pass the event's saved zone and its current choice, so editing an event never drops
+ * its own zone from the select, even after the officer picks another one.
+ *
+ * @param zones - IANA zone names to keep in the list; blank names are ignored.
+ * @returns Unique zone names in alphabetical order.
+ */
+export function timeZoneOptions(...zones: string[]): string[] {
+  const listed = listTimeZones();
+  const extra = zones.filter((zone) => zone !== "" && !listed.includes(zone));
+  return [...new Set([...listed, ...extra])].sort();
 }

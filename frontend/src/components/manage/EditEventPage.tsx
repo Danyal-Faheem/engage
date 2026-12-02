@@ -272,6 +272,7 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
               messageFor={messageFor}
               timesDisabled={timesDisabled}
               changeHint={changeHint}
+              savedTimeZone={event.timezone}
             />
           </FormSection>
 

@@ -6,8 +6,7 @@
 
 import type React from "react";
 import { useMemo } from "react";
-import type { EventFormKey, EventFormValues } from "../../lib/eventForm";
-import { listTimeZones } from "../../lib/eventTime";
+import { type EventFormKey, type EventFormValues, timeZoneOptions } from "../../lib/eventForm";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
 import { MAX_OFFER_HOURS, type WaitlistChoice } from "../../lib/waitlist";
 import type { EventAudience, EventCategory } from "../../types";
@@ -35,6 +34,8 @@ export interface EventScheduleFieldsProps extends EventFieldGroupProps {
   timesDisabled?: boolean;
   /** A note under Starts and Location, such as the RSVP notice a time or place change sends. */
   changeHint?: string;
+  /** The event's saved time zone, kept in the select even after another zone is picked. */
+  savedTimeZone?: string;
 }
 
 /** Field key, control id and label for the error summary, in form order. */
@@ -210,8 +211,13 @@ export const EventScheduleFields: React.FC<EventScheduleFieldsProps> = ({
   messageFor,
   timesDisabled = false,
   changeHint,
+  savedTimeZone,
 }) => {
-  const zones = useMemo(() => listTimeZones(), []);
+  // The saved zone and the current choice both stay in the list, even when the runtime lacks them.
+  const zones = useMemo(
+    () => timeZoneOptions(savedTimeZone ?? "", values.timezone),
+    [savedTimeZone, values.timezone],
+  );
   return (
     <>
       <FormField

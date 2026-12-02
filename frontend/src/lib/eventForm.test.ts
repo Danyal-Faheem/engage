@@ -20,6 +20,7 @@ import {
   STARTED_DATE_REASON,
   scheduleProblems,
   singleDateReason,
+  timeZoneOptions,
 } from "./eventForm";
 import { toWallClockInput } from "./eventTime";
 
@@ -366,6 +367,30 @@ describe("canOfferEventEdit", () => {
   it("offers nothing to people who cannot manage the event, or for a cancelled event", () => {
     expect(canOfferEventEdit({ can_manage: false, status: "published", series: null })).toBe(false);
     expect(canOfferEventEdit({ ...host, status: "cancelled", series: null })).toBe(false);
+  });
+});
+
+describe("timeZoneOptions", () => {
+  it("keeps the event's own zone in the list when the runtime does not supply it", () => {
+    const zones = timeZoneOptions("Example/Harbour");
+
+    expect(zones).toContain("Example/Harbour");
+    expect(zones).toContain("UTC");
+    expect(new Set(zones).size).toBe(zones.length);
+    expect([...zones].sort()).toEqual(zones);
+  });
+
+  it("returns the supported zones unchanged for an event zone that is already listed", () => {
+    expect(timeZoneOptions("UTC")).toEqual(timeZoneOptions(""));
+    expect(timeZoneOptions("Asia/Tokyo")).toContain("Asia/Tokyo");
+    expect(timeZoneOptions("")).not.toContain("");
+  });
+
+  it("keeps the saved zone in the list after the officer picks another zone", () => {
+    const zones = timeZoneOptions("Example/Harbour", "Asia/Tokyo");
+
+    expect(zones).toContain("Example/Harbour");
+    expect(zones).toContain("Asia/Tokyo");
   });
 });
 
