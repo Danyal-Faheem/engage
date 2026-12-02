@@ -221,6 +221,10 @@ Engage supports both self-service personal data export/deletion and operator era
 - **My Involvement** has a "Your courses" section. Its "Course data Engage holds" disclosure says Engage keeps the LMS username, the enrolment role and the group memberships, and does not keep email, name, grades or progress. It shows the last sync date. It does not mention the numeric LMS account ID or the link to the Engage account, which Engage also stores. Put both in your own user notice.
 - **The recommendation opt-out** is the switch "Count me in course recommendations" in the same section. It sets `share_course_signals`, which defaults to on. Turning it off removes the user from other people's peer counts from the next request. It does not hide the user's own recommendations. The API does not check the flag for the viewer, and the club directory's recommendation rail is shown whenever the API returns clubs, so the switch does not hide it either. It does not change course-space membership or the course data the user sees. The code does not hide the rail after opt-out, and the e2e suite does not test that.
 
+### 7.1 Event online links
+
+An event can have a join link for an online or hybrid part (`Event.online_url`, https only). Only people registered for the event (RSVP) and the event's managers receive the link itself, on the event page. Anyone else who can see the event is told only that a link exists, and that it is shared after an RSVP. Waitlisted and offered people get no link until they are registered. The link never appears in event lists, the public API or its API tokens, `.ics` files and calendar feeds, webhook deliveries, notifications or emails. A change to the link notifies registrants, as a time or place change does, and that notice does not include the link. The link belongs to the event rather than to a person, so it is not part of the personal data export or erasure in sections 5 and 6.
+
 ## 8. Recommendations and minimum group size
 
 - **Threshold:** a club is recommended only when at least `ENGAGE_RECOMMENDATION_MIN_PEERS` peers (3 by default) are active members of it.
