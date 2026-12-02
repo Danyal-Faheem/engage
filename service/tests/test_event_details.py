@@ -7,18 +7,23 @@ registrants, the way a time or place change does, and never changes the calendar
 
 from __future__ import annotations
 
+import io
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
+from PIL import Image
+from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.events import services as event_services
 from engage.events.calendar import events_calendar
-from engage.events.models import Event, EventSeries
+from engage.events.models import Event, EventSeries, Registration
 from engage.events.services import (
+    add_co_host,
     create_event,
     create_event_series,
     publish_event,
@@ -28,9 +33,13 @@ from engage.events.services import (
     update_event_series_occurrence,
     update_event_series_template,
 )
+from engage.integrations.models import ApiScope
+from engage.integrations.services import issue_api_token
 from engage.jobs.services import run_pending_jobs
+from engage.media.models import MediaAsset
+from engage.media.services import upload_media
 from engage.notifications.models import Notification, NotificationKind, OutboundEmail
-from engage.organizations.models import Organization
+from engage.organizations.models import Membership, Organization
 from engage.organizations.services import create_organization
 
 pytestmark = pytest.mark.django_db
@@ -68,11 +77,11 @@ def learner(db: None) -> User:
     return User.objects.create_user(email="details-learner@example.edu")
 
 
-def _published(staff: User, club: Organization, **extra: Any) -> Event:
+def _published(staff: User, club: Organization, *, title: str = "Mixer", **extra: Any) -> Event:
     """Create and publish an event three days from now."""
     start = timezone.now() + timedelta(days=3)
     event = create_event(
-        staff, club, title="Mixer", starts_at=start, ends_at=start + timedelta(hours=1), **extra
+        staff, club, title=title, starts_at=start, ends_at=start + timedelta(hours=1), **extra
     )
     published = publish_event(staff, event)
     run_pending_jobs()
@@ -117,9 +126,7 @@ def test_a_link_that_is_not_https_is_refused_on_the_online_url_field(
 ) -> None:
     with pytest.raises(ValidationError) as refused:
         create_event(staff, club, title="Talk", starts_at=START, ends_at=END, online_url=bad_link)
-    assert refused.value.message_dict == {
-        "online_url": ["Use a link that starts with https://."]
-    }
+    assert refused.value.message_dict == {"online_url": ["Use a link that starts with https://."]}
     assert not Event.objects.filter(title="Talk").exists()
 
 
@@ -315,11 +322,253 @@ def test_lowering_capacity_below_registrations_names_the_capacity_field(
 ) -> None:
     event = _published(staff, club)
     for index in range(2):
-        register_for_event(
-            event, User.objects.create_user(email=f"capacity-{index}@example.edu")
-        )
+        register_for_event(event, User.objects.create_user(email=f"capacity-{index}@example.edu"))
     with pytest.raises(ValidationError) as refused:
         update_event(staff, event, capacity=1)
     assert refused.value.message_dict == {
         "capacity": ["Capacity cannot be below active registrations."]
     }
+
+
+# --- API -----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def officer(club: Organization) -> User:
+    """An active officer of the hosting club."""
+    user = User.objects.create_user(email="details-officer@example.edu")
+    Membership.objects.create(
+        organization=club,
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    return user
+
+
+@pytest.fixture
+def other_club(staff: User) -> Organization:
+    """A second active club, which may co-host the event."""
+    return create_organization(staff, slug="details-other", name="Details Other")
+
+
+@pytest.fixture
+def co_host_officer(other_club: Organization) -> User:
+    """An active officer of the co-hosting club only."""
+    user = User.objects.create_user(email="details-co-host@example.edu")
+    Membership.objects.create(
+        organization=other_club,
+        user=user,
+        state=Membership.State.ACTIVE,
+        role=Membership.Role.OFFICER,
+    )
+    return user
+
+
+@pytest.fixture
+def media_root(settings: Any, tmp_path: Any) -> Any:
+    """Store uploads in a temporary directory instead of the checkout."""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    return tmp_path / "media"
+
+
+def _client(user: User) -> APIClient:
+    """Return an API client signed in as ``user``."""
+    client = APIClient()
+    client.force_authenticate(user=user)
+    return client
+
+
+def _cover(actor: User, club: Organization) -> MediaAsset:
+    """Upload an event cover for the club through the same service the API uses."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (1600, 900), (30, 90, 160)).save(buffer, format="PNG")
+    return upload_media(
+        actor,
+        club,
+        kind=MediaAsset.Kind.EVENT_COVER,
+        upload=SimpleUploadedFile("cover.png", buffer.getvalue(), content_type="image/png"),
+        alt_text="",
+    )
+
+
+def test_an_officer_patches_the_details_and_a_bad_link_is_a_field_error(
+    staff: User, club: Organization, officer: User
+) -> None:
+    event = _published(staff, club)
+    client = _client(officer)
+
+    saved = client.patch(
+        f"/api/v1/events/{event.pk}/",
+        {"online_url": LINK, "accessibility_notes": "Live captions.", "free_food": True},
+        format="json",
+    )
+
+    assert saved.status_code == 200
+    body = saved.json()
+    assert body["online_url"] == LINK
+    assert body["has_online_link"] is True
+    assert body["accessibility_notes"] == "Live captions."
+    assert body["free_food"] is True
+    refused = client.patch(
+        f"/api/v1/events/{event.pk}/",
+        {"online_url": "http://insecure.example.org/"},
+        format="json",
+    )
+    assert refused.status_code == 400
+    assert refused.json() == {"online_url": ["Use a link that starts with https://."]}
+    event.refresh_from_db()
+    assert event.online_url == LINK
+
+
+def test_the_link_shows_only_to_registered_people_and_the_events_managers(
+    staff: User,
+    club: Organization,
+    officer: User,
+    co_host_officer: User,
+    other_club: Organization,
+    learner: User,
+) -> None:
+    event = _published(staff, club, online_url=LINK, capacity=2, waitlist_enabled=True)
+    add_co_host(officer, event, other_club)
+    registered = User.objects.create_user(email="details-registered@example.edu")
+    filler = User.objects.create_user(email="details-filler@example.edu")
+    waiting = User.objects.create_user(email="details-waiting@example.edu")
+    register_for_event(event, registered)
+    register_for_event(event, filler)
+    waitlisted = register_for_event(event, waiting)
+    assert waitlisted.status == Registration.Status.WAITLISTED
+    url = f"/api/v1/events/{event.pk}/"
+
+    anonymous = APIClient().get(url)
+    assert anonymous.status_code in (401, 403)
+    assert LINK.encode() not in anonymous.content
+    assert _client(learner).get(url).json()["online_url"] is None
+    assert _client(learner).get(url).json()["has_online_link"] is True
+    assert _client(waiting).get(url).json()["online_url"] is None
+    assert _client(registered).get(url).json()["online_url"] == LINK
+    assert _client(officer).get(url).json()["online_url"] == LINK
+    assert _client(co_host_officer).get(url).json()["online_url"] == LINK
+    assert _client(staff).get(url).json()["online_url"] == LINK
+
+
+def test_the_public_token_event_data_never_carries_the_link(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, online_url=LINK, free_food=True)
+    _token, raw = issue_api_token(staff, name="Reporting", scopes=[ApiScope.READ_EVENTS])
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+
+    listed = client.get("/api/v1/events/").json()["results"]
+    row = next(item for item in listed if item["id"] == str(event.pk))
+    assert "online_url" not in row
+    assert "free_food" not in row
+    detail = client.get(f"/api/v1/events/{event.pk}/")
+    assert detail.status_code == 200
+    assert "online_url" not in detail.json()
+    assert LINK.encode() not in detail.content
+
+
+def test_the_list_carries_free_food_but_never_the_link_and_filters_on_it(
+    staff: User, club: Organization, learner: User
+) -> None:
+    _published(staff, club, title="Pizza social", free_food=True, online_url=LINK)
+    _published(staff, club, title="Quiet study", free_food=False)
+    client = _client(learner)
+
+    rows = client.get("/api/v1/events/").json()["results"]
+    by_title = {row["title"]: row for row in rows}
+    assert by_title["Pizza social"]["free_food"] is True
+    assert by_title["Quiet study"]["free_food"] is False
+    assert all("online_url" not in row for row in rows)
+
+    filtered = client.get("/api/v1/events/", {"free_food": "true"}).json()["results"]
+    assert [row["title"] for row in filtered] == ["Pizza social"]
+
+
+def test_text_search_never_matches_the_link(staff: User, club: Organization, learner: User) -> None:
+    event = _published(staff, club, title="Space talk", online_url=LINK)
+
+    found = _client(learner).get("/api/v1/events/", {"q": "meet.example.org"}).json()["results"]
+
+    assert str(event.pk) not in [row["id"] for row in found]
+
+
+def test_cover_id_is_for_the_people_who_run_the_event(
+    staff: User, club: Organization, officer: User, learner: User, media_root: Any
+) -> None:
+    event = _published(staff, club)
+    cover = _cover(officer, club)
+    update_event(officer, event, cover_id=cover.pk)
+    url = f"/api/v1/events/{event.pk}/"
+
+    assert _client(learner).get(url).json()["cover_id"] is None
+    assert _client(officer).get(url).json()["cover_id"] == str(cover.pk)
+
+
+def test_a_series_api_create_gives_every_date_the_details(staff: User, club: Organization) -> None:
+    response = _client(staff).post(
+        "/api/v1/event-series/",
+        {
+            "organization": str(club.pk),
+            "rrule": "FREQ=WEEKLY;BYDAY=TU;COUNT=3",
+            "title": "Friday lab",
+            "starts_at": START.isoformat(),
+            "ends_at": END.isoformat(),
+            "timezone": "UTC",
+            "online_url": LINK,
+            "accessibility_notes": "Quiet room on request.",
+            "free_food": True,
+        },
+        format="json",
+    )
+
+    assert response.status_code == 201
+    series = EventSeries.objects.get(pk=response.json()["id"])
+    assert series.online_url == LINK
+    assert series.free_food is True
+    dates = Event.objects.filter(series=series)
+    assert dates.count() == 3
+    assert {date.online_url for date in dates} == {LINK}
+    assert {date.free_food for date in dates} == {True}
+
+
+def test_the_series_scopes_take_the_link_and_refuse_a_bad_one(
+    staff: User, club: Organization, officer: User, co_host_officer: User, other_club: Organization
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    url = f"/api/v1/event-series/{series.pk}/"
+    first, second, *_rest = Event.objects.filter(series=series).order_by("starts_at")
+
+    bad_all = _client(officer).patch(
+        f"{url}?scope=all", {"online_url": "http://insecure.example.org/"}, format="json"
+    )
+    assert bad_all.status_code == 400
+    assert bad_all.json() == {"online_url": ["Use a link that starts with https://."]}
+
+    one = _client(officer).patch(
+        f"{url}?scope=this&occurrence={second.pk}",
+        {"online_url": "https://room.example.org/lab-2"},
+        format="json",
+    )
+    assert one.status_code == 200
+    assert one.json()["online_url"] == "https://room.example.org/lab-2"
+    assert one.json()["has_online_link"] is True
+
+    everyone = _client(officer).patch(
+        f"{url}?scope=all", {"online_url": LINK, "free_food": True}, format="json"
+    )
+    assert everyone.status_code == 200
+    first.refresh_from_db()
+    assert first.online_url == LINK
+    assert first.free_food is True
+
+    # Series changes are the hosting club's to make. A co-host's officers may run the event, but
+    # a series date is refused for them, as every other series change is.
+    refused = _client(co_host_officer).patch(
+        f"{url}?scope=this&occurrence={first.pk}", {"free_food": True}, format="json"
+    )
+    assert refused.status_code == 403

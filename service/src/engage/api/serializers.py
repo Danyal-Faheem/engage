@@ -743,6 +743,7 @@ class EventListSerializer(EventViewerSerializer):
             "series",
             "has_questions",
             "cover_url",
+            "free_food",
         )
         read_only_fields = fields
 
@@ -839,6 +840,9 @@ class EventDetailSerializer(EventViewerSerializer):
     latest_review = serializers.SerializerMethodField()
     co_hosts = serializers.SerializerMethodField()
     is_host_manager = serializers.SerializerMethodField()
+    has_online_link = serializers.SerializerMethodField()
+    online_url = serializers.SerializerMethodField()
+    cover_id = serializers.SerializerMethodField()
 
     @extend_schema_field(OrganizationShortSerializer(many=True))
     def get_co_hosts(self, obj: Event) -> list[dict[str, Any]]:
@@ -875,6 +879,50 @@ class EventDetailSerializer(EventViewerSerializer):
         if request is None:
             return False
         return can_manage_organization(request.user, obj.organization)
+
+    def get_has_online_link(self, obj: Event) -> bool:
+        """Say whether the event has an online join link, without showing the link.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            True when the event has a join link.
+        """
+        return bool(obj.online_url)
+
+    def get_online_url(self, obj: Event) -> str | None:
+        """Return the join link to the people it is for: registered viewers and managers.
+
+        Args:
+            obj: The Event instance, annotated with the viewer's registration status.
+
+        Returns:
+            The link, or None for everyone else, including waitlisted and offered people.
+        """
+        if not obj.online_url:
+            return None
+        registered = (
+            _annotation(obj, "viewer_registration_status") == Registration.Status.REGISTERED
+        )
+        if registered or self.get_can_manage(obj):
+            return obj.online_url
+        return None
+
+    def get_cover_id(self, obj: Event) -> uuid.UUID | None:
+        """Return the id of the event's cover image to the people who run the event.
+
+        Duplicating an event reuses the cover, so only a manager needs its id.
+
+        Args:
+            obj: The Event instance.
+
+        Returns:
+            The cover's asset id for a manager, or None for everyone else and for no cover.
+        """
+        if obj.cover_id is None or not self.get_can_manage(obj):
+            return None
+        return obj.cover_id
 
     @extend_schema_field(EventReviewSummarySerializer(allow_null=True))
     def get_latest_review(self, obj: Event) -> dict[str, Any] | None:
@@ -928,6 +976,11 @@ class EventDetailSerializer(EventViewerSerializer):
             "co_hosts",
             "is_host_manager",
             "cover_url",
+            "free_food",
+            "accessibility_notes",
+            "has_online_link",
+            "online_url",
+            "cover_id",
         )
         read_only_fields = fields
 
@@ -938,6 +991,8 @@ class EventWriteSerializer(serializers.ModelSerializer):
     organization = serializers.PrimaryKeyRelatedField(queryset=Organization.objects.all())
     # An event cover uploaded for the hosting club; null removes the current cover.
     cover_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+    # A CharField, not a URLField, so a link that is not https gets the service's own message.
+    online_url = serializers.CharField(max_length=500, required=False, allow_blank=True)
 
     class Meta:
         model = Event
@@ -952,6 +1007,9 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "ends_at",
             "timezone",
             "location",
+            "online_url",
+            "accessibility_notes",
+            "free_food",
             "capacity",
             "waitlist_enabled",
             "waitlist_mode",
@@ -979,6 +1037,9 @@ class EventCreateSerializer(EventWriteSerializer):
             "ends_at",
             "timezone",
             "location",
+            "online_url",
+            "accessibility_notes",
+            "free_food",
             "capacity",
             "waitlist_enabled",
             "waitlist_mode",
@@ -999,6 +1060,9 @@ SERIES_OCCURRENCE_FIELDS = (
     "ends_at",
     "timezone",
     "location",
+    "online_url",
+    "accessibility_notes",
+    "free_food",
     "capacity",
     "waitlist_enabled",
     "waitlist_mode",
@@ -1011,6 +1075,9 @@ SERIES_TEMPLATE_API_FIELDS = (
     "category",
     "audience",
     "location",
+    "online_url",
+    "accessibility_notes",
+    "free_food",
     "capacity",
     "waitlist_enabled",
     "waitlist_mode",
@@ -1120,6 +1187,11 @@ class EventSeriesWriteSerializer(serializers.Serializer[dict[str, Any]]):
     )
     offer_hours = serializers.IntegerField(min_value=1, max_value=168, required=False, default=24)
     cover_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    online_url = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    accessibility_notes = serializers.CharField(
+        max_length=1000, required=False, allow_blank=True, default=""
+    )
+    free_food = serializers.BooleanField(required=False, default=False)
 
     def validate_rrule(self, value: str) -> str:
         """Check the repeat rule is in the supported subset.
@@ -1152,6 +1224,8 @@ class EventSeriesWriteSerializer(serializers.Serializer[dict[str, Any]]):
 class EventSeriesOccurrenceSerializer(serializers.ModelSerializer):
     """Fields one date can change on its own, under the "this event" scope."""
 
+    online_url = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
     class Meta:
         model = Event
         fields = SERIES_OCCURRENCE_FIELDS
@@ -1181,6 +1255,7 @@ class EventSeriesTemplateSerializer(serializers.ModelSerializer):
     """Shared details, under the "all events" scope."""
 
     cover_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
+    online_url = serializers.CharField(max_length=500, required=False, allow_blank=True)
 
     class Meta:
         model = EventSeries

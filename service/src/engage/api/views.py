@@ -3435,7 +3435,7 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         "retrieve": ApiScope.READ_EVENTS,
     }
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
-    filterset_fields = ["category", "audience", "status"]
+    filterset_fields = ["category", "audience", "status", "free_food"]
     search_fields = ["title", "description", "location"]
     ordering_fields = ["starts_at", "title", "ends_at"]
     ordering = ["starts_at"]
@@ -3688,6 +3688,9 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             offer_hours=data.get("offer_hours", 24),
             questions=data.get("questions", []),
             cover_id=data.get("cover_id"),
+            online_url=data.get("online_url", ""),
+            accessibility_notes=data.get("accessibility_notes", ""),
+            free_food=data.get("free_food", False),
         )
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data,
@@ -4576,6 +4579,9 @@ class EventSeriesViewSet(
             waitlist_mode=data["waitlist_mode"],
             offer_hours=data["offer_hours"],
             cover_id=data["cover_id"],
+            online_url=data["online_url"],
+            accessibility_notes=data["accessibility_notes"],
+            free_food=data["free_food"],
         )
         return self._series_response(series, status.HTTP_201_CREATED)
 

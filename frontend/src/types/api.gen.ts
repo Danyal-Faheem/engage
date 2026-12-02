@@ -3463,6 +3463,9 @@ export interface components {
       ends_at: string;
       timezone?: string;
       location?: string;
+      online_url?: string;
+      accessibility_notes?: string;
+      free_food?: boolean;
       /** Format: int64 */
       capacity?: number | null;
       waitlist_enabled?: boolean;
@@ -3574,6 +3577,41 @@ export interface components {
        */
       readonly is_host_manager: boolean;
       readonly cover_url: string | null;
+      readonly free_food: boolean;
+      readonly accessibility_notes: string;
+      /**
+       * @description Say whether the event has an online join link, without showing the link.
+       *
+       *     Args:
+       *         obj: The Event instance.
+       *
+       *     Returns:
+       *         True when the event has a join link.
+       */
+      readonly has_online_link: boolean;
+      /**
+       * @description Return the join link to the people it is for: registered viewers and managers.
+       *
+       *     Args:
+       *         obj: The Event instance, annotated with the viewer's registration status.
+       *
+       *     Returns:
+       *         The link, or None for everyone else, including waitlisted and offered people.
+       */
+      readonly online_url: string | null;
+      /**
+       * Format: uuid
+       * @description Return the id of the event's cover image to the people who run the event.
+       *
+       *     Duplicating an event reuses the cover, so only a manager needs its id.
+       *
+       *     Args:
+       *         obj: The Event instance.
+       *
+       *     Returns:
+       *         The cover's asset id for a manager, or None for everyone else and for no cover.
+       */
+      readonly cover_id: string | null;
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
@@ -3649,6 +3687,7 @@ export interface components {
        */
       readonly has_questions: boolean;
       readonly cover_url: string | null;
+      readonly free_food: boolean;
     };
     /** @description An RSVP question as attendees see it. Answers are never part of this. */
     EventQuestion: {
@@ -3818,6 +3857,12 @@ export interface components {
       offer_hours: number;
       /** Format: uuid */
       cover_id?: string | null;
+      /** @default  */
+      online_url: string;
+      /** @default  */
+      accessibility_notes: string;
+      /** @default false */
+      free_food: boolean;
     };
     /**
      * @description * `draft` - Draft
@@ -3860,6 +3905,9 @@ export interface components {
       ends_at: string;
       timezone?: string;
       location?: string;
+      online_url?: string;
+      accessibility_notes?: string;
+      free_food?: boolean;
       /** Format: int64 */
       capacity?: number | null;
       waitlist_enabled?: boolean;
@@ -4574,6 +4622,9 @@ export interface components {
       category?: components["schemas"]["EventCategoryEnum"] | components["schemas"]["BlankEnum"];
       audience?: components["schemas"]["AudienceEnum"];
       location?: string;
+      online_url?: string;
+      accessibility_notes?: string;
+      free_food?: boolean;
       /** Format: int64 */
       capacity?: number | null;
       waitlist_enabled?: boolean;
@@ -4597,6 +4648,9 @@ export interface components {
       ends_at?: string;
       timezone?: string;
       location?: string;
+      online_url?: string;
+      accessibility_notes?: string;
+      free_food?: boolean;
       /** Format: int64 */
       capacity?: number | null;
       waitlist_enabled?: boolean;
@@ -5516,6 +5570,7 @@ export interface operations {
         context?: string;
         /** @description Only events of clubs the caller follows */
         following?: boolean;
+        free_food?: boolean;
         /** @description Start of the range: a date, or a date and time with an offset */
         from?: string;
         /** @description Only events the caller marked interested */
