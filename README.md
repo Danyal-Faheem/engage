@@ -42,7 +42,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
   ![Events list on a 375-pixel phone in the light theme, showing the Next up banner, filters and the first events of the list, one marked Checked in](docs/images/events-phone-375-light.png) ![Event detail on a 375-pixel phone in the light theme for a full event, with the Join waitlist button](docs/images/event-detail-phone-375-light.png)
 
-- **Join clubs and follow them.** A student can follow a club without joining, or request to join and wait for an officer to approve.
+- **Join clubs and follow them.** A student can follow a club without joining, or request to join and wait for an officer to approve. A student can see when a club meets, and members find the club's group chat link on its page.
 
   ![Club page on a 1280-pixel screen in the light theme, as a member sees it, with the Member badge, Leave club and club updates](docs/images/club-page-1280-light.png)
 
@@ -61,6 +61,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
 - **Manage members and the roster.** Members request to join, and officers approve or decline. Officers see the roster and the waitlist, check people in by hand, and can ask RSVP questions and waiver agreements.
 - **Post updates to members.** Club announcements go to all members or to officers only.
+- **Finish the club page.** A checklist on the club page shows what is left to fill in.
 - **Hand over the role.** Officer positions have terms and handover notes. Past officer seats stay on the involvement record.
 
 ### For staff and IT
