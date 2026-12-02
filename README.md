@@ -51,7 +51,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
   ![Involvement record on a 1280-pixel screen in the light theme, listing a badge and a learner's clubs and officer seats by term](docs/images/involvement-record-1280-light.png)
 
 - **Get reminders and updates.** Learners get an inbox, email, reminders 24 hours and 1 hour before an event, a notice when an event they marked Interested is cancelled or moved, and web push on up to ten devices once the VAPID keys are set. Emails about registrations, cancellations, waitlists and event reviews cannot be turned off.
-- **What's on this week.** See what's happening this week on the Clubs page, with pictures, and how many spots are left.
+- **What's on this week.** See what's happening this week on the Clubs page, with pictures. Event lists and event pages say how many spots are left once an event is nearly full.
 - **Rate an event you attended.** For 14 days after it ends, a student who checked in can rate it from 1 to 5 and leave an optional comment. Officers see ratings without names.
 - **Use it like an app.** The web app installs to a home screen. Only the app shell is kept offline. Event lists and check-in passes are never stored on the device.
 
