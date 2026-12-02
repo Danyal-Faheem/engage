@@ -824,14 +824,15 @@ def _change_event_cover(actor: User, locked: Event, asset_id: UUID | None) -> UU
         The image this change replaced, or None when the cover did not change.
 
     Raises:
-        PermissionDenied: If the actor cannot manage the hosting club's images.
+        PermissionDenied: If the cover changes and the actor cannot manage the club's images.
         ValidationError: If the asset is not an event cover uploaded for this club.
     """
-    if not can_manage_organization(actor, locked.organization):
-        raise PermissionDenied("Only the hosting club's officers can change this event's image.")
     old_id = locked.cover_id
+    # A save that sends the cover the event already has changes nothing, so a co-host may keep it.
     if asset_id == old_id:
         return None
+    if not can_manage_organization(actor, locked.organization):
+        raise PermissionDenied("Only the hosting club's officers can change this event's image.")
     new_asset = _lock_event_cover(locked.organization, asset_id)
     locked.cover = new_asset
     record(

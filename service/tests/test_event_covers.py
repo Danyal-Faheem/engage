@@ -245,6 +245,32 @@ def test_a_co_host_officer_can_run_the_event_but_not_change_its_cover(
     assert event.cover_id is None
 
 
+def test_a_co_host_can_save_an_event_whose_cover_is_unchanged(
+    staff: User, officer: User, club: Organization, event: Event, media_root: Any
+) -> None:
+    partner = create_organization(staff, slug="kitchen-unchanged", name="Kitchen Club")
+    partner_officer = User.objects.create_user(email="covers-unchanged@example.edu")
+    create_membership_for_staff(staff, partner, partner_officer, role=Membership.Role.OFFICER)
+    add_co_host(staff, event, partner)
+    api = APIClient()
+    api.force_authenticate(partner_officer)
+    path = f"/api/v1/events/{event.pk}/"
+
+    # The event has no image, and the form sends the empty cover along with the title.
+    no_cover = api.patch(path, {"title": "Kitchen night", "cover_id": None}, format="json")
+    assert no_cover.status_code == 200, no_cover.content
+
+    # The club's officer attaches an image; the co-host's next save resends the same image.
+    cover = _cover(officer, club)
+    update_event(officer, event, cover_id=cover.pk)
+    same_cover = api.patch(
+        path, {"title": "Kitchen night 2", "cover_id": str(cover.pk)}, format="json"
+    )
+    assert same_cover.status_code == 200, same_cover.content
+    event.refresh_from_db()
+    assert event.cover_id == cover.pk
+
+
 def test_a_cover_only_change_does_not_bump_the_calendar_sequence(
     officer: User, event: Event, club: Organization, media_root: Any
 ) -> None:
