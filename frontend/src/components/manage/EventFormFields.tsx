@@ -32,7 +32,7 @@ export interface EventFieldGroupProps {
 export interface EventScheduleFieldsProps extends EventFieldGroupProps {
   /** Locks the time zone, start and end, for an "all events" change that never moves dates. */
   timesDisabled?: boolean;
-  /** A note under Starts and Location, such as the RSVP notice a time or place change sends. */
+  /** A note under Starts and Location, such as the notice a time or place change sends. */
   changeHint?: string;
   /** The event's saved time zone, kept in the select even after another zone is picked. */
   savedTimeZone?: string;

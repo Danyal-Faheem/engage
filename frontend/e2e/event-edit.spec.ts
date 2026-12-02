@@ -81,6 +81,13 @@ test.describe("edit an event", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Edit event" })).toBeVisible();
     await expect(page.getByText(`Club: ${CLUB_NAME}`)).toBeVisible();
     await expectNoSeriousA11yViolations(page, "the edit event page");
+    // The time or place notice is explained on every upcoming published event, RSVPs or not. It
+    // sits under both Starts and Location, so the first match is enough.
+    await expect(
+      page
+        .getByText("People who RSVP'd or marked Interested get a notice when the time or place")
+        .first(),
+    ).toBeVisible();
 
     // The field is labelled "Location (optional)", so the name is matched by its start.
     await page.getByRole("textbox", { name: /^Location/ }).fill("Auditorium C");

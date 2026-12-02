@@ -48,8 +48,9 @@ const SCOPE_OPTIONS: { value: EditScope; label: string }[] = [
   { value: "all", label: "All events in this series" },
 ];
 
-/** The copy that explains a change to a date that RSVPs have already seen. */
-const RSVP_NOTICE = "People who RSVP'd get a notice when the time or place changes.";
+/** The copy that explains a time or place change to a date that people may be going to. */
+const TIME_PLACE_NOTICE =
+  "People who RSVP'd or marked Interested get a notice when the time or place changes.";
 
 /** The copy that explains a join link change to a date that RSVPs have already seen. */
 const JOIN_LINK_NOTICE = "People who RSVP'd get a notice when a join link is added or changed.";
@@ -163,12 +164,14 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
   const effectiveScope: EditScope = allDatesOffered ? scope : "this";
   const timesDisabled = series !== null && effectiveScope === "all";
   // No change notice goes out once the event has ended, so the hints say nothing about one then.
-  const hasRsvps =
-    event.status === "published" &&
-    (event.active_registrations_count ?? 0) > 0 &&
-    Date.parse(event.ends_at) >= loadedAt.getTime();
-  const changeHint = hasRsvps ? RSVP_NOTICE : undefined;
-  const linkChangeHint = hasRsvps ? JOIN_LINK_NOTICE : undefined;
+  // The payload has no interest count, so the time or place hint shows for every upcoming event.
+  const isPublishedUpcoming =
+    event.status === "published" && Date.parse(event.ends_at) >= loadedAt.getTime();
+  const changeHint = isPublishedUpcoming ? TIME_PLACE_NOTICE : undefined;
+  const linkChangeHint =
+    isPublishedUpcoming && (event.active_registrations_count ?? 0) > 0
+      ? JOIN_LINK_NOTICE
+      : undefined;
 
   const handleSave = (submit: React.FormEvent<HTMLFormElement>) => {
     submit.preventDefault();

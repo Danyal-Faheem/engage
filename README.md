@@ -63,7 +63,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
 - **Print a poster for an event.** Its QR code opens the event page, never the check-in code.
 - **Manage members and the roster.** Members request to join, and officers approve or decline. Officers see the roster and the waitlist, check people in by hand, and can ask RSVP questions and waiver agreements.
-- **Edit and duplicate events.** Change an event's title, time, place, capacity or details after it is created, or copy it onto its next date as a new draft. People who RSVP'd get a notice when the time or place changes.
+- **Edit and duplicate events.** Change an event's title, time, place, capacity or details after it is created, or copy it onto its next date as a new draft. People who RSVP'd or marked Interested get a notice when the time or place changes.
 - **Post updates to members.** Club announcements go to all members or to officers only.
 - **Finish the club page.** A checklist on the club page shows what is left to fill in.
 - **See anonymous feedback once five people have answered.** The event page shows the average, the ratings and the comments, with no names. Below five responses it shows only the count.
