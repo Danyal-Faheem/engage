@@ -2,6 +2,25 @@
 
 All notable changes to Engage are listed here, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style. From v0.2.0 the versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Upgrade notes
+
+- **Run `migrate` after upgrading.** The new migrations since v0.2.0 are `events/0015_event_covers`, `events/0016_event_details`, `organizations/0015_club_details`, `notifications/0013_interested_event_changed`, `notifications/0014_event_updated_label` and `feedback/0001_initial`.
+
+### Added
+
+- Editing events, and duplicating an event as a new draft.
+- Online join links, accessibility notes and free food on events. A join link shows only to registered people and the event's managers.
+- Club meeting time, up to three club links and a members-only group chat link on club pages.
+- A setup checklist on the Overview tab of a club page, for its officers.
+- "N spots left" on event list rows and event pages, once five or fewer spots are left.
+- Optional link previews for public events and clubs, behind `ENGAGE_LINK_PREVIEWS`, which is off by default.
+- A printable event poster with a QR code to the event page, for event managers.
+- "Happening soon" on the Clubs home: up to six of this week's published events, soonest first.
+- Post-event feedback: students who checked in can rate an event from 1 to 5 for 14 days after it ends. Officers see the results once five people have answered.
+- Notices to people who marked an event Interested when it is cancelled or its time or place changes, for events that have not ended.
+
 ## [0.2.0] - 2026-12-01
 
 Engage v0.2.0 is the first stable release. Changes are listed since the v0.1.0-rc.1 tag.
