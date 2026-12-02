@@ -102,6 +102,11 @@ class Organization(models.Model):
     cover_image_url = models.URLField(max_length=500, blank=True)
     contact_email = models.EmailField(max_length=254, blank=True)
     website_url = models.URLField(max_length=500, blank=True)
+    meeting_info = models.CharField(max_length=160, blank=True)
+    # Up to three {"label": str, "url": str} items, checked by services._clean_club_links.
+    links = models.JSONField(default=list, blank=True)
+    # Shown only to active members, officers and staff. See api.serializers.
+    member_chat_url = models.URLField(max_length=500, blank=True)
     visibility = models.CharField(
         max_length=16,
         choices=Visibility.choices,
