@@ -6,7 +6,7 @@ import base64
 import hashlib
 import logging
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -502,6 +502,70 @@ def _notify_event_updated(event: Event) -> None:
         email_subject=f"{event.title}: time or place changed",
         email_body=f"{event.title} ({event.starts_at.isoformat()}) — time or place changed.",
     )
+    _notify_interested(event, cancelled=False, already_told={user.pk for user in users})
+
+
+def _notify_interested(event: Event, *, cancelled: bool, already_told: Collection[UUID]) -> None:
+    """Tell people who marked the event Interested that it was cancelled or moved.
+
+    Runs in the caller's transaction, for a published event only: a draft never gets a
+    notice. Recipients are active accounts with an Interested mark on the event, except
+    anyone the registrant notice already reached and anyone with a live registration. For a
+    members-only event, only active members of the hosting club hear about it.
+
+    Args:
+        event: The event after the change. Its status is cancelled when ``cancelled`` is set.
+        cancelled: True for a cancellation, False for a time or place change.
+        already_told: User ids that already got a notice about this change.
+    """
+    live_registration = Registration.objects.filter(
+        event=event, user=OuterRef("pk"), status__in=_LIVE_STATUSES
+    )
+    recipients = (
+        User.objects.filter(
+            event_interests__event=event,
+            is_active=True,
+            deleted_at__isnull=True,
+        )
+        .exclude(pk__in=already_told)
+        .filter(~Exists(live_registration))
+    )
+    if event.audience == Event.Audience.MEMBER:
+        recipients = recipients.filter(
+            pk__in=Membership.objects.filter(
+                organization_id=event.organization_id,
+                state=Membership.State.ACTIVE,
+            ).values("user_id")
+        )
+    if cancelled:
+        local_date = event.starts_at.astimezone(_event_zone(event)).strftime("%a %d %b %Y")
+        notify_queryset(
+            recipients,
+            NotificationKind.INTERESTED_EVENT_CHANGED,
+            title=f"{event.title} has been cancelled",
+            body=(
+                "You marked this event interested. "
+                f"{event.title} on {local_date} has been cancelled."
+            ),
+            # Not the event page: a cancelled event shows only to people with a registration.
+            url="/events",
+            organization=event.organization,
+            event=event,
+            email_subject=f"{event.title}: event cancelled",
+        )
+        return
+    notify_queryset(
+        recipients,
+        NotificationKind.INTERESTED_EVENT_CHANGED,
+        title=f"Time or place changed: {event.title}",
+        body=(
+            "You marked this event interested. It has a new time or place. Check the event page."
+        ),
+        url=f"/events/{event.pk}",
+        organization=event.organization,
+        event=event,
+        email_subject=f"{event.title}: time or place changed",
+    )
 
 
 def _active_registration_count(event: Event) -> int:
@@ -704,8 +768,9 @@ def can_view_event(user: User | AnonymousUser | object, event: Event) -> bool:
 def mark_event_interest(user: User, event: Event) -> EventInterest:
     """Mark an event as interested for a student. A repeat call changes nothing.
 
-    This is a personal bookmark, not an RSVP: it holds no seat and sends no notice. The User row
-    is locked first, so an erasure cannot commit between the check and the insert.
+    This is a personal bookmark, not an RSVP: it holds no seat. It sends a notice only when the
+    event is cancelled or its time or place changes. The User row is locked first, so an erasure
+    cannot commit between the check and the insert.
 
     Args:
         user: The signed-in student.
@@ -1459,6 +1524,7 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         email_subject=f"{event.title}: event cancelled",
         email_body=f"{event.title} ({event.starts_at.isoformat()}) — event cancelled.",
     )
+    _notify_interested(event, cancelled=True, already_told={user.pk for user in users})
 
 
 # Event questions and waivers (D4). Officers add questions up to a cap. Once any attendee has

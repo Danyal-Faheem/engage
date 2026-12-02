@@ -17,6 +17,10 @@ class NotificationKind(models.TextChoices):
     OFFICER_TERM_ENDED = "officer_term_ended", "Officer terms that end"
     EVENT_UPDATED = "event_updated", "Time or place changes to events you are going to"
     EVENT_CANCELLED = "event_cancelled", "Event cancellations"
+    INTERESTED_EVENT_CHANGED = (
+        "interested_event_changed",
+        "Changes to events you marked interested",
+    )
     REGISTRATION_CONFIRMED = "registration_confirmed", "Event registration confirmations"
     REGISTRATION_CANCELLED = "registration_cancelled", "Event registration cancellations"
     REMINDER_24H = "reminder_24h", "Reminders one day before an event"
