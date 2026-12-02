@@ -225,9 +225,8 @@ Engage supports both self-service personal data export/deletion and operator era
 
 With `ENGAGE_LINK_PREVIEWS` on, an event page and a club page carry Open Graph tags, so a chat app or a search engine can show a card when someone pastes the link. The setting is off by default, and the demo turns it on.
 
-- **Public events and clubs.** The card shows the event's title, its date and time in the event's own time zone, the club's name and a picture. A club card shows the club's tagline, or "A club on {brand}" when the club has none. The picture is the event's cover, else the club's cover, else the club's logo. Only what an anonymous visitor can already see gets a full card: a published campus event of a listed, active club, or a listed, active club.
-- **Members-only events.** The card is neutral: "Members-only event" and "Sign in to Engage to see this event." It has no title, date, club or picture.
-- **Everything else gets no tags,** and the page is served as it is: drafts, cancelled events, events and clubs that are unlisted or archived, and unknown links.
+- **Public events and clubs.** The card shows the event's title, its date and time in the event's own time zone, the club's name and a picture. A club card shows the club's tagline, or "A club on {brand}" when the club has none. The picture is the event's cover, else the club's cover, else the club's logo. Only what an anonymous visitor can already see gets a card: a published campus event of a listed, active club, or a listed, active club.
+- **Everything else gets no tags,** and the page is served as it is: members-only events, drafts, events waiting for review, cancelled events, events and clubs that are unlisted, inactive or archived, and unknown links.
 - **Never shown:** the location, the description, the attendee or RSVP counts, the online link, the check-in code, and the names of officers or attendees.
 
 A course-context link, such as `/c/<context>/events/<id>`, gets the same card, and its `og:url` carries the context identifier. The picture and the link need `ENGAGE_PUBLIC_BASE_URL`; without it the card has a title but no picture or link. Anyone who opens a public event or club page can read these tags, so turn the setting on only where public listings are acceptable, as with `ENGAGE_PUBLIC_CALENDAR`.

@@ -1,9 +1,9 @@
 """Open Graph tags for public event and club pages, so a pasted link shows its title and picture.
 
 The tags exist only when ``ENGAGE_LINK_PREVIEWS`` is on. A public event or club shows its title,
-date, club and picture, and a club shows its tagline. A members-only event gets a neutral card with
-no title, date, club or picture. Every other page (drafts, cancelled events, unlisted or archived
-clubs, unknown ids) gets no tags, so it is served unchanged.
+date, club and picture, and a club shows its tagline. Every other page (members-only events,
+drafts, events waiting for review, cancelled events, unlisted, inactive or archived clubs, unknown
+ids) gets no tags, so it is served unchanged.
 """
 
 from __future__ import annotations
@@ -32,8 +32,6 @@ CLUB_PATH = re.compile(r"^/(?:c/[^/]+/)?clubs/(?P<slug>[-a-z0-9_]+)/?$")
 
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-_NEUTRAL_EVENT_TITLE = "Members-only event"
-_NEUTRAL_EVENT_DESCRIPTION = "Sign in to Engage to see this event."
 
 
 @dataclass(frozen=True)
@@ -76,11 +74,11 @@ def preview_tags(path: str) -> str:
 
 
 def _event_card(event_id: UUID) -> _Card | None:
-    """Build the card for an event page, or None when the event must not be previewed.
+    """Build the card for an event page, or None when the event is not public.
 
     The public rule is ``visible_events_for`` for an anonymous visitor, narrowed to club events.
-    A published members-only event that rule hides gets the neutral card. That is one more query,
-    so a request runs at most two.
+    Anything that rule hides, members-only events included, gets no card. The request runs one
+    query.
 
     Args:
         event_id: The event's primary key.
@@ -95,8 +93,6 @@ def _event_card(event_id: UUID) -> _Card | None:
         .first()
     )
     if event is None:
-        if _members_only_event_exists(event_id):
-            return _Card(_NEUTRAL_EVENT_TITLE, _NEUTRAL_EVENT_DESCRIPTION, "")
         return None
     club = event.organization
     image = (
@@ -105,25 +101,6 @@ def _event_card(event_id: UUID) -> _Card | None:
         or club.resolved_logo_url
     )
     return _Card(event.title, f"{_when(event)} · {club.name}", image)
-
-
-def _members_only_event_exists(event_id: UUID) -> bool:
-    """Say whether a published members-only event of a listed, active club exists.
-
-    Args:
-        event_id: The event's primary key.
-
-    Returns:
-        True when the event is published for members of a listed, active club.
-    """
-    return Event.objects.filter(
-        pk=event_id,
-        status=Event.Status.PUBLISHED,
-        audience=Event.Audience.MEMBER,
-        organization__kind=Organization.Kind.CLUB,
-        organization__status=Organization.Status.ACTIVE,
-        organization__visibility=Organization.Visibility.LISTED,
-    ).exists()
 
 
 def _club_card(slug: str) -> _Card | None:

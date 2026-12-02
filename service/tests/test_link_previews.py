@@ -1,7 +1,7 @@
 """Link previews: Open Graph tags on public event and club pages, while ENGAGE_LINK_PREVIEWS is on.
 
-A public event or club gets its title, date, club and picture. A members-only event gets a neutral
-card with no title, date, club or picture. Every other page gets no tags.
+A public event or club gets its title, date, club and picture. Every other page gets no tags,
+members-only events included.
 """
 
 from __future__ import annotations
@@ -201,31 +201,12 @@ def test_event_time_is_read_in_the_event_time_zone(
 
 
 @pytest.mark.django_db
-def test_members_only_event_gets_a_neutral_card(
-    client: Client, previews_on: Any, staff: User
-) -> None:
-    """A members-only event shows a neutral card, and nothing that identifies the event."""
-    club = _club(staff)
-    cover = _upload(staff, club, MediaAsset.Kind.EVENT_COVER)
-    event = _event(staff, club, audience=Event.Audience.MEMBER, cover=cover)
-
-    html = _html(client, f"/events/{event.pk}")
-
-    assert "<title>Members-only event · Engage</title>" in html
-    assert '<meta property="og:title" content="Members-only event">' in html
-    assert '<meta property="og:description" content="Sign in to Engage to see this event.">' in html
-    assert '<meta name="twitter:card" content="summary">' in html
-    assert "og:image" not in html
-    for hidden in (ROBOTICS_TITLE, CLUB_NAME, ROOM, cover.url, "Wed 4 Dec"):
-        assert hidden not in html
-
-
-@pytest.mark.django_db
 @pytest.mark.parametrize(
     "build",
     [
         pytest.param("draft", id="draft"),
         pytest.param("cancelled", id="cancelled"),
+        pytest.param("members-only", id="members-only"),
         pytest.param("unlisted-club", id="unlisted-club"),
         pytest.param("unknown", id="unknown-id"),
     ],
@@ -237,6 +218,10 @@ def test_other_event_pages_get_no_tags(
     if build == "unlisted-club":
         club = _club(staff, slug="secret-club", name="Secret Club", visibility="unlisted")
         event = _event(staff, club)
+        path = f"/events/{event.pk}"
+    elif build == "members-only":
+        club = _club(staff)
+        event = _event(staff, club, audience=Event.Audience.MEMBER)
         path = f"/events/{event.pk}"
     elif build == "unknown":
         path = f"/events/{uuid.uuid4()}"
