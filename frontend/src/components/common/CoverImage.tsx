@@ -5,6 +5,7 @@
 
 import type { LucideIcon } from "lucide-react";
 import type React from "react";
+import { useState } from "react";
 import { toneClassesFor } from "../../lib/tone";
 import { safeAssetUrl } from "../../lib/url";
 import { cn } from "../../lib/utils";
@@ -33,9 +34,22 @@ export interface CoverImageProps {
 }
 
 /**
+ * The picture to draw: the safe source, unless that exact source already failed to load. A failed
+ * picture gives way to the fallback; a different source is tried again.
+ *
+ * @param safeSrc - The picture's safe URL, or null when there is none.
+ * @param failedSrc - The URL that last failed to load, or null.
+ * @returns The URL to draw, or null to draw the fallback.
+ */
+export function coverImageToShow(safeSrc: string | null, failedSrc: string | null): string | null {
+  return safeSrc && safeSrc !== failedSrc ? safeSrc : null;
+}
+
+/**
  * Shows an uploaded picture, or a flat tinted box with an optional icon when there is none. The
  * box keeps the same size either way, so a list never shifts when an image loads. Uploaded
- * pictures load lazily unless `loading` says otherwise.
+ * pictures load lazily unless `loading` says otherwise. A picture that fails to load (a missing
+ * or unreadable file) shows the same fallback instead of a broken image.
  *
  * @param props - The image, its alt text, the fallback key, the box size and the load priority.
  * @returns An `img`, or a decorative `div` for the fallback.
@@ -50,15 +64,17 @@ export const CoverImage: React.FC<CoverImageProps> = ({
   fallbackClassName,
   loading = "lazy",
 }) => {
-  const safeSrc = safeAssetUrl(src);
-  if (safeSrc) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const imageSrc = coverImageToShow(safeAssetUrl(src), failedSrc);
+  if (imageSrc) {
     return (
       <img
-        src={safeSrc}
+        src={imageSrc}
         alt={alt}
         loading={loading}
         decoding="async"
         className={cn("object-cover", className)}
+        onError={() => setFailedSrc(imageSrc)}
       />
     );
   }
