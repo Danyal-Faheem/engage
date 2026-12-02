@@ -60,6 +60,7 @@ import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { eventCategoryIcon } from "./categoryIcon";
 import { EventOfficerTools } from "./EventOfficerTools";
+import { EventPosterLink } from "./EventPosterLink";
 import { MyPassDialog } from "./MyPassDialog";
 import {
   RsvpQuestionsSheet,
@@ -528,6 +529,7 @@ export const EventDetailView: React.FC = () => {
               <Link2 className="size-4" aria-hidden="true" />
               <span>{copiedShare ? "Link copied" : "Copy link"}</span>
             </Button>
+            {event.can_manage && <EventPosterLink eventId={event.id} />}
             <Button
               variant="tertiary"
               isLoading={isDownloadingCalendar}

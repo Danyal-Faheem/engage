@@ -1,0 +1,93 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { reseedDemoData } from "./support/demo";
+import { signInAs } from "./support/session";
+
+/*
+ * Event poster (B2): an officer prints a poster whose QR code opens the event page, where students
+ * RSVP. The poster never shows the check-in code, the room code, counts or the online link.
+ */
+
+const AI_TALK = "Future of AI in Space Robotics";
+const CANCELLED = "Cancelled Quad Social";
+/** The check-in PIN the demo seed gives the AI talk. It must never appear on the poster. */
+const CHECK_IN_PIN = "123456";
+
+/**
+ * Opens an event from the events list by searching for its title.
+ *
+ * @param page - The signed-in page.
+ * @param title - Exact event title.
+ */
+async function openEvent(page: Page, title: string): Promise<void> {
+  await page.goto("/events");
+  const search = page.getByRole("search").getByRole("textbox", { name: "Search events" });
+  await search.fill(title);
+  const results = page.getByRole("list", { name: "Events matching your search" });
+  const row: Locator = results.getByRole("listitem").filter({ hasText: title });
+  await row.getByText(title, { exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+}
+
+test.describe("event poster", () => {
+  // Opening and printing change nothing, but another spec may have, so every test starts clean.
+  test.beforeEach(() => {
+    reseedDemoData();
+  });
+
+  test("an officer prints a poster whose QR code opens the event page, and nothing secret", async ({
+    page,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openEvent(page, AI_TALK);
+    await page.getByRole("link", { name: "Poster", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}\/poster$/);
+    const eventId = new URL(page.url()).pathname.split("/")[2];
+    const eventUrl = `${new URL(page.url()).origin}/events/${eventId}`;
+
+    const sheet = page.getByRole("article", { name: "Event poster" });
+    await expect(sheet.getByRole("heading", { level: 1, name: AI_TALK })).toBeVisible();
+    await expect(sheet.getByRole("img", { name: "Link to the event page" })).toBeVisible();
+    await expect(sheet.getByText(eventUrl, { exact: true })).toBeVisible();
+    await expect(sheet.getByText("Scan to see details and RSVP")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Print poster" })).toBeVisible();
+
+    const sheetText = await sheet.innerText();
+    const mainText = await page.getByRole("main").innerText();
+    expect(sheetText).not.toContain(CHECK_IN_PIN);
+    expect(mainText.toLowerCase()).not.toContain("check-in");
+
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+      .analyze();
+    expect(results.violations).toEqual([]);
+  });
+
+  test("a cancelled event's poster warns against putting it up, and still has its QR code", async ({
+    page,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openEvent(page, CANCELLED);
+    await page.getByRole("link", { name: "Poster", exact: true }).click();
+
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "This event is cancelled. Don't put up posters for it." }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("article", { name: "Event poster" }).getByRole("img", {
+        name: "Link to the event page",
+      }),
+    ).toBeVisible();
+  });
+
+  test("a learner does not see the Poster link on an event page", async ({ page }) => {
+    await signInAs(page, "Learner", "/events");
+    await openEvent(page, AI_TALK);
+
+    await expect(page.getByRole("link", { name: "Poster", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
+  });
+});

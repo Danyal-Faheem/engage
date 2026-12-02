@@ -26,6 +26,7 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
 import { DeepLinkPicker, FramedDeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
 import { EventDetailView } from "./components/events/EventDetailView";
+import { EventPoster } from "./components/events/EventPoster";
 import { EventsFeed } from "./components/events/EventsFeed";
 import { PresentCheckIn } from "./components/events/PresentCheckIn";
 import { StudentCheckIn } from "./components/events/StudentCheckIn";
@@ -187,6 +188,7 @@ export default function App() {
                 <Route path="/events/:id" element={<EventDetailView />} />
                 <Route path="/events/:id/check-in" element={<StudentCheckIn />} />
                 <Route path="/events/:id/check-in/present" element={<PresentCheckIn />} />
+                <Route path="/events/:id/poster" element={<EventPoster />} />
                 <Route path="/me" element={<MyInvolvementView />} />
                 <Route path="/me/settings" element={<MySettingsView />} />
                 <Route path="/me/record" element={<StudentRecordPage />} />
