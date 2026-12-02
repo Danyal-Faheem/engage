@@ -33,6 +33,7 @@ import {
 import { useUploadMedia } from "../../hooks/useMedia";
 import { useNow } from "../../hooks/useNow";
 import { apiFormErrors } from "../../lib/api";
+import { canOfferEventEdit } from "../../lib/eventForm";
 import { hasEventStarted } from "../../lib/eventList";
 import { draftPublishAction, reviewNotice } from "../../lib/eventReview";
 import { ACCEPTED_IMAGE_TYPES, imageFileProblem, mediaUploadForm } from "../../lib/media";
@@ -85,8 +86,9 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   const draftPublish = draftPublishAction(event);
   // Cancelling and changing co-hosts belong to the hosting club. A co-host's officers may not.
   const isHostManager = event.is_host_manager === true;
-  // Officers of the hosting or a co-host club may edit the details of a live or draft event.
-  const canEdit = event.can_manage === true && event.status !== "cancelled";
+  // Officers of the hosting club may edit any live or draft event. A co-host's officers may edit
+  // a single event, but not a date of a repeating one (see canOfferEventEdit).
+  const canEdit = canOfferEventEdit(event);
   const { copied: copiedPin, copyFailed, copy } = useCopyFeedback();
   const [isRosterOpen, setIsRosterOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);

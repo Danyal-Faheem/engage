@@ -373,3 +373,18 @@ export function singleDateReason(
   if (hasEventStarted(event.starts_at, now)) return STARTED_DATE_REASON;
   return null;
 }
+
+/**
+ * Whether the officer tools offer "Edit event". A cancelled event cannot change. A date of a
+ * repeating event changes only for the hosting club's officers, so a co-host's officers get no
+ * entry for it. The edit page still explains the same rule to anyone who opens it directly.
+ *
+ * @param event - The event as its managers see it.
+ * @returns True when the viewer may edit the event from the officer tools.
+ */
+export function canOfferEventEdit(
+  event: Pick<CampusEvent, "can_manage" | "status" | "series" | "is_host_manager">,
+): boolean {
+  if (event.can_manage !== true || event.status === "cancelled") return false;
+  return !event.series || event.is_host_manager === true;
+}

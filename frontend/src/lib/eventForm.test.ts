@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CampusEvent, EventQuestion } from "../types";
 import {
+  canOfferEventEdit,
   changedFields,
   DETACHED_DATE_REASON,
   duplicateFormValues,
@@ -331,5 +332,26 @@ describe("singleDateReason", () => {
   it("explains that a date which has started is left out of the all-dates change", () => {
     const started = tokyoEvent({ series, starts_at: "2027-03-09T09:00:00Z" });
     expect(singleDateReason(started, NOW)).toBe(STARTED_DATE_REASON);
+  });
+});
+
+describe("canOfferEventEdit", () => {
+  const series = { id: "series-1", summary: "Every Tuesday", published: true };
+  const host = { can_manage: true, is_host_manager: true };
+  const coHost = { can_manage: true, is_host_manager: false };
+
+  it("offers the edit to the hosting club's officers for any live or draft event", () => {
+    expect(canOfferEventEdit({ ...host, status: "published", series: null })).toBe(true);
+    expect(canOfferEventEdit({ ...host, status: "draft", series })).toBe(true);
+  });
+
+  it("offers a co-host's officers the edit of a single event, but not of a repeating date", () => {
+    expect(canOfferEventEdit({ ...coHost, status: "published", series: null })).toBe(true);
+    expect(canOfferEventEdit({ ...coHost, status: "published", series })).toBe(false);
+  });
+
+  it("offers nothing to people who cannot manage the event, or for a cancelled event", () => {
+    expect(canOfferEventEdit({ can_manage: false, status: "published", series: null })).toBe(false);
+    expect(canOfferEventEdit({ ...host, status: "cancelled", series: null })).toBe(false);
   });
 });
