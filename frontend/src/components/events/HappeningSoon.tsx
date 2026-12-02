@@ -38,7 +38,7 @@ const HappeningSoonCard: React.FC<HappeningSoonCardProps> = ({ event, now }) => 
   <li className="w-64 shrink-0 snap-start">
     <Link
       to={`/events/${event.id}`}
-      className="flex h-full flex-col gap-2 rounded-control p-1 hover:bg-surface-subtle pointer-coarse:active:scale-[0.98]"
+      className="group flex h-full flex-col gap-2 rounded-control pointer-coarse:active:scale-[0.98]"
     >
       <CoverImage
         src={event.cover_url}
@@ -47,7 +47,9 @@ const HappeningSoonCard: React.FC<HappeningSoonCardProps> = ({ event, now }) => 
         icon={eventCategoryIcon(event.category)}
         className="aspect-video w-full rounded-control border border-border"
       />
-      <span className="line-clamp-2 text-subheading text-text">{event.title}</span>
+      <span className="line-clamp-2 text-subheading text-text group-hover:underline">
+        {event.title}
+      </span>
       <span className="text-small text-muted">
         {formatEventSchedule(event.starts_at, event.ends_at, event.timezone, now)}
       </span>
