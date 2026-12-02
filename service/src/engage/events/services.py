@@ -4035,8 +4035,9 @@ def split_event_series(
     change starts from rejoins the new series, even if it was edited on its own before. Later dates
     that were edited on their own keep their own time and stay detached. A later date with no place
     left stays in the old series, detached, when it has registrations, and is
-    deleted otherwise. Cancelled dates with no place are left as they are. New dates that no old
-    date fills are created as drafts or published.
+    deleted otherwise, and people who marked a published one Interested are told it was
+    cancelled. Cancelled dates with no place are left as they are. New dates that no old date
+    fills are created as drafts or published.
 
     Args:
         actor: Acting manager of the organization.
@@ -4143,6 +4144,9 @@ def split_event_series(
             if _is_referenced(row):
                 Event.objects.filter(pk=row.pk).update(series_detached=True)
             else:
+                # The delete takes the Interested marks with it, so those people are told first.
+                if row.status == Event.Status.PUBLISHED:
+                    _notify_interested(row, cancelled=True, already_told=())
                 row.delete()
             continue
         target = new_instants[offset]

@@ -23,6 +23,7 @@ from engage.events.services import (
     cancel_event_series,
     create_event_series,
     extend_event_series,
+    mark_event_interest,
     publish_event_series,
     register_for_event,
     split_event_series,
@@ -723,6 +724,27 @@ def test_split_series_is_never_recreated_for_removed_dates(
     assert [e.pk for e in _dates(series)] == [d.pk for d in dates[:5]]
     assert [e.pk for e in _dates(new_series)] == [d.pk for d in dates[5:8]]
     assert not Event.objects.filter(pk=dates[8].pk).exists()
+
+
+@pytest.mark.django_db
+def test_a_date_a_split_removes_tells_the_people_who_marked_it_interested(
+    staff: User, club: Organization, learner: User, clock: Callable[[datetime], None]
+) -> None:
+    # Five weekly dates. The change starts on the second and keeps two, so the fourth and fifth
+    # have no place left and are deleted. Deleting a date takes its Interested marks with it, so
+    # the person who marked the fourth is told it was cancelled first.
+    series = _create(staff, club, rrule="FREQ=WEEKLY;BYDAY=TU;COUNT=5")
+    _publish_all(staff, series)
+    _first, second, _third, fourth, _fifth = _dates(series)
+    mark_event_interest(learner, Event.objects.get(pk=fourth.pk))
+
+    split_event_series(staff, series, second.pk, rrule="FREQ=WEEKLY;INTERVAL=2;BYDAY=TU;COUNT=2")
+
+    assert not Event.objects.filter(pk=fourth.pk).exists()
+    [notice] = Notification.objects.filter(
+        user=learner, kind=NotificationKind.INTERESTED_EVENT_CHANGED
+    )
+    assert notice.title == f"{fourth.title} has been cancelled"
 
 
 # Cancel scopes
