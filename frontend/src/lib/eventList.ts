@@ -6,6 +6,7 @@ import type { StatusKind } from "../components/common/StatusBadge";
 import type { CampusEvent } from "../types";
 import { checkInOpensAt, isCheckInOpen } from "./checkin";
 import { eventDayKey, formatEventDayHeading } from "./eventTime";
+import { pluralize } from "./utils";
 import { isViewerRegistered, isViewerWaitlisted, showsWaitlistStatus } from "./waitlist";
 
 /** Events that fall on one calendar day (in each event's own zone). */
@@ -52,6 +53,26 @@ export function groupEventsByDay(events: CampusEvent[], now: Date = new Date()):
     }
   }
   return groups;
+}
+
+/** Most spots left at which a capped event says so, rather than its going count. */
+export const NEARLY_FULL_MAX_SPOTS = 5;
+
+/**
+ * The "1 spot left" or "3 spots left" wording for an event that is nearly full. It applies only to a
+ * capped event with 1 to 5 spots left. Anything else, including a full event, returns null.
+ *
+ * @param capacity - The event's seat limit, or null when it has none.
+ * @param spotsLeft - Seats not yet taken, from the API; absent or null when there is no limit.
+ * @returns The label, or null when the event is not nearly full.
+ */
+export function spotsLeftText(
+  capacity: number | null,
+  spotsLeft: number | null | undefined,
+): string | null {
+  if (capacity === null || typeof spotsLeft !== "number") return null;
+  if (spotsLeft < 1 || spotsLeft > NEARLY_FULL_MAX_SPOTS) return null;
+  return `${spotsLeft} ${pluralize(spotsLeft, "spot")} left`;
 }
 
 /** What a list row shows for one event and the signed-in student. */
@@ -103,7 +124,10 @@ export function deriveEventRowState(
 
   let goingLabel: string | null = null;
   if (status === null) {
-    if (event.capacity !== null) {
+    const nearlyFull = spotsLeftText(event.capacity, event.spots_left);
+    if (nearlyFull !== null) {
+      goingLabel = nearlyFull;
+    } else if (event.capacity !== null) {
       goingLabel = `${event.active_registrations_count} of ${event.capacity} going`;
     } else if (event.active_registrations_count > 0) {
       goingLabel = `${event.active_registrations_count} going`;

@@ -7,6 +7,7 @@ import {
   groupEventsByDay,
   hasEventStarted,
   pickNextUp,
+  spotsLeftText,
 } from "./eventList";
 import { formatEventDayHeading, formatEventTimeRange } from "./eventTime";
 
@@ -293,5 +294,79 @@ describe("canCheckInFromNextUp", () => {
 
   it("hides check-in before the window opens", () => {
     expect(canCheckInFromNextUp(makeEvent({}, 120, 120), false, NOW)).toBe(false);
+  });
+});
+
+describe("spots left", () => {
+  it("says 1 spot left in the singular", () => {
+    const state = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 39, spots_left: 1 }),
+      false,
+      NOW,
+    );
+    expect(state.goingLabel).toBe("1 spot left");
+    expect(state.full).toBe(false);
+  });
+
+  it("says the plural at 3 spots left and at the top of the range, 5 spots left", () => {
+    const three = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 37, spots_left: 3 }),
+      false,
+      NOW,
+    );
+    const five = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 35, spots_left: 5 }),
+      false,
+      NOW,
+    );
+    expect(three.goingLabel).toBe("3 spots left");
+    expect(five.goingLabel).toBe("5 spots left");
+  });
+
+  it("keeps the going count at 6 spots left", () => {
+    const state = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 34, spots_left: 6 }),
+      false,
+      NOW,
+    );
+    expect(state.goingLabel).toBe("34 of 40 going");
+  });
+
+  it("keeps the going count for an uncapped event, which has no spots left", () => {
+    const state = deriveEventRowState(makeEvent({ active_registrations_count: 4 }), false, NOW);
+    expect(state.goingLabel).toBe("4 going");
+  });
+
+  it("shows Full, not a spots-left label, when no spot is left", () => {
+    const state = deriveEventRowState(
+      makeEvent({ capacity: 40, active_registrations_count: 40, spots_left: 0 }),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("full");
+    expect(state.goingLabel).toBeNull();
+  });
+
+  it("does not add spots left for a student who is already going", () => {
+    const state = deriveEventRowState(
+      makeEvent({
+        capacity: 40,
+        active_registrations_count: 38,
+        spots_left: 2,
+        is_registered: true,
+      }),
+      false,
+      NOW,
+    );
+    expect(state.status).toBe("going");
+    expect(state.goingLabel).toBeNull();
+  });
+
+  it("gives the detail page the same text, and nothing for an uncapped or unlimited event", () => {
+    expect(spotsLeftText(40, 1)).toBe("1 spot left");
+    expect(spotsLeftText(40, 5)).toBe("5 spots left");
+    expect(spotsLeftText(40, 6)).toBeNull();
+    expect(spotsLeftText(40, 0)).toBeNull();
+    expect(spotsLeftText(null, null)).toBeNull();
   });
 });
