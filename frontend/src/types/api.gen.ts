@@ -879,6 +879,77 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events/{id}/feedback/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Read the signed-in student's feedback on an event, or send or change it.
+     *
+     *     Only a student who checked in can send feedback, and only for 14 days after the event
+     *     ends. Feedback is not open to API tokens.
+     *
+     *     Args:
+     *         request: The incoming HTTP request; the PUT body is ``rating`` and ``comment``.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Whether the student can still send feedback, when that closes, and their rating and
+     *         comment.
+     */
+    get: operations["events_feedback_retrieve"];
+    /**
+     * @description Read the signed-in student's feedback on an event, or send or change it.
+     *
+     *     Only a student who checked in can send feedback, and only for 14 days after the event
+     *     ends. Feedback is not open to API tokens.
+     *
+     *     Args:
+     *         request: The incoming HTTP request; the PUT body is ``rating`` and ``comment``.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         Whether the student can still send feedback, when that closes, and their rating and
+     *         comment.
+     */
+    put: operations["events_feedback_update"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/events/{id}/feedback-summary/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the anonymous feedback summary to the officers and staff who run the event.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: Event primary key.
+     *
+     *     Returns:
+     *         The response count. From five responses, also the average, the distribution and the
+     *         comments, which never name anyone.
+     */
+    get: operations["events_feedback_summary_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/events/{id}/interest/": {
     parameters: {
       query?: never;
@@ -3620,6 +3691,31 @@ export interface components {
       readonly cover_id: string | null;
       readonly series_detached: boolean;
     };
+    /** @description The signed-in student's feedback on one event: whether they can still send it. */
+    EventFeedbackState: {
+      can_give: boolean;
+      /** Format: date-time */
+      closes_at: string;
+      rating: number | null;
+      comment: string;
+    };
+    /** @description The anonymous feedback summary for managers. Keys are null below the threshold. */
+    EventFeedbackSummary: {
+      response_count: number;
+      minimum_shown: number;
+      /** Format: double */
+      average: number | null;
+      distribution: {
+        [key: string]: number;
+      } | null;
+      comments: string[] | null;
+    };
+    /** @description Input for sending feedback: a rating from 1 to 5 and an optional comment. */
+    EventFeedbackWrite: {
+      rating: number;
+      /** @default  */
+      comment: string;
+    };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
       /** Format: uuid */
@@ -4124,6 +4220,7 @@ export interface components {
      *     * `officer_term_ended` - Officer terms that end
      *     * `event_updated` - Time or place changes to events you are going to
      *     * `event_cancelled` - Event cancellations
+     *     * `interested_event_changed` - Changes to events you marked interested
      *     * `registration_confirmed` - Event registration confirmations
      *     * `registration_cancelled` - Event registration cancellations
      *     * `reminder_24h` - Reminders one day before an event
@@ -4145,6 +4242,7 @@ export interface components {
       | "officer_term_ended"
       | "event_updated"
       | "event_cancelled"
+      | "interested_event_changed"
       | "registration_confirmed"
       | "registration_cancelled"
       | "reminder_24h"
@@ -6010,6 +6108,78 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  events_feedback_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventFeedbackState"];
+        };
+      };
+    };
+  };
+  events_feedback_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EventFeedbackWrite"];
+        "application/x-www-form-urlencoded": components["schemas"]["EventFeedbackWrite"];
+        "multipart/form-data": components["schemas"]["EventFeedbackWrite"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventFeedbackState"];
+        };
+      };
+    };
+  };
+  events_feedback_summary_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description A UUID string identifying this event. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EventFeedbackSummary"];
+        };
       };
     };
   };

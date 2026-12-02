@@ -129,6 +129,7 @@ from engage.events.services import (
     with_viewer_state,
     withdraw_event,
 )
+from engage.feedback.services import feedback_status, feedback_summary, save_feedback
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
@@ -265,6 +266,9 @@ from .serializers import (
     EventCoHostRequestSerializer,
     EventCreateSerializer,
     EventDetailSerializer,
+    EventFeedbackStateSerializer,
+    EventFeedbackSummarySerializer,
+    EventFeedbackWriteSerializer,
     EventListSerializer,
     EventQuestionSerializer,
     EventQuestionWriteSerializer,
@@ -3949,6 +3953,56 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             return Response({"is_interested": False})
         mark_event_interest(user, self.get_object())
         return Response({"is_interested": True})
+
+    @extend_schema(
+        methods=["GET"],
+        responses=EventFeedbackStateSerializer,
+    )
+    @extend_schema(
+        methods=["PUT"],
+        request=EventFeedbackWriteSerializer,
+        responses=EventFeedbackStateSerializer,
+    )
+    @action(detail=True, methods=["get", "put"])
+    def feedback(self, request: Request, pk: str | None = None) -> Response:
+        """Read the signed-in student's feedback on an event, or send or change it.
+
+        Only a student who checked in can send feedback, and only for 14 days after the event
+        ends. Feedback is not open to API tokens.
+
+        Args:
+            request: The incoming HTTP request; the PUT body is ``rating`` and ``comment``.
+            pk: Event primary key.
+
+        Returns:
+            Whether the student can still send feedback, when that closes, and their rating and
+            comment.
+        """
+        user = cast(User, request.user)
+        event = self.get_object()
+        if request.method == "PUT":
+            serializer = EventFeedbackWriteSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            data = serializer.validated_data
+            save_feedback(user, event, rating=data["rating"], comment=data["comment"])
+        return Response(EventFeedbackStateSerializer(feedback_status(user, event)).data)
+
+    @extend_schema(responses=EventFeedbackSummarySerializer)
+    @action(detail=True, methods=["get"], url_path="feedback-summary")
+    def feedback_summary_view(self, request: Request, pk: str | None = None) -> Response:
+        """Return the anonymous feedback summary to the officers and staff who run the event.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: Event primary key.
+
+        Returns:
+            The response count. From five responses, also the average, the distribution and the
+            comments, which never name anyone.
+        """
+        user = cast(User, request.user)
+        event = self.get_object()
+        return Response(EventFeedbackSummarySerializer(feedback_summary(user, event)).data)
 
     @extend_schema(methods=["GET"], responses=EventQuestionSerializer(many=True))
     @extend_schema(

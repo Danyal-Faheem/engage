@@ -35,6 +35,7 @@ from engage.events.services import (
     viewer_waitlist_position,
     waitlist_position,
 )
+from engage.feedback.models import COMMENT_MAX
 from engage.media.models import MediaAsset
 from engage.moderation.models import (
     REPORT_DETAILS_MAX_LENGTH,
@@ -2656,3 +2657,34 @@ class ContentReportResolvedSerializer(serializers.Serializer[dict[str, Any]]):
     """How many open reports a resolution closed."""
 
     resolved = serializers.IntegerField(read_only=True)
+
+
+class EventFeedbackWriteSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for sending feedback: a rating from 1 to 5 and an optional comment."""
+
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=COMMENT_MAX,
+    )
+
+
+class EventFeedbackStateSerializer(serializers.Serializer):
+    """The signed-in student's feedback on one event: whether they can still send it."""
+
+    can_give = serializers.BooleanField()
+    closes_at = serializers.DateTimeField()
+    rating = serializers.IntegerField(allow_null=True)
+    comment = serializers.CharField(allow_blank=True)
+
+
+class EventFeedbackSummarySerializer(serializers.Serializer):
+    """The anonymous feedback summary for managers. Keys are null below the threshold."""
+
+    response_count = serializers.IntegerField()
+    minimum_shown = serializers.IntegerField()
+    average = serializers.FloatField(allow_null=True)
+    distribution = serializers.DictField(child=serializers.IntegerField(), allow_null=True)
+    comments = serializers.ListField(child=serializers.CharField(), allow_null=True)

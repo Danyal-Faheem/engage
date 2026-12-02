@@ -34,6 +34,7 @@ from engage.events.services import (
     rotate_calendar_feed_token,
     seal_checkin_value,
 )
+from engage.feedback.services import save_feedback
 from engage.jobs.services import run_pending_jobs
 from engage.media.models import MediaAsset
 from engage.media.services import upload_media
@@ -752,6 +753,47 @@ def _seed_spots_left(cast: Cast, clubs: Clubs) -> None:
         )
 
 
+# The workshop that checked-in peers rate, so the officer's summary has results in the demo.
+FEEDBACK_EVENT_TITLE = "ROS2 Navigation Workshop"
+FEEDBACK_RATINGS: tuple[int, ...] = (5, 4, 4, 3, 5, 4, 3)
+FEEDBACK_COMMENTS: tuple[str, ...] = (
+    "Hands-on labs, and I learned a lot.",
+    "Clear steps. I would come back.",
+    "Great pace for beginners.",
+)
+
+
+def _seed_feedback(cast: Cast, clubs: Clubs) -> None:
+    """Have checked-in peers rate the robotics workshop, so the officer summary has results.
+
+    The workshop ended five days ago, inside the 14-day window, so each rating goes through
+    ``save_feedback``, the path a student uses. The student persona is left free to rate it.
+
+    Args:
+        cast: The demo people.
+        clubs: The demo clubs.
+    """
+    event = Event.objects.get(organization=clubs.robotics, title=FEEDBACK_EVENT_TITLE)
+    checked_in = (
+        Attendance.objects.filter(
+            registration__event=event,
+            registration__user__in=cast.peers,
+            checked_in_at__isnull=False,
+            voided_at__isnull=True,
+        )
+        .select_related("registration__user")
+        .order_by("checked_in_at", "pk")
+    )
+    for index, attendance in enumerate(checked_in[: len(FEEDBACK_RATINGS)]):
+        comment = FEEDBACK_COMMENTS[index] if index < len(FEEDBACK_COMMENTS) else ""
+        save_feedback(
+            attendance.registration.user,
+            event,
+            rating=FEEDBACK_RATINGS[index],
+            comment=comment,
+        )
+
+
 def _announcements(cast: Cast, clubs: Clubs) -> None:
     """Post a few updates, back-dated so the feed reads as an active club.
 
@@ -888,6 +930,7 @@ class Command(BaseCommand):
             self.stdout.write("3. Seeding events, a series and a waitlist...")
             _events(cast, clubs)
             _seed_spots_left(cast, clubs)
+            _seed_feedback(cast, clubs)
 
             self.stdout.write("4. Seeding updates and the campus term...")
             _announcements(cast, clubs)

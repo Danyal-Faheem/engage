@@ -576,7 +576,10 @@ class CalendarFeedToken(models.Model):
 
 
 class EventInterest(models.Model):
-    """A student's "Interested" bookmark on an event. It is not an RSVP and sends no notices."""
+    """A student's "Interested" bookmark on an event. It is not an RSVP.
+
+    It sends a notice only when the event is cancelled or its time or place changes.
+    """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(

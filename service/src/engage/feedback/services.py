@@ -1,0 +1,287 @@
+"""Post-event feedback: who may rate an event, saving a rating, and the officer summary.
+
+Lock order is the app's usual one: the student's User row first (through ``lock_user_for_write``),
+then the Event row. Officers never see who rated; they see counts, an average, a distribution and
+the comments, sorted so that their order says nothing about who sent them or when.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, TypedDict
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.db.models import Avg, Count, Exists, OuterRef, Q, QuerySet
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.accounts.services import lock_user_for_write
+from engage.events.models import Attendance, Event, EventHost
+from engage.events.services import can_manage_event
+from engage.organizations.models import Membership, Organization
+from engage.reports.services import SMALL_COUNT_THRESHOLD
+
+from .models import COMMENT_MAX, EventFeedback
+
+FEEDBACK_WINDOW = timedelta(days=14)
+MIN_RESPONSES_SHOWN = SMALL_COUNT_THRESHOLD
+RATING_MIN = 1
+RATING_MAX = 5
+_CLOSED_REFUSAL = "This account is closed. Erased or inactive users cannot send feedback."
+_WINDOW_REFUSAL = "Feedback is open for 14 days after the event, for people who checked in."
+_OFFICER_REFUSAL = "Officers of the hosting or co-hosting club cannot rate its events."
+
+
+@dataclass(frozen=True)
+class FeedbackStatus:
+    """What a student may do about feedback on one event.
+
+    Attributes:
+        can_give: True while the student may send or change feedback.
+        closes_at: When the 14-day window closes.
+        rating: The student's rating, or None when they have not rated.
+        comment: The student's comment, or an empty string.
+    """
+
+    can_give: bool
+    closes_at: datetime
+    rating: int | None
+    comment: str
+
+
+class FeedbackSummary(TypedDict):
+    """The officer view of one event's feedback. Keys are None below the threshold."""
+
+    response_count: int
+    minimum_shown: int
+    average: float | None
+    distribution: dict[str, int] | None
+    comments: list[str] | None
+
+
+def _closes_at(event: Event) -> datetime:
+    """Return when feedback on this event stops being accepted.
+
+    Args:
+        event: The event.
+
+    Returns:
+        The end of the event plus the feedback window.
+    """
+    return event.ends_at + FEEDBACK_WINDOW
+
+
+def _checked_in(event: Event) -> QuerySet[Attendance]:
+    """Return the check-ins that count for an event: made, and not voided since.
+
+    Args:
+        event: The event.
+
+    Returns:
+        QuerySet of Attendance rows for the event.
+    """
+    return Attendance.objects.filter(
+        registration__event=event,
+        checked_in_at__isnull=False,
+        voided_at__isnull=True,
+    )
+
+
+def _officer_user_ids(event: Event) -> QuerySet[Any]:
+    """List the users who run an event as officers: of the host club or an active co-host club.
+
+    Staff who hold no officer seat are not listed. Erased and deactivated accounts are left out.
+
+    Args:
+        event: The event.
+
+    Returns:
+        A values queryset of user ids, for use inside other filters.
+    """
+    co_hosts = EventHost.objects.filter(
+        event=event, organization__status=Organization.Status.ACTIVE
+    ).values("organization_id")
+    return (
+        Membership.objects.filter(
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+            user__is_active=True,
+            user__deleted_at__isnull=True,
+        )
+        .filter(Q(organization_id=event.organization_id) | Q(organization_id__in=co_hosts))
+        .values("user_id")
+    )
+
+
+def _eligible(user: User, event: Event, now: datetime) -> bool:
+    """Decide whether a student may send feedback on an event right now.
+
+    Args:
+        user: The student.
+        event: The event, as read under the caller's lock.
+        now: The current time.
+
+    Returns:
+        True when the event is published, the window is open, the account is open, the student
+        checked in to the event and does not run it as an officer. Staff who are not officers of
+        the event may give feedback.
+    """
+    if event.status != Event.Status.PUBLISHED:
+        return False
+    if not (event.ends_at <= now < _closes_at(event)):
+        return False
+    if not user.is_active or user.deleted_at is not None:
+        return False
+    if _officer_user_ids(event).filter(user_id=user.pk).exists():
+        return False
+    return _checked_in(event).filter(registration__user=user).exists()
+
+
+def feedback_status(user: User, event: Event) -> FeedbackStatus:
+    """Return the student's feedback state for an event: whether they can send, and what they sent.
+
+    Args:
+        user: The signed-in student.
+        event: The event, which the caller has already checked is visible to the student.
+
+    Returns:
+        The FeedbackStatus for the student.
+    """
+    row = EventFeedback.objects.filter(event=event, user=user).first()
+    return FeedbackStatus(
+        can_give=_eligible(user, event, timezone.now()),
+        closes_at=_closes_at(event),
+        rating=row.rating if row is not None else None,
+        comment=row.comment if row is not None else "",
+    )
+
+
+def _checked_rating(rating: int) -> int:
+    """Check a rating is a whole number from 1 to 5. A bool is refused even though it is an int.
+
+    Args:
+        rating: The rating the student chose.
+
+    Returns:
+        The rating, unchanged.
+
+    Raises:
+        ValidationError: If the rating is out of range or not a whole number.
+    """
+    if isinstance(rating, bool) or not RATING_MIN <= rating <= RATING_MAX:
+        raise ValidationError(f"Choose a rating from {RATING_MIN} to {RATING_MAX}.")
+    return rating
+
+
+def _checked_comment(comment: str) -> str:
+    """Strip a comment and check its length.
+
+    Args:
+        comment: The comment the student typed.
+
+    Returns:
+        The stripped comment. It may be empty.
+
+    Raises:
+        ValidationError: If the stripped comment is longer than COMMENT_MAX characters.
+    """
+    text = comment.strip()
+    if len(text) > COMMENT_MAX:
+        raise ValidationError(f"Keep the comment to {COMMENT_MAX} characters or fewer.")
+    return text
+
+
+@transaction.atomic
+def save_feedback(user: User, event: Event, *, rating: int, comment: str) -> EventFeedback:
+    """Save or change a student's rating and comment on an event they checked in to.
+
+    The User row is locked first, so an erasure cannot commit between the eligibility check and
+    the write, and two saves by one student leave one row. The Event row is locked next, so the
+    published status and the window are read as they are at the write. No audit event is written,
+    as for interest marks.
+
+    Args:
+        user: The signed-in student.
+        event: The event.
+        rating: A whole number from 1 to 5.
+        comment: The comment. It is stripped and may be empty.
+
+    Returns:
+        The EventFeedback row, new or updated.
+
+    Raises:
+        PermissionDenied: If the account is closed.
+        ValidationError: If the student may not give feedback now, or the rating or comment is
+            not acceptable.
+    """
+    lock_user_for_write(user, _CLOSED_REFUSAL)
+    locked = Event.objects.select_for_update().get(pk=event.pk)
+    if _officer_user_ids(locked).filter(user_id=user.pk).exists():
+        raise ValidationError(_OFFICER_REFUSAL)
+    if not _eligible(user, locked, timezone.now()):
+        raise ValidationError(_WINDOW_REFUSAL)
+    feedback, _ = EventFeedback.objects.update_or_create(
+        event=locked,
+        user=user,
+        defaults={
+            "rating": _checked_rating(rating),
+            "comment": _checked_comment(comment),
+        },
+    )
+    return feedback
+
+
+def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
+    """Return the anonymous feedback summary for officers and staff of the event.
+
+    Results appear only once MIN_RESPONSES_SHOWN people have answered, so a few answers cannot be
+    traced back to one person. The payload never carries ids, names or timestamps. Only people
+    with a check-in that is not voided count, and officers of the hosting or a co-host club are
+    left out of every figure, so the officers who run the event cannot see their own ratings
+    counted in the results.
+
+    Args:
+        actor: The signed-in user asking. Must run the event.
+        event: The event.
+
+    Returns:
+        The response count and the threshold. Below the threshold the other three keys are None.
+
+    Raises:
+        PermissionDenied: If the actor does not run the event.
+    """
+    if not can_manage_event(actor, event):
+        raise PermissionDenied("You cannot see feedback for this event.")
+    rows = (
+        EventFeedback.objects.filter(event=event)
+        .filter(Exists(_checked_in(event).filter(registration__user=OuterRef("user"))))
+        .exclude(user_id__in=_officer_user_ids(event))
+    )
+    count = rows.count()
+    if count < MIN_RESPONSES_SHOWN:
+        return {
+            "response_count": count,
+            "minimum_shown": MIN_RESPONSES_SHOWN,
+            "average": None,
+            "distribution": None,
+            "comments": None,
+        }
+    average = rows.aggregate(value=Avg("rating"))["value"]
+    tallies = dict(
+        rows.order_by().values("rating").annotate(n=Count("pk")).values_list("rating", "n")
+    )
+    comments = sorted(
+        rows.exclude(comment="").values_list("comment", flat=True),
+        key=lambda text: (text.casefold(), text),
+    )
+    return {
+        "response_count": count,
+        "minimum_shown": MIN_RESPONSES_SHOWN,
+        "average": round(float(average or 0), 1),
+        "distribution": {
+            str(value): tallies.get(value, 0) for value in range(RATING_MIN, RATING_MAX + 1)
+        },
+        "comments": comments,
+    }

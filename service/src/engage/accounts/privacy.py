@@ -35,6 +35,7 @@ from engage.events.models import (
     RegistrationAnswer,
 )
 from engage.events.services import _promote_waitlist
+from engage.feedback.models import EventFeedback
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
 from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.lti.models import (
@@ -127,6 +128,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("events.Attendance", "restored_by"): "acted_references.attendances_restored",
     ("events.CheckInAttempt", "user"): "checkin_attempts",
     ("events.EventInterest", "user"): "event_interests",
+    ("feedback.EventFeedback", "user"): "event_feedback",
     ("events.ContextEvent", "created_by"): "acted_references.context_events_created",
     ("events.CalendarFeedToken", "user"): "calendar_feed_tokens",
     ("connectors.ExternalUser", "user"): "course_data.external_users",
@@ -190,6 +192,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("events.Attendance", "restored_by"): "kept_anonymized_actor",
     ("events.CheckInAttempt", "user"): "deleted",
     ("events.EventInterest", "user"): "deleted",
+    ("feedback.EventFeedback", "user"): "deleted",
     ("events.ContextEvent", "created_by"): "kept_anonymized_actor",
     ("events.CalendarFeedToken", "user"): "deleted",
     ("connectors.ExternalUser", "user"): "unlinked_and_username_cleared",
@@ -291,6 +294,20 @@ def export_user_data(user: User) -> dict[str, Any]:
             "created_at": _iso(interest.created_at),
         }
         for interest in EventInterest.objects.filter(user=user)
+        .select_related("event")
+        .order_by("created_at", "id")
+    ]
+
+    event_feedback = [
+        {
+            "event_id": str(row.event_id),
+            "event_title": row.event.title,
+            "rating": row.rating,
+            "comment": row.comment,
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+        }
+        for row in EventFeedback.objects.filter(user=user)
         .select_related("event")
         .order_by("created_at", "id")
     ]
@@ -964,6 +981,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "club_application_founders": club_application_founders,
         "club_renewals": club_renewals,
         "event_interests": event_interests,
+        "event_feedback": event_feedback,
         "registrations": registrations,
         "registration_answers": registration_answers,
         "attendances": attendances,
@@ -1274,6 +1292,7 @@ def _tombstone_locked_user(
     CheckInAttempt.objects.filter(user=locked).delete()
     Follow.objects.filter(user=locked).delete()
     EventInterest.objects.filter(user=locked).delete()
+    EventFeedback.objects.filter(user=locked).delete()
     OutboundEmail.objects.filter(user=locked).delete()
     Notification.objects.filter(user=locked).delete()
     NotificationPreference.objects.filter(user=locked).delete()
