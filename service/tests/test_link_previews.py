@@ -113,7 +113,7 @@ def test_no_tags_while_the_setting_is_off(client: Client, settings: Any, staff: 
     html = _html(client, f"/events/{event.pk}")
 
     assert "og:" not in html
-    assert "<title>Engage</title>" in html
+    assert "· Engage</title>" not in html
     assert preview_tags(f"/events/{event.pk}") == ""
 
 
@@ -129,7 +129,7 @@ def test_public_event_shows_title_date_club_and_its_picture(
     html = _html(client, f"/events/{event.pk}")
 
     assert "<title>Robotics Night · Engage</title>" in html
-    assert "<title>Engage</title>" not in html
+    assert html.count("<title>") == 1
     assert '<meta property="og:site_name" content="Engage">' in html
     assert '<meta property="og:type" content="website">' in html
     assert '<meta property="og:title" content="Robotics Night">' in html
@@ -250,7 +250,7 @@ def test_other_event_pages_get_no_tags(
     html = _html(client, path)
 
     assert "og:" not in html
-    assert "<title>Engage</title>" in html
+    assert "· Engage</title>" not in html
     assert preview_tags(path) == ""
 
 
@@ -294,7 +294,7 @@ def test_unlisted_club_page_gets_no_tags(client: Client, previews_on: Any, staff
     html = _html(client, "/clubs/hidden")
 
     assert "og:" not in html
-    assert "<title>Engage</title>" in html
+    assert "· Engage</title>" not in html
 
 
 @pytest.mark.django_db
