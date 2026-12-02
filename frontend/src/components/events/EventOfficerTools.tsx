@@ -213,12 +213,27 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           data-density="compact"
           className="space-y-4 border-t border-border px-4 py-4"
         >
-          {canEdit && (
+          {(canEdit || isHostManager) && (
             <div className="flex flex-wrap gap-3">
-              <Button variant="outline" onClick={() => navigate(`/manage/events/${event.id}/edit`)}>
-                <Pencil className="size-4" aria-hidden="true" />
-                <span>Edit event</span>
-              </Button>
+              {canEdit && (
+                <Button
+                  variant="outline"
+                  onClick={() => navigate(`/manage/events/${event.id}/edit`)}
+                >
+                  <Pencil className="size-4" aria-hidden="true" />
+                  <span>Edit event</span>
+                </Button>
+              )}
+              {isHostManager && (
+                // A copy is made for the hosting club, so a co-host's officers do not see it.
+                <Button
+                  variant="tertiary"
+                  onClick={() => navigate(`/manage/events/new?copy=${event.id}`)}
+                >
+                  <Copy className="size-4" aria-hidden="true" />
+                  <span>Duplicate</span>
+                </Button>
+              )}
             </div>
           )}
           {notice && (

@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
-import type { CampusEvent } from "../types";
+import type { CampusEvent, EventQuestion } from "../types";
 import {
   changedFields,
+  duplicateFormValues,
   EVENT_EDIT_KEYS,
   type EventFormValues,
   eventToFormValues,
   formValuesToEventWrite,
   formValuesToSeriesWrite,
   initialValues,
+  nextWeeklySlot,
+  questionDraftsFromEvent,
   SERIES_TEMPLATE_EDIT_KEYS,
   scheduleProblems,
 } from "./eventForm";
+import { toWallClockInput } from "./eventTime";
 
 /** A published event in Tokyo: 18:00 JST on 2 March 2027, two hours long. */
 function tokyoEvent(overrides: Partial<CampusEvent> = {}): CampusEvent {
@@ -168,6 +172,108 @@ describe("changedFields", () => {
     expect(SERIES_TEMPLATE_EDIT_KEYS).not.toContain("timezone");
     expect(SERIES_TEMPLATE_EDIT_KEYS).toContain("free_food");
     expect(SERIES_TEMPLATE_EDIT_KEYS).toContain("online_url");
+  });
+});
+
+describe("nextWeeklySlot", () => {
+  const NEW_YORK = "America/New_York";
+
+  it("moves a past event forward in whole weeks until it starts in the future", () => {
+    // 18:00 on 2 March 2027 in New York is 23:00 UTC; it is 10 March when the copy is made.
+    const slot = nextWeeklySlot(
+      "2027-03-02T23:00:00Z",
+      "2027-03-03T01:00:00Z",
+      NEW_YORK,
+      new Date("2027-03-10T12:00:00Z"),
+    );
+
+    // 9 March is still past. 16 March is after the clocks change, so 18:00 is 22:00 UTC.
+    expect(slot).toEqual({
+      startsAt: "2027-03-16T22:00:00.000Z",
+      endsAt: "2027-03-17T00:00:00.000Z",
+    });
+  });
+
+  it("keeps the wall clock time across a daylight-saving change", () => {
+    const slot = nextWeeklySlot(
+      "2027-03-07T23:00:00Z",
+      "2027-03-08T01:00:00Z",
+      NEW_YORK,
+      new Date("2027-03-09T00:00:00Z"),
+    );
+
+    expect(slot?.startsAt).toBe("2027-03-14T22:00:00.000Z");
+    expect(toWallClockInput(new Date(slot?.startsAt ?? ""), NEW_YORK)).toBe("2027-03-14T18:00");
+  });
+
+  it("keeps an event that is still to come on its own date", () => {
+    const slot = nextWeeklySlot(
+      "2027-03-20T23:00:00Z",
+      "2027-03-21T01:00:00Z",
+      NEW_YORK,
+      new Date("2027-03-10T12:00:00Z"),
+    );
+
+    expect(slot).toEqual({
+      startsAt: "2027-03-20T23:00:00.000Z",
+      endsAt: "2027-03-21T01:00:00.000Z",
+    });
+  });
+
+  it("returns nothing for times it cannot read", () => {
+    expect(nextWeeklySlot("not a time", "2027-03-03T01:00:00Z", NEW_YORK, new Date())).toBeNull();
+  });
+});
+
+describe("duplicateFormValues and questionDraftsFromEvent", () => {
+  it("copies the details onto the next date, as a single event, and keeps the club only when it is still open", () => {
+    const source = tokyoEvent({
+      starts_at: "2027-03-02T09:00:00Z",
+      ends_at: "2027-03-02T11:00:00Z",
+      location: "Lab 101",
+      capacity: 25,
+      waitlist_enabled: true,
+      waitlist_mode: "auto",
+    });
+    const now = new Date("2027-03-01T00:00:00Z");
+
+    const kept = duplicateFormValues(source, ["club-1"], now);
+    expect(kept.organization).toBe("club-1");
+    expect(kept.title).toBe("Rover lab");
+    expect(kept.location).toBe("Lab 101");
+    expect(kept.capacity).toBe("25");
+    expect(kept.waitlist).toBe("auto");
+    expect(kept.repeat).toBe("none");
+    expect(kept.timezone).toBe("Asia/Tokyo");
+    expect(kept.starts_at).toBe("2027-03-02T18:00");
+    expect(kept.ends_at).toBe("2027-03-02T20:00");
+
+    const elsewhere = duplicateFormValues(source, ["club-2"], now);
+    expect(elsewhere.organization).toBe("");
+  });
+
+  it("maps each question to a draft, with its options one per line and no answers", () => {
+    const drafts = questionDraftsFromEvent([
+      {
+        id: "q1",
+        kind: "single_choice",
+        label: "Dietary needs",
+        help_text: "Optional.",
+        options: ["Vegan", "Halal"],
+        required: true,
+        sort: 0,
+      },
+    ] as EventQuestion[]);
+
+    expect(drafts).toEqual([
+      {
+        kind: "single_choice",
+        label: "Dietary needs",
+        helpText: "Optional.",
+        options: "Vegan\nHalal",
+        required: true,
+      },
+    ]);
   });
 });
 

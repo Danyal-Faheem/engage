@@ -90,3 +90,40 @@ test.describe("edit an event", () => {
     await expect(page.getByText("Auditorium C")).toBeVisible();
   });
 });
+
+test.describe("duplicate an event", () => {
+  test.skip(
+    ({ browserName }) => browserName !== "chromium",
+    "The event copy spec runs in Chromium.",
+  );
+
+  test.beforeEach(() => {
+    reseedDemoData();
+  });
+
+  test("an officer copies the seeded event, and the copy is saved as a draft with the same title and place", async ({
+    page,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openSeededEvent(page);
+    await openOfficerTools(page);
+    await page.getByRole("button", { name: "Duplicate", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/manage\/events\/new\?copy=[0-9a-f-]{36}$/);
+    await expect(page.getByRole("heading", { level: 1, name: "New event" })).toBeVisible();
+    await expect(page.getByText(`Copied from “${EVENT_TITLE}”.`)).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(
+      EVENT_TITLE,
+    );
+    await expect(page.getByRole("textbox", { name: /^Location/ })).toHaveValue("Auditorium B");
+    // The copy starts on a date that is still to come.
+    const starts = await page.getByLabel("Starts", { exact: true }).inputValue();
+    expect(Date.parse(starts)).toBeGreaterThan(Date.now());
+
+    await page.getByRole("button", { name: "Create event", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
+    await expect(page.getByRole("heading", { level: 1, name: EVENT_TITLE })).toBeVisible();
+    await expect(page.getByText("Draft", { exact: true }).first()).toBeVisible();
+  });
+});

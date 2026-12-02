@@ -8,9 +8,11 @@ import type {
   CampusEvent,
   EventAudience,
   EventCategory,
+  EventQuestion,
   EventSeriesWrite,
   EventWrite,
 } from "../types";
+import type { QuestionDraft } from "./eventQuestions";
 import { toWallClockInput, zonedWallClockToIso } from "./eventTime";
 import type { RepeatFrequency } from "./recurrence";
 import {
@@ -254,4 +256,92 @@ export function scheduleProblems(values: EventFormValues): Partial<Record<EventF
     if (hoursError) problems.offer_hours = hoursError;
   }
   return problems;
+}
+
+/** The most weeks a copied date is moved forward. Ten years covers any real event. */
+const MAX_WEEKLY_STEPS = 520;
+
+/**
+ * The first date, a whole number of weeks after the source, that starts in the future. The steps
+ * are taken on the wall clock in the event's zone, so the start stays at the same local time across
+ * a daylight-saving change. The duration is kept as it was.
+ *
+ * @param startIso - The source's start instant.
+ * @param endIso - The source's end instant.
+ * @param zone - The source's IANA time zone.
+ * @param now - The reference instant: a date is in the future when it starts after this.
+ * @returns The new start and end instants, or null when the source times cannot be read.
+ */
+export function nextWeeklySlot(
+  startIso: string,
+  endIso: string,
+  zone: string,
+  now: Date,
+): { startsAt: string; endsAt: string } | null {
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return null;
+  // The source's wall clock, as "YYYY-MM-DDTHH:mm", then its date and time parts as numbers.
+  const [datePart = "", timePart = ""] = toWallClockInput(new Date(startMs), zone).split("T");
+  const [year = 0, month = 0, day = 0] = datePart.split("-").map(Number);
+  const [hour = 0, minute = 0] = timePart.split(":").map(Number);
+  for (let weeks = 0; weeks < MAX_WEEKLY_STEPS; weeks += 1) {
+    // Date.UTC carries days over month ends, and the UTC string is the wall clock we want.
+    const wall = new Date(Date.UTC(year, month - 1, day + 7 * weeks, hour, minute))
+      .toISOString()
+      .slice(0, 16);
+    const startsAt = zonedWallClockToIso(wall, zone);
+    if (startsAt && Date.parse(startsAt) > now.getTime()) {
+      return {
+        startsAt,
+        endsAt: new Date(Date.parse(startsAt) + (endMs - startMs)).toISOString(),
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * The questions of an event as drafts for a new event. The answers and the sign-ups never come
+ * with them: a copy starts with no one registered.
+ *
+ * @param questions - The source event's RSVP questions, in display order.
+ * @returns One draft per question, with its options one per line.
+ */
+export function questionDraftsFromEvent(questions: readonly EventQuestion[]): QuestionDraft[] {
+  return questions.map((question) => ({
+    kind: question.kind,
+    label: question.label,
+    helpText: question.help_text,
+    options: question.options.join("\n"),
+    required: question.required,
+  }));
+}
+
+/**
+ * The create form's starting values for a copy of an event: the same details, on the next date
+ * the event could run, and a single event rather than a series. The club is kept only when the
+ * person may still create events for it. The title is kept as it is.
+ *
+ * @param source - The event being copied, as its managers see it.
+ * @param clubIds - The clubs the person may create events for.
+ * @param now - The reference instant for the next date.
+ * @returns The form's values. The page adds the questions and the picture.
+ */
+export function duplicateFormValues(
+  source: CampusEvent,
+  clubIds: readonly string[],
+  now: Date,
+): EventFormValues {
+  const values = eventToFormValues(source);
+  const slot = nextWeeklySlot(source.starts_at, source.ends_at, source.timezone, now);
+  if (slot) {
+    values.starts_at = toWallClockInput(new Date(slot.startsAt), source.timezone);
+    values.ends_at = toWallClockInput(new Date(slot.endsAt), source.timezone);
+  }
+  return {
+    ...values,
+    organization: clubIds.includes(source.organization.id) ? source.organization.id : "",
+    repeat: "none",
+  };
 }

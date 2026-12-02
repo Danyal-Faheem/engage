@@ -9,16 +9,18 @@ import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
-import { useCreateEvent, useCreateEventSeries } from "../../hooks/useEvents";
+import { useCreateEvent, useCreateEventSeries, useEvent } from "../../hooks/useEvents";
 import { useUploadMedia } from "../../hooks/useMedia";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
 import { ApiError, apiFormErrors } from "../../lib/api";
 import {
+  duplicateFormValues,
   type EventFormKey,
   type EventFormValues,
   formValuesToEventWrite,
   formValuesToSeriesWrite,
   initialValues,
+  questionDraftsFromEvent,
 } from "../../lib/eventForm";
 import {
   isChoiceKind,
@@ -43,6 +45,7 @@ import {
 import { offerHoursError } from "../../lib/waitlist";
 import type { EventQuestionKind, EventWrite } from "../../types";
 import { ClubImageField, type ImageDraft } from "../clubs/ClubImageField";
+import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
@@ -205,6 +208,16 @@ const QuestionEditor: React.FC<QuestionEditorProps> = ({
   );
 };
 
+/** The picture of the event being copied: kept on the copy until the person changes it. */
+interface CopiedCover {
+  /** The picture's asset id, which the create request attaches. */
+  id: string;
+  /** Where the picture is shown, so the person can see what they are keeping. */
+  url: string;
+  /** The club the picture belongs to; a picture is kept only while that club is chosen. */
+  organizationId: string;
+}
+
 /**
  * Schedules an event under a club and opens its draft detail page on success. Times are
  * converted from the chosen time zone to UTC before they are sent.
@@ -238,6 +251,14 @@ export const CreateEventPage: React.FC = () => {
   const createMutation = useCreateEvent();
   const createSeriesMutation = useCreateEventSeries();
   const uploadMutation = useUploadMedia();
+  // "Duplicate" opens this form with `?copy=<event id>`. The source fills the form once it loads.
+  const copyId = searchParams.get("copy");
+  const copySource = useEvent(copyId);
+  const [copyNotice, setCopyNotice] = useState<"copied" | "unavailable" | null>(null);
+  const [copiedCover, setCopiedCover] = useState<CopiedCover | null>(null);
+  const copyApplied = useRef(false);
+  // Set on the first change, so a copy that loads late never overwrites what the person typed.
+  const hasEdits = useRef(false);
   // An optional cover, uploaded when the event is created. The server attaches it by id.
   const [coverDraft, setCoverDraft] = useState<ImageDraft>({ kind: "keep" });
   const [coverError, setCoverError] = useState<string | null>(null);
@@ -259,6 +280,43 @@ export const CreateEventPage: React.FC = () => {
       : submitError;
   // The server names a bad repeat rule `rrule`; it is shown next to the Repeats control.
   const serverErrors = apiFormErrors(submitFailure, [...EVENT_FORM_FIELDS, "rrule"]);
+
+  // Fills the form from the copied event once it and the clubs have loaded, unless the person has
+  // already typed. A copy the person may not make, or that fails to load, leaves the form empty.
+  useEffect(() => {
+    if (!copyId || copyApplied.current) return;
+    const source = copySource.data;
+    if (copySource.isError || (source && source.can_manage !== true)) {
+      copyApplied.current = true;
+      setCopyNotice("unavailable");
+      return;
+    }
+    if (!source || clubs.isPending) return;
+    copyApplied.current = true;
+    if (hasEdits.current) return;
+    const next = duplicateFormValues(
+      source,
+      clubs.organizations.map((club) => club.id),
+      new Date(),
+    );
+    const copied: QuestionRow[] = [];
+    for (const draft of questionDraftsFromEvent(source.questions ?? [])) {
+      nextQuestionId.current += 1;
+      copied.push({ id: nextQuestionId.current, draft });
+    }
+    setValues(next);
+    setQuestions(copied);
+    setCopiedCover(
+      next.organization && source.cover_id
+        ? {
+            id: source.cover_id,
+            url: source.cover_url ?? "",
+            organizationId: source.organization.id,
+          }
+        : null,
+    );
+    setCopyNotice("copied");
+  }, [copyId, copySource.data, copySource.isError, clubs.isPending, clubs.organizations]);
 
   // Move focus to the first rejected field after each failed submit.
   useEffect(() => {
@@ -297,22 +355,26 @@ export const CreateEventPage: React.FC = () => {
   });
 
   const addQuestion = () => {
+    hasEdits.current = true;
     nextQuestionId.current += 1;
     const id = nextQuestionId.current;
     setQuestions((prev) => [...prev, { id, draft: newQuestionDraft() }]);
   };
 
   const changeQuestion = (id: number, change: Partial<QuestionDraft>) => {
+    hasEdits.current = true;
     setQuestions((prev) =>
       prev.map((row) => (row.id === id ? { ...row, draft: { ...row.draft, ...change } } : row)),
     );
   };
 
   const removeQuestion = (id: number) => {
+    hasEdits.current = true;
     setQuestions((prev) => prev.filter((row) => row.id !== id));
   };
 
   const update = <K extends EventFormKey>(key: K, value: EventFormValues[K]) => {
+    hasEdits.current = true;
     setValues((prev) => ({ ...prev, [key]: value }));
   };
 
@@ -399,7 +461,8 @@ export const CreateEventPage: React.FC = () => {
   const sendWithCover = async (send: (coverId: string | null) => void) => {
     setCoverError(null);
     if (coverDraft.kind !== "upload") {
-      send(null);
+      // A copied picture is kept unless the person removed it.
+      send(coverDraft.kind === "keep" && copiedCover ? copiedCover.id : null);
       return;
     }
     const file = coverDraft.file;
@@ -440,6 +503,16 @@ export const CreateEventPage: React.FC = () => {
           Events start as drafts. Publish one from its page when members should see it.
         </p>
       </div>
+
+      {copyNotice === "copied" && (
+        <Alert variant="info">
+          Copied from “{copySource.data?.title}”. Check the date and time before you save. Sign-ups
+          and check-ins are not copied.
+        </Alert>
+      )}
+      {copyNotice === "unavailable" && (
+        <Alert variant="warning">That event could not be copied. Fill in the form instead.</Alert>
+      )}
 
       {noClubs ? (
         <EmptyState
@@ -488,7 +561,13 @@ export const CreateEventPage: React.FC = () => {
                   required
                   disabled={clubs.isPending || clubs.isError}
                   value={values.organization}
-                  onChange={(e) => update("organization", e.target.value)}
+                  onChange={(e) => {
+                    update("organization", e.target.value);
+                    // A picture copied from another club's event does not follow the change.
+                    if (copiedCover && e.target.value !== copiedCover.organizationId) {
+                      setCopiedCover(null);
+                    }
+                  }}
                   className={controlClassName}
                 >
                   <option value="" disabled>
@@ -516,13 +595,14 @@ export const CreateEventPage: React.FC = () => {
               label="Image"
               showHeading={false}
               hint="Shown at the top of the event page and as a small image in event lists. Optional."
-              savedUrl={null}
+              savedUrl={copiedCover?.url || null}
               savedAlt=""
               altPlaceholder=""
               askAlt={false}
               pendingNote="It is uploaded when you create the event."
               value={coverDraft}
               onChange={(next) => {
+                hasEdits.current = true;
                 setCoverDraft(next);
                 setCoverError(null);
               }}
