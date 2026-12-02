@@ -262,11 +262,43 @@ class OrganizationFlagsSerializer(serializers.ModelSerializer):
         return state
 
 
+def _is_stored_link(item: object) -> bool:
+    """Check whether a stored club link is a dict with text in its label and url.
+
+    Args:
+        item: One value from the club's stored links.
+
+    Returns:
+        True when the item can be shown as a link.
+    """
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("label"), str)
+        and isinstance(item.get("url"), str)
+    )
+
+
 class ClubLinkListSerializer(serializers.ListSerializer[Any]):
     """Reports any problem with a club's links as the one plain sentence the service uses.
 
     DRF would otherwise nest errors by index, which the web client cannot show.
     """
+
+    def to_representation(self, data: Any) -> list[Any]:
+        """Serialize the stored links that are well formed, so one bad row cannot fail the page.
+
+        The service checks links on every write, so a malformed value can only come from an old
+        row or a direct database edit. Such rows are left out of the response.
+
+        Args:
+            data: The stored links, normally a list of dicts.
+
+        Returns:
+            The well-formed links in stored order, or an empty list when the value is not a list.
+        """
+        if not isinstance(data, list):
+            return []
+        return super().to_representation([item for item in data if _is_stored_link(item)])
 
     def to_internal_value(self, data: Any) -> Any:
         """Validate the links, replacing any DRF error with the shared plain message.

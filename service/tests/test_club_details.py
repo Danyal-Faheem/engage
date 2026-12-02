@@ -330,3 +330,29 @@ def test_admin_shows_club_details_read_only_and_ignores_posted_values(
     assert club_with_details.meeting_info == "Tuesdays, 6 pm, Lab 101"
     assert club_with_details.links == [BUILD_LOG]
     assert club_with_details.member_chat_url == CHAT_URL
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        pytest.param([{"label": "x"}], [], id="missing-url"),
+        pytest.param(
+            [{"label": 3, "url": "https://example.org"}, BUILD_LOG], [BUILD_LOG], id="text"
+        ),
+        pytest.param({"label": "Site", "url": "https://example.org"}, [], id="dict-not-list"),
+        pytest.param("https://example.org", [], id="string-not-list"),
+    ],
+)
+def test_club_page_loads_when_stored_links_are_malformed(
+    staff: User, club: Organization, stored: Any, shown: list[dict[str, str]]
+) -> None:
+    """An old or hand-edited row must not fail the club page. Only well-formed links are shown."""
+    Organization.objects.filter(pk=club.pk).update(links=stored)
+    client = APIClient()
+    client.force_authenticate(staff)
+
+    response = client.get(CLUB_PATH)
+
+    assert response.status_code == 200
+    assert response.json()["links"] == shown
