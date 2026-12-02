@@ -53,6 +53,7 @@ export function EventFeedbackSummary({
   return (
     <section
       aria-labelledby={headingId}
+      data-density="compact"
       className="min-w-0 space-y-3 rounded-card border border-border p-4"
     >
       <h2 id={headingId} className="text-subheading text-text">
@@ -66,9 +67,9 @@ export function EventFeedbackSummary({
               <p className="text-small text-text">
                 {ratingLabel(rating)}: {count}
               </p>
-              <div aria-hidden="true" className="h-2 rounded-full bg-surface-subtle">
+              <div aria-hidden="true" className="h-2 rounded-badge bg-surface-subtle">
                 <div
-                  className="h-2 rounded-full bg-primary"
+                  className="h-2 rounded-badge bg-primary"
                   style={{ width: `${(count / data.response_count) * 100}%` }}
                 />
               </div>
