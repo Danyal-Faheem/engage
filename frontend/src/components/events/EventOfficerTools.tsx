@@ -150,7 +150,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
           fields.kind ??
           fields.cover_id ??
           formError ??
-          "That picture could not be saved. Try again.",
+          "That image could not be saved. Try again.",
       );
     }
   };
@@ -162,7 +162,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
       await updateMutation.mutateAsync({ id: event.id, data: { cover_id: null } });
     } catch (error) {
       const { formError } = apiFormErrors(error, ["cover_id"]);
-      setPictureError(formError ?? "The picture could not be removed. Try again.");
+      setPictureError(formError ?? "The image could not be removed. Try again.");
     }
   };
 
@@ -219,10 +219,10 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
             <div className="space-y-2">
               <p className="text-small text-muted" aria-live="polite">
                 {isChangingPicture
-                  ? "Saving the picture…"
+                  ? "Saving the image…"
                   : event.cover_url
                     ? "Shown on the event page and in event lists."
-                    : "No picture yet. Add one to show it on the event page and in lists."}
+                    : "No image yet. Add one to show it on the event page and in lists."}
               </p>
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-0 flex-1 basis-56 space-y-1">

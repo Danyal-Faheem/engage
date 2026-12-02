@@ -789,8 +789,9 @@ export const CreateEventPage: React.FC = () => {
           <FormSection legend="Cover image">
             <ClubImageField
               imageKind="event_cover"
-              label="Picture"
-              hint="Shown at the top of the event page and as a small picture in event lists. Optional."
+              label="Image"
+              showHeading={false}
+              hint="Shown at the top of the event page and as a small image in event lists. Optional."
               savedUrl={null}
               savedAlt=""
               altPlaceholder=""

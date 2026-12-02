@@ -74,7 +74,7 @@ test.describe("event covers", () => {
     // The officer tools are open for a draft; removing the picture puts the fallback back.
     await page.getByRole("button", { name: "Remove image", exact: true }).click();
     await expect(page.locator(`img[src="${coverSrc}"]`)).toHaveCount(0);
-    await expect(page.getByText("No picture yet.", { exact: false })).toBeVisible();
+    await expect(page.getByText("No image yet.", { exact: false })).toBeVisible();
   });
 
   test("remove is unavailable while a new picture is still saving", async ({ page }) => {

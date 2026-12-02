@@ -24,8 +24,13 @@ export type ImageDraft =
 export interface ClubImageFieldProps {
   /** Which image this is. Club covers need alt text before a new file can be saved. */
   imageKind: MediaKind;
-  /** Visible heading, e.g. "Logo". */
+  /** Noun for the image, e.g. "Logo", used in the heading and in the button and status text. */
   label: string;
+  /**
+   * Whether the group shows `label` as its heading. Turn it off where the section above already
+   * names the image, so the heading is not repeated. Defaults to on.
+   */
+  showHeading?: boolean;
   /** Guidance under the heading. */
   hint: string;
   /** Saved image URL, or null when the club has none. */
@@ -67,6 +72,7 @@ const ACCEPT = ACCEPTED_IMAGE_TYPES.join(",");
 export const ClubImageField: React.FC<ClubImageFieldProps> = ({
   imageKind,
   label,
+  showHeading = true,
   hint,
   savedUrl,
   savedAlt,
@@ -114,7 +120,7 @@ export const ClubImageField: React.FC<ClubImageFieldProps> = ({
 
   return (
     <fieldset className="space-y-2" disabled={disabled}>
-      <legend className="text-body font-medium text-text">{label}</legend>
+      {showHeading && <legend className="text-body font-medium text-text">{label}</legend>}
       <p id={`${id}-hint`} className="text-small text-muted">
         {hint}
       </p>
@@ -186,7 +192,7 @@ export const ClubImageField: React.FC<ClubImageFieldProps> = ({
               />
               <p className="text-small text-muted">
                 {isCover
-                  ? "Screen readers read this instead of the picture."
+                  ? "Screen readers read this instead of the image."
                   : "Leave blank to use the club name."}
               </p>
             </div>
