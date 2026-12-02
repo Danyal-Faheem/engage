@@ -3468,6 +3468,8 @@ export interface components {
       waitlist_enabled?: boolean;
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
+      /** Format: uuid */
+      cover_id?: string | null;
       questions?: components["schemas"]["EventQuestionWrite"][];
     };
     /** @description Detailed serializer for campus event with caller registration state and PIN. */
@@ -3571,6 +3573,7 @@ export interface components {
        *         True for staff and officers of the hosting club.
        */
       readonly is_host_manager: boolean;
+      readonly cover_url: string | null;
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {
@@ -3645,6 +3648,7 @@ export interface components {
        *         True when the event has at least one question.
        */
       readonly has_questions: boolean;
+      readonly cover_url: string | null;
     };
     /** @description An RSVP question as attendees see it. Answers are never part of this. */
     EventQuestion: {
@@ -3812,6 +3816,8 @@ export interface components {
       waitlist_mode: components["schemas"]["WaitlistModeEnum"];
       /** @default 24 */
       offer_hours: number;
+      /** Format: uuid */
+      cover_id?: string | null;
     };
     /**
      * @description * `draft` - Draft
@@ -3859,6 +3865,8 @@ export interface components {
       waitlist_enabled?: boolean;
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
+      /** Format: uuid */
+      cover_id?: string | null;
     };
     /**
      * @description * `30` - 30
@@ -3961,9 +3969,10 @@ export interface components {
     /**
      * @description * `org_logo` - Organization logo
      *     * `org_cover` - Organization cover
+     *     * `event_cover` - Event cover
      * @enum {string}
      */
-    KindCbcEnum: "org_logo" | "org_cover";
+    KindC0fEnum: "org_logo" | "org_cover" | "event_cover";
     /** @description Organization the viewer holds an officer role in, for the staff Manage menu. */
     ManagedOrganization: {
       /** Format: uuid */
@@ -3975,7 +3984,7 @@ export interface components {
     MediaAsset: {
       /** Format: uuid */
       readonly id: string;
-      readonly kind: components["schemas"]["KindCbcEnum"];
+      readonly kind: components["schemas"]["KindC0fEnum"];
       readonly url: string;
       readonly content_type: string;
       readonly width: number;
@@ -3989,7 +3998,7 @@ export interface components {
     MediaUploadRequest: {
       /** Format: uuid */
       organization: string;
-      kind: components["schemas"]["KindCbcEnum"];
+      kind: components["schemas"]["KindC0fEnum"];
       /** Format: uri */
       file: string;
       alt_text?: string;
@@ -4570,6 +4579,8 @@ export interface components {
       waitlist_enabled?: boolean;
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
+      /** Format: uuid */
+      cover_id?: string | null;
     };
     /** @description Serializer for creating and modifying event records. */
     PatchedEventWrite: {
@@ -4591,6 +4602,8 @@ export interface components {
       waitlist_enabled?: boolean;
       waitlist_mode?: components["schemas"]["WaitlistModeEnum"];
       offer_hours?: number;
+      /** Format: uuid */
+      cover_id?: string | null;
     };
     /** @description Body of a preferences PATCH: a list of channel changes. */
     PatchedNotificationPreferenceUpdate: {

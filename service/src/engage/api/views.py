@@ -3461,7 +3461,7 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             return Event.objects.none()
         user = cast(User, self.request.user)
         qs = visible_events_for(user).select_related(
-            "organization__logo", "organization__cover", "series"
+            "organization__logo", "organization__cover", "series", "cover"
         )
         if self.is_token_request():
             # A token reads events of clubs only, the same events the webhooks announce.
@@ -3632,7 +3632,9 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         """
         return with_viewer_state(
             with_active_registration_count(
-                Event.objects.select_related("organization__logo", "organization__cover", "series")
+                Event.objects.select_related(
+                    "organization__logo", "organization__cover", "series", "cover"
+                )
             ).prefetch_related(self._hosts_prefetch()),
             cast(User, self.request.user),
         ).get(pk=event.pk)
@@ -3685,6 +3687,7 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             waitlist_mode=data.get("waitlist_mode", Event.WaitlistMode.AUTO),
             offer_hours=data.get("offer_hours", 24),
             questions=data.get("questions", []),
+            cover_id=data.get("cover_id"),
         )
         return Response(
             EventDetailSerializer(self._reloaded(event), context={"request": request}).data,
@@ -4534,7 +4537,9 @@ class EventSeriesViewSet(
             The response.
         """
         reloaded = with_viewer_state(
-            with_active_registration_count(Event.objects.select_related("organization", "series")),
+            with_active_registration_count(
+                Event.objects.select_related("organization", "series", "cover")
+            ),
             cast(User, self.request.user),
         ).get(pk=event.pk)
         return Response(EventDetailSerializer(reloaded, context={"request": self.request}).data)
@@ -4570,6 +4575,7 @@ class EventSeriesViewSet(
             waitlist_enabled=data["waitlist_enabled"],
             waitlist_mode=data["waitlist_mode"],
             offer_hours=data["offer_hours"],
+            cover_id=data["cover_id"],
         )
         return self._series_response(series, status.HTTP_201_CREATED)
 

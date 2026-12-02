@@ -607,6 +607,7 @@ class EventViewerSerializer(serializers.ModelSerializer):
     checkin_pin = serializers.SerializerMethodField()
     offer_expires_at = serializers.SerializerMethodField()
     waitlist_position = serializers.SerializerMethodField()
+    cover_url = serializers.CharField(read_only=True, allow_null=True)
 
     def get_offer_expires_at(self, obj: Event) -> datetime | None:
         """Return when the viewer's offered spot lapses, if they hold an open offer.
@@ -741,6 +742,7 @@ class EventListSerializer(EventViewerSerializer):
             "checkin_pin",
             "series",
             "has_questions",
+            "cover_url",
         )
         read_only_fields = fields
 
@@ -925,6 +927,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "latest_review",
             "co_hosts",
             "is_host_manager",
+            "cover_url",
         )
         read_only_fields = fields
 
@@ -933,6 +936,8 @@ class EventWriteSerializer(serializers.ModelSerializer):
     """Serializer for creating and modifying event records."""
 
     organization = serializers.PrimaryKeyRelatedField(queryset=Organization.objects.all())
+    # An event cover uploaded for the hosting club; null removes the current cover.
+    cover_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
 
     class Meta:
         model = Event
@@ -951,6 +956,7 @@ class EventWriteSerializer(serializers.ModelSerializer):
             "waitlist_enabled",
             "waitlist_mode",
             "offer_hours",
+            "cover_id",
         )
         read_only_fields = ("status",)
 
@@ -977,6 +983,7 @@ class EventCreateSerializer(EventWriteSerializer):
             "waitlist_enabled",
             "waitlist_mode",
             "offer_hours",
+            "cover_id",
             "questions",
         )
         read_only_fields = ("status",)
@@ -1008,6 +1015,7 @@ SERIES_TEMPLATE_API_FIELDS = (
     "waitlist_enabled",
     "waitlist_mode",
     "offer_hours",
+    "cover_id",
 )
 
 
@@ -1111,6 +1119,7 @@ class EventSeriesWriteSerializer(serializers.Serializer[dict[str, Any]]):
         choices=Event.WaitlistMode.choices, required=False, default=Event.WaitlistMode.AUTO
     )
     offer_hours = serializers.IntegerField(min_value=1, max_value=168, required=False, default=24)
+    cover_id = serializers.UUIDField(required=False, allow_null=True, default=None)
 
     def validate_rrule(self, value: str) -> str:
         """Check the repeat rule is in the supported subset.
@@ -1170,6 +1179,8 @@ class EventSeriesScheduleSerializer(serializers.Serializer[dict[str, Any]]):
 
 class EventSeriesTemplateSerializer(serializers.ModelSerializer):
     """Shared details, under the "all events" scope."""
+
+    cover_id = serializers.UUIDField(required=False, allow_null=True, write_only=True)
 
     class Meta:
         model = EventSeries
