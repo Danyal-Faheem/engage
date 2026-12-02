@@ -18,6 +18,7 @@ import {
   type EventFormValues,
   eventToFormValues,
   formValuesToEventWrite,
+  requiredTextProblems,
   SERIES_TEMPLATE_EDIT_KEYS,
   scheduleProblems,
   singleDateReason,
@@ -165,7 +166,10 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
 
   const handleSave = (submit: React.FormEvent<HTMLFormElement>) => {
     submit.preventDefault();
-    const problems = scheduleProblems(values);
+    // A server error from the last attempt must not outlive the app's own checks on this one.
+    updateMutation.reset();
+    updateSeriesMutation.reset();
+    const problems = { ...requiredTextProblems(values), ...scheduleProblems(values) };
     setClientErrors(problems);
     if (Object.keys(problems).length > 0) return;
 
@@ -214,7 +218,8 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
           change.
         </Alert>
       ) : (
-        <form ref={formRef} onSubmit={handleSave} className="space-y-8">
+        // noValidate: the app's own messages, not the browser's, explain a bad field.
+        <form ref={formRef} onSubmit={handleSave} noValidate className="space-y-8">
           <FormErrorSummary
             errors={summaryErrors}
             formError={serverErrors.formError ?? undefined}

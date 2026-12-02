@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { CampusEvent, EventQuestion } from "../types";
 import {
+  CAPACITY_PROBLEM,
   canOfferEventEdit,
+  capacityProblem,
   changedFields,
   DETACHED_DATE_REASON,
   duplicateFormValues,
@@ -13,6 +15,7 @@ import {
   initialValues,
   nextWeeklySlot,
   questionDraftsFromEvent,
+  requiredTextProblems,
   SERIES_TEMPLATE_EDIT_KEYS,
   STARTED_DATE_REASON,
   scheduleProblems,
@@ -304,6 +307,16 @@ describe("scheduleProblems", () => {
   });
 });
 
+describe("requiredTextProblems", () => {
+  it("names a blank title and a missing club, and reports nothing for a filled form", () => {
+    expect(requiredTextProblems(newYorkValues({ title: "   ", organization: "" }))).toEqual({
+      title: "Enter a title for the event.",
+      organization: "Choose the club that hosts this event.",
+    });
+    expect(requiredTextProblems(newYorkValues())).toEqual({});
+  });
+});
+
 describe("singleDateReason", () => {
   const NOW = new Date("2027-03-10T12:00:00Z");
   const series = { id: "series-1", summary: "Every Tuesday", published: true };
@@ -353,5 +366,21 @@ describe("canOfferEventEdit", () => {
   it("offers nothing to people who cannot manage the event, or for a cancelled event", () => {
     expect(canOfferEventEdit({ can_manage: false, status: "published", series: null })).toBe(false);
     expect(canOfferEventEdit({ ...host, status: "cancelled", series: null })).toBe(false);
+  });
+});
+
+describe("capacityProblem", () => {
+  it("accepts a blank capacity and any whole number of 1 or more", () => {
+    expect(capacityProblem("")).toBeUndefined();
+    expect(capacityProblem("  ")).toBeUndefined();
+    expect(capacityProblem("1")).toBeUndefined();
+    expect(capacityProblem("250")).toBeUndefined();
+  });
+
+  it("refuses zero, fractions, negatives and text the browser would have stopped", () => {
+    for (const typed of ["0", "2.5", "-3", "5e", "ten"]) {
+      expect(capacityProblem(typed)).toBe(CAPACITY_PROBLEM);
+    }
+    expect(scheduleProblems(newYorkValues({ capacity: "0" })).capacity).toBe(CAPACITY_PROBLEM);
   });
 });

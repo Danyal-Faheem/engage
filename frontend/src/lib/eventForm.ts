@@ -251,11 +251,47 @@ export function scheduleProblems(values: EventFormValues): Partial<Record<EventF
   if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
     problems.ends_at = "The event must end after it starts.";
   }
+  const capacityError = capacityProblem(values.capacity);
+  if (capacityError) problems.capacity = capacityError;
   const hasCapacity = values.capacity.trim() !== "";
   if (hasCapacity && values.waitlist === "offer") {
     const hoursError = offerHoursError(values.offer_hours);
     if (hoursError) problems.offer_hours = hoursError;
   }
+  return problems;
+}
+
+/** The copy for a capacity that is not a whole number of at least 1. */
+export const CAPACITY_PROBLEM =
+  "Enter a whole number of 1 or more, or leave it blank for no limit.";
+
+/**
+ * Checks a typed capacity. The forms skip the browser's number checks (noValidate), so a value the
+ * browser would have refused, such as "0", "2.5" or "5e", must be refused here instead of being
+ * saved as no limit.
+ *
+ * @param value - The capacity as typed. Blank means no limit.
+ * @returns The message to show, or undefined when the capacity is acceptable.
+ */
+export function capacityProblem(value: string): string | undefined {
+  const typed = value.trim();
+  if (typed === "") return undefined;
+  return /^\d+$/.test(typed) && Number(typed) >= 1 ? undefined : CAPACITY_PROBLEM;
+}
+
+/**
+ * The problems with the text an event must have. The event forms skip the browser's required
+ * checks (noValidate), so the app's own messages say what to fill in instead.
+ *
+ * @param values - The form's values.
+ * @returns One message per blank field: the title and the hosting club.
+ */
+export function requiredTextProblems(
+  values: EventFormValues,
+): Partial<Record<EventFormKey, string>> {
+  const problems: Partial<Record<EventFormKey, string>> = {};
+  if (values.title.trim() === "") problems.title = "Enter a title for the event.";
+  if (values.organization === "") problems.organization = "Choose the club that hosts this event.";
   return problems;
 }
 

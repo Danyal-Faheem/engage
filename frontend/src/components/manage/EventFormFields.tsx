@@ -369,11 +369,11 @@ export const EventCapacityFields: React.FC<EventFieldGroupProps> = ({
       error={messageFor("capacity")}
     >
       {(a11y) => (
+        // A text box keeps what was typed, so the app can refuse "5e" or "0" itself: a number box
+        // reads an unreadable entry as blank, which would save as no limit.
         <input
           {...a11y}
-          type="number"
-          min={1}
-          step={1}
+          type="text"
           inputMode="numeric"
           value={values.capacity}
           onChange={(e) => update("capacity", e.target.value)}

@@ -14,6 +14,7 @@ import { useUploadMedia } from "../../hooks/useMedia";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
 import { ApiError, apiFormErrors } from "../../lib/api";
 import {
+  capacityProblem,
   duplicateFormValues,
   type EventFormKey,
   type EventFormValues,
@@ -21,6 +22,7 @@ import {
   formValuesToSeriesWrite,
   initialValues,
   questionDraftsFromEvent,
+  requiredTextProblems,
 } from "../../lib/eventForm";
 import {
   isChoiceKind,
@@ -382,9 +384,16 @@ export const CreateEventPage: React.FC = () => {
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setQuestionErrorsShown(true);
+    // A server error from the last attempt must not outlive the app's own checks on this one.
+    createMutation.reset();
+    createSeriesMutation.reset();
     const startsAt = zonedWallClockToIso(values.starts_at, values.timezone);
     const endsAt = zonedWallClockToIso(values.ends_at, values.timezone);
-    const errors: Partial<Record<EventFormKey | "questions", string>> = {};
+    const errors: Partial<Record<EventFormKey | "questions", string>> = {
+      ...requiredTextProblems(values),
+    };
+    const capacityError = capacityProblem(values.capacity);
+    if (capacityError) errors.capacity = capacityError;
     if (!startsAt) errors.starts_at = "Enter a start date and time.";
     if (!endsAt) errors.ends_at = "Enter an end date and time.";
     if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) {
@@ -535,7 +544,7 @@ export const CreateEventPage: React.FC = () => {
           }
         />
       ) : (
-        <form ref={formRef} onSubmit={handleSubmit} className="space-y-8">
+        <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-8">
           <FormErrorSummary
             errors={[...summaryErrors, ...questionSummary]}
             formError={serverErrors.formError ?? undefined}

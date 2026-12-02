@@ -89,6 +89,36 @@ test.describe("edit an event", () => {
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
     await expect(page.getByText("Auditorium C")).toBeVisible();
   });
+
+  test("the app's own messages explain a link that is not https and a blank title", async ({
+    page,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openSeededEvent(page);
+    await openOfficerTools(page);
+    await page.getByRole("button", { name: "Edit event", exact: true }).click();
+
+    // The browser's own checks are off, so the server's link message is what the officer sees. The
+    // field's error element is checked, because the hint under the field repeats the same sentence.
+    const link = page.getByRole("textbox", { name: /^Online link/ });
+    await link.fill("meet example");
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(link).toHaveAttribute("aria-invalid", "true");
+    await expect(page.locator("#event-online-url-error")).toHaveText(
+      "Use a link that starts with https://.",
+    );
+    await expect(page).toHaveURL(/\/manage\/events\/[0-9a-f-]{36}\/edit$/);
+
+    // A blank title is refused by the app before anything is sent, and the old link message goes.
+    await link.fill("");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill("");
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(title).toHaveAttribute("aria-invalid", "true");
+    await expect(page.locator("#event-title-error")).toHaveText("Enter a title for the event.");
+    await expect(page.locator("#event-online-url-error")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/manage\/events\/[0-9a-f-]{36}\/edit$/);
+  });
 });
 
 test.describe("duplicate an event", () => {
