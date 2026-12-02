@@ -250,6 +250,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={isChangingPicture}
                     isLoading={updateMutation.isPending && !uploadMutation.isPending}
                     onClick={() => void removePicture()}
                   >

@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { reseedDemoData } from "./support/demo";
 import { signInAs } from "./support/session";
 
@@ -25,6 +25,27 @@ function uniqueTitle(prefix: string): string {
   return `${prefix} ${Date.now().toString(36)}`;
 }
 
+/**
+ * Creates a draft event for the seeded club with a picture, and waits for its event page.
+ *
+ * @param page - The page, signed in as the seeded officer.
+ * @param title - The event title.
+ */
+async function createDraftWithPicture(page: Page, title: string): Promise<void> {
+  await signInAs(page, "Officer", "/manage/events/new");
+  await expect(page.getByRole("heading", { level: 1, name: "New event" })).toBeVisible();
+  await page.getByLabel("Club", { exact: true }).selectOption({ label: CLUB_NAME });
+  await page.getByLabel("Title", { exact: true }).fill(title);
+
+  const picture = page.getByRole("group", { name: "Cover image" });
+  await picture.locator('input[type="file"]').setInputFiles(COVER_FIXTURE);
+  await expect(picture.getByRole("status")).toContainText("New image");
+
+  await page.getByRole("button", { name: "Create event", exact: true }).click();
+  await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+}
+
 test.describe("event covers", () => {
   test.skip(({ browserName }) => browserName !== "chromium", "The cover spec runs in Chromium.");
 
@@ -37,19 +58,7 @@ test.describe("event covers", () => {
     page,
   }) => {
     const title = uniqueTitle("Rover picnic");
-
-    await signInAs(page, "Officer", "/manage/events/new");
-    await expect(page.getByRole("heading", { level: 1, name: "New event" })).toBeVisible();
-    await page.getByLabel("Club", { exact: true }).selectOption({ label: CLUB_NAME });
-    await page.getByLabel("Title", { exact: true }).fill(title);
-
-    const picture = page.getByRole("group", { name: "Cover image" });
-    await picture.locator('input[type="file"]').setInputFiles(COVER_FIXTURE);
-    await expect(picture.getByRole("status")).toContainText("New image");
-
-    await page.getByRole("button", { name: "Create event", exact: true }).click();
-    await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
-    await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+    await createDraftWithPicture(page, title);
 
     // The picture is decorative (the title above it describes it), so it has no accessible name.
     // It is the first picture on the page; the club logo comes after it. Its stored URL is kept.
@@ -66,5 +75,28 @@ test.describe("event covers", () => {
     await page.getByRole("button", { name: "Remove image", exact: true }).click();
     await expect(page.locator(`img[src="${coverSrc}"]`)).toHaveCount(0);
     await expect(page.getByText("No picture yet.", { exact: false })).toBeVisible();
+  });
+
+  test("remove is unavailable while a new picture is still saving", async ({ page }) => {
+    const title = uniqueTitle("Saving picture");
+    await createDraftWithPicture(page, title);
+
+    // Hold the upload so the change is still in flight while the officer looks at the page.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/v1/media/", async (route) => {
+      if (route.request().method() === "POST") await held;
+      await route.continue();
+    });
+
+    const officerTools = page.getByRole("region", { name: "Officer tools" });
+    await officerTools.locator('input[type="file"]').setInputFiles(COVER_FIXTURE);
+    const remove = page.getByRole("button", { name: "Remove image", exact: true });
+    await expect(remove).toBeDisabled();
+
+    release();
+    await expect(remove).toBeEnabled();
   });
 });
