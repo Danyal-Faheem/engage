@@ -196,6 +196,14 @@ test.describe("online link and accessibility notes", () => {
     await expect(page.getByRole("link", { name: /^Join online/ })).toBeVisible();
     await expect(page.getByText("Only people who RSVP see this link.")).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name: "Accessibility" })).toBeVisible();
+    // The share row comes before the notes, so a jump to the next heading does not land on it.
+    const copyLinkBox = await page
+      .getByRole("button", { name: "Copy link", exact: true })
+      .boundingBox();
+    const notesHeadingBox = await page
+      .getByRole("heading", { level: 2, name: "Accessibility" })
+      .boundingBox();
+    expect(copyLinkBox?.y).toBeLessThan(notesHeadingBox?.y ?? 0);
 
     // A learner in a fresh browser sees that a link exists, but not the link, until they RSVP.
     const learnerContext = await browser.newContext();

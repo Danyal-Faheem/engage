@@ -512,10 +512,6 @@ export const EventDetailView: React.FC = () => {
             Details
           </h2>
           <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
-          <EventAccessibility notes={event.accessibility_notes} />
-          {hasEnded && checkedIn && (
-            <EventFeedbackPrompt eventId={event.id} timeZone={event.timezone} />
-          )}
           <div className="flex flex-wrap items-center gap-3">
             {event.status === "published" && !hasEnded && (
               <Button
@@ -581,6 +577,10 @@ export const EventDetailView: React.FC = () => {
             >
               {calendarError}
             </Alert>
+          )}
+          <EventAccessibility notes={event.accessibility_notes} />
+          {hasEnded && checkedIn && (
+            <EventFeedbackPrompt eventId={event.id} timeZone={event.timezone} />
           )}
         </section>
 
