@@ -438,7 +438,7 @@ export const EventDetailView: React.FC = () => {
 
       <CoverImage
         src={event.cover_url}
-        alt={event.title}
+        alt=""
         toneKey={event.id}
         icon={eventCategoryIcon(event.category)}
         className="aspect-[16/5] w-full rounded-control border border-border"

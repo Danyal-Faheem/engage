@@ -51,17 +51,19 @@ test.describe("event covers", () => {
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
 
-    // The picture is described by the event title, loads lazily and has its stored URL.
-    const cover = page.getByRole("img", { name: title, exact: true });
+    // The picture is decorative (the title above it describes it), so it has no accessible name.
+    // It is the first picture on the page; the club logo comes after it. Its stored URL is kept.
+    const cover = page.locator('img[src^="/media/"]').first();
     await expect(cover).toHaveAttribute("src", /^\/media\/[0-9a-f]{64}.*\.webp$/);
     await expect(cover).toHaveAttribute("loading", "lazy");
     await expect
       .poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth))
       .toBeGreaterThan(0);
+    const coverSrc = await cover.getAttribute("src");
 
     // The officer tools are open for a draft; removing the picture puts the fallback back.
     await page.getByRole("button", { name: "Remove image", exact: true }).click();
-    await expect(page.getByRole("img", { name: title, exact: true })).toHaveCount(0);
+    await expect(page.locator(`img[src="${coverSrc}"]`)).toHaveCount(0);
     await expect(page.getByText("No picture yet.", { exact: false })).toBeVisible();
   });
 });

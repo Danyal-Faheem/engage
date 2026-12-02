@@ -137,7 +137,7 @@ export const EventCard: React.FC<EventCardProps> = ({
       leading={
         <CoverImage
           src={event.cover_url}
-          alt={event.title}
+          alt=""
           toneKey={event.id}
           icon={eventCategoryIcon(event.category)}
           iconClassName="size-6"
