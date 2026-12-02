@@ -480,6 +480,42 @@ def test_a_removed_event_cover_is_purged_after_the_retention_period(
     assert not MediaAsset.objects.filter(pk=cover.pk).exists()
 
 
+def test_a_removed_event_cover_is_orphaned_only_once_nothing_uses_it(
+    officer: User, club: Organization, event: Event, media_root: Any
+) -> None:
+    cover = _cover(officer, club)
+    update_event(officer, event, cover_id=cover.pk)
+    other = create_event(
+        officer, club, title="Other", starts_at=START, ends_at=END, cover_id=cover.pk
+    )
+    update_event(officer, event, cover_id=None)
+    cover.refresh_from_db()
+    assert cover.orphaned_at is None
+    assert Event.objects.get(pk=other.pk).cover_id == cover.pk
+
+    update_event(officer, other, cover_id=None)
+    cover.refresh_from_db()
+    assert cover.orphaned_at is not None
+
+
+def test_a_series_cover_a_standalone_event_still_uses_is_not_orphaned(
+    officer: User, club: Organization, series: EventSeries, media_root: Any
+) -> None:
+    cover = _cover(officer, club)
+    update_event_series_template(officer, series, cover_id=cover.pk)
+    standalone = create_event(
+        officer, club, title="Standalone", starts_at=START, ends_at=END, cover_id=cover.pk
+    )
+    update_event_series_template(officer, series, cover_id=None)
+    cover.refresh_from_db()
+    assert cover.orphaned_at is None
+    assert Event.objects.get(pk=standalone.pk).cover_id == cover.pk
+
+    update_event(officer, standalone, cover_id=None)
+    cover.refresh_from_db()
+    assert cover.orphaned_at is not None
+
+
 # --- PostgreSQL row locks ------------------------------------------------------------------------
 
 

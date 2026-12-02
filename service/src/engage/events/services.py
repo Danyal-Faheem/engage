@@ -32,6 +32,7 @@ from engage.lti.ags import enqueue_attendance_score_sync
 from engage.lti.models import AgsScoreJob, LaunchGrant, LTIContext
 from engage.lti.services import has_elevated_role, launch_grant_is_valid_for_context
 from engage.media.models import MediaAsset
+from engage.media.references import is_referenced
 from engage.notifications.models import Notification, NotificationKind, ReminderDispatch
 from engage.notifications.services import notify, notify_many, notify_queryset
 from engage.organizations.models import Follow, Membership, Organization
@@ -795,16 +796,32 @@ def _lock_event_cover(organization: Organization, asset_id: UUID | None) -> Medi
     return asset
 
 
-def _change_event_cover(actor: User, locked: Event, asset_id: UUID | None) -> None:
-    """Attach or remove an event's cover, marking the replaced image as orphaned.
+def _orphan_if_unused(asset_id: UUID | None) -> None:
+    """Mark a replaced image as orphaned, unless a club, event, series or badge still uses it.
 
-    The purge deletes an orphaned image 30 days later, unless something still uses it. The caller
-    holds the event's row lock.
+    The purge deletes an orphaned image after its retention period. Call this only after the row
+    that replaced the image is saved, so the reference check does not see the old pointer.
+
+    Args:
+        asset_id: The replaced image, or None when nothing was replaced.
+    """
+    if asset_id is not None and not is_referenced(asset_id):
+        MediaAsset.objects.filter(pk=asset_id).update(orphaned_at=timezone.now())
+
+
+def _change_event_cover(actor: User, locked: Event, asset_id: UUID | None) -> UUID | None:
+    """Attach or remove an event's cover, and report the image it replaced.
+
+    The caller holds the event's row lock, saves the event, and then marks the returned image as
+    orphaned with ``_orphan_if_unused``.
 
     Args:
         actor: Acting user, recorded in the audit event.
         locked: The locked event, whose organization is loaded.
         asset_id: The cover to attach, or None to remove the current one.
+
+    Returns:
+        The image this change replaced, or None when the cover did not change.
 
     Raises:
         PermissionDenied: If the actor cannot manage the hosting club's images.
@@ -814,10 +831,8 @@ def _change_event_cover(actor: User, locked: Event, asset_id: UUID | None) -> No
         raise PermissionDenied("Only the hosting club's officers can change this event's image.")
     old_id = locked.cover_id
     if asset_id == old_id:
-        return
+        return None
     new_asset = _lock_event_cover(locked.organization, asset_id)
-    if old_id is not None:
-        MediaAsset.objects.filter(pk=old_id).update(orphaned_at=timezone.now())
     locked.cover = new_asset
     record(
         "event.image_changed",
@@ -831,6 +846,7 @@ def _change_event_cover(actor: User, locked: Event, asset_id: UUID | None) -> No
             ]
         },
     )
+    return old_id
 
 
 @transaction.atomic
@@ -992,8 +1008,9 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         raise PermissionDenied("You cannot edit this event.")
     if locked.status == Event.Status.CANCELLED:
         raise ValidationError("Cancelled events are immutable.")
+    replaced_cover_id: UUID | None = None
     if "cover_id" in changes:
-        _change_event_cover(actor, locked, changes.pop("cover_id"))
+        replaced_cover_id = _change_event_cover(actor, locked, changes.pop("cover_id"))
 
     old_status = locked.status
     old_start = locked.starts_at
@@ -1047,6 +1064,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if calendar_changed and requested_status != Event.Status.CANCELLED:
         locked.calendar_sequence += 1
     locked.save()
+    _orphan_if_unused(replaced_cover_id)
     if locked.starts_at != old_start:
         # A reminder sent for the old time must not stop the one for the new time.
         ReminderDispatch.objects.filter(registration__event=locked).delete()
@@ -3876,12 +3894,12 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
         # The dates are locked before any club image, the order update_event uses for one date.
         _lock_dates(dates)
     # The cover is checked here, before any date is changed, so a bad id changes nothing.
+    replaced_cover_id: UUID | None = None
     if cover_given and cover_id != locked.cover_id:
         # The club row is locked before its images, as update_event does after an event.
         _lock_organization(locked.organization_id)
         new_cover = _lock_event_cover(locked.organization, cover_id)
-        if locked.cover_id is not None:
-            MediaAsset.objects.filter(pk=locked.cover_id).update(orphaned_at=timezone.now())
+        replaced_cover_id = locked.cover_id
         locked.cover = new_cover
     widening = (
         locked.published_at is not None
@@ -3901,6 +3919,8 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
         for row in dates.order_by("starts_at", "pk"):
             update_event(actor, row, **date_changes)
             updated += 1
+    # Once every date has moved, the old series image stays in use only if a date still has it.
+    _orphan_if_unused(replaced_cover_id)
     if cover_given:
         changes["cover_id"] = cover_id
     _record_series(
