@@ -269,6 +269,11 @@
  * the OS.
  */
 @media print {
+  /* A page margin for every printout: the involvement record and the event poster. */
+  @page {
+    margin: 12mm;
+  }
+
   html,
   body {
     background: #fff !important;

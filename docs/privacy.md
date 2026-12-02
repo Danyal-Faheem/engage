@@ -226,6 +226,16 @@ Engage supports both self-service personal data export/deletion and operator era
 
 An event can have a join link for an online or hybrid part (`Event.online_url`, https only). Only people registered for the event (RSVP) and the event's managers receive the link itself, on the event page. Anyone else who can see the event is told only that a link exists, and that it is shared after an RSVP. Waitlisted and offered people get no link until they are registered. The link never appears in event lists, the public API or its API tokens, `.ics` files and calendar feeds, webhook deliveries, notifications or emails. A change to the link notifies registrants, as a time or place change does, and that notice does not include the link. The link belongs to the event rather than to a person, so it is not part of the personal data export or erasure in sections 5 and 6.
 
+### 7.2 Link previews
+
+With `ENGAGE_LINK_PREVIEWS` on, an event page and a club page carry Open Graph tags, so a chat app or a search engine can show a card when someone pastes the link. The setting is off by default, and the demo turns it on.
+
+- **Public events and clubs.** The card shows the event's title, its date and time in the event's own time zone, the club's name and a picture. A club card shows the club's tagline, or "A club on {brand}" when the club has none. The picture is the event's cover, else the club's cover, else the club's logo. Only what an anonymous visitor can already see gets a card: a published campus event of a listed, active club, or a listed, active club.
+- **Everything else gets no tags,** and the page is served as it is: members-only events, drafts, events waiting for review, cancelled events, events and clubs that are unlisted, inactive or archived, and unknown links.
+- **Never shown:** the location, the description, the attendee or RSVP counts, the online link, the check-in code, and the names of officers or attendees.
+
+A course-context link, such as `/c/<context>/events/<id>`, gets the same card, and its `og:url` carries the context identifier. The picture and the link need `ENGAGE_PUBLIC_BASE_URL`; without it the card has a title but no picture or link. Anyone who opens a public event or club page can read these tags, so turn the setting on only where public listings are acceptable, as with `ENGAGE_PUBLIC_CALENDAR`.
+
 ## 8. Recommendations and minimum group size
 
 - **Threshold:** a club is recommended only when at least `ENGAGE_RECOMMENDATION_MIN_PEERS` peers (3 by default) are active members of it.

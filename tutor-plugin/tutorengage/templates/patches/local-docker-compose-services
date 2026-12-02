@@ -32,6 +32,7 @@ engage:
     ENGAGE_TRUSTED_PROXY_COUNT: "{{ ENGAGE_TRUSTED_PROXY_COUNT }}"
     ENGAGE_INSECURE_LOCAL: "{% if ((ENGAGE_INSECURE_LOCAL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) and not ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     ENGAGE_PUBLIC_CALENDAR: "{% if ((ENGAGE_PUBLIC_CALENDAR|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
+    ENGAGE_LINK_PREVIEWS: "{% if ((ENGAGE_LINK_PREVIEWS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     DATABASE_URL: "postgresql://{{ ENGAGE_DB_USER }}:{{ ENGAGE_DB_PASSWORD }}@engage-postgres:5432/{{ ENGAGE_DB_NAME }}"
     APP_PUBLIC_HOSTS: "{{ ENGAGE_HOST }},engage,localhost,127.0.0.1"
     ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}"

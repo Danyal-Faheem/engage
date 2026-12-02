@@ -353,6 +353,19 @@ def test_engage_public_base_url_is_the_address_users_reach(
     assert document["services"][service]["environment"]["ENGAGE_PUBLIC_BASE_URL"] == expected
 
 
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [(False, "0"), (True, "1")],
+)
+def test_link_previews_follow_the_setting(tutor_config, setting, expected):
+    """ENGAGE_LINK_PREVIEWS is off unless the operator turns it on, and the web service gets it."""
+    _, env, config = tutor_config
+    config = {**config, "ENGAGE_LINK_PREVIEWS": setting}
+    document = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))
+
+    assert document["services"]["engage"]["environment"]["ENGAGE_LINK_PREVIEWS"] == expected
+
+
 def test_connector_identifiers_are_generated_per_render(tutor_config):
     from tutor import config as tutor_config_module
 

@@ -33,7 +33,7 @@ import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { ApiError, apiFormErrors, fetchEventCalendarIcs, requestErrorMessage } from "../../lib/api";
 import { saveBlob } from "../../lib/download";
-import { deriveEventRowState, type EventRowState } from "../../lib/eventList";
+import { deriveEventRowState, type EventRowState, spotsLeftText } from "../../lib/eventList";
 import type { RsvpAnswers } from "../../lib/eventQuestions";
 import { hostedByLine } from "../../lib/eventReview";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
@@ -61,6 +61,7 @@ import { CheckInModal } from "./CheckInModal";
 import { eventCategoryIcon } from "./categoryIcon";
 import { EventAccessibility, EventAccessRows } from "./EventAccessRows";
 import { EventOfficerTools } from "./EventOfficerTools";
+import { EventPosterLink } from "./EventPosterLink";
 import { MyPassDialog } from "./MyPassDialog";
 import {
   RsvpQuestionsSheet,
@@ -372,10 +373,13 @@ export const EventDetailView: React.FC = () => {
   const clubPath = contextId
     ? `/c/${contextId}/clubs/${event.organization.slug}`
     : `/clubs/${event.organization.slug}`;
-  const goingText =
+  const goingCount =
     event.capacity !== null
       ? `${event.active_registrations_count} of ${event.capacity} going`
       : `${event.active_registrations_count} going`;
+  // Same rule as the list row: a status such as Going or Ended replaces the spots-left wording.
+  const nearlyFull = state.status === null ? spotsLeftText(event.capacity, event.spots_left) : null;
+  const goingText = nearlyFull ? `${goingCount} · ${nearlyFull}` : goingCount;
 
   // An event with questions opens the sheet for an RSVP or a waitlist join. One without questions
   // still registers in one tap.
@@ -528,6 +532,7 @@ export const EventDetailView: React.FC = () => {
               <Link2 className="size-4" aria-hidden="true" />
               <span>{copiedShare ? "Link copied" : "Copy link"}</span>
             </Button>
+            {event.can_manage && <EventPosterLink eventId={event.id} />}
             <Button
               variant="tertiary"
               isLoading={isDownloadingCalendar}
