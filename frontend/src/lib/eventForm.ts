@@ -299,9 +299,10 @@ export function requiredTextProblems(
 const MAX_WEEKLY_STEPS = 520;
 
 /**
- * The first date, a whole number of weeks after the source, that starts in the future. The steps
- * are taken on the wall clock in the event's zone, so the start stays at the same local time across
- * a daylight-saving change. The duration is kept as it was.
+ * The first date that is at least one whole week after the source and starts in the future, so a
+ * copy never lands on the source's own time. The steps are taken on the wall clock in the event's
+ * zone, so the start stays at the same local time across a daylight-saving change. The duration is
+ * kept as it was.
  *
  * @param startIso - The source's start instant.
  * @param endIso - The source's end instant.
@@ -322,7 +323,8 @@ export function nextWeeklySlot(
   const [datePart = "", timePart = ""] = toWallClockInput(new Date(startMs), zone).split("T");
   const [year = 0, month = 0, day = 0] = datePart.split("-").map(Number);
   const [hour = 0, minute = 0] = timePart.split(":").map(Number);
-  for (let weeks = 0; weeks < MAX_WEEKLY_STEPS; weeks += 1) {
+  // Week 0 is the source's own date, which a copy must never take, so the search starts at week 1.
+  for (let weeks = 1; weeks < MAX_WEEKLY_STEPS; weeks += 1) {
     // Date.UTC carries days over month ends, and the UTC string is the wall clock we want.
     const wall = new Date(Date.UTC(year, month - 1, day + 7 * weeks, hour, minute))
       .toISOString()

@@ -146,7 +146,7 @@ test.describe("duplicate an event", () => {
       EVENT_TITLE,
     );
     await expect(page.getByRole("textbox", { name: /^Location/ })).toHaveValue("Auditorium B");
-    // The copy starts on a date that is still to come.
+    // The copy is moved at least a week after the seeded event, onto a date that is still to come.
     const starts = await page.getByLabel("Starts", { exact: true }).inputValue();
     expect(Date.parse(starts)).toBeGreaterThan(Date.now());
 

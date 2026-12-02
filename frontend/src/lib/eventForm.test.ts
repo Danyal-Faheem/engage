@@ -214,7 +214,8 @@ describe("nextWeeklySlot", () => {
     expect(toWallClockInput(new Date(slot?.startsAt ?? ""), NEW_YORK)).toBe("2027-03-14T18:00");
   });
 
-  it("keeps an event that is still to come on its own date", () => {
+  it("moves an event that is still to come a whole week later, never onto its own time", () => {
+    // Even a future source is moved: the copy is always at least one week after its start.
     const slot = nextWeeklySlot(
       "2027-03-20T23:00:00Z",
       "2027-03-21T01:00:00Z",
@@ -223,9 +224,24 @@ describe("nextWeeklySlot", () => {
     );
 
     expect(slot).toEqual({
-      startsAt: "2027-03-20T23:00:00.000Z",
-      endsAt: "2027-03-21T01:00:00.000Z",
+      startsAt: "2027-03-27T23:00:00.000Z",
+      endsAt: "2027-03-28T01:00:00.000Z",
     });
+  });
+
+  it("never returns the source's own start, even when that start is still in the future", () => {
+    const sourceStart = "2027-03-20T23:00:00.000Z";
+    const slot = nextWeeklySlot(
+      sourceStart,
+      "2027-03-21T01:00:00Z",
+      NEW_YORK,
+      new Date("2027-03-01T00:00:00Z"),
+    );
+
+    expect(slot?.startsAt).not.toBe(sourceStart);
+    expect(Date.parse(slot?.startsAt ?? "") - Date.parse(sourceStart)).toBe(
+      7 * 24 * 60 * 60 * 1000,
+    );
   });
 
   it("returns nothing for times it cannot read", () => {
@@ -253,8 +269,9 @@ describe("duplicateFormValues and questionDraftsFromEvent", () => {
     expect(kept.waitlist).toBe("auto");
     expect(kept.repeat).toBe("none");
     expect(kept.timezone).toBe("Asia/Tokyo");
-    expect(kept.starts_at).toBe("2027-03-02T18:00");
-    expect(kept.ends_at).toBe("2027-03-02T20:00");
+    // The copy is a week after the source's 18:00 on 2 March, never on that same day.
+    expect(kept.starts_at).toBe("2027-03-09T18:00");
+    expect(kept.ends_at).toBe("2027-03-09T20:00");
 
     const elsewhere = duplicateFormValues(source, ["club-2"], now);
     expect(elsewhere.organization).toBe("");
