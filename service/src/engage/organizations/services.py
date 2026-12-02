@@ -559,6 +559,7 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
         changes["links"] = _clean_club_links(changes["links"])
     if "member_chat_url" in changes:
         changes["member_chat_url"] = _clean_chat_url(changes["member_chat_url"])
+    previous_chat_url = locked.member_chat_url
     for field, value in changes.items():
         if field in {
             "slug",
@@ -582,6 +583,14 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
         _set_organization_image(actor, locked, key.removesuffix("_id"), asset_id)
     locked.full_clean()
     locked.save()
+    if "member_chat_url" in changes and locked.member_chat_url != previous_chat_url:
+        # The group chat link is for members only, so a change to it is kept for the club's record.
+        record(
+            "organization.chat_link_changed",
+            locked,
+            actor=actor,
+            changes={"member_chat_url": [previous_chat_url, locked.member_chat_url]},
+        )
     return locked
 
 

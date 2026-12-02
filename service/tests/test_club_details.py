@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.api.serializers import PublicOrganizationSerializer
+from engage.audit.models import AuditEvent
 from engage.integrations.models import ApiScope
 from engage.integrations.services import issue_api_token
 from engage.organizations.models import Membership, Organization
@@ -379,3 +380,21 @@ def test_api_refuses_a_link_with_an_extra_key_instead_of_dropping_it(
     assert response.json() == {"links": [CLUB_LINKS_MESSAGE]}
     club.refresh_from_db()
     assert club.links == []
+
+
+@pytest.mark.django_db
+def test_each_change_to_the_group_chat_link_is_audited(officer: User, club: Organization) -> None:
+    """A changed chat link is recorded with its old and new value. Other saves are not."""
+    update_organization(officer, club, member_chat_url=CHAT_URL)
+    update_organization(officer, club, meeting_info="Fridays")
+    update_organization(officer, club, member_chat_url=CHAT_URL)
+    update_organization(officer, club, member_chat_url="https://chat.example.org/new")
+
+    events = AuditEvent.objects.filter(
+        action="organization.chat_link_changed", object_id=str(club.pk)
+    ).order_by("at")
+    assert [event.changes for event in events] == [
+        {"member_chat_url": ["", CHAT_URL]},
+        {"member_chat_url": [CHAT_URL, "https://chat.example.org/new"]},
+    ]
+    assert all(event.actor_id == officer.pk for event in events)
