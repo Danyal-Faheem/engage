@@ -669,6 +669,39 @@ def _events(cast: Cast, clubs: Clubs) -> None:
         no_shows=1,
         cover=_event_cover(cast.culinary_officer, culinary, "event-fermentation.webp"),
     )
+    _seed_event_details(cast, clubs)
+
+
+def _seed_event_details(cast: Cast, clubs: Clubs) -> None:
+    """Give the showcase events the details the event page shows.
+
+    The space talk has a join link and access notes, and the student is registered for it, so the
+    demo shows the link after an RSVP. The build night and a culinary clinic provide food. These are
+    queryset updates, so the seed sends no notices.
+
+    Args:
+        cast: The demo people.
+        clubs: The demo clubs.
+    """
+    talk = Event.objects.get(organization=clubs.robotics, title="Future of AI in Space Robotics")
+    Event.objects.filter(pk=talk.pk).update(
+        online_url="https://meet.example.org/space-robotics",
+        accessibility_notes=(
+            "Step-free entrance from the east doors. Live captions on the main screen. "
+            "Ask robotics@example.edu about other adjustments."
+        ),
+    )
+    Registration.objects.update_or_create(
+        event=talk, user=cast.student, defaults={"status": Registration.Status.REGISTERED}
+    )
+    build_night = Event.objects.get(organization=clubs.robotics, title="Intro to ROS 2 Build Night")
+    description = build_night.description
+    if "Pizza after the build." not in description:
+        description = f"{description} Pizza after the build."
+    Event.objects.filter(pk=build_night.pk).update(free_food=True, description=description)
+    Event.objects.filter(organization=clubs.culinary, title="Sourdough Starter Clinic").update(
+        free_food=True
+    )
 
 
 def _announcements(cast: Cast, clubs: Clubs) -> None:

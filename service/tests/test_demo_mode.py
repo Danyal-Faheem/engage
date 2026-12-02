@@ -294,9 +294,7 @@ def test_seed_builds_the_showcase_and_runs_once(settings: Any, tmp_path: Path) -
     build_night = Event.objects.get(title="Intro to ROS 2 Build Night")
     assert build_night.capacity == 12 and build_night.waitlist_enabled
     assert build_night.registrations.filter(status=Registration.Status.REGISTERED).count() == 12
-    assert (
-        build_night.registrations.get(user=student).status == Registration.Status.WAITLISTED
-    )
+    assert build_night.registrations.get(user=student).status == Registration.Status.WAITLISTED
     assert Event.objects.filter(title="Friday Rover Lab", series__isnull=False).count() >= 2
     # Every demo event has a picture uploaded for its own club, and each series date has its cover.
     showcase_events = Event.objects.filter(organization__in=[robotics, culinary]).select_related(
@@ -310,6 +308,17 @@ def test_seed_builds_the_showcase_and_runs_once(settings: Any, tmp_path: Path) -
         assert event.cover.organization_id == event.organization_id
         assert default_storage.exists(event.cover.file.name)
     assert not Event.objects.filter(series__isnull=False, cover__isnull=True).exists()
+    # The event details the demo shows: a join link after an RSVP, and food at two events.
+    space_talk = Event.objects.get(title="Future of AI in Space Robotics")
+    assert space_talk.online_url == "https://meet.example.org/space-robotics"
+    assert space_talk.accessibility_notes.startswith("Step-free entrance")
+    assert space_talk.registrations.get(user=student).status == Registration.Status.REGISTERED
+    assert build_night.free_food and build_night.description.endswith("Pizza after the build.")
+    assert Event.objects.get(title="Sourdough Starter Clinic").free_food
+    assert set(Event.objects.filter(free_food=True).values_list("title", flat=True)) == {
+        "Intro to ROS 2 Build Night",
+        "Sourdough Starter Clinic",
+    }
     assert Announcement.objects.count() == 4
     assert Attendance.objects.filter(registration__user=student).exists()
     assert active_awards_for(student).exists()
