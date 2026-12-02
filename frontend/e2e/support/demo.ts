@@ -105,5 +105,7 @@ export function reseedDemoData(options: ReseedOptions = {}): void {
   const untracked = options.untrackedCourse ? " --untracked-course" : "";
   const multiContext = options.multiContextCourse ? " --multi-context-course" : "";
   const badge = options.badge ? " --with-badge" : "";
-  runManage(`engage_seed_demo --backend-url ${FRONTEND_URL}${untracked}${multiContext}${badge}`);
+  runManage(
+    `engage_seed_demo --base-url ${FRONTEND_URL} --backend-url ${FRONTEND_URL}${untracked}${multiContext}${badge}`,
+  );
 }
