@@ -61,8 +61,8 @@ async function saveClubDetails(page: Page): Promise<void> {
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("When you meet (optional)").fill(MEETING);
   await dialog.getByRole("button", { name: "Add link" }).click();
-  await dialog.getByLabel("Link name").fill(LINK_NAME);
-  await dialog.getByLabel("Link", { exact: true }).fill(LINK_URL);
+  await dialog.getByLabel("Link 1 name").fill(LINK_NAME);
+  await dialog.getByLabel("Link 1 address").fill(LINK_URL);
   await dialog.getByLabel("Group chat link (optional)").fill(CHAT_URL);
   await dialog.getByRole("button", { name: "Save changes" }).click();
   await expect(dialog).toBeHidden();
@@ -92,8 +92,8 @@ test.describe("club details and the officer checklist", () => {
     await expect(dialog).toBeVisible();
     await dialog.getByLabel("When you meet (optional)").fill(MEETING);
     await dialog.getByRole("button", { name: "Add link" }).click();
-    await dialog.getByLabel("Link name").fill(LINK_NAME);
-    await dialog.getByLabel("Link", { exact: true }).fill(LINK_URL);
+    await dialog.getByLabel("Link 1 name").fill(LINK_NAME);
+    await dialog.getByLabel("Link 1 address").fill(LINK_URL);
     await dialog.getByLabel("Group chat link (optional)").fill(CHAT_URL);
     await expectNoSeriousViolations(page, '[role="dialog"]');
     await dialog.getByRole("button", { name: "Save changes" }).click();
@@ -173,14 +173,14 @@ test.describe("club details and the officer checklist", () => {
     await expect(dialog).toBeVisible();
 
     await dialog.getByRole("button", { name: "Add link" }).click();
-    await dialog.getByLabel("Link", { exact: true }).fill("https://example.org/sign-up");
+    await dialog.getByLabel("Link 1 address").fill("https://example.org/sign-up");
     await dialog.getByRole("button", { name: "Save changes" }).click();
     await expect(
       dialog.getByText("Fill in both the name and the link, or remove the row.", { exact: true }),
     ).toBeVisible();
 
-    await dialog.getByLabel("Link name").fill("Sign up");
-    await dialog.getByLabel("Link", { exact: true }).fill("http://example.org/sign-up");
+    await dialog.getByLabel("Link 1 name").fill("Sign up");
+    await dialog.getByLabel("Link 1 address").fill("http://example.org/sign-up");
     await dialog.getByLabel("Group chat link (optional)").fill("http://chat.example.org");
     await dialog.getByRole("button", { name: "Save changes" }).click();
     // One message under the link row and one under the chat link. The chat hint is not an error.
@@ -192,7 +192,7 @@ test.describe("club details and the officer checklist", () => {
     await expect(dialog).toBeVisible();
 
     await dialog.getByRole("button", { name: /^Remove link/ }).click();
-    await expect(dialog.getByLabel("Link name")).toHaveCount(0);
+    await expect(dialog.getByLabel("Link 1 name")).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "Add link" })).toBeFocused();
     await dialog.getByLabel("Group chat link (optional)").fill("");
     await dialog.getByRole("button", { name: "Save changes" }).click();

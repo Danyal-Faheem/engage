@@ -76,20 +76,22 @@ export const ClubLinksField: React.FC<ClubLinksFieldProps> = ({ id, rows, onChan
           key={index}
           className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] sm:items-end"
         >
-          <FormField id={labelId(index)} label="Link name">
+          <FormField id={labelId(index)} label="Name">
             {(a11y) => (
               <Input
                 {...a11y}
+                aria-label={`Link ${index + 1} name`}
                 value={row.label}
                 maxLength={CLUB_LINK_LABEL_MAX_LENGTH}
                 onChange={(e) => updateRow(index, { label: e.target.value })}
               />
             )}
           </FormField>
-          <FormField id={`${id}-${index}-url`} label="Link">
+          <FormField id={`${id}-${index}-url`} label="Address">
             {(a11y) => (
               <Input
                 {...a11y}
+                aria-label={`Link ${index + 1} address`}
                 type="url"
                 value={row.url}
                 maxLength={500}
@@ -111,7 +113,13 @@ export const ClubLinksField: React.FC<ClubLinksFieldProps> = ({ id, rows, onChan
       ))}
 
       {rows.length < MAX_CLUB_LINKS && (
-        <Button type="button" id={`${id}-add`} variant="outline" onClick={addRow}>
+        <Button
+          type="button"
+          id={`${id}-add`}
+          variant="outline"
+          className="min-h-11"
+          onClick={addRow}
+        >
           Add link
         </Button>
       )}
