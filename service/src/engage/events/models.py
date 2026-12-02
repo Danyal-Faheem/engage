@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MaxLengthValidator, MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -75,6 +75,11 @@ class Event(models.Model):
     ends_at = models.DateTimeField()
     timezone = models.CharField(max_length=64, default="UTC")
     location = models.CharField(max_length=255, blank=True)
+    # The join link of an online or hybrid event. Only registered people and managers see it.
+    online_url = models.URLField(max_length=500, blank=True)
+    # Plain-text notes on access and accommodations. The event page shows them.
+    accessibility_notes = models.TextField(blank=True, validators=[MaxLengthValidator(1000)])
+    free_food = models.BooleanField(default=False)
     capacity = models.PositiveIntegerField(null=True, blank=True)
     waitlist_enabled = models.BooleanField(default=False)
     waitlist_mode = models.CharField(
@@ -220,6 +225,10 @@ class EventSeries(models.Model):
         max_length=16, choices=Event.Audience.choices, default=Event.Audience.CAMPUS
     )
     location = models.CharField(max_length=255, blank=True)
+    # Shared details, copied to every date like the location.
+    online_url = models.URLField(max_length=500, blank=True)
+    accessibility_notes = models.TextField(blank=True, validators=[MaxLengthValidator(1000)])
+    free_food = models.BooleanField(default=False)
     capacity = models.PositiveIntegerField(null=True, blank=True)
     waitlist_enabled = models.BooleanField(default=False)
     waitlist_mode = models.CharField(
