@@ -981,6 +981,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "has_online_link",
             "online_url",
             "cover_id",
+            "series_detached",
         )
         read_only_fields = fields
 

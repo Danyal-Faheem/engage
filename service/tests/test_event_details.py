@@ -694,3 +694,18 @@ def test_a_series_link_change_with_no_dates_left_is_audited_on_the_series(
 
     [row] = AuditEvent.objects.filter(action="event.online_link_changed", object_id=str(series.pk))
     assert row.changes == {"title": "Lab", "online_url": ["", LINK]}
+
+
+def test_a_series_detail_says_whether_one_date_was_changed_alone(
+    staff: User, club: Organization
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    first, second, *_rest = Event.objects.filter(series=series).order_by("starts_at")
+    assert _client(staff).get(f"/api/v1/events/{first.pk}/").json()["series_detached"] is False
+
+    update_event_series_occurrence(staff, series, second.pk, title="Lab, moved")
+
+    assert _client(staff).get(f"/api/v1/events/{second.pk}/").json()["series_detached"] is True
+    assert _client(staff).get(f"/api/v1/events/{first.pk}/").json()["series_detached"] is False

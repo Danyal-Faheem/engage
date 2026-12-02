@@ -3612,6 +3612,7 @@ export interface components {
        *         The cover's asset id for a manager, or None for everyone else and for no cover.
        */
       readonly cover_id: string | null;
+      readonly series_detached: boolean;
     };
     /** @description Serializer for listing campus events with per-viewer registration flags. */
     EventList: {

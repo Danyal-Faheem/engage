@@ -368,6 +368,11 @@ export interface CampusEvent {
   free_food?: boolean;
   /** The cover's asset id, for the people who run the event, so a copy can reuse it. Detail only. */
   cover_id?: string | null;
+  /**
+   * Whether this date of a series was changed on its own, so shared changes no longer reach it.
+   * Detail only.
+   */
+  series_detached?: boolean;
 }
 
 /** The kinds of RSVP question, as the API names them. */
