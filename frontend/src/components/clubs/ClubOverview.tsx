@@ -3,7 +3,7 @@
  * members, and the club's officers.
  */
 
-import { ExternalLink, Globe, Mail } from "lucide-react";
+import { ExternalLink, Globe, Mail, MessageCircle } from "lucide-react";
 import type React from "react";
 import { termEndLabel } from "../../lib/officerPositions";
 import { safeHttpUrl } from "../../lib/url";
@@ -37,6 +37,13 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
 }) => {
   const isCourseSpace = organization.kind === "course_space";
   const safeWebsiteUrl = safeHttpUrl(organization.website_url);
+  // Only https links the browser may open; a saved link that fails this check is left out.
+  const clubLinks = (organization.links ?? []).flatMap((link) => {
+    const href = safeHttpUrl(link.url);
+    return href ? [{ label: link.label, href }] : [];
+  });
+  // Present only for an active member, officer or campus staff, so this is the viewer's own copy.
+  const groupChatHref = safeHttpUrl(organization.member_chat_url);
   return (
     <div className="space-y-8">
       {isCourseSpace && <CourseSpaceMembership organization={organization} />}
@@ -52,7 +59,10 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
         ) : (
           <p className="mt-2 text-body text-muted">This club has not added a description yet.</p>
         )}
-        {(organization.contact_email || safeWebsiteUrl) && (
+        {(organization.contact_email ||
+          safeWebsiteUrl ||
+          clubLinks.length > 0 ||
+          groupChatHref) && (
           <ul className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-body">
             {organization.contact_email && (
               <li>
@@ -78,6 +88,36 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
                   <ExternalLink className="size-4" aria-hidden="true" />
                   <span className="sr-only">(opens in a new tab)</span>
                 </a>
+              </li>
+            )}
+            {clubLinks.map((link, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: two links may have the same name and address.
+              <li key={index}>
+                <a
+                  href={link.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center gap-1.5 text-link hover:underline"
+                >
+                  <ExternalLink className="size-4" aria-hidden="true" />
+                  {link.label}
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </li>
+            ))}
+            {groupChatHref && (
+              <li>
+                <a
+                  href={groupChatHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center gap-1.5 text-link hover:underline"
+                >
+                  <MessageCircle className="size-4" aria-hidden="true" />
+                  Group chat
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+                <span className="block text-small text-muted">Only members see this link.</span>
               </li>
             )}
           </ul>

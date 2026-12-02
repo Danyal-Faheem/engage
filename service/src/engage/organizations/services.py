@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from typing import Any, TypedDict
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
@@ -44,6 +46,9 @@ from .models import (
     ANNOUNCEMENT_TITLE_MAX_LENGTH,
     CLUB_APPLICATION_ADVISOR_MAX_LENGTH,
     CLUB_APPLICATION_PURPOSE_MAX_LENGTH,
+    CLUB_LINK_LABEL_MAX_LENGTH,
+    CLUB_LINK_LIMIT,
+    CLUB_LINK_URL_MAX_LENGTH,
     CLUB_REVIEW_COMMENT_MAX_LENGTH,
     Announcement,
     ApplicationFounder,
@@ -428,6 +433,94 @@ def _set_organization_image(
     )
 
 
+# One plain sentence for every problem with a link, so the officer knows what to check.
+CLUB_LINKS_MESSAGE = "Check this link. It must be a full https:// address with no spaces."
+CHAT_LINK_MESSAGE = CLUB_LINKS_MESSAGE
+
+
+def _is_https_url(value: str) -> bool:
+    """Check whether a value is an absolute https URL.
+
+    Args:
+        value: Candidate URL text.
+
+    Returns:
+        True when Django's URL validator accepts the value for the https scheme only.
+    """
+    try:
+        URLValidator(schemes=["https"])(value)
+    except ValidationError:
+        return False
+    return True
+
+
+def _is_visible_link_label(label: str) -> bool:
+    """Check that a link name has visible text and no control or hidden format characters.
+
+    Control characters (Cc, including line breaks) and format characters (Cf, including
+    zero-width characters and bidi overrides) can hide or reorder the text a student reads.
+
+    Args:
+        label: The stripped link name.
+
+    Returns:
+        True when the name has at least one visible character and none of the hidden kinds.
+    """
+    if any(unicodedata.category(char) in {"Cc", "Cf"} for char in label):
+        return False
+    return any(not char.isspace() for char in label)
+
+
+def _clean_club_links(value: object) -> list[dict[str, str]]:
+    """Check and tidy the links shown on a club profile.
+
+    Args:
+        value: The submitted links. Each item must hold exactly a ``label`` and a ``url``.
+
+    Returns:
+        The links with stripped text, in the order they were submitted.
+
+    Raises:
+        ValidationError: If there are more than three links, an item has other keys, a label is
+            not 1 to 40 characters or has hidden or no visible characters, or a URL is not https
+            or is longer than 500 characters.
+    """
+    if not isinstance(value, list) or len(value) > CLUB_LINK_LIMIT:
+        raise ValidationError({"links": CLUB_LINKS_MESSAGE})
+    cleaned: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"label", "url"}:
+            raise ValidationError({"links": CLUB_LINKS_MESSAGE})
+        label, url = item["label"], item["url"]
+        if not isinstance(label, str) or not isinstance(url, str):
+            raise ValidationError({"links": CLUB_LINKS_MESSAGE})
+        label, url = label.strip(), url.strip()
+        if not 1 <= len(label) <= CLUB_LINK_LABEL_MAX_LENGTH or not _is_visible_link_label(label):
+            raise ValidationError({"links": CLUB_LINKS_MESSAGE})
+        if len(url) > CLUB_LINK_URL_MAX_LENGTH or not _is_https_url(url):
+            raise ValidationError({"links": CLUB_LINKS_MESSAGE})
+        cleaned.append({"label": label, "url": url})
+    return cleaned
+
+
+def _clean_chat_url(value: str) -> str:
+    """Check the members-only group chat link. Blank clears it.
+
+    Args:
+        value: The submitted link text.
+
+    Returns:
+        The stripped link, or an empty string to clear it.
+
+    Raises:
+        ValidationError: If the link is not an https URL.
+    """
+    url = value.strip()
+    if url and not _is_https_url(url):
+        raise ValidationError({"member_chat_url": CHAT_LINK_MESSAGE})
+    return url
+
+
 @transaction.atomic
 def update_organization(actor: User, organization: Organization, **changes: Any) -> Organization:
     """Update editable fields on an organization with role-based restrictions.
@@ -463,6 +556,11 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
             raise PermissionDenied(
                 "Only campus staff can edit organization name, slug, kind, category, or status."
             )
+    if "links" in changes:
+        changes["links"] = _clean_club_links(changes["links"])
+    if "member_chat_url" in changes:
+        changes["member_chat_url"] = _clean_chat_url(changes["member_chat_url"])
+    previous_chat_url = locked.member_chat_url
     for field, value in changes.items():
         if field in {
             "slug",
@@ -477,12 +575,23 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
             "cover_image_url",
             "contact_email",
             "website_url",
+            "meeting_info",
+            "links",
+            "member_chat_url",
         }:
             setattr(locked, field, value)
     for key, asset_id in image_ids.items():
         _set_organization_image(actor, locked, key.removesuffix("_id"), asset_id)
     locked.full_clean()
     locked.save()
+    if "member_chat_url" in changes and locked.member_chat_url != previous_chat_url:
+        # The group chat link is for members only, so a change to it is kept for the club's record.
+        record(
+            "organization.chat_link_changed",
+            locked,
+            actor=actor,
+            changes={"member_chat_url": [previous_chat_url, locked.member_chat_url]},
+        )
     return locked
 
 

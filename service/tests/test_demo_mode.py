@@ -287,6 +287,15 @@ def test_seed_builds_the_showcase_and_runs_once(settings: Any, tmp_path: Path) -
         assert default_storage.exists(club.logo.file.name)
         assert default_storage.exists(club.cover.file.name)
 
+    # Robotics shows every club detail, including the members-only chat. Culinary has no chat link.
+    assert robotics.meeting_info.startswith("Tuesdays and Thursdays")
+    assert robotics.links == [
+        {"label": "Build log", "url": "https://robotics.example.org/build-log"}
+    ]
+    assert robotics.member_chat_url == "https://chat.example.org/robotics-society"
+    assert culinary.meeting_info.startswith("Every other Sunday") and culinary.links == []
+    assert culinary.member_chat_url == ""
+
     student = User.objects.get(email=STUDENT.email)
     staff = User.objects.get(email=STAFF.email)
     assert staff.is_staff and not student.is_staff

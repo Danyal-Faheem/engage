@@ -23,6 +23,10 @@ HANDOVER_NOTES_MAX_LENGTH = 5000
 CLUB_APPLICATION_PURPOSE_MAX_LENGTH = 2000
 CLUB_APPLICATION_ADVISOR_MAX_LENGTH = 255
 CLUB_REVIEW_COMMENT_MAX_LENGTH = 2000
+# Limits for the links on a club profile: at most three, each with a short name and a URL.
+CLUB_LINK_LIMIT = 3
+CLUB_LINK_LABEL_MAX_LENGTH = 40
+CLUB_LINK_URL_MAX_LENGTH = 500
 
 
 class Organization(models.Model):
@@ -102,6 +106,11 @@ class Organization(models.Model):
     cover_image_url = models.URLField(max_length=500, blank=True)
     contact_email = models.EmailField(max_length=254, blank=True)
     website_url = models.URLField(max_length=500, blank=True)
+    meeting_info = models.CharField(max_length=160, blank=True)
+    # Up to three {"label": str, "url": str} items, checked by services._clean_club_links.
+    links = models.JSONField(default=list, blank=True)
+    # Shown only to active members, officers and staff. See api.serializers.
+    member_chat_url = models.URLField(max_length=500, blank=True)
     visibility = models.CharField(
         max_length=16,
         choices=Visibility.choices,

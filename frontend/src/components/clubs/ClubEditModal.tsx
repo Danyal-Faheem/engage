@@ -2,6 +2,14 @@ import React, { useState } from "react";
 import { useUploadMedia } from "../../hooks/useMedia";
 import { useUpdateOrganization } from "../../hooks/useOrganizations";
 import { apiFormErrors } from "../../lib/api";
+import { contactEmailError, requiredTextError, websiteError } from "../../lib/clubFormChecks";
+import {
+  type ClubLinkRow,
+  chatLinkError,
+  cleanLinkRows,
+  linkRowsError,
+  toLinkRows,
+} from "../../lib/clubLinks";
 import { type MediaKind, mediaUploadForm } from "../../lib/media";
 import type { Organization, OrganizationUpdate } from "../../types";
 import { Alert } from "../common/Alert";
@@ -10,6 +18,7 @@ import { controlClassName, FormField } from "../common/FormField";
 import { Input } from "../common/Input";
 import { Modal } from "../common/Modal";
 import { ClubImageField, type ImageDraft } from "./ClubImageField";
+import { ClubLinksField } from "./ClubLinksField";
 
 export interface ClubEditModalProps {
   organization: Organization | null;
@@ -20,9 +29,35 @@ export interface ClubEditModalProps {
 /** Message for a cover saved without a description. Covers are read by screen readers. */
 const COVER_ALT_REQUIRED = "Describe the cover image for people who use screen readers.";
 
+/** Field-level messages for the club details, from this form or from the server. */
+type DetailErrors = Partial<
+  Record<
+    | "tagline"
+    | "description"
+    | "contact_email"
+    | "website_url"
+    | "meeting_info"
+    | "links"
+    | "member_chat_url",
+    string
+  >
+>;
+
+/** The field names the server may return errors for, so they reach the right box. */
+const DETAIL_FIELDS = [
+  "tagline",
+  "description",
+  "contact_email",
+  "website_url",
+  "meeting_info",
+  "links",
+  "member_chat_url",
+] as const;
+
 /**
  * Officer tools modal for updating club profile tagline, description, contact email, external
- * website, logo and cover. Images are uploaded when the form is saved, then attached.
+ * website, meeting time, links, group chat link, logo and cover. Images are uploaded when the form
+ * is saved, then attached.
  *
  * @param props - The club being edited, whether the modal is open, and its close handler.
  * @returns The edit dialog, or nothing when there is no club.
@@ -32,6 +67,10 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
   const [description, setDescription] = useState(organization?.description ?? "");
   const [contactEmail, setContactEmail] = useState(organization?.contact_email ?? "");
   const [websiteUrl, setWebsiteUrl] = useState(organization?.website_url ?? "");
+  const [meetingInfo, setMeetingInfo] = useState(organization?.meeting_info ?? "");
+  const [linkRows, setLinkRows] = useState<ClubLinkRow[]>(() => toLinkRows(organization?.links));
+  const [chatUrl, setChatUrl] = useState(organization?.member_chat_url ?? "");
+  const [detailErrors, setDetailErrors] = useState<DetailErrors>({});
   const [logoDraft, setLogoDraft] = useState<ImageDraft>({ kind: "keep" });
   const [coverDraft, setCoverDraft] = useState<ImageDraft>({ kind: "keep" });
   const [imageErrors, setImageErrors] = useState<Partial<Record<MediaKind, string>>>({});
@@ -44,6 +83,10 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
       setDescription(organization.description ?? "");
       setContactEmail(organization.contact_email ?? "");
       setWebsiteUrl(organization.website_url ?? "");
+      setMeetingInfo(organization.meeting_info ?? "");
+      setLinkRows(toLinkRows(organization.links));
+      setChatUrl(organization.member_chat_url ?? "");
+      setDetailErrors({});
       setLogoDraft({ kind: "keep" });
       setCoverDraft({ kind: "keep" });
       setImageErrors({});
@@ -75,6 +118,21 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
       return;
     }
     setImageErrors({});
+
+    // The form has no browser checks, so every field is checked here, in the app's own words.
+    const problems: DetailErrors = {
+      tagline: requiredTextError(tagline, "Add a short pitch for the club.") ?? undefined,
+      description: requiredTextError(description, "Describe what the club does.") ?? undefined,
+      contact_email: contactEmailError(contactEmail) ?? undefined,
+      website_url: websiteError(websiteUrl) ?? undefined,
+      links: linkRowsError(linkRows) ?? undefined,
+      member_chat_url: chatLinkError(chatUrl) ?? undefined,
+    };
+    if (Object.values(problems).some((message) => message !== undefined)) {
+      setDetailErrors(problems);
+      return;
+    }
+    setDetailErrors({});
 
     const imageIds: Pick<OrganizationUpdate, "logo_id" | "cover_id"> = {};
     const drafts: [MediaKind, "logo_id" | "cover_id", ImageDraft][] = [
@@ -112,6 +170,10 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           description,
           contact_email: contactEmail,
           website_url: websiteUrl,
+          meeting_info: meetingInfo.trim(),
+          links: cleanLinkRows(linkRows),
+          // An empty string clears the chat link. null is refused by the API.
+          member_chat_url: chatUrl.trim(),
           ...imageIds,
         },
       },
@@ -120,8 +182,10 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           onClose();
         },
         onError: (error) => {
-          const { formError } = apiFormErrors(error, ["logo_id", "cover_id"]);
-          setSaveError(formError);
+          const { fields, formError } = apiFormErrors(error, DETAIL_FIELDS);
+          const hasFieldError = Object.keys(fields).length > 0;
+          setDetailErrors(fields);
+          setSaveError(formError ?? (hasFieldError ? "Check the highlighted fields." : null));
         },
       },
     );
@@ -137,8 +201,9 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
       subtitle={organization.name}
       maxWidth="lg"
     >
-      <form onSubmit={handleSave} className="space-y-4">
-        <FormField id="club-tagline" label="Tagline (Short Pitch)">
+      {/* Browser checks are off, so every problem is reported with the message beside its box. */}
+      <form onSubmit={handleSave} noValidate className="space-y-4">
+        <FormField id="club-tagline" label="Tagline (Short Pitch)" error={detailErrors.tagline}>
           {(a11y) => (
             <Input
               {...a11y}
@@ -150,7 +215,11 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
           )}
         </FormField>
 
-        <FormField id="club-description" label="Detailed Description">
+        <FormField
+          id="club-description"
+          label="Detailed Description"
+          error={detailErrors.description}
+        >
           {(a11y) => (
             <textarea
               {...a11y}
@@ -191,7 +260,11 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
         />
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <FormField id="club-contact-email" label="Officer Contact Email">
+          <FormField
+            id="club-contact-email"
+            label="Officer Contact Email"
+            error={detailErrors.contact_email}
+          >
             {(a11y) => (
               <Input
                 {...a11y}
@@ -203,7 +276,11 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
               />
             )}
           </FormField>
-          <FormField id="club-website" label="Official Website URL">
+          <FormField
+            id="club-website"
+            label="Official Website URL"
+            error={detailErrors.website_url}
+          >
             {(a11y) => (
               <Input
                 {...a11y}
@@ -215,6 +292,50 @@ export const ClubEditModal: React.FC<ClubEditModalProps> = ({ organization, isOp
             )}
           </FormField>
         </div>
+
+        <FormField
+          id="club-meeting-info"
+          label="When you meet (optional)"
+          hint="For example: Tuesdays, 6–8 pm, Engineering 204"
+          error={detailErrors.meeting_info}
+        >
+          {(a11y) => (
+            <Input
+              {...a11y}
+              value={meetingInfo}
+              maxLength={160}
+              onChange={(e) => setMeetingInfo(e.target.value)}
+            />
+          )}
+        </FormField>
+
+        <ClubLinksField
+          id="club-links"
+          rows={linkRows}
+          onChange={(rows) => {
+            setLinkRows(rows);
+            setDetailErrors((previous) => ({ ...previous, links: undefined }));
+          }}
+          error={detailErrors.links}
+        />
+
+        <FormField
+          id="club-chat-url"
+          label="Group chat link (optional)"
+          hint="Only members see this link. Use a link that starts with https://."
+          error={detailErrors.member_chat_url}
+        >
+          {(a11y) => (
+            <Input
+              {...a11y}
+              type="url"
+              value={chatUrl}
+              maxLength={500}
+              onChange={(e) => setChatUrl(e.target.value)}
+              placeholder="https://..."
+            />
+          )}
+        </FormField>
 
         {saveError && <Alert variant="danger">{saveError}</Alert>}
         {!saveError && updateMutation.isError && (

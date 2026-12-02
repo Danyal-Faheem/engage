@@ -6,7 +6,7 @@
  * in one "Manage club" menu.
  */
 
-import { Users } from "lucide-react";
+import { Clock, Users } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -41,6 +41,7 @@ import { ClubMembersPanel } from "./ClubMembersPanel";
 import { ClubOverview } from "./ClubOverview";
 import { ClubRenewalBanner } from "./ClubRenewalBanner";
 import { ClubRequestsPanel } from "./ClubRequestsPanel";
+import { ClubSetupChecklist } from "./ClubSetupChecklist";
 import { ClubUpdates } from "./ClubUpdates";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents } from "./CourseSpaceSections";
@@ -221,6 +222,12 @@ export const ClubProfileView: React.FC = () => {
         </div>
 
         {organization.tagline && <p className="text-body text-text">{organization.tagline}</p>}
+        {organization.meeting_info && (
+          <p className="flex items-center gap-2 text-body text-text">
+            <Clock className="size-4 shrink-0 text-muted" aria-hidden="true" />
+            {organization.meeting_info}
+          </p>
+        )}
 
         {/* The wrapper stays mounted so the label that replaces Join is announced. */}
         <div aria-live="polite" className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -303,6 +310,11 @@ export const ClubProfileView: React.FC = () => {
       <div {...tabPanelProps("club", activeTab)} className="pt-4">
         {activeTab === "overview" && (
           <div className="space-y-8">
+            {/* The checklist comes first, so an officer sees what the page still needs. */}
+            <ClubSetupChecklist
+              organization={organization}
+              onEdit={() => setEditingOrg(organization)}
+            />
             {/* Updates are for members and managers, so visitors do not see the section. */}
             {(isMember || canManage) && (
               <ClubUpdates organization={organization} canManage={canManage} />

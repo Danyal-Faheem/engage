@@ -121,6 +121,29 @@ export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "pas
 }
 
 /**
+ * The first page of a club's published events that have not ended, latest start first. The club
+ * checklist reads it to see whether any published event is still to come. The key starts with
+ * "events", so event changes refresh it.
+ *
+ * @param organizationId - The club's id.
+ * @returns The first page of events, or an error or pending state.
+ */
+export function useClubPublishedEvents(organizationId: string) {
+  return useQuery<PaginatedResponse<CampusEvent>>({
+    queryKey: ["events", "club-published", organizationId],
+    queryFn: ({ signal }) =>
+      api.events.list({
+        tab: "upcoming",
+        organization: organizationId,
+        status: "published",
+        ordering: "-starts_at",
+        signal,
+      }),
+    staleTime: 1000 * 30,
+  });
+}
+
+/**
  * Hook to retrieve a single event by ID.
  *
  * @param id - Event UUID.
