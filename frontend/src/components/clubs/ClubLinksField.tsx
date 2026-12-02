@@ -98,7 +98,12 @@ export const ClubLinksField: React.FC<ClubLinksFieldProps> = ({ id, rows, onChan
               />
             )}
           </FormField>
-          <Button variant="tertiary" className="min-h-11" onClick={() => removeRow(index)}>
+          <Button
+            type="button"
+            variant="tertiary"
+            className="min-h-11"
+            onClick={() => removeRow(index)}
+          >
             Remove
             <span className="sr-only"> link {index + 1}</span>
           </Button>
@@ -106,7 +111,7 @@ export const ClubLinksField: React.FC<ClubLinksFieldProps> = ({ id, rows, onChan
       ))}
 
       {rows.length < MAX_CLUB_LINKS && (
-        <Button id={`${id}-add`} variant="outline" onClick={addRow}>
+        <Button type="button" id={`${id}-add`} variant="outline" onClick={addRow}>
           Add link
         </Button>
       )}
