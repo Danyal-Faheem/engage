@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tutor-contrib-engage"
-version = "0.2.0"
+version = "0.3.0"
 description = "Tutor plugin for the Engage campus platform"
 requires-python = ">=3.11,<3.13"
 license = { text = "GNU Affero General Public License v3.0 or later" }

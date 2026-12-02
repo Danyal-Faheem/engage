@@ -291,7 +291,7 @@ The full command list and the fake LMS harness are in [docs/development.md](docs
 
 ## Status and known gaps
 
-Engage v0.2.0 is a stable release. The [CHANGELOG](CHANGELOG.md) lists what changed and any upgrade steps. Each `v*` tag runs the [release workflow](.github/workflows/release.yml). When its checks pass, the workflow publishes a GitHub Release with the `engage-service` and `tutor-contrib-engage` wheels and source distributions, the `local_engage-<version>.zip` Moodle plugin, and a multi-architecture container image on GHCR at `ghcr.io/danyal-faheem/engage`. The packages are not on PyPI. The workflow does not set the GHCR package's visibility, so check it on GitHub before you expect anonymous pulls. The quick starts above build from a checkout and do not need the image.
+Engage v0.3.0 is the latest stable release. The [CHANGELOG](CHANGELOG.md) lists what changed and any upgrade steps. Each `v*` tag runs the [release workflow](.github/workflows/release.yml). When its checks pass, the workflow publishes a GitHub Release with the `engage-service` and `tutor-contrib-engage` wheels and source distributions, the `local_engage-<version>.zip` Moodle plugin, and a multi-architecture container image on GHCR at `ghcr.io/danyal-faheem/engage`. The packages are not on PyPI. The workflow does not set the GHCR package's visibility, so check it on GitHub before you expect anonymous pulls. The quick starts above build from a checkout and do not need the image.
 
 - Not yet verified: a remote HTTPS Open edX install, Canvas Dynamic Registration and Deep Linking, an institutional SAML or OIDC identity provider in staging, and HTTPS Moodle Deep Linking.
 - Brightspace Dynamic Registration is untested.

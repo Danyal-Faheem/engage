@@ -8,7 +8,7 @@ Install the plugin into the Python environment where Tutor is installed:
 
 ```bash
 # Install from a local repository checkout. Engage is not on PyPI; the tutor-contrib-engage wheel
-# for v0.2.0 is also attached to its GitHub Release.
+# for v0.3.0 is also attached to its GitHub Release.
 pip install -e ./tutor-plugin
 
 # Enable the plugin
@@ -22,7 +22,7 @@ The plugin pins `tutor==22.0.2`. Installing it replaces any other Tutor version 
 
 If the environment has no `pip` (a uv-managed venv, for example), run `uv pip install --python <tutor-venv>/bin/python -e ./tutor-plugin` instead.
 
-**Build from source.** Without `ENGAGE_SOURCE_DIR`, Engage runs the image named by `ENGAGE_DOCKER_IMAGE` (`ghcr.io/danyal-faheem/engage:0.2.0` by default), and launch does not build it. If that GHCR package is private, Docker needs a login with read access to it. To run this checkout instead, set `ENGAGE_SOURCE_DIR` to the checkout and build the image before you launch:
+**Build from source.** Without `ENGAGE_SOURCE_DIR`, Engage runs the image named by `ENGAGE_DOCKER_IMAGE` (`ghcr.io/danyal-faheem/engage:0.3.0` by default), and launch does not build it. If that GHCR package is private, Docker needs a login with read access to it. To run this checkout instead, set `ENGAGE_SOURCE_DIR` to the checkout and build the image before you launch:
 
 ```bash
 tutor config save --set ENGAGE_SOURCE_DIR=/path/to/engage/checkout

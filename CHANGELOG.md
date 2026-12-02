@@ -4,6 +4,8 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Upgrade notes
 
 - **Run `migrate` after upgrading.** The new migrations since v0.2.0 are `events/0015_event_covers`, `events/0016_event_details`, `organizations/0015_club_details`, `notifications/0013_interested_event_changed`, `notifications/0014_event_updated_label` and `feedback/0001_initial`.

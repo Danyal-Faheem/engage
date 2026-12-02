@@ -15,7 +15,7 @@ python3.11 -m venv /opt/engage/.venv
 source /opt/engage/.venv/bin/activate
 
 # 2. Install the Engage service package from the local repository
-#    (v0.2.0. Not on PyPI. The engage-service wheel is also attached to the v0.2.0 GitHub Release.)
+#    (v0.3.0. Not on PyPI. The engage-service wheel is also attached to the v0.3.0 GitHub Release.)
 pip install --upgrade pip setuptools wheel
 pip install ./service
 
