@@ -180,22 +180,50 @@ def test_a_person_who_withdrew_their_place_still_hears_about_a_change(
 
 
 @pytest.mark.django_db
-def test_a_waitlisted_person_with_an_interest_mark_hears_nothing(
-    staff: User, club: Organization
+@pytest.mark.parametrize("status", [Registration.Status.WAITLISTED, Registration.Status.OFFERED])
+def test_a_waiting_person_with_an_interest_mark_hears_about_a_change(
+    staff: User, club: Organization, status: str
 ) -> None:
-    # The spec rule: anyone with a live registration is excluded, so a waitlisted person gets
-    # no Interested notice. The registrant notice does not reach them either. See the report.
+    # The registrant notice reaches only people with a seat, so a waitlisted or offered person
+    # with an Interested mark hears about the change from the Interested notice.
     event = _published(staff, club, "Full room", capacity=1, waitlist_enabled=True)
     seated = _person("ni-seated@example.edu")
     waiting = _person("ni-waiting@example.edu")
     register_for_event(event, seated)
     queued = register_for_event(event, waiting)
     assert queued.status in Registration.WAITING_STATUSES
+    Registration.objects.filter(pk=queued.pk).update(status=status)
     mark_event_interest(waiting, event)
 
     _move(staff, event)
 
+    [notice] = _interest_notices(waiting)
+    assert notice.title == "Time or place changed: Full room"
+    assert _interest_notices(seated) == []
+    assert (
+        Notification.objects.filter(user=seated, kind=NotificationKind.EVENT_UPDATED).count() == 1
+    )
+
+
+@pytest.mark.django_db
+def test_a_waitlisted_person_with_an_interest_mark_is_told_about_a_cancellation_once(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, "Full cancel", capacity=1, waitlist_enabled=True)
+    seated = _person("ni-cancel-seated@example.edu")
+    waiting = _person("ni-cancel-waiting@example.edu")
+    register_for_event(event, seated)
+    queued = register_for_event(event, waiting)
+    assert queued.status in Registration.WAITING_STATUSES
+    mark_event_interest(waiting, event)
+
+    cancel_event(staff, event)
+
     assert _interest_notices(waiting) == []
+    assert (
+        Notification.objects.filter(user=waiting, kind=NotificationKind.EVENT_CANCELLED).count()
+        == 1
+    )
 
 
 @pytest.mark.django_db

@@ -510,7 +510,8 @@ def _notify_interested(event: Event, *, cancelled: bool, already_told: Collectio
 
     Runs in the caller's transaction, for a published event only: a draft never gets a
     notice. Recipients are active accounts with an Interested mark on the event, except
-    anyone already in ``already_told`` and anyone with a live registration.
+    anyone already in ``already_told`` and anyone holding a seat. Waitlisted and offered people
+    still hear about a time or place change, because the registrant notice does not reach them.
 
     A members-only event, or one whose hosting club is not listed, reaches only active members
     of the hosting club, the same people ``visible_events_for`` lets see it. A time or place
@@ -526,7 +527,7 @@ def _notify_interested(event: Event, *, cancelled: bool, already_told: Collectio
     if not cancelled and organization.status != Organization.Status.ACTIVE:
         return
     live_registration = Registration.objects.filter(
-        event=event, user=OuterRef("pk"), status__in=_LIVE_STATUSES
+        event=event, user=OuterRef("pk"), status=Registration.Status.REGISTERED
     )
     recipients = (
         User.objects.filter(
