@@ -50,7 +50,7 @@ class _Card:
 
 
 def preview_tags(path: str) -> str:
-    """Return the title and Open Graph tags for a request path, or nothing for that path.
+    """Return the Open Graph tags for a request path, or nothing for that path.
 
     Args:
         path: The request path, such as ``/events/<uuid>`` or ``/c/<context>/clubs/<slug>``.
@@ -205,7 +205,10 @@ def _absolute_image(url: str, base: str) -> str:
 
 
 def _tags(card: _Card, path: str) -> str:
-    """Render the title and Open Graph tags for one card. Every value is HTML-escaped.
+    """Render the Open Graph tags for one card. Every value is HTML-escaped.
+
+    The page's own ``<title>`` is left as it is: the SPA never resets ``document.title``, and the
+    service worker caches navigations as the shell.
 
     Args:
         card: The card to render.
@@ -217,9 +220,7 @@ def _tags(card: _Card, path: str) -> str:
     brand = _brand_name()
     base = _public_base_url()
     image = _absolute_image(card.image, base)
-    site_title = f"{card.title} · {brand}"
     lines = [
-        f"<title>{escape(site_title)}</title>",
         f'<meta property="og:site_name" content="{escape(brand)}">',
         '<meta property="og:type" content="website">',
         f'<meta property="og:title" content="{escape(card.title)}">',

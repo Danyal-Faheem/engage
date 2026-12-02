@@ -28,7 +28,6 @@ from engage.pwa.views import manifest_view, service_worker_view
 
 _HTML_TAG = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
 _DATA_THEME = re.compile(r"\sdata-theme=(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
-_TITLE = re.compile(r"<title>.*?</title>", re.IGNORECASE | re.DOTALL)
 
 
 def _inline_theme(response: Any) -> None:
@@ -61,7 +60,7 @@ def _inline_theme(response: Any) -> None:
 
 
 def _inline_link_previews(response: Any, path: str) -> None:
-    """Replace the page title and add Open Graph tags before ``</head>``, when the page has any.
+    """Add Open Graph tags before ``</head>``, when the page has any. The page title is kept.
 
     Args:
         response: The rendered template response; its content is replaced when there are tags.
@@ -70,8 +69,13 @@ def _inline_link_previews(response: Any, path: str) -> None:
     tags = preview_tags(path)
     if not tags:
         return
-    html = _TITLE.sub("", response.content.decode("utf-8"), count=1)
-    html = re.sub(r"</head>", lambda _m: tags + "\n</head>", html, count=1, flags=re.IGNORECASE)
+    html = re.sub(
+        r"</head>",
+        lambda _m: tags + "\n</head>",
+        response.content.decode("utf-8"),
+        count=1,
+        flags=re.IGNORECASE,
+    )
     response.content = html.encode("utf-8")
 
 

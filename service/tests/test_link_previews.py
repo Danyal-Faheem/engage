@@ -7,6 +7,7 @@ members-only events included.
 from __future__ import annotations
 
 import io
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -103,6 +104,20 @@ def _html(client: Client, path: str) -> str:
     return client.get(path).content.decode("utf-8")
 
 
+def _title(html: str) -> str:
+    """Return the text of the page's own title element.
+
+    Args:
+        html: The served page.
+
+    Returns:
+        The text between ``<title>`` and ``</title>``.
+    """
+    match = re.search(r"<title>(.*?)</title>", html, re.DOTALL)
+    assert match is not None
+    return match.group(1)
+
+
 @pytest.mark.django_db
 def test_no_tags_while_the_setting_is_off(client: Client, settings: Any, staff: User) -> None:
     """With ENGAGE_LINK_PREVIEWS off, a public event page is served exactly as before."""
@@ -113,7 +128,6 @@ def test_no_tags_while_the_setting_is_off(client: Client, settings: Any, staff: 
     html = _html(client, f"/events/{event.pk}")
 
     assert "og:" not in html
-    assert "· Engage</title>" not in html
     assert preview_tags(f"/events/{event.pk}") == ""
 
 
@@ -128,7 +142,6 @@ def test_public_event_shows_title_date_club_and_its_picture(
 
     html = _html(client, f"/events/{event.pk}")
 
-    assert "<title>Robotics Night · Engage</title>" in html
     assert html.count("<title>") == 1
     assert '<meta property="og:site_name" content="Engage">' in html
     assert '<meta property="og:type" content="website">' in html
@@ -141,6 +154,22 @@ def test_public_event_shows_title_date_club_and_its_picture(
     assert f'<meta property="og:image" content="{BASE}{cover.url}">' in html
     assert '<meta name="twitter:card" content="summary_large_image">' in html
     assert 'id="engage-theme"' in html
+
+
+@pytest.mark.django_db
+def test_the_page_keeps_its_own_title(client: Client, previews_on: Any, staff: User) -> None:
+    """Link previews add Open Graph tags and leave the page's own title exactly as it is."""
+    club = _club(staff)
+    event = _event(staff, club)
+    for path in (f"/events/{event.pk}", "/clubs/robotics"):
+        previews_on.ENGAGE_LINK_PREVIEWS = False
+        plain_title = _title(_html(client, path))
+        previews_on.ENGAGE_LINK_PREVIEWS = True
+        html = _html(client, path)
+
+        assert 'property="og:title"' in html
+        assert html.count("<title>") == 1
+        assert _title(html) == plain_title
 
 
 @pytest.mark.django_db
@@ -232,10 +261,13 @@ def test_other_event_pages_get_no_tags(
             cancel_event(staff, event)
         path = f"/events/{event.pk}"
 
+    previews_on.ENGAGE_LINK_PREVIEWS = False
+    plain = _html(client, path)
+    previews_on.ENGAGE_LINK_PREVIEWS = True
     html = _html(client, path)
 
+    assert html == plain
     assert "og:" not in html
-    assert "· Engage</title>" not in html
     assert preview_tags(path) == ""
 
 
@@ -250,7 +282,6 @@ def test_club_page_shows_name_tagline_and_logo(
 
     html = _html(client, "/clubs/robotics")
 
-    assert "<title>Robotics Society · Engage</title>" in html
     assert '<meta property="og:title" content="Robotics Society">' in html
     assert '<meta property="og:description" content="Build rovers every week">' in html
     assert f'<meta property="og:url" content="{BASE}/clubs/robotics">' in html
@@ -279,7 +310,6 @@ def test_unlisted_club_page_gets_no_tags(client: Client, previews_on: Any, staff
     html = _html(client, "/clubs/hidden")
 
     assert "og:" not in html
-    assert "· Engage</title>" not in html
 
 
 @pytest.mark.django_db
