@@ -19,6 +19,7 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
+from engage.audit.models import AuditEvent
 from engage.events import services as event_services
 from engage.events.calendar import events_calendar
 from engage.events.models import Event, EventSeries, Registration
@@ -659,3 +660,37 @@ def test_a_change_to_an_event_that_has_ended_notifies_nobody(
     assert event.location == "Hall B"
     # A place change after the end is not news either, so the time or place notice is held back too.
     assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+
+
+def test_a_join_link_change_is_audited_with_the_old_and_new_link(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club)
+
+    update_event(staff, event, online_url=LINK)
+    update_event(staff, event, online_url=LINK)
+    update_event(staff, event, online_url="")
+
+    rows = AuditEvent.objects.filter(
+        action="event.online_link_changed", object_id=str(event.pk)
+    ).order_by("at")
+    # An unchanged link writes no row; a change writes the old and new link.
+    assert [row.changes for row in rows] == [
+        {"title": "Mixer", "online_url": ["", LINK]},
+        {"title": "Mixer", "online_url": [LINK, ""]},
+    ]
+
+
+def test_a_series_link_change_with_no_dates_left_is_audited_on_the_series(
+    staff: User, club: Organization
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    # Every date was changed on its own, so the shared update moves no date and only the series.
+    Event.objects.filter(series=series).update(series_detached=True)
+
+    update_event_series_template(staff, series, online_url=LINK)
+
+    [row] = AuditEvent.objects.filter(action="event.online_link_changed", object_id=str(series.pk))
+    assert row.changes == {"title": "Lab", "online_url": ["", LINK]}

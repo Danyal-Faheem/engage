@@ -1160,6 +1160,17 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
                 "status": [old_status, locked.status],
             },
         )
+    if join_link_changed:
+        record(
+            "event.online_link_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={
+                "title": locked.title,
+                "online_url": [old_online_url, locked.online_url],
+            },
+        )
     _announce_event_change(locked, old_status, calendar_changed=calendar_changed)
     return locked
 
@@ -3967,6 +3978,7 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
         )
     # The manager check comes first, so a non-manager is refused with 403 whatever the link says.
     locked = _lock_series(actor, series.pk, active=True)
+    old_online_url = locked.online_url
     if "online_url" in changes:
         # The series row is saved directly, and with no upcoming dates nothing else checks the link.
         changes["online_url"] = _clean_online_url(changes["online_url"])
@@ -4007,6 +4019,19 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
             updated += 1
     # Once every date has moved, the old series image stays in use only if a date still has it.
     _orphan_if_unused(replaced_cover_id)
+    if locked.online_url != old_online_url:
+        # Each date that moved has its own row from update_event. This one records the shared
+        # link on the series itself, which still changes when no upcoming date is left.
+        record(
+            "event.online_link_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={
+                "title": locked.title,
+                "online_url": [old_online_url, locked.online_url],
+            },
+        )
     if cover_given:
         changes["cover_id"] = cover_id
     _record_series(
