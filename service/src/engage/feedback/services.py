@@ -9,17 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Avg, Count
+from django.db.models import Avg, Count, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
-from engage.events.models import Attendance, Event
+from engage.events.models import Attendance, Event, EventHost
 from engage.events.services import can_manage_event
+from engage.organizations.models import Membership, Organization
 from engage.reports.services import SMALL_COUNT_THRESHOLD
 
 from .models import COMMENT_MAX, EventFeedback
@@ -30,6 +31,7 @@ RATING_MIN = 1
 RATING_MAX = 5
 _CLOSED_REFUSAL = "This account is closed. Erased or inactive users cannot send feedback."
 _WINDOW_REFUSAL = "Feedback is open for 14 days after the event, for people who checked in."
+_OFFICER_REFUSAL = "Officers of the hosting or co-hosting club cannot rate its events."
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,48 @@ def _closes_at(event: Event) -> datetime:
     return event.ends_at + FEEDBACK_WINDOW
 
 
+def _checked_in(event: Event) -> QuerySet[Attendance]:
+    """Return the check-ins that count for an event: made, and not voided since.
+
+    Args:
+        event: The event.
+
+    Returns:
+        QuerySet of Attendance rows for the event.
+    """
+    return Attendance.objects.filter(
+        registration__event=event,
+        checked_in_at__isnull=False,
+        voided_at__isnull=True,
+    )
+
+
+def _officer_user_ids(event: Event) -> QuerySet[Any]:
+    """List the users who run an event as officers: of the host club or an active co-host club.
+
+    Staff who hold no officer seat are not listed. Erased and deactivated accounts are left out.
+
+    Args:
+        event: The event.
+
+    Returns:
+        A values queryset of user ids, for use inside other filters.
+    """
+    co_hosts = EventHost.objects.filter(
+        event=event, organization__status=Organization.Status.ACTIVE
+    ).values("organization_id")
+    return (
+        Membership.objects.filter(
+            role=Membership.Role.OFFICER,
+            state=Membership.State.ACTIVE,
+            user__is_active=True,
+            user__deleted_at__isnull=True,
+        )
+        .filter(Q(organization_id=event.organization_id) | Q(organization_id__in=co_hosts))
+        .values("user_id")
+    )
+
+
 def _eligible(user: User, event: Event, now: datetime) -> bool:
     """Decide whether a student may send feedback on an event right now.
 
@@ -80,8 +124,9 @@ def _eligible(user: User, event: Event, now: datetime) -> bool:
         now: The current time.
 
     Returns:
-        True when the event is published, the window is open, the account is open and the student
-        checked in to the event.
+        True when the event is published, the window is open, the account is open, the student
+        checked in to the event and does not run it as an officer. Staff who are not officers of
+        the event may give feedback.
     """
     if event.status != Event.Status.PUBLISHED:
         return False
@@ -89,12 +134,9 @@ def _eligible(user: User, event: Event, now: datetime) -> bool:
         return False
     if not user.is_active or user.deleted_at is not None:
         return False
-    return Attendance.objects.filter(
-        registration__event=event,
-        registration__user=user,
-        checked_in_at__isnull=False,
-        voided_at__isnull=True,
-    ).exists()
+    if _officer_user_ids(event).filter(user_id=user.pk).exists():
+        return False
+    return _checked_in(event).filter(registration__user=user).exists()
 
 
 def feedback_status(user: User, event: Event) -> FeedbackStatus:
@@ -176,6 +218,8 @@ def save_feedback(user: User, event: Event, *, rating: int, comment: str) -> Eve
     """
     lock_user_for_write(user, _CLOSED_REFUSAL)
     locked = Event.objects.select_for_update().get(pk=event.pk)
+    if _officer_user_ids(locked).filter(user_id=user.pk).exists():
+        raise ValidationError(_OFFICER_REFUSAL)
     if not _eligible(user, locked, timezone.now()):
         raise ValidationError(_WINDOW_REFUSAL)
     feedback, _ = EventFeedback.objects.update_or_create(
@@ -193,7 +237,9 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
     """Return the anonymous feedback summary for officers and staff of the event.
 
     Results appear only once MIN_RESPONSES_SHOWN people have answered, so a few answers cannot be
-    traced back to one person. The payload never carries ids, names or timestamps.
+    traced back to one person. The payload never carries ids, names or timestamps. Only people
+    officers of the hosting or a co-host club are left out of every figure, so the officers who
+    run the event cannot see their own ratings counted in the results.
 
     Args:
         actor: The signed-in user asking. Must run the event.
@@ -207,7 +253,7 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
     """
     if not can_manage_event(actor, event):
         raise PermissionDenied("You cannot see feedback for this event.")
-    rows = EventFeedback.objects.filter(event=event)
+    rows = EventFeedback.objects.filter(event=event).exclude(user_id__in=_officer_user_ids(event))
     count = rows.count()
     if count < MIN_RESPONSES_SHOWN:
         return {

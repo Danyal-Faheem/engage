@@ -332,6 +332,70 @@ def test_the_summary_is_anonymous_and_its_comments_are_sorted(
     assert str(event.pk) not in payload
 
 
+def test_officers_who_rated_before_taking_office_are_left_out_of_the_results(
+    staff: User, club: Organization
+) -> None:
+    event = _ended_event(staff, club, "Officers rated first")
+    partner = create_organization(staff, slug="fb-rated-partner", name="Rated Partner")
+    host_officer = User.objects.create_user(email="fb-rated-host@example.edu")
+    co_officer = User.objects.create_user(email="fb-rated-co@example.edu")
+    add_co_host(staff, event, partner)
+    for person in (host_officer, co_officer):
+        _attend(staff, event, person)
+        save_feedback(person, event, rating=1, comment="Officer note")
+    for index, student in enumerate(_peers(5, prefix="fb-rated-student")):
+        _attend(staff, event, student)
+        save_feedback(student, event, rating=5, comment=f"Student note {index}")
+    appoint_officer(
+        staff, create_membership_for_staff(staff, club, host_officer), title="President"
+    )
+    appoint_officer(
+        staff, create_membership_for_staff(staff, partner, co_officer), title="Treasurer"
+    )
+
+    summary = feedback_summary(staff, event)
+
+    assert summary["response_count"] == 5
+    assert summary["distribution"] == {"1": 0, "2": 0, "3": 0, "4": 0, "5": 5}
+    assert summary["average"] == 5.0
+    assert summary["comments"] == [f"Student note {index}" for index in range(5)]
+    assert feedback_status(host_officer, event).can_give is False
+    assert feedback_status(co_officer, event).can_give is False
+
+
+def test_officers_of_the_host_or_a_co_host_cannot_rate_the_event(
+    staff: User, club: Organization
+) -> None:
+    event = _ended_event(staff, club, "Officers refused")
+    partner = create_organization(staff, slug="fb-refused-partner", name="Refused Partner")
+    add_co_host(staff, event, partner)
+    host_officer = User.objects.create_user(email="fb-refused-host@example.edu")
+    co_officer = User.objects.create_user(email="fb-refused-co@example.edu")
+    appoint_officer(
+        staff, create_membership_for_staff(staff, club, host_officer), title="President"
+    )
+    appoint_officer(
+        staff, create_membership_for_staff(staff, partner, co_officer), title="Treasurer"
+    )
+    for officer in (host_officer, co_officer):
+        _attend(staff, event, officer)
+        assert feedback_status(officer, event).can_give is False
+        with pytest.raises(ValidationError, match="Officers of the hosting or co-hosting club"):
+            save_feedback(officer, event, rating=4, comment="")
+
+    assert not EventFeedback.objects.filter(event=event).exists()
+
+
+def test_staff_who_hold_no_office_may_rate_and_are_counted(staff: User, club: Organization) -> None:
+    event = _ended_event(staff, club, "Staff student")
+    _attend(staff, event, staff)
+
+    assert feedback_status(staff, event).can_give is True
+    save_feedback(staff, event, rating=2, comment="")
+
+    assert EventFeedback.objects.filter(event=event, user=staff, rating=2).exists()
+
+
 def test_feedback_is_exported_and_erased_with_the_account(
     staff: User, club: Organization, learner: User
 ) -> None:
