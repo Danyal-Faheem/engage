@@ -180,6 +180,21 @@ export const EventBasicsFields: React.FC<EventFieldGroupProps> = ({
         />
       )}
     </FormField>
+
+    <label className="flex min-h-11 cursor-pointer items-start gap-3">
+      <input
+        type="checkbox"
+        checked={values.free_food}
+        onChange={(e) => update("free_food", e.target.checked)}
+        className="mt-1 size-4 shrink-0 accent-primary"
+      />
+      <span className="min-w-0 space-y-0.5">
+        <span className="block text-body text-text">Free food</span>
+        <span className="block text-small text-muted">
+          Shown on the event, and students can find it with the Free food filter.
+        </span>
+      </span>
+    </label>
   </>
 );
 

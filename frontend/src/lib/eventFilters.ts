@@ -13,6 +13,8 @@ export interface EventDiscoveryFilters {
   following?: boolean;
   /** Only events the student marked interested. */
   interested?: boolean;
+  /** Only events that provide food. */
+  freeFood?: boolean;
 }
 
 /** The start and end instants of a half-open range, as ISO 8601 strings with a UTC offset. */
@@ -38,6 +40,8 @@ export interface EventDiscoveryQuery {
   following?: boolean;
   /** Present and true only when the student limits the list to events they marked interested. */
   interested?: boolean;
+  /** Present and true only when the student limits the list to events that provide food. */
+  free_food?: boolean;
 }
 
 /** Days covered by "This week", counting today. */
@@ -83,6 +87,7 @@ export function eventDiscoveryQuery(
   }
   if (filters.following) query.following = true;
   if (filters.interested) query.interested = true;
+  if (filters.freeFood) query.free_food = true;
   return query;
 }
 
@@ -99,6 +104,7 @@ export function eventDiscoveryParams(query: EventDiscoveryQuery): URLSearchParam
   if (query.to) params.set("to", query.to);
   if (query.following) params.set("following", "1");
   if (query.interested) params.set("interested", "1");
+  if (query.free_food) params.set("free_food", "true");
   return params;
 }
 
@@ -110,5 +116,11 @@ export function eventDiscoveryParams(query: EventDiscoveryQuery): URLSearchParam
  * @returns True when at least one filter or a non-blank search is set.
  */
 export function hasDiscoveryFilters(filters: EventDiscoveryFilters): boolean {
-  return Boolean(filters.q?.trim() || filters.thisWeek || filters.following || filters.interested);
+  return Boolean(
+    filters.q?.trim() ||
+      filters.thisWeek ||
+      filters.following ||
+      filters.interested ||
+      filters.freeFood,
+  );
 }

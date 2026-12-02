@@ -54,6 +54,8 @@ export interface UseEventsOptions {
   following?: boolean;
   /** Only events the student marked interested. */
   interested?: boolean;
+  /** Only events that provide food. */
+  freeFood?: boolean;
 }
 
 /**
@@ -85,6 +87,7 @@ export function useEvents(options: UseEventsOptions | "upcoming" | "mine" | "pas
     thisWeek: normalizedOptions.thisWeek,
     following: normalizedOptions.following,
     interested: normalizedOptions.interested,
+    freeFood: normalizedOptions.freeFood,
   });
 
   return useInfiniteQuery<PaginatedResponse<CampusEvent>>({

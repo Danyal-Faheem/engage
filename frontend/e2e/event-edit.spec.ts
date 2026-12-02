@@ -178,3 +178,43 @@ test.describe("online link and accessibility notes", () => {
     }
   });
 });
+
+test.describe("free food", () => {
+  test.skip(
+    ({ browserName }) => browserName !== "chromium",
+    "The free food spec runs in Chromium.",
+  );
+
+  test.beforeEach(() => {
+    reseedDemoData();
+  });
+
+  test("an officer marks an event as providing food, and a learner finds it with the Free food filter", async ({
+    page,
+    browser,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openSeededEvent(page);
+    await openOfficerTools(page);
+    await page.getByRole("button", { name: "Edit event", exact: true }).click();
+    await page.getByRole("checkbox", { name: /^Free food/ }).check();
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
+    await expect(page.getByText("Free food", { exact: true })).toBeVisible();
+
+    const learnerContext = await browser.newContext();
+    try {
+      const learner = await learnerContext.newPage();
+      await signInAs(learner, "Learner", "/events");
+      await learner.getByRole("button", { name: "Free food", exact: true }).click();
+
+      await expect(learner.getByRole("link", { name: EVENT_TITLE, exact: true })).toBeVisible();
+      await expect(
+        learner.getByRole("link", { name: "ROS2 Navigation Workshop", exact: true }),
+      ).toHaveCount(0);
+    } finally {
+      await learnerContext.close();
+    }
+  });
+});
