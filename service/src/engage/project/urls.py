@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from functools import partial
 from typing import Any, cast
 
 from django.conf import settings
@@ -22,10 +23,12 @@ from engage.media.views import serve_media
 from engage.notifications.views import NotificationUnsubscribeView
 from engage.project.cache_health import database_cache_status
 from engage.project.observability import render_metrics_text
+from engage.project.previews import preview_tags
 from engage.pwa.views import manifest_view, service_worker_view
 
 _HTML_TAG = re.compile(r"<html\b([^>]*)>", re.IGNORECASE)
 _DATA_THEME = re.compile(r"\sdata-theme=(\"[^\"]*\"|'[^']*')", re.IGNORECASE)
+_TITLE = re.compile(r"<title>.*?</title>", re.IGNORECASE | re.DOTALL)
 
 
 def _inline_theme(response: Any) -> None:
@@ -57,6 +60,21 @@ def _inline_theme(response: Any) -> None:
     response.content = html.encode("utf-8")
 
 
+def _inline_link_previews(response: Any, path: str) -> None:
+    """Replace the page title and add Open Graph tags before ``</head>``, when the page has any.
+
+    Args:
+        response: The rendered template response; its content is replaced when there are tags.
+        path: The request path, which decides whether the page has a preview.
+    """
+    tags = preview_tags(path)
+    if not tags:
+        return
+    html = _TITLE.sub("", response.content.decode("utf-8"), count=1)
+    html = re.sub(r"</head>", lambda _m: tags + "\n</head>", html, count=1, flags=re.IGNORECASE)
+    response.content = html.encode("utf-8")
+
+
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class SPAIndexView(TemplateView):
     """Serve the compiled React SPA index.html."""
@@ -64,7 +82,7 @@ class SPAIndexView(TemplateView):
     template_name: str = "index.html"
 
     def render_to_response(self, context: dict[str, Any], **response_kwargs: Any) -> Any:
-        """Render the page, then inline the resolved theme into the HTML.
+        """Render the page, then inline the resolved theme and any link preview into the HTML.
 
         Args:
             context: Template context.
@@ -75,6 +93,7 @@ class SPAIndexView(TemplateView):
         """
         response = cast(TemplateResponse, super().render_to_response(context, **response_kwargs))
         response.add_post_render_callback(_inline_theme)
+        response.add_post_render_callback(partial(_inline_link_previews, path=self.request.path))
         return response
 
 
