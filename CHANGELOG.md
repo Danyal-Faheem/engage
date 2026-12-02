@@ -2,7 +2,7 @@
 
 All notable changes to Engage are listed here, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style. From v0.2.0 the versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [Unreleased]
 
 ### Upgrade notes
 
@@ -10,6 +10,7 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 ### Added
 
+- Event cover images, and colourful initials tiles for clubs and events without a picture.
 - Editing events, and duplicating an event as a new draft.
 - Online join links, accessibility notes and free food on events. A join link shows only to registered people and the event's managers.
 - Club meeting time, up to three club links and a members-only group chat link on club pages.
