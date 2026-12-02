@@ -118,6 +118,8 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
   // The picture belongs to the hosting club, so only its officers change it, and not after a cancel.
   const canChangePicture = isHostManager && event.status !== "cancelled";
   const isChangingPicture = uploadMutation.isPending || updateMutation.isPending;
+  // A date of a series changes only its own picture, so its actions say so.
+  const pictureScope = seriesId ? " for this date" : "";
 
   /**
    * Uploads a new picture for the event and attaches it. Nothing changes when the upload fails.
@@ -228,7 +230,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                     htmlFor={pictureInputId}
                     className="block text-small font-medium text-text"
                   >
-                    {event.cover_url ? "Change image" : "Add image"}
+                    {`${event.cover_url ? "Change" : "Add"} image${pictureScope}`}
                   </label>
                   <input
                     id={pictureInputId}
@@ -251,7 +253,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                     isLoading={updateMutation.isPending && !uploadMutation.isPending}
                     onClick={() => void removePicture()}
                   >
-                    Remove image
+                    {`Remove image${pictureScope}`}
                   </Button>
                 )}
               </div>
