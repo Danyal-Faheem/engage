@@ -127,3 +127,54 @@ test.describe("duplicate an event", () => {
     await expect(page.getByText("Draft", { exact: true }).first()).toBeVisible();
   });
 });
+
+test.describe("online link and accessibility notes", () => {
+  test.skip(
+    ({ browserName }) => browserName !== "chromium",
+    "The online link spec runs in Chromium.",
+  );
+
+  test.beforeEach(() => {
+    reseedDemoData();
+  });
+
+  test("an officer adds a join link and notes, and a learner sees the link only after they RSVP", async ({
+    page,
+    browser,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openSeededEvent(page);
+    await openOfficerTools(page);
+    await page.getByRole("button", { name: "Edit event", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: /^Online link/ })
+      .fill("https://meet.example.org/space-robotics");
+    await page
+      .getByRole("textbox", { name: /^Accessibility/ })
+      .fill("Step-free entrance from the east doors.");
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
+
+    await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}$/);
+    // The officer runs the event, so the link is shown to them with a note about who sees it.
+    await expect(page.getByRole("link", { name: /^Join online/ })).toBeVisible();
+    await expect(page.getByText("Only people who RSVP see this link.")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "Accessibility" })).toBeVisible();
+
+    // A learner in a fresh browser sees that a link exists, but not the link, until they RSVP.
+    const learnerContext = await browser.newContext();
+    try {
+      const learner = await learnerContext.newPage();
+      await signInAs(learner, "Learner", "/events");
+      await learner.getByRole("link", { name: EVENT_TITLE, exact: true }).first().click();
+      await expect(learner.getByText("Online link shared after you RSVP")).toBeVisible();
+      await expect(learner.getByRole("link", { name: /^Join online/ })).toHaveCount(0);
+
+      await learner.getByRole("button", { name: "RSVP", exact: true }).click();
+      await expect(learner.getByRole("link", { name: /^Join online/ })).toBeVisible();
+      await expect(learner.getByRole("heading", { level: 2, name: "Accessibility" })).toBeVisible();
+      await expect(learner.getByText("Step-free entrance from the east doors.")).toBeVisible();
+    } finally {
+      await learnerContext.close();
+    }
+  });
+});

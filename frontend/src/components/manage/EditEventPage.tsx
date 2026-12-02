@@ -30,6 +30,7 @@ import { FormErrorSummary, FormFooter, FormSection } from "../common/FormParts";
 import {
   EVENT_FIELD_LABELS,
   EVENT_FORM_FIELDS,
+  EventAccessFields,
   EventBasicsFields,
   EventCapacityFields,
   EventScheduleFields,
@@ -250,6 +251,10 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
               timesDisabled={timesDisabled}
               changeHint={changeHint}
             />
+          </FormSection>
+
+          <FormSection legend="Getting there">
+            <EventAccessFields values={values} update={update} messageFor={messageFor} />
           </FormSection>
 
           <FormSection legend="Capacity">

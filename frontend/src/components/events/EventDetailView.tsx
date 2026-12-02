@@ -59,6 +59,7 @@ import { ReportContentModal } from "../moderation/ReportContentModal";
 import { Breadcrumbs } from "../shell/Breadcrumbs";
 import { CheckInModal } from "./CheckInModal";
 import { eventCategoryIcon } from "./categoryIcon";
+import { EventAccessibility, EventAccessRows } from "./EventAccessRows";
 import { EventOfficerTools } from "./EventOfficerTools";
 import { MyPassDialog } from "./MyPassDialog";
 import {
@@ -472,6 +473,7 @@ export const EventDetailView: React.FC = () => {
               <span>{event.location}</span>
             </li>
           )}
+          <EventAccessRows event={event} />
           <li className="flex items-start gap-2">
             <Users className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
             <span>{goingText}</span>
@@ -503,6 +505,7 @@ export const EventDetailView: React.FC = () => {
             Details
           </h2>
           <p className="max-w-prose whitespace-pre-line text-body text-text">{event.description}</p>
+          <EventAccessibility notes={event.accessibility_notes} />
           <div className="flex flex-wrap items-center gap-3">
             {event.status === "published" && (
               <Button

@@ -51,6 +51,8 @@ export const EVENT_FIELD_LABELS: readonly [EventFormKey, string, string][] = [
   ["repeatCount", "event-repeat-count", "Number of times"],
   ["repeatUntil", "event-repeat-until", "Last date"],
   ["location", "event-location", "Location"],
+  ["online_url", "event-online-url", "Online link"],
+  ["accessibility_notes", "event-accessibility", "Accessibility"],
   ["capacity", "event-capacity", "Capacity"],
   ["offer_hours", "event-offer-hours", "Hours to claim the spot"],
 ];
@@ -66,6 +68,8 @@ export const EVENT_FORM_FIELDS: readonly string[] = [
   "starts_at",
   "ends_at",
   "location",
+  "online_url",
+  "accessibility_notes",
   "capacity",
   "offer_hours",
 ];
@@ -275,6 +279,60 @@ export const EventScheduleFields: React.FC<EventScheduleFieldsProps> = ({
     </>
   );
 };
+
+/**
+ * How people get to an event online, and how it is set up for access: the join link and the notes
+ * on access. Both are optional and go under their own "Getting there" section.
+ *
+ * @param props - The form's values, its update function and its messages.
+ * @returns The fields, for the page's Getting there section.
+ */
+export const EventAccessFields: React.FC<EventFieldGroupProps> = ({
+  values,
+  update,
+  messageFor,
+}) => (
+  <>
+    <FormField
+      id="event-online-url"
+      label="Online link"
+      optional
+      hint="Only people who RSVP see this link. Use a link that starts with https://."
+      error={messageFor("online_url")}
+    >
+      {(a11y) => (
+        <input
+          {...a11y}
+          type="url"
+          maxLength={500}
+          value={values.online_url}
+          onChange={(e) => update("online_url", e.target.value)}
+          placeholder="https://meet.example.org/event"
+          className={controlClassName}
+        />
+      )}
+    </FormField>
+
+    <FormField
+      id="event-accessibility"
+      label="Accessibility"
+      optional
+      hint="For example: step-free entrance, live captions, a quiet space. Say how to ask for other adjustments."
+      error={messageFor("accessibility_notes")}
+    >
+      {(a11y) => (
+        <textarea
+          {...a11y}
+          rows={4}
+          maxLength={1000}
+          value={values.accessibility_notes}
+          onChange={(e) => update("accessibility_notes", e.target.value)}
+          className={`${controlClassName} resize-y`}
+        />
+      )}
+    </FormField>
+  </>
+);
 
 /**
  * The capacity of an event, and, once it has one, what happens when it is full.
