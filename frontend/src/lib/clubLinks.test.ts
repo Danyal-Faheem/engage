@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { chatLinkError, cleanLinkRows, isHttpsLink, linkRowsError, toLinkRows } from "./clubLinks";
+
+describe("toLinkRows", () => {
+  it("copies saved links into rows in the same order", () => {
+    const links = [
+      { label: "Build log", url: "https://robotics.example.org/build-log" },
+      { label: "Sign up", url: "https://forms.example.org/robotics" },
+    ];
+
+    expect(toLinkRows(links)).toEqual(links);
+  });
+
+  it("returns no rows when the club has no links", () => {
+    expect(toLinkRows(undefined)).toEqual([]);
+    expect(toLinkRows([])).toEqual([]);
+  });
+});
+
+describe("cleanLinkRows", () => {
+  it("trims both boxes and drops rows where both boxes are blank", () => {
+    const rows = [
+      { label: "  Build log ", url: " https://robotics.example.org/build-log " },
+      { label: "   ", url: "" },
+      { label: "", url: "  " },
+    ];
+
+    expect(cleanLinkRows(rows)).toEqual([
+      { label: "Build log", url: "https://robotics.example.org/build-log" },
+    ]);
+  });
+
+  it("keeps a half-filled row so the officer can be told what is missing", () => {
+    expect(cleanLinkRows([{ label: "Sign up", url: "" }])).toEqual([{ label: "Sign up", url: "" }]);
+  });
+});
+
+describe("linkRowsError", () => {
+  it("accepts no rows and up to three complete https links", () => {
+    expect(linkRowsError([])).toBeNull();
+    expect(
+      linkRowsError([
+        { label: "One", url: "https://example.org/1" },
+        { label: "Two", url: "https://example.org/2" },
+        { label: "Three", url: "https://example.org/3" },
+      ]),
+    ).toBeNull();
+  });
+
+  it("refuses a fourth link", () => {
+    const four = Array.from({ length: 4 }, (_, index) => ({
+      label: `Link ${index}`,
+      url: `https://example.org/${index}`,
+    }));
+
+    expect(linkRowsError(four)).toBe("Add up to 3 links.");
+  });
+
+  it("asks for both boxes when a row is half filled", () => {
+    expect(linkRowsError([{ label: "Sign up", url: "" }])).toBe(
+      "Fill in both the name and the link, or remove the row.",
+    );
+    expect(linkRowsError([{ label: "", url: "https://example.org" }])).toBe(
+      "Fill in both the name and the link, or remove the row.",
+    );
+  });
+
+  it("refuses a name longer than 40 characters", () => {
+    expect(linkRowsError([{ label: "x".repeat(41), url: "https://example.org" }])).toBe(
+      "Keep link names to 40 characters or fewer.",
+    );
+    expect(linkRowsError([{ label: "x".repeat(40), url: "https://example.org" }])).toBeNull();
+  });
+
+  it("refuses links that are not https", () => {
+    for (const url of ["http://example.org", "javascript:alert(1)", "example.org"]) {
+      expect(linkRowsError([{ label: "Site", url }])).toBe("Use a link that starts with https://.");
+    }
+  });
+});
+
+describe("chatLinkError", () => {
+  it("accepts a blank link, which clears the chat link", () => {
+    expect(chatLinkError("")).toBeNull();
+    expect(chatLinkError("   ")).toBeNull();
+  });
+
+  it("accepts an https link and refuses anything else", () => {
+    expect(chatLinkError(" https://chat.example.org/robotics ")).toBeNull();
+    expect(chatLinkError("http://chat.example.org")).toBe("Use a link that starts with https://.");
+  });
+});
+
+describe("isHttpsLink", () => {
+  it("only passes absolute https URLs", () => {
+    expect(isHttpsLink("https://example.org/path?q=1")).toBe(true);
+    expect(isHttpsLink("HTTPS://example.org")).toBe(true);
+    expect(isHttpsLink("http://example.org")).toBe(false);
+    expect(isHttpsLink("/relative")).toBe(false);
+  });
+});

@@ -156,6 +156,12 @@ export interface Organization {
   contact_email?: string;
   /** External website or social link. */
   website_url?: string;
+  /** When the club meets, in plain words. Empty when the club has not said. */
+  meeting_info?: string;
+  /** Up to three links the club shows on its profile. */
+  links?: ClubLink[];
+  /** Members-only group chat link. Null for everyone who is not an active member, officer or staff. */
+  member_chat_url?: string | null;
   /** Visibility status in directory. */
   visibility?: OrganizationVisibility;
   /** Membership intake policy. */
@@ -501,6 +507,11 @@ export type RecordShareExpiry = components["schemas"]["ExpiresInDaysEnum"];
  * Request body for creating an organization (backend OrganizationWriteSerializer).
  */
 export type OrganizationWrite = components["schemas"]["OrganizationWrite"];
+
+/**
+ * A link on a club profile: a short name and an https address (backend ClubLink).
+ */
+export type ClubLink = components["schemas"]["ClubLink"];
 
 /**
  * Body of `PATCH /api/v1/organizations/{id}/`. `logo_id` and `cover_id` attach an uploaded image,
