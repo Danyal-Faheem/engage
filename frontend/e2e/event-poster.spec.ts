@@ -93,4 +93,49 @@ test.describe("event poster", () => {
     await expect(page.getByRole("link", { name: "Poster", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
   });
+
+  test("printed, the poster keeps its QR code and leaves out the check-in codes", async ({
+    page,
+  }) => {
+    await signInAs(page, "Officer", "/events");
+    await openEvent(page, AI_TALK);
+    await page.getByRole("link", { name: "Poster", exact: true }).click();
+    const eventId = new URL(page.url()).pathname.split("/")[2];
+
+    // The officer's payloads carry the check-in PIN and the rotating room code. Neither may print,
+    // so check the whole of main's text: print CSS hides controls, but it does not remove them.
+    const detail = await page.request.get(`/api/v1/events/${eventId}/`);
+    const { checkin_pin: checkInPin } = (await detail.json()) as { checkin_pin: string };
+    const display = await page.request.get(`/api/v1/events/${eventId}/checkin-display/`);
+    expect(display.ok()).toBeTruthy();
+    const { code: roomCode } = (await display.json()) as { code: string };
+    expect(checkInPin).toMatch(/^\d{6}$/);
+    expect(roomCode).not.toBe("");
+
+    await page.emulateMedia({ media: "print" });
+
+    await expect(page.getByRole("button", { name: "Print poster" })).toBeHidden();
+    const sheet = page.getByRole("article", { name: "Event poster" });
+    await expect(sheet.getByRole("img", { name: "Link to the event page" })).toBeVisible();
+    await expect(sheet.getByText("Scan to see details and RSVP")).toBeVisible();
+    const mainText = await page.getByRole("main").textContent();
+    expect(mainText).not.toContain(checkInPin);
+    expect(mainText).not.toContain(roomCode);
+  });
+
+  test("printed on A4, the poster is one page", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "page.pdf renders only in Chromium");
+    await signInAs(page, "Officer", "/events");
+    await openEvent(page, AI_TALK);
+    await page.getByRole("link", { name: "Poster", exact: true }).click();
+    await expect(page.getByRole("img", { name: "Link to the event page" })).toBeVisible();
+
+    const pdf = await page.pdf({
+      format: "A4",
+      margin: { top: "12mm", right: "12mm", bottom: "12mm", left: "12mm" },
+    });
+    // Each page object is written as `/Type /Page`. The page tree is `/Type /Pages`, not counted.
+    const pages = pdf.toString("latin1").match(/\/Type\s*\/Page(?![a-zA-Z])/g) ?? [];
+    expect(pages).toHaveLength(1);
+  });
 });

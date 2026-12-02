@@ -91,7 +91,7 @@ export const EventPoster: React.FC = () => {
 
       <article
         aria-label="Event poster"
-        className="mx-auto max-w-[680px] space-y-6 rounded-card border border-border bg-surface p-6 print:border-0 print:shadow-none"
+        className="mx-auto max-w-[680px] space-y-6 rounded-card border border-border bg-surface p-6 print:break-inside-avoid print:border-0 print:shadow-none"
       >
         <CoverImage
           src={event.cover_url}
@@ -99,7 +99,7 @@ export const EventPoster: React.FC = () => {
           toneKey={eventToneKey(event)}
           icon={eventCategoryIcon(event.category)}
           loading="eager"
-          className="aspect-video w-full rounded-control border border-border"
+          className="aspect-video w-full rounded-control border border-border print:aspect-auto print:h-56"
         />
 
         <div className="flex items-center gap-3">
@@ -127,7 +127,7 @@ export const EventPoster: React.FC = () => {
           )}
         </div>
 
-        <div className="flex flex-col items-start gap-4 border-t border-border pt-6 sm:flex-row sm:items-center">
+        <div className="print:break-inside-avoid flex flex-col items-start gap-4 border-t border-border pt-6 sm:flex-row sm:items-center">
           <QrCode value={pageUrl} label="Link to the event page" className="w-52 shrink-0" />
           <div className="min-w-0 space-y-2">
             <p className="text-body text-text">Scan to see details and RSVP</p>
