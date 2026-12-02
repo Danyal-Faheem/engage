@@ -29,6 +29,9 @@ LIST_PATH = "/api/v1/organizations/"
 
 REFUSED_LINKS = [
     pytest.param([{"label": "Site", "url": "http://robotics.example.org"}], id="http"),
+    pytest.param([{"label": "Site", "url": "https://example.org/a b"}], id="space-in-url"),
+    pytest.param([{"label": "Site", "url": "https://intranet/x"}], id="dotless-host"),
+    pytest.param([{"label": "Site", "url": "https://my_club.example.org/"}], id="underscore-host"),
     pytest.param([{"label": "Site", "url": "javascript:alert(1)"}], id="javascript"),
     pytest.param([{"label": "Site", "url": "https://example.org/" + "a" * 490}], id="url-long"),
     pytest.param([{"label": "x" * 41, "url": "https://example.org"}], id="label-41"),
@@ -142,12 +145,22 @@ def test_service_refuses_bad_links_with_one_message(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("value", ["http://chat.example.org/x", "javascript:alert(1)", "chat"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://chat.example.org/x",
+        "javascript:alert(1)",
+        "chat",
+        "https://chat.example.org/a b",
+        "https://intranet/x",
+        "https://my_club.example.org/",
+    ],
+)
 def test_group_chat_link_must_be_https(officer: User, club: Organization, value: str) -> None:
     with pytest.raises(ValidationError) as caught:
         update_organization(officer, club, member_chat_url=value)
     assert caught.value.message_dict == {
-        "member_chat_url": ["Use a link that starts with https://."]
+        "member_chat_url": ["Check this link. It must be a full https:// address with no spaces."]
     }
 
 

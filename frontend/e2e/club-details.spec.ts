@@ -185,7 +185,9 @@ test.describe("club details and the officer checklist", () => {
     await dialog.getByRole("button", { name: "Save changes" }).click();
     // One message under the link row and one under the chat link. The chat hint is not an error.
     await expect(
-      dialog.getByText("Use a link that starts with https://.", { exact: true }),
+      dialog.getByText("Check this link. It must be a full https:// address with no spaces.", {
+        exact: true,
+      }),
     ).toHaveCount(2);
     await expect(dialog).toBeVisible();
 

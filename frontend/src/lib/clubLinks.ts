@@ -15,6 +15,9 @@ export const CLUB_LINK_LABEL_MAX_LENGTH = 40;
 /** Control and format characters (line breaks, zero-width, bidi overrides) a name may not hold. */
 const HIDDEN_CHARACTER = /[\p{Cc}\p{Cf}]/u;
 
+/** The message for any link the API would refuse. It matches the server's wording. */
+const LINK_ADDRESS_MESSAGE = "Check this link. It must be a full https:// address with no spaces.";
+
 /** One editable row in the links field. A new row starts with both boxes empty. */
 export interface ClubLinkRow {
   label: string;
@@ -33,13 +36,31 @@ export function isVisibleLinkName(label: string): boolean {
 }
 
 /**
- * Whether a link is an https address that the browser may open.
+ * Whether the host of an address has the shape the API accepts: a name with a dot, `localhost`, or
+ * an IPv6 literal, and no underscore. The browser's URL parser takes dotless hosts and underscores
+ * that the API refuses, so the form checks them separately.
+ *
+ * @param trimmed - The address as typed, trimmed. Any whitespace inside it is refused.
+ * @param href - The normalized address from {@link safeHttpUrl}.
+ * @returns True when the address has an accepted host.
+ */
+function hasAcceptedShape(trimmed: string, href: string): boolean {
+  if (/\s/.test(trimmed)) return false;
+  const host = new URL(href).hostname;
+  if (host.includes("_")) return false;
+  return host === "localhost" || host.startsWith("[") || host.includes(".");
+}
+
+/**
+ * Whether a link is an https address that the browser may open and the API accepts.
  *
  * @param value - The link text, typed by an officer or saved by the club.
- * @returns True for an absolute https link.
+ * @returns True for an absolute https link with an accepted host.
  */
 export function isHttpsLink(value: string): boolean {
-  return safeHttpUrl(value)?.startsWith("https://") === true;
+  const trimmed = value.trim();
+  const href = safeHttpUrl(trimmed);
+  return href?.startsWith("https://") === true && hasAcceptedShape(trimmed, href);
 }
 
 /**
@@ -87,7 +108,7 @@ export function linkRowsError(rows: readonly ClubLinkRow[]): string | null {
       return "Use visible characters in the link name, with no line breaks or hidden characters.";
     }
     if (!isHttpsLink(link.url)) {
-      return "Use a link that starts with https://.";
+      return LINK_ADDRESS_MESSAGE;
     }
   }
   return null;
@@ -101,5 +122,5 @@ export function linkRowsError(rows: readonly ClubLinkRow[]): string | null {
  */
 export function chatLinkError(value: string): string | null {
   const trimmed = value.trim();
-  return trimmed === "" || isHttpsLink(trimmed) ? null : "Use a link that starts with https://.";
+  return trimmed === "" || isHttpsLink(trimmed) ? null : LINK_ADDRESS_MESSAGE;
 }

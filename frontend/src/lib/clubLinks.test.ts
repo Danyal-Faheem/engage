@@ -42,6 +42,8 @@ describe("cleanLinkRows", () => {
   });
 });
 
+const LINK_ADDRESS_MESSAGE = "Check this link. It must be a full https:// address with no spaces.";
+
 describe("linkRowsError", () => {
   it("accepts no rows and up to three complete https links", () => {
     expect(linkRowsError([])).toBeNull();
@@ -89,7 +91,27 @@ describe("linkRowsError", () => {
 
   it("refuses links that are not https", () => {
     for (const url of ["http://example.org", "javascript:alert(1)", "example.org"]) {
-      expect(linkRowsError([{ label: "Site", url }])).toBe("Use a link that starts with https://.");
+      expect(linkRowsError([{ label: "Site", url }])).toBe(LINK_ADDRESS_MESSAGE);
+    }
+  });
+});
+
+describe("address shape, as the API checks it", () => {
+  it("refuses a space, a dotless host and an underscore in the host", () => {
+    for (const url of [
+      "https://example.org/a b",
+      "https://intranet/x",
+      "https://my_club.example.org/",
+    ]) {
+      expect(isHttpsLink(url)).toBe(false);
+      expect(linkRowsError([{ label: "Site", url }])).toBe(LINK_ADDRESS_MESSAGE);
+      expect(chatLinkError(url)).toBe(LINK_ADDRESS_MESSAGE);
+    }
+  });
+
+  it("accepts localhost, an IPv4 address and an IPv6 address, as the API does", () => {
+    for (const url of ["https://localhost:8443/x", "https://192.168.0.10/x", "https://[::1]/"]) {
+      expect(isHttpsLink(url)).toBe(true);
     }
   });
 });
@@ -102,7 +124,7 @@ describe("chatLinkError", () => {
 
   it("accepts an https link and refuses anything else", () => {
     expect(chatLinkError(" https://chat.example.org/robotics ")).toBeNull();
-    expect(chatLinkError("http://chat.example.org")).toBe("Use a link that starts with https://.");
+    expect(chatLinkError("http://chat.example.org")).toBe(LINK_ADDRESS_MESSAGE);
   });
 });
 

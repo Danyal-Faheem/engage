@@ -433,8 +433,9 @@ def _set_organization_image(
     )
 
 
-CLUB_LINKS_MESSAGE = "Add up to 3 links, each with a name and a link that starts with https://."
-CHAT_LINK_MESSAGE = "Use a link that starts with https://."
+# One plain sentence for every problem with a link, so the officer knows what to check.
+CLUB_LINKS_MESSAGE = "Check this link. It must be a full https:// address with no spaces."
+CHAT_LINK_MESSAGE = CLUB_LINKS_MESSAGE
 
 
 def _is_https_url(value: str) -> bool:
