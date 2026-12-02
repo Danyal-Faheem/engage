@@ -10,8 +10,6 @@ import { signInAs } from "./support/session";
 
 const AI_TALK = "Future of AI in Space Robotics";
 const CANCELLED = "Cancelled Quad Social";
-/** The check-in PIN the demo seed gives the AI talk. It must never appear on the poster. */
-const CHECK_IN_PIN = "123456";
 
 /**
  * Opens an event from the events list by searching for its title.
@@ -45,6 +43,11 @@ test.describe("event poster", () => {
     await expect(page).toHaveURL(/\/events\/[0-9a-f-]{36}\/poster$/);
     const eventId = new URL(page.url()).pathname.split("/")[2];
     const eventUrl = `${new URL(page.url()).origin}/events/${eventId}`;
+    // The officer's own payload carries the check-in PIN. The poster must not print it.
+    const detail = await page.request.get(`/api/v1/events/${eventId}/`);
+    expect(detail.ok()).toBeTruthy();
+    const { checkin_pin: checkInPin } = (await detail.json()) as { checkin_pin: string };
+    expect(checkInPin).toMatch(/^\d{6}$/);
 
     const sheet = page.getByRole("article", { name: "Event poster" });
     await expect(sheet.getByRole("heading", { level: 1, name: AI_TALK })).toBeVisible();
@@ -55,7 +58,7 @@ test.describe("event poster", () => {
 
     const sheetText = await sheet.innerText();
     const mainText = await page.getByRole("main").innerText();
-    expect(sheetText).not.toContain(CHECK_IN_PIN);
+    expect(sheetText).not.toContain(checkInPin);
     expect(mainText.toLowerCase()).not.toContain("check-in");
 
     const results = await new AxeBuilder({ page })
