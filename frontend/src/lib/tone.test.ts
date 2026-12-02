@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hashKey, monogramFor, TONES, toneClassesFor } from "./tone";
+import { eventToneKey, hashKey, monogramFor, TONES, toneClassesFor } from "./tone";
 
 const FILL_CLASSES = TONES.map((tone) => `bg-tone-${tone}`);
 const INK_CLASSES = TONES.map((tone) => `text-on-tone-${tone}`);
@@ -44,6 +44,27 @@ describe("toneClassesFor", () => {
       used.add(toneClassesFor(`club ${index}`).fill);
     }
     expect([...used].sort()).toEqual([...FILL_CLASSES].sort());
+  });
+});
+
+describe("eventToneKey", () => {
+  it("keys a one-off event by its own id", () => {
+    expect(eventToneKey({ id: "event-1", series: null })).toBe("event-1");
+    expect(eventToneKey({ id: "event-2" })).toBe("event-2");
+  });
+
+  it("keys every date of a series by the series id", () => {
+    const series = { id: "series-7" };
+    expect(eventToneKey({ id: "date-1", series })).toBe("series-7");
+    expect(eventToneKey({ id: "date-2", series })).toBe("series-7");
+  });
+
+  it("gives every date of one series the same tone, and a one-off event its own", () => {
+    const series = { id: "3f2c9d6e-4b1a-4c8e-9f7d-1a2b3c4d5e6f" };
+    const first = toneClassesFor(eventToneKey({ id: "date-1", series }));
+    const second = toneClassesFor(eventToneKey({ id: "date-2", series }));
+    expect(second).toEqual(first);
+    expect(eventToneKey({ id: "one-off", series: null })).not.toBe(series.id);
   });
 });
 

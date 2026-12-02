@@ -58,6 +58,20 @@ export function toneClassesFor(key: string): ToneClasses {
 }
 
 /**
+ * The key an event's fallback tone is chosen from. Every date of a repeating series uses the
+ * series id, so the dates of one series share a colour in lists and on the page. A one-off event
+ * uses its own id.
+ *
+ * @param event - The event's id, and the series it repeats in, if any.
+ * @param event.id - The event's id.
+ * @param event.series - The series the event belongs to, or null or absent for a one-off event.
+ * @returns The series id for a series date, otherwise the event id.
+ */
+export function eventToneKey(event: { id: string; series?: { id: string } | null }): string {
+  return event.series?.id ?? event.id;
+}
+
+/**
  * Initials for a club with no logo: the first letter of its first two words that start with a
  * letter or digit, e.g. "Robotics & Autonomous Systems" becomes "RA". Falls back to "?".
  *

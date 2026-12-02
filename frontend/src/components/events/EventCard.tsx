@@ -8,6 +8,7 @@ import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
 import { deriveEventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventTimeRange } from "../../lib/eventTime";
+import { eventToneKey } from "../../lib/tone";
 import type { CampusEvent } from "../../types";
 import { Button, buttonClasses } from "../common/Button";
 import { CoverImage } from "../common/CoverImage";
@@ -138,7 +139,7 @@ export const EventCard: React.FC<EventCardProps> = ({
         <CoverImage
           src={event.cover_url}
           alt=""
-          toneKey={event.id}
+          toneKey={eventToneKey(event)}
           icon={eventCategoryIcon(event.category)}
           iconClassName="size-6"
           className="size-12 rounded-control border border-border"

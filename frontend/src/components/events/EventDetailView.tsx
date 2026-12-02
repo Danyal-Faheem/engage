@@ -38,6 +38,7 @@ import type { RsvpAnswers } from "../../lib/eventQuestions";
 import { hostedByLine } from "../../lib/eventReview";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
 import { eventCategoryLabel } from "../../lib/labels";
+import { eventToneKey } from "../../lib/tone";
 import { pluralize } from "../../lib/utils";
 import {
   offerDeadlineText,
@@ -439,7 +440,7 @@ export const EventDetailView: React.FC = () => {
       <CoverImage
         src={event.cover_url}
         alt=""
-        toneKey={event.id}
+        toneKey={eventToneKey(event)}
         loading="eager"
         icon={eventCategoryIcon(event.category)}
         className="aspect-[16/5] w-full rounded-control border border-border"
