@@ -3469,6 +3469,19 @@ def _series_occurrence(series: EventSeries, occurrence_id: UUID | None) -> Event
     return occurrence
 
 
+def _lock_organization(organization_pk: UUID) -> None:
+    """Lock a club row, in the place ``update_event`` locks it: after the event, before its images.
+
+    Args:
+        organization_pk: Primary key of the club.
+    """
+    list(
+        Organization.objects.select_for_update()
+        .filter(pk=organization_pk)
+        .values_list("pk", flat=True)
+    )
+
+
 def _lock_dates(dates: QuerySet[Event]) -> None:
     """Lock the dates of a series change in primary key order, before any ``update_event`` call.
 
@@ -3851,10 +3864,21 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
             {name: "Only the shared details change for all events." for name in unknown}
         )
     locked = _lock_series(actor, series.pk, active=True)
-    # The cover is checked here, before any date is touched, so a bad id changes nothing.
     cover_given = "cover_id" in changes
     cover_id: UUID | None = changes.pop("cover_id", None)
+    date_changes: dict[str, Any] = dict(changes)
+    if cover_given:
+        date_changes["cover_id"] = cover_id
+    dates = Event.objects.filter(
+        series=locked, series_detached=False, starts_at__gt=timezone.now()
+    ).exclude(status=Event.Status.CANCELLED)
+    if date_changes:
+        # The dates are locked before any club image, the order update_event uses for one date.
+        _lock_dates(dates)
+    # The cover is checked here, before any date is changed, so a bad id changes nothing.
     if cover_given and cover_id != locked.cover_id:
+        # The club row is locked before its images, as update_event does after an event.
+        _lock_organization(locked.organization_id)
         new_cover = _lock_event_cover(locked.organization, cover_id)
         if locked.cover_id is not None:
             MediaAsset.objects.filter(pk=locked.cover_id).update(orphaned_at=timezone.now())
@@ -3873,15 +3897,7 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
     locked.full_clean()
     locked.save()
     updated = 0
-    date_changes: dict[str, Any] = dict(changes)
-    if cover_given:
-        date_changes["cover_id"] = cover_id
     if date_changes:
-        now = timezone.now()
-        dates = Event.objects.filter(
-            series=locked, series_detached=False, starts_at__gt=now
-        ).exclude(status=Event.Status.CANCELLED)
-        _lock_dates(dates)
         for row in dates.order_by("starts_at", "pk"):
             update_event(actor, row, **date_changes)
             updated += 1

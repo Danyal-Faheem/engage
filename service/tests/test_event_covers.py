@@ -7,6 +7,7 @@ upload it or change it; a co-host's officers may run the event but not change it
 from __future__ import annotations
 
 import io
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -22,6 +23,7 @@ from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
+from engage.events import services as events_services
 from engage.events.models import Event, EventSeries
 from engage.events.services import (
     add_co_host,
@@ -511,6 +513,56 @@ def test_attach_and_purge_of_the_same_event_cover_never_leave_a_dangling_cover(
     else:
         assert event.cover_id is None
         assert attach_error is not None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_series_cover_change_and_a_one_date_cover_change_do_not_deadlock(
+    officer: User,
+    club: Organization,
+    series: EventSeries,
+    media_root: Any,
+    race: Callable[..., list[BaseException | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A series-wide cover change races a one-date change that replaces the same old cover.
+
+    The series change must lock its dates before it touches the club's images, the order the
+    one-date change uses. The wait below holds the series change just before it locks the dates,
+    so the one-date change always reaches the shared old cover first. If the orders differ, the
+    two transactions wait on each other and PostgreSQL aborts one with a deadlock.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    old = _cover(officer, club)
+    update_event_series_template(officer, series, cover_id=old.pk)
+    new_series_cover = _cover(officer, club)
+    single_cover = _cover(officer, club)
+    series_pk = series.pk
+    date_pk = (
+        Event.objects.filter(series=series).order_by("starts_at", "pk").values_list("pk", flat=True)
+    ).first()
+    assert date_pk is not None
+
+    real_lock_dates = events_services._lock_dates
+
+    def wait_then_lock_dates(dates: Any) -> None:
+        time.sleep(0.5)
+        real_lock_dates(dates)
+
+    monkeypatch.setattr(events_services, "_lock_dates", wait_then_lock_dates)
+
+    outcomes = race(
+        lambda: update_event_series_template(
+            officer, EventSeries.objects.get(pk=series_pk), cover_id=new_series_cover.pk
+        ),
+        lambda: update_event(officer, Event.objects.get(pk=date_pk), cover_id=single_cover.pk),
+    )
+
+    assert outcomes == [None, None]
+    assert EventSeries.objects.get(pk=series_pk).cover_id == new_series_cover.pk
+    covers = set(Event.objects.filter(series_id=series_pk).values_list("cover_id", flat=True))
+    assert covers <= {new_series_cover.pk, single_cover.pk}
+    assert MediaAsset.objects.get(pk=old.pk).orphaned_at is not None
 
 
 def test_publishing_an_event_with_a_cover_keeps_the_cover(
