@@ -14,7 +14,7 @@ import { cn } from "../../lib/utils";
 import type { CampusEvent, Organization } from "../../types";
 
 /**
- * Status vocabulary (docs/UI_REVAMP_PLAN.md section 3.2 rule 2). Every entry maps to a state the
+ * Status vocabulary. Every entry maps to a state the
  * service really has, so none are invented:
  *
  * - `request_pending`, `member`: `Membership.State` pending and active.

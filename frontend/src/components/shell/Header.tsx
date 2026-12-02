@@ -42,7 +42,7 @@ export const Header: React.FC = () => {
   return (
     <>
       {/* Colours come from the header tokens (--header-*) so a preset can restyle the bar. Presets
-          must not add a shadow here: the neutral header is flat by design (DESIGN.md). */}
+          must not add a shadow here: the neutral header is flat by design. */}
       <header className="print:hidden sticky top-0 z-30 w-full border-b border-(--header-border) bg-(--header-bg) text-(color:--header-fg)">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <Link

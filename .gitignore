@@ -35,3 +35,18 @@ service/fake_canvas/canvas_enrollment_changes.json
 
 # local Moodle + Engage dev stack
 .moodle-dev/
+
+# Local-only working notes, agent instructions and tooling (not for the public repo)
+AGENTS.md
+CLAUDE.md
+HANDOFF.md
+IMPLEMENTATION_PLAN.md
+POST_IMPLEMENTATION_PLAN.md
+PRODUCT.md
+DESIGN.md
+docs/UI_REVAMP_PLAN.md
+docs/REVIEW_*.md
+skills/
+.claude/
+.mcp.json
+.junie/

@@ -1,7 +1,7 @@
 import type { Transition, Variants } from "motion/react";
 
 /**
- * Apple Fluid Motion physics (docs/UI_REVAMP_PLAN.md section 8).
+ * Apple Fluid Motion physics.
  *
  * Critically damped springs (damping ratio zeta = c / (2 * sqrt(k * m)) = 1.0) with a response
  * time T = 2 * pi / sqrt(k / m) between 0.35s and 0.40s, so nothing oscillates. These are the

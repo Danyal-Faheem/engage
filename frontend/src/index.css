@@ -7,7 +7,7 @@
 @import "./themes/canvas.css";
 
 /*
- * Design tokens (docs/UI_REVAMP_PLAN.md sections 5.2, 7.1 and 7.4; DESIGN.md).
+ * Design tokens.
  *
  * Components use only these semantic names (bg-surface, text-muted, border-control, bg-primary,
  * rounded-control). The raw Tailwind palette is removed on purpose, so a stray raw palette

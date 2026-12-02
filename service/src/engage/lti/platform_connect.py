@@ -5,7 +5,7 @@ JWKS it published at registration. The JWT names the registration (``iss`` is th
 ``aud`` is Engage's ``client_id`` there), carries a unique ``jti`` and the SHA-256 of the request
 body (``bsh``). Nothing in the body decides who the caller is.
 
-Secrets are never logged or returned. See ``IMPLEMENTATION_PLAN.md`` step 7.10.
+Secrets are never logged or returned.
 """
 
 from __future__ import annotations
