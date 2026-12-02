@@ -238,7 +238,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                     accept={ACCEPTED_IMAGE_TYPES.join(",")}
                     disabled={isChangingPicture}
                     aria-describedby={pictureError ? `${pictureInputId}-error` : undefined}
-                    className="block w-full text-small text-text file:mr-3 file:rounded-control file:border file:border-border file:bg-surface file:px-3 file:py-2 file:text-body"
+                    className="block min-h-11 w-full text-small text-text file:mr-3 file:min-h-11 file:rounded-control file:border file:border-border file:bg-surface file:px-3 file:py-2 file:text-body"
                     onChange={(change) => {
                       const file = change.target.files?.[0];
                       change.target.value = "";
@@ -250,6 +250,7 @@ export const EventOfficerTools: React.FC<EventOfficerToolsProps> = ({ event }) =
                   <Button
                     size="sm"
                     variant="outline"
+                    className="min-h-11"
                     disabled={isChangingPicture}
                     isLoading={updateMutation.isPending && !uploadMutation.isPending}
                     onClick={() => void removePicture()}

@@ -71,8 +71,17 @@ test.describe("event covers", () => {
       .toBeGreaterThan(0);
     const coverSrc = await cover.getAttribute("src");
 
-    // The officer tools are open for a draft; removing the picture puts the fallback back.
-    await page.getByRole("button", { name: "Remove image", exact: true }).click();
+    // The officer tools are open for a draft. Their file input and remove button are touch targets.
+    const removeButton = page.getByRole("button", { name: "Remove image", exact: true });
+    const fileInput = page
+      .getByRole("region", { name: "Officer tools" })
+      .locator('input[type="file"]');
+    await expect(removeButton).toBeVisible();
+    expect((await fileInput.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    expect((await removeButton.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+    // Removing the picture puts the fallback back.
+    await removeButton.click();
     await expect(page.locator(`img[src="${coverSrc}"]`)).toHaveCount(0);
     await expect(page.getByText("No image yet.", { exact: false })).toBeVisible();
   });
