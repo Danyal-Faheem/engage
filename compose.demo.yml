@@ -33,6 +33,7 @@ x-engage-env: &engage-env
   DJANGO_DEBUG: "1"
   ENGAGE_DEMO_MODE: "1"
   ENGAGE_PUBLIC_BASE_URL: http://localhost:${ENGAGE_PORT:-8000}
+  ENGAGE_LINK_PREVIEWS: "1"
   APP_PUBLIC_HOSTS: localhost,127.0.0.1
   ENGAGE_TRUST_PROXY: "0"
   ENGAGE_EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
