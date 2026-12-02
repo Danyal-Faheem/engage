@@ -146,6 +146,9 @@ class EventAdmin(ServiceErrorAdminMixin):
                 waitlist_enabled=obj.waitlist_enabled,
                 waitlist_mode=obj.waitlist_mode,
                 offer_hours=obj.offer_hours,
+                online_url=obj.online_url,
+                accessibility_notes=obj.accessibility_notes,
+                free_food=obj.free_food,
             )
         else:
             updated = create_event(
@@ -164,6 +167,9 @@ class EventAdmin(ServiceErrorAdminMixin):
                 waitlist_enabled=obj.waitlist_enabled,
                 waitlist_mode=obj.waitlist_mode,
                 offer_hours=obj.offer_hours,
+                online_url=obj.online_url,
+                accessibility_notes=obj.accessibility_notes,
+                free_food=obj.free_food,
             )
         obj.__dict__.update(updated.__dict__)
 

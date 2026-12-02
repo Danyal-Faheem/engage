@@ -224,6 +224,60 @@ def test_event_admin_saves_the_waitlist_settings(admin_client: Client, admin_use
 
 
 @pytest.mark.django_db
+def test_event_admin_adds_the_join_link_notes_and_free_food(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+
+    response = admin_client.post(
+        reverse("admin:events_event_add"),
+        _event_form(
+            organization,
+            online_url="https://meet.example.org/open-house",
+            accessibility_notes="Step-free entrance.",
+            free_food="on",
+        ),
+    )
+
+    assert response.status_code == 302
+    event = Event.objects.get(title="Open house")
+    assert event.online_url == "https://meet.example.org/open-house"
+    assert event.accessibility_notes == "Step-free entrance."
+    assert event.free_food is True
+
+
+@pytest.mark.django_db
+def test_event_admin_changes_the_join_link_notes_and_free_food(
+    admin_client: Client, admin_user: User
+) -> None:
+    organization = create_organization(admin_user, slug="chess", name="Chess Club")
+    start = datetime(2030, 3, 1, 12, tzinfo=UTC)
+    event = create_event(
+        admin_user,
+        organization,
+        title="Open house",
+        starts_at=start,
+        ends_at=start + timedelta(hours=2),
+    )
+
+    response = admin_client.post(
+        reverse("admin:events_event_change", args=[event.pk]),
+        _event_form(
+            organization,
+            online_url="https://meet.example.org/open-house",
+            accessibility_notes="Live captions on screen.",
+            free_food="on",
+        ),
+    )
+
+    assert response.status_code == 302
+    event.refresh_from_db()
+    assert event.online_url == "https://meet.example.org/open-house"
+    assert event.accessibility_notes == "Live captions on screen."
+    assert event.free_food is True
+
+
+@pytest.mark.django_db
 def test_event_admin_publishing_a_new_event_shows_a_form_error(
     admin_client: Client, admin_user: User
 ) -> None:
