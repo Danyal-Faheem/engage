@@ -25,6 +25,8 @@ from engage.events.calendar import events_calendar
 from engage.events.models import Event, EventSeries, Registration
 from engage.events.services import (
     add_co_host,
+    cancel_registration,
+    claim_offer,
     create_event,
     create_event_series,
     publish_event,
@@ -170,6 +172,57 @@ def test_a_new_link_on_a_published_event_notifies_registrants(
     assert LINK not in inbox.title
 
 
+def test_a_time_change_keeps_its_own_notice_next_to_the_link_notice(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _published(staff, club)
+    register_for_event(event, learner)
+    update_event(staff, event, online_url=LINK)
+
+    later = event.starts_at + timedelta(hours=1)
+    update_event(staff, event, starts_at=later, ends_at=later + timedelta(hours=1))
+
+    inbox = {row.title: row.body for row in _inbox(learner, NotificationKind.EVENT_UPDATED)}
+    assert inbox == {
+        "New join link: Mixer": "Mixer has a new join link. Check the event page.",
+        "Time or place changed: Mixer": (
+            "Mixer has a new time or place. Check the event page for details."
+        ),
+    }
+
+
+def test_removing_the_link_notifies_nobody(staff: User, club: Organization, learner: User) -> None:
+    event = _published(staff, club, online_url=LINK)
+    register_for_event(event, learner)
+    OutboundEmail.objects.all().delete()
+
+    update_event(staff, event, online_url="")
+
+    event.refresh_from_db()
+    assert event.online_url == ""
+    assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+    assert not OutboundEmail.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+
+
+def test_a_change_to_an_event_that_has_ended_notifies_nobody(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _published(staff, club)
+    register_for_event(event, learner)
+    # The event is moved into the past after people signed up, so the change comes after it ended.
+    ended = timezone.now() - timedelta(hours=3)
+    Event.objects.filter(pk=event.pk).update(starts_at=ended, ends_at=ended + timedelta(hours=1))
+
+    update_event(staff, event, online_url=LINK)
+    update_event(staff, event, location="Hall B")
+
+    event.refresh_from_db()
+    assert event.online_url == LINK
+    assert event.location == "Hall B"
+    # A place change after the end is not news either, so the time or place notice is held back too.
+    assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+
+
 def test_a_new_link_on_a_draft_notifies_nobody(
     staff: User, club: Organization, learner: User
 ) -> None:
@@ -179,6 +232,66 @@ def test_a_new_link_on_a_draft_notifies_nobody(
     # A registration needs a published event, so the draft check is that the update sends nothing.
     update_event(staff, event, online_url=LINK)
     assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
+
+
+def test_a_join_link_change_is_audited_with_the_old_and_new_link(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club)
+
+    update_event(staff, event, online_url=LINK)
+    update_event(staff, event, online_url=LINK)
+    update_event(staff, event, online_url="")
+
+    rows = AuditEvent.objects.filter(
+        action="event.online_link_changed", object_id=str(event.pk)
+    ).order_by("at")
+    # An unchanged link writes no row; a change writes the old and new link.
+    assert [row.changes for row in rows] == [
+        {"title": "Mixer", "online_url": ["", LINK]},
+        {"title": "Mixer", "online_url": [LINK, ""]},
+    ]
+
+
+def test_a_series_link_change_with_no_dates_left_is_audited_on_the_series(
+    staff: User, club: Organization
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    # Every date was changed on its own, so the shared update moves no date and only the series.
+    Event.objects.filter(series=series).update(series_detached=True)
+
+    update_event_series_template(staff, series, online_url=LINK)
+
+    [row] = AuditEvent.objects.filter(action="event.online_link_changed", object_id=str(series.pk))
+    assert row.changes == {"title": "Lab", "online_url": ["", LINK]}
+
+
+def test_a_non_manager_is_refused_before_a_bad_series_link_is_checked(
+    staff: User, club: Organization, learner: User
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+
+    with pytest.raises(PermissionDenied):
+        update_event_series_template(learner, series, online_url="http://insecure.example.org/")
+
+
+def test_a_series_detail_says_whether_one_date_was_changed_alone(
+    staff: User, club: Organization
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+    first, second, *_rest = Event.objects.filter(series=series).order_by("starts_at")
+    assert _client(staff).get(f"/api/v1/events/{first.pk}/").json()["series_detached"] is False
+
+    update_event_series_occurrence(staff, series, second.pk, title="Lab, moved")
+
+    assert _client(staff).get(f"/api/v1/events/{second.pk}/").json()["series_detached"] is True
+    assert _client(staff).get(f"/api/v1/events/{first.pk}/").json()["series_detached"] is False
 
 
 def test_accessibility_notes_and_free_food_notify_nobody_and_keep_the_calendar_sequence(
@@ -455,6 +568,36 @@ def test_the_link_shows_only_to_registered_people_and_the_events_managers(
     assert _client(staff).get(url).json()["online_url"] == LINK
 
 
+def test_a_person_offered_a_spot_sees_no_link_until_they_claim_it(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _published(
+        staff,
+        club,
+        online_url=LINK,
+        capacity=1,
+        waitlist_enabled=True,
+        waitlist_mode=Event.WaitlistMode.OFFER,
+    )
+    holder = User.objects.create_user(email="details-holder@example.edu")
+    holding = register_for_event(event, holder)
+    offered = register_for_event(event, learner)
+    assert offered.status == Registration.Status.WAITLISTED
+    cancel_registration(holder, holding)
+    offered.refresh_from_db()
+    assert offered.status == Registration.Status.OFFERED
+
+    body = _client(learner).get(f"/api/v1/events/{event.pk}/").json()
+
+    assert body["online_url"] is None
+    assert body["has_online_link"] is True
+
+    claim_offer(learner, event)
+
+    claimed = _client(learner).get(f"/api/v1/events/{event.pk}/").json()
+    assert claimed["online_url"] == LINK
+
+
 def test_the_public_token_event_data_never_carries_the_link(
     staff: User, club: Organization
 ) -> None:
@@ -577,17 +720,6 @@ def test_the_series_scopes_take_the_link_and_refuse_a_bad_one(
     assert refused.status_code == 403
 
 
-def test_a_non_manager_is_refused_before_a_bad_series_link_is_checked(
-    staff: User, club: Organization, learner: User
-) -> None:
-    series = create_event_series(
-        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
-    )
-
-    with pytest.raises(PermissionDenied):
-        update_event_series_template(learner, series, online_url="http://insecure.example.org/")
-
-
 def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
     staff: User, club: Organization, co_host_officer: User
 ) -> None:
@@ -609,103 +741,3 @@ def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
         format="json",
     )
     assert too_long.status_code == 403
-
-
-def test_a_time_change_keeps_its_own_notice_next_to_the_link_notice(
-    staff: User, club: Organization, learner: User
-) -> None:
-    event = _published(staff, club)
-    register_for_event(event, learner)
-    update_event(staff, event, online_url=LINK)
-
-    later = event.starts_at + timedelta(hours=1)
-    update_event(staff, event, starts_at=later, ends_at=later + timedelta(hours=1))
-
-    inbox = {row.title: row.body for row in _inbox(learner, NotificationKind.EVENT_UPDATED)}
-    assert inbox == {
-        "New join link: Mixer": "Mixer has a new join link. Check the event page.",
-        "Time or place changed: Mixer": (
-            "Mixer has a new time or place. Check the event page for details."
-        ),
-    }
-
-
-def test_removing_the_link_notifies_nobody(staff: User, club: Organization, learner: User) -> None:
-    event = _published(staff, club, online_url=LINK)
-    register_for_event(event, learner)
-    OutboundEmail.objects.all().delete()
-
-    update_event(staff, event, online_url="")
-
-    event.refresh_from_db()
-    assert event.online_url == ""
-    assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
-    assert not OutboundEmail.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
-
-
-def test_a_change_to_an_event_that_has_ended_notifies_nobody(
-    staff: User, club: Organization, learner: User
-) -> None:
-    event = _published(staff, club)
-    register_for_event(event, learner)
-    # The event is moved into the past after people signed up, so the change comes after it ended.
-    ended = timezone.now() - timedelta(hours=3)
-    Event.objects.filter(pk=event.pk).update(starts_at=ended, ends_at=ended + timedelta(hours=1))
-
-    update_event(staff, event, online_url=LINK)
-    update_event(staff, event, location="Hall B")
-
-    event.refresh_from_db()
-    assert event.online_url == LINK
-    assert event.location == "Hall B"
-    # A place change after the end is not news either, so the time or place notice is held back too.
-    assert not Notification.objects.filter(kind=NotificationKind.EVENT_UPDATED).exists()
-
-
-def test_a_join_link_change_is_audited_with_the_old_and_new_link(
-    staff: User, club: Organization
-) -> None:
-    event = _published(staff, club)
-
-    update_event(staff, event, online_url=LINK)
-    update_event(staff, event, online_url=LINK)
-    update_event(staff, event, online_url="")
-
-    rows = AuditEvent.objects.filter(
-        action="event.online_link_changed", object_id=str(event.pk)
-    ).order_by("at")
-    # An unchanged link writes no row; a change writes the old and new link.
-    assert [row.changes for row in rows] == [
-        {"title": "Mixer", "online_url": ["", LINK]},
-        {"title": "Mixer", "online_url": [LINK, ""]},
-    ]
-
-
-def test_a_series_link_change_with_no_dates_left_is_audited_on_the_series(
-    staff: User, club: Organization
-) -> None:
-    series = create_event_series(
-        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
-    )
-    # Every date was changed on its own, so the shared update moves no date and only the series.
-    Event.objects.filter(series=series).update(series_detached=True)
-
-    update_event_series_template(staff, series, online_url=LINK)
-
-    [row] = AuditEvent.objects.filter(action="event.online_link_changed", object_id=str(series.pk))
-    assert row.changes == {"title": "Lab", "online_url": ["", LINK]}
-
-
-def test_a_series_detail_says_whether_one_date_was_changed_alone(
-    staff: User, club: Organization
-) -> None:
-    series = create_event_series(
-        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
-    )
-    first, second, *_rest = Event.objects.filter(series=series).order_by("starts_at")
-    assert _client(staff).get(f"/api/v1/events/{first.pk}/").json()["series_detached"] is False
-
-    update_event_series_occurrence(staff, series, second.pk, title="Lab, moved")
-
-    assert _client(staff).get(f"/api/v1/events/{second.pk}/").json()["series_detached"] is True
-    assert _client(staff).get(f"/api/v1/events/{first.pk}/").json()["series_detached"] is False
