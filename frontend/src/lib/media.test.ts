@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { imageFileProblem, MAX_IMAGE_BYTES, mediaUploadForm } from "./media";
+import {
+  imageFileProblem,
+  MAX_IMAGE_BYTES,
+  mediaUploadForm,
+  type RememberedUpload,
+  uploadOnce,
+} from "./media";
 
 describe("imageFileProblem", () => {
   it("accepts the raster formats the server decodes", () => {
@@ -39,5 +45,63 @@ describe("mediaUploadForm", () => {
     expect(form.get("kind")).toBe("org_cover");
     expect(form.get("alt_text")).toBe("Team photo");
     expect((form.get("file") as File).name).toBe("logo.png");
+  });
+});
+
+describe("uploadOnce", () => {
+  const picture = new File([new Uint8Array([1, 2, 3])], "cover.webp", { type: "image/webp" });
+
+  /**
+   * An upload that counts its calls and returns a new asset id each time.
+   *
+   * @returns The upload function and the counter it updates.
+   */
+  function countingUpload(): { upload: () => Promise<{ id: string }>; calls: () => number } {
+    let count = 0;
+    return {
+      upload: async () => {
+        count += 1;
+        return { id: `asset-${count}` };
+      },
+      calls: () => count,
+    };
+  }
+
+  it("sends a file once and hands back the same asset on a retry", async () => {
+    const memo: { current: RememberedUpload<{ id: string }> | null } = { current: null };
+    const { upload, calls } = countingUpload();
+    const target = { file: picture, organization: "club-1" };
+
+    expect(await uploadOnce(memo, target, upload)).toEqual({ id: "asset-1" });
+    expect(await uploadOnce(memo, target, upload)).toEqual({ id: "asset-1" });
+    expect(calls()).toBe(1);
+  });
+
+  it("sends the file again for another club or another file", async () => {
+    const memo: { current: RememberedUpload<{ id: string }> | null } = { current: null };
+    const { upload, calls } = countingUpload();
+
+    await uploadOnce(memo, { file: picture, organization: "club-1" }, upload);
+    await uploadOnce(memo, { file: picture, organization: "club-2" }, upload);
+    const other = new File([new Uint8Array([9])], "other.webp", { type: "image/webp" });
+    expect(await uploadOnce(memo, { file: other, organization: "club-2" }, upload)).toEqual({
+      id: "asset-3",
+    });
+    expect(calls()).toBe(3);
+  });
+
+  it("does not remember an upload that failed, so the next try sends it", async () => {
+    const memo: { current: RememberedUpload<{ id: string }> | null } = { current: null };
+    let attempts = 0;
+    const upload = async (): Promise<{ id: string }> => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("rejected");
+      return { id: "asset-2" };
+    };
+    const target = { file: picture, organization: "club-1" };
+
+    await expect(uploadOnce(memo, target, upload)).rejects.toThrow("rejected");
+    expect(await uploadOnce(memo, target, upload)).toEqual({ id: "asset-2" });
+    expect(attempts).toBe(2);
   });
 });

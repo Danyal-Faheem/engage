@@ -66,3 +66,43 @@ export function mediaUploadForm(input: {
   form.append("alt_text", input.altText.trim());
   return form;
 }
+
+/** An upload the form remembers: the file it sent, the club it went to, and what came back. */
+export interface RememberedUpload<T> {
+  /** The file that was uploaded. */
+  file: File;
+  /** Id of the club the file was uploaded for. */
+  organization: string;
+  /** What the server returned for the upload. */
+  asset: T;
+}
+
+/**
+ * Uploads a file, unless the memo already holds an upload of that same file for that club. A
+ * retry after a validation error then reuses the picture that was already sent, instead of
+ * sending the same bytes again. A failed upload is not remembered, so the next try sends it.
+ *
+ * @param memo - The ref that holds the last successful upload. Only this function writes it.
+ * @param target - The file and the club it is for.
+ * @param target.file - The chosen file.
+ * @param target.organization - Id of the club.
+ * @param upload - Sends the file and resolves with what the server returned.
+ * @returns The remembered result, or the result of a new upload.
+ */
+export async function uploadOnce<T>(
+  memo: { current: RememberedUpload<T> | null },
+  target: { file: File; organization: string },
+  upload: () => Promise<T>,
+): Promise<T> {
+  const remembered = memo.current;
+  if (
+    remembered &&
+    remembered.file === target.file &&
+    remembered.organization === target.organization
+  ) {
+    return remembered.asset;
+  }
+  const asset = await upload();
+  memo.current = { file: target.file, organization: target.organization, asset };
+  return asset;
+}

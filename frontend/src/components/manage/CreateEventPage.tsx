@@ -31,7 +31,7 @@ import {
   zonedWallClockToIso,
 } from "../../lib/eventTime";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
-import { mediaUploadForm } from "../../lib/media";
+import { mediaUploadForm, type RememberedUpload, uploadOnce } from "../../lib/media";
 import {
   buildRepeatRule,
   MAX_REPEAT_COUNT,
@@ -365,6 +365,8 @@ export const CreateEventPage: React.FC = () => {
   // An optional cover, uploaded when the event is created. The server attaches it by id.
   const [coverDraft, setCoverDraft] = useState<ImageDraft>({ kind: "keep" });
   const [coverError, setCoverError] = useState<string | null>(null);
+  // The last picture sent, so a retry after a validation error attaches it instead of sending it.
+  const coverUpload = useRef<RememberedUpload<{ id: string }> | null>(null);
   const isSubmitting =
     createMutation.isPending || createSeriesMutation.isPending || uploadMutation.isPending;
   const submitError = createMutation.error ?? createSeriesMutation.error;
@@ -536,7 +538,8 @@ export const CreateEventPage: React.FC = () => {
 
   /**
    * Uploads the chosen cover, then hands its id to `send`. Nothing is created when the upload
-   * fails, so the person can pick another picture and submit again.
+   * fails, so the person can pick another picture and submit again. A picture already uploaded
+   * for this club is reused, so a retry after a validation error does not send it again.
    *
    * @param send - Creates the event; receives the uploaded cover id, or null for no cover.
    */
@@ -546,14 +549,17 @@ export const CreateEventPage: React.FC = () => {
       send(null);
       return;
     }
+    const file = coverDraft.file;
     try {
-      const asset = await uploadMutation.mutateAsync(
-        mediaUploadForm({
-          organization: values.organization,
-          kind: "event_cover",
-          file: coverDraft.file,
-          altText: "",
-        }),
+      const asset = await uploadOnce(coverUpload, { file, organization: values.organization }, () =>
+        uploadMutation.mutateAsync(
+          mediaUploadForm({
+            organization: values.organization,
+            kind: "event_cover",
+            file,
+            altText: "",
+          }),
+        ),
       );
       send(asset.id);
     } catch (error) {
