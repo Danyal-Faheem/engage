@@ -114,6 +114,7 @@ test.describe("club details and the officer checklist", () => {
     await signInAs(page, "Officer", CLUB_PATH);
     await openClub(page);
     await expect(checklist(page).getByText("5 of 6 done")).toBeVisible();
+    await expectNoSeriousViolations(page);
 
     await checklist(page).getByRole("button", { name: "Hide" }).click();
     await expect(checklist(page)).toBeHidden();
