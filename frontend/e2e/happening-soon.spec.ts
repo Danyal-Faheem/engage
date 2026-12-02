@@ -35,7 +35,7 @@ test.describe("happening soon", () => {
 
     const rail = page.getByRole("region", { name: "Happening soon" });
     await expect(rail.getByRole("heading", { level: 2, name: "Happening soon" })).toBeVisible();
-    const cards = rail.getByRole("list", { name: "Happening soon" }).getByRole("link");
+    const cards = rail.getByRole("list").getByRole("link");
     await expect(cards.filter({ hasText: ROVER })).toContainText("You're going");
     await expect(cards.filter({ hasText: AI_TALK })).toBeVisible();
     await expect(rail.getByRole("link", { name: "See all events" })).toHaveAttribute(

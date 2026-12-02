@@ -92,7 +92,7 @@ export const HappeningSoon: React.FC = () => {
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       {header}
-      <ul aria-label="Happening soon" className="flex snap-x snap-mandatory gap-3 overflow-x-auto">
+      <ul className="flex snap-x snap-mandatory gap-3 overflow-x-auto">
         {events.map((event) => (
           <HappeningSoonCard key={event.id} event={event} now={now} />
         ))}
