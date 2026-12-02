@@ -356,3 +356,23 @@ def test_club_page_loads_when_stored_links_are_malformed(
 
     assert response.status_code == 200
     assert response.json()["links"] == shown
+
+
+@pytest.mark.django_db
+def test_api_refuses_a_link_with_an_extra_key_instead_of_dropping_it(
+    officer: User, club: Organization
+) -> None:
+    """An extra key is refused, so the officer learns the link was not saved."""
+    client = APIClient()
+    client.force_authenticate(officer)
+
+    response = client.patch(
+        CLUB_PATH,
+        {"links": [{"label": "Site", "url": "https://example.org", "icon": "star"}]},
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"links": [CLUB_LINKS_MESSAGE]}
+    club.refresh_from_db()
+    assert club.links == []

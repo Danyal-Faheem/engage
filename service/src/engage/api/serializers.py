@@ -330,6 +330,25 @@ class ClubLinkSerializer(serializers.Serializer[dict[str, Any]]):
     class Meta:
         list_serializer_class = ClubLinkListSerializer
 
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        """Refuse an item with any key other than label and url, rather than dropping the key.
+
+        This check reads the submitted item. DRF removes unknown keys before validate() runs, and a
+        nested child serializer has no initial_data, so validate() cannot see them.
+
+        Args:
+            data: The submitted link object.
+
+        Returns:
+            The validated label and url.
+
+        Raises:
+            ValidationError: With the club links message, when the item has any other key.
+        """
+        if isinstance(data, dict) and set(data) - {"label", "url"}:
+            raise serializers.ValidationError(CLUB_LINKS_MESSAGE)
+        return super().to_internal_value(data)
+
 
 class OrganizationListSerializer(OrganizationFlagsSerializer):
     """Serializer for organization catalog list items with member count and caller flags."""
