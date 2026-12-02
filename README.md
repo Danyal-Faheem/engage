@@ -61,7 +61,9 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
   ![Animated: the officer's Present screen shows a room code and a countdown, then a student's phone opens the check-in page, taps Check in and sees "You're checked in." 640 by 520 pixels, light theme](docs/images/checkin.gif)
 
-- **Print a poster for an event.** Its QR code opens the event page, never the check-in code.
+- **Print a poster for an event.** The poster shows the event's picture, date and place. Its QR code opens the event page, never the check-in code.
+
+  ![Event poster page on a 1280-pixel screen in the light theme, full page, for Intro to ROS 2 Build Night: a printable poster with the event's picture, date, place and a QR code, below a Print poster button](docs/images/event-poster-1280-light.png)
 - **Manage members and the roster.** Members request to join, and officers approve or decline. Officers see the roster and the waitlist, check people in by hand, and can ask RSVP questions and waiver agreements.
 - **Edit and duplicate events.** Change an event's title, time, place, capacity or details after it is created, or copy it onto its next date as a new draft. People who RSVP'd or marked Interested get a notice when the time or place changes.
 - **Post updates to members.** Club announcements go to all members or to officers only.
