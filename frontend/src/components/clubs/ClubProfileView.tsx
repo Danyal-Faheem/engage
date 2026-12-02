@@ -41,6 +41,7 @@ import { ClubMembersPanel } from "./ClubMembersPanel";
 import { ClubOverview } from "./ClubOverview";
 import { ClubRenewalBanner } from "./ClubRenewalBanner";
 import { ClubRequestsPanel } from "./ClubRequestsPanel";
+import { ClubSetupChecklist } from "./ClubSetupChecklist";
 import { ClubUpdates } from "./ClubUpdates";
 import { CourseAttendancePanel } from "./CourseAttendancePanel";
 import { CourseSpaceEvents } from "./CourseSpaceSections";
@@ -313,6 +314,10 @@ export const ClubProfileView: React.FC = () => {
             {(isMember || canManage) && (
               <ClubUpdates organization={organization} canManage={canManage} />
             )}
+            <ClubSetupChecklist
+              organization={organization}
+              onEdit={() => setEditingOrg(organization)}
+            />
             <ClubOverview
               showTermEnd={canManage}
               organization={organization}
