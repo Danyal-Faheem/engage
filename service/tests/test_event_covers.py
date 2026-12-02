@@ -627,6 +627,53 @@ def test_a_series_cover_change_and_a_one_date_cover_change_do_not_deadlock(
     assert MediaAsset.objects.get(pk=old.pk).orphaned_at is not None
 
 
+@pytest.mark.django_db(transaction=True)
+def test_creating_an_event_and_a_series_cover_change_with_one_picture_do_not_deadlock(
+    officer: User,
+    club: Organization,
+    series: EventSeries,
+    media_root: Any,
+    race: Callable[..., list[BaseException | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new event and a series change that both use one picture take the club, then the picture.
+
+    Each transaction waits after it locks the club, so the other reaches for the club while it is
+    held. Before the fix the new event took the picture first and then waited for the club, while
+    the series change held the club and waited for the picture.
+    """
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    shared = _cover(officer, club)
+    series_pk = series.pk
+    club_pk = club.pk
+    real_lock_organization = events_services._lock_organization
+
+    def wait_after_lock(organization_pk: Any) -> None:
+        real_lock_organization(organization_pk)
+        time.sleep(0.5)
+
+    monkeypatch.setattr(events_services, "_lock_organization", wait_after_lock)
+
+    outcomes = race(
+        lambda: update_event_series_template(
+            officer, EventSeries.objects.get(pk=series_pk), cover_id=shared.pk
+        ),
+        lambda: create_event(
+            officer,
+            Organization.objects.get(pk=club_pk),
+            title="Picnic with a picture",
+            starts_at=START,
+            ends_at=END,
+            cover_id=shared.pk,
+        ),
+    )
+
+    assert outcomes == [None, None]
+    assert EventSeries.objects.get(pk=series_pk).cover_id == shared.pk
+    assert Event.objects.filter(title="Picnic with a picture", cover_id=shared.pk).exists()
+
+
 def test_publishing_an_event_with_a_cover_keeps_the_cover(
     officer: User, club: Organization, media_root: Any
 ) -> None:

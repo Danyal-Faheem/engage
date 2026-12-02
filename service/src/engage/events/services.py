@@ -769,7 +769,8 @@ def _lock_event_cover(organization: Organization, asset_id: UUID | None) -> Medi
     """Lock an uploaded event cover of the hosting club, ready to attach.
 
     The asset must be an event cover uploaded for this club, so an image of one club cannot be
-    used by another. Attaching it clears any orphan mark, so the purge keeps it.
+    used by another. Attaching it clears any orphan mark, so the purge keeps it. The club row is
+    locked first, the order every path that changes an event's image uses.
 
     Args:
         organization: The hosting club.
@@ -783,6 +784,7 @@ def _lock_event_cover(organization: Organization, asset_id: UUID | None) -> Medi
     """
     if asset_id is None:
         return None
+    _lock_organization(organization.pk)
     asset = (
         MediaAsset.objects.select_for_update()
         .filter(pk=asset_id, organization=organization, kind=MediaAsset.Kind.EVENT_COVER)
@@ -3489,7 +3491,11 @@ def _series_occurrence(series: EventSeries, occurrence_id: UUID | None) -> Event
 
 
 def _lock_organization(organization_pk: UUID) -> None:
-    """Lock a club row, in the place ``update_event`` locks it: after the event, before its images.
+    """Lock a club row before its event images, so every path takes them in one order.
+
+    ``update_event`` locks the club with the event, so a single-date change takes the club and
+    then its image. Event creation and series changes take the club before the image too. Taking
+    the image first would let two of these paths wait on each other.
 
     Args:
         organization_pk: Primary key of the club.
@@ -3897,8 +3903,6 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
     # The cover is checked here, before any date is changed, so a bad id changes nothing.
     replaced_cover_id: UUID | None = None
     if cover_given and cover_id != locked.cover_id:
-        # The club row is locked before its images, as update_event does after an event.
-        _lock_organization(locked.organization_id)
         new_cover = _lock_event_cover(locked.organization, cover_id)
         replaced_cover_id = locked.cover_id
         locked.cover = new_cover
