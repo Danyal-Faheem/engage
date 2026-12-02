@@ -13,11 +13,8 @@ import { pickHappeningSoon } from "../../lib/happeningSoon";
 import { eventToneKey } from "../../lib/tone";
 import type { CampusEvent } from "../../types";
 import { CoverImage } from "../common/CoverImage";
-import { Skeleton } from "../common/Skeleton";
 import { StatusBadge } from "../common/StatusBadge";
 import { eventCategoryIcon } from "./categoryIcon";
-
-const SKELETON_SLOTS = ["hs-1", "hs-2", "hs-3"];
 
 /** Props for {@link HappeningSoonCard}. */
 interface HappeningSoonCardProps {
@@ -64,8 +61,9 @@ const HappeningSoonCard: React.FC<HappeningSoonCardProps> = ({ event, now }) => 
 );
 
 /**
- * The "Happening soon" rail. It shows three skeleton cards while loading, and nothing at all when
- * the request fails or no event is coming up, so an empty week leaves the Clubs home unchanged.
+ * The "Happening soon" rail. It renders nothing while loading, when the request fails and when no
+ * event is coming up, so the rail appears only once it has events and a quiet week leaves the
+ * Clubs home unchanged.
  *
  * @returns The labelled section of event cards, or null.
  */
@@ -88,26 +86,8 @@ export const HappeningSoon: React.FC = () => {
     </div>
   );
 
-  if (isLoading) {
-    return (
-      <section aria-labelledby={headingId} className="space-y-3">
-        {header}
-        <div role="status" aria-busy="true" className="flex gap-3 overflow-hidden">
-          <span className="sr-only">Loading events</span>
-          {SKELETON_SLOTS.map((slot) => (
-            <div key={slot} className="w-64 shrink-0 space-y-2">
-              <Skeleton className="aspect-video w-full rounded-control" />
-              <Skeleton className="h-5 w-4/5" />
-              <Skeleton className="h-4 w-3/5" />
-            </div>
-          ))}
-        </div>
-      </section>
-    );
-  }
-
   const events = pickHappeningSoon(data?.pages.flatMap((page) => page.results) ?? [], now);
-  if (isError || events.length === 0) return null;
+  if (isLoading || isError || events.length === 0) return null;
 
   return (
     <section aria-labelledby={headingId} className="space-y-3">
