@@ -510,14 +510,21 @@ def _notify_interested(event: Event, *, cancelled: bool, already_told: Collectio
 
     Runs in the caller's transaction, for a published event only: a draft never gets a
     notice. Recipients are active accounts with an Interested mark on the event, except
-    anyone the registrant notice already reached and anyone with a live registration. For a
-    members-only event, only active members of the hosting club hear about it.
+    anyone already in ``already_told`` and anyone with a live registration.
+
+    A members-only event, or one whose hosting club is not listed, reaches only active members
+    of the hosting club, the same people ``visible_events_for`` lets see it. A time or place
+    change sends nothing once the hosting club is no longer active.
 
     Args:
         event: The event after the change. Its status is cancelled when ``cancelled`` is set.
         cancelled: True for a cancellation, False for a time or place change.
-        already_told: User ids that already got a notice about this change.
+        already_told: User ids that already got a notice about this change. A cancellation
+            passes every live registrant here, since each one was told it was cancelled.
     """
+    organization = event.organization
+    if not cancelled and organization.status != Organization.Status.ACTIVE:
+        return
     live_registration = Registration.objects.filter(
         event=event, user=OuterRef("pk"), status__in=_LIVE_STATUSES
     )
@@ -530,7 +537,10 @@ def _notify_interested(event: Event, *, cancelled: bool, already_told: Collectio
         .exclude(pk__in=already_told)
         .filter(~Exists(live_registration))
     )
-    if event.audience == Event.Audience.MEMBER:
+    if (
+        event.audience == Event.Audience.MEMBER
+        or organization.visibility != Organization.Visibility.LISTED
+    ):
         recipients = recipients.filter(
             pk__in=Membership.objects.filter(
                 organization_id=event.organization_id,

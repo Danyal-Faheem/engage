@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 from engage.accounts.models import User
 from engage.events.models import Event, Registration
 from engage.events.services import (
+    _notify_interested,
     cancel_event,
     cancel_registration,
     create_event,
@@ -213,6 +214,57 @@ def test_on_a_members_only_event_only_club_members_hear(staff: User, club: Organ
 
     assert len(_interest_notices(member)) == 1
     assert _interest_notices(former) == []
+
+
+@pytest.mark.django_db
+def test_on_an_unlisted_club_event_only_club_members_hear_about_a_change(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, "Quiet talk")
+    member = _person("ni-unlisted-member@example.edu")
+    create_membership_for_staff(staff, club, member)
+    outsider = _person("ni-unlisted-outsider@example.edu")
+    for person in (member, outsider):
+        mark_event_interest(person, event)
+    Organization.objects.filter(pk=club.pk).update(visibility=Organization.Visibility.UNLISTED)
+
+    _move(staff, event)
+
+    assert len(_interest_notices(member)) == 1
+    assert _interest_notices(outsider) == []
+
+
+@pytest.mark.django_db
+def test_on_an_unlisted_club_event_a_cancellation_reaches_only_club_members(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, "Quiet cancel")
+    member = _person("ni-unlisted-cancel-member@example.edu")
+    create_membership_for_staff(staff, club, member)
+    outsider = _person("ni-unlisted-cancel-outsider@example.edu")
+    for person in (member, outsider):
+        mark_event_interest(person, event)
+    Organization.objects.filter(pk=club.pk).update(visibility=Organization.Visibility.UNLISTED)
+
+    cancel_event(staff, event)
+
+    assert len(_interest_notices(member)) == 1
+    assert _interest_notices(outsider) == []
+
+
+@pytest.mark.django_db
+def test_a_change_notice_is_not_sent_once_the_hosting_club_is_not_active(
+    staff: User, club: Organization
+) -> None:
+    event = _published(staff, club, "Lapsed club")
+    learner = _person("ni-lapsed@example.edu")
+    mark_event_interest(learner, event)
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.INACTIVE)
+    event = Event.objects.select_related("organization").get(pk=event.pk)
+
+    _notify_interested(event, cancelled=False, already_told=())
+
+    assert _interest_notices(learner) == []
 
 
 @pytest.mark.django_db
