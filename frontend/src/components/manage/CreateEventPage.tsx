@@ -6,13 +6,20 @@
 
 import { Calendar, MoveLeft } from "lucide-react";
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import { useCreateEvent, useCreateEventSeries } from "../../hooks/useEvents";
 import { useUploadMedia } from "../../hooks/useMedia";
 import { useManageableOrganizations } from "../../hooks/useOrganizations";
 import { ApiError, apiFormErrors } from "../../lib/api";
+import {
+  type EventFormKey,
+  type EventFormValues,
+  formValuesToEventWrite,
+  formValuesToSeriesWrite,
+  initialValues,
+} from "../../lib/eventForm";
 import {
   isChoiceKind,
   MAX_QUESTIONS,
@@ -24,13 +31,7 @@ import {
   toQuestionPayload,
   validateQuestionDraft,
 } from "../../lib/eventQuestions";
-import {
-  browserTimeZone,
-  listTimeZones,
-  toWallClockInput,
-  zonedWallClockToIso,
-} from "../../lib/eventTime";
-import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
+import { browserTimeZone, zonedWallClockToIso } from "../../lib/eventTime";
 import { mediaUploadForm, type RememberedUpload, uploadOnce } from "../../lib/media";
 import {
   buildRepeatRule,
@@ -39,86 +40,20 @@ import {
   type RepeatFrequency,
   repeatLabel,
 } from "../../lib/recurrence";
-import {
-  DEFAULT_OFFER_HOURS,
-  MAX_OFFER_HOURS,
-  offerHoursError,
-  type WaitlistChoice,
-  waitlistWrite,
-} from "../../lib/waitlist";
-import type {
-  EventAudience,
-  EventCategory,
-  EventQuestionKind,
-  EventSeriesWrite,
-  EventWrite,
-} from "../../types";
+import { offerHoursError } from "../../lib/waitlist";
+import type { EventQuestionKind, EventWrite } from "../../types";
 import { ClubImageField, type ImageDraft } from "../clubs/ClubImageField";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
 import { FormErrorSummary, FormFooter, FormSection } from "../common/FormParts";
-
-/** Editable event fields. Date and time values are wall clock times in `timezone`. */
-interface EventFormValues {
-  organization: string;
-  title: string;
-  description: string;
-  category: EventCategory;
-  audience: EventAudience;
-  timezone: string;
-  starts_at: string;
-  ends_at: string;
-  location: string;
-  /** Blank means no limit. */
-  capacity: string;
-  /** What happens when the event is full; only asked when a capacity is set. */
-  waitlist: WaitlistChoice;
-  /** Hours to claim an offered spot, as typed. */
-  offer_hours: string;
-  /** How the event repeats. `none` creates one event. */
-  repeat: RepeatFrequency;
-  /** How a repeat ends: after a number of dates, or on a date. */
-  repeatEnd: "count" | "date";
-  /** Number of dates in the repeat, as typed. */
-  repeatCount: string;
-  /** Last date of the repeat (`YYYY-MM-DD`), as typed. */
-  repeatUntil: string;
-}
-
-type EventFormKey = keyof EventFormValues;
-
-const FORM_FIELDS: readonly string[] = [
-  "organization",
-  "title",
-  "description",
-  "category",
-  "audience",
-  "timezone",
-  "starts_at",
-  "ends_at",
-  "location",
-  "capacity",
-  "offer_hours",
-];
-
-/** Field key, control id and label for the error summary, in form order. */
-const FIELD_LABELS: readonly [EventFormKey, string, string][] = [
-  ["organization", "event-organization", "Club"],
-  ["title", "event-title", "Title"],
-  ["category", "event-category", "Category"],
-  ["audience", "event-audience", "Who can attend"],
-  ["description", "event-description", "Description"],
-  ["timezone", "event-timezone", "Time zone"],
-  ["starts_at", "event-starts", "Starts"],
-  ["ends_at", "event-ends", "Ends"],
-  ["repeat", "event-repeat", "Repeats"],
-  ["repeatCount", "event-repeat-count", "Number of times"],
-  ["repeatUntil", "event-repeat-until", "Last date"],
-  ["location", "event-location", "Location"],
-  ["capacity", "event-capacity", "Capacity"],
-  ["offer_hours", "event-offer-hours", "Hours to claim the spot"],
-];
+import {
+  EVENT_FIELD_LABELS,
+  EVENT_FORM_FIELDS,
+  EventBasicsFields,
+  EventCapacityFields,
+  EventScheduleFields,
+} from "./EventFormFields";
 
 /** The repeat choices, in the order the Repeats select lists them. */
 const REPEAT_FREQUENCIES: RepeatFrequency[] = ["none", "daily", "weekly", "biweekly", "monthly"];
@@ -128,34 +63,6 @@ const REPEAT_END_OPTIONS: { value: "count" | "date"; label: string }[] = [
   { value: "count", label: "After a number of times" },
   { value: "date", label: "On a date" },
 ];
-
-/** The three answers to "When the event is full", with the plain line each one explains. */
-const WAITLIST_OPTIONS: { value: WaitlistChoice; label: string; hint: string }[] = [
-  {
-    value: "closed",
-    label: "Close registration",
-    hint: "No one can sign up once the event is full.",
-  },
-  {
-    value: "auto",
-    label: "Waitlist, promote automatically",
-    hint: "The next person on the waitlist gets the spot as soon as one opens.",
-  },
-  {
-    value: "offer",
-    label: "Waitlist, offer the spot",
-    hint: "When a spot opens, the next person is offered it and has a set time to claim it.",
-  },
-];
-
-const CATEGORY_OPTIONS = Object.keys(EVENT_CATEGORY_LABELS) as EventCategory[];
-
-const AUDIENCE_OPTIONS: { value: EventAudience; label: string }[] = [
-  { value: "campus", label: "Anyone on campus" },
-  { value: "member", label: "Club members only" },
-];
-
-const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 
 /** Shown when the server refuses a question the form could not place on one field. */
 const QUESTIONS_SAVE_FAILED =
@@ -299,36 +206,6 @@ const QuestionEditor: React.FC<QuestionEditorProps> = ({
 };
 
 /**
- * Starting values: tomorrow at 6 PM for two hours, in the viewer's own zone.
- *
- * @param zone - Zone the defaults are expressed in.
- * @returns Initial form state.
- */
-function initialValues(zone: string): EventFormValues {
-  const start = new Date();
-  start.setDate(start.getDate() + 1);
-  start.setHours(18, 0, 0, 0);
-  return {
-    organization: "",
-    title: "",
-    description: "",
-    category: "workshop",
-    audience: "campus",
-    timezone: zone,
-    starts_at: toWallClockInput(start, zone),
-    ends_at: toWallClockInput(new Date(start.getTime() + TWO_HOURS_MS), zone),
-    location: "",
-    capacity: "",
-    waitlist: "closed",
-    offer_hours: String(DEFAULT_OFFER_HOURS),
-    repeat: "none",
-    repeatEnd: "count",
-    repeatCount: "4",
-    repeatUntil: "",
-  };
-}
-
-/**
  * Schedules an event under a club and opens its draft detail page on success. Times are
  * converted from the chosen time zone to UTC before they are sent.
  *
@@ -340,7 +217,6 @@ export const CreateEventPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
   const isStaff = Boolean(user?.is_staff);
-  const zones = useMemo(() => listTimeZones(), []);
   // A course space's "Create event" link preselects its club and the members-only audience.
   const [values, setValues] = useState<EventFormValues>(() => {
     const defaults = initialValues(browserTimeZone());
@@ -382,7 +258,7 @@ export const CreateEventPage: React.FC = () => {
         )
       : submitError;
   // The server names a bad repeat rule `rrule`; it is shown next to the Repeats control.
-  const serverErrors = apiFormErrors(submitFailure, [...FORM_FIELDS, "rrule"]);
+  const serverErrors = apiFormErrors(submitFailure, [...EVENT_FORM_FIELDS, "rrule"]);
 
   // Move focus to the first rejected field after each failed submit.
   useEffect(() => {
@@ -396,7 +272,7 @@ export const CreateEventPage: React.FC = () => {
     clientErrors[key] ??
     (key === "repeat" ? serverErrors.fields.rrule : undefined);
 
-  const summaryErrors = FIELD_LABELS.flatMap(([key, id, label]) => {
+  const summaryErrors = EVENT_FIELD_LABELS.flatMap(([key, id, label]) => {
     const message = messageFor(key);
     return message ? [{ id, label, message }] : [];
   });
@@ -485,20 +361,7 @@ export const CreateEventPage: React.FC = () => {
 
     if (rrule) {
       // A repeating event is one series: the server creates each date from the same details.
-      const seriesPayload: EventSeriesWrite = {
-        organization: values.organization,
-        rrule,
-        title: values.title,
-        description: values.description,
-        category: values.category,
-        audience: values.audience,
-        starts_at: startsAt,
-        ends_at: endsAt,
-        timezone: values.timezone,
-        location: values.location,
-        capacity: hasCapacity ? Number(values.capacity) : null,
-        ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
-      };
+      const seriesPayload = formValuesToSeriesWrite(values, rrule);
       void sendWithCover((coverId) => {
         createSeriesMutation.mutate(
           coverId ? { ...seriesPayload, cover_id: coverId } : seriesPayload,
@@ -514,17 +377,7 @@ export const CreateEventPage: React.FC = () => {
 
     const questionPayload = toQuestionPayload(questions.map((row) => row.draft));
     const payload: EventWrite = {
-      organization: values.organization,
-      title: values.title,
-      description: values.description,
-      category: values.category,
-      audience: values.audience,
-      starts_at: startsAt,
-      ends_at: endsAt,
-      timezone: values.timezone,
-      location: values.location,
-      capacity: hasCapacity ? Number(values.capacity) : null,
-      ...waitlistWrite(values.waitlist, hasCapacity, Number(values.offer_hours)),
+      ...formValuesToEventWrite(values),
       ...(questionPayload.length > 0 ? { questions: questionPayload } : {}),
     };
     void sendWithCover((coverId) => {
@@ -650,140 +503,11 @@ export const CreateEventPage: React.FC = () => {
               )}
             </FormField>
 
-            <FormField id="event-title" label="Title" error={messageFor("title")}>
-              {(a11y) => (
-                <input
-                  {...a11y}
-                  type="text"
-                  required
-                  maxLength={255}
-                  value={values.title}
-                  onChange={(e) => update("title", e.target.value)}
-                  placeholder="Autonomous rover showcase"
-                  className={controlClassName}
-                />
-              )}
-            </FormField>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              <FormField id="event-category" label="Category" error={messageFor("category")}>
-                {(a11y) => (
-                  <select
-                    {...a11y}
-                    value={values.category}
-                    onChange={(e) => update("category", e.target.value as EventCategory)}
-                    className={controlClassName}
-                  >
-                    {CATEGORY_OPTIONS.map((value) => (
-                      <option key={value} value={value}>
-                        {EVENT_CATEGORY_LABELS[value]}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </FormField>
-
-              <FormField id="event-audience" label="Who can attend" error={messageFor("audience")}>
-                {(a11y) => (
-                  <select
-                    {...a11y}
-                    value={values.audience}
-                    onChange={(e) => update("audience", e.target.value as EventAudience)}
-                    className={controlClassName}
-                  >
-                    {AUDIENCE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </FormField>
-            </div>
-
-            <FormField
-              id="event-description"
-              label="Description"
-              optional
-              error={messageFor("description")}
-            >
-              {(a11y) => (
-                <textarea
-                  {...a11y}
-                  rows={4}
-                  value={values.description}
-                  onChange={(e) => update("description", e.target.value)}
-                  placeholder="Agenda, what to bring and who should attend"
-                  className={`${controlClassName} resize-y`}
-                />
-              )}
-            </FormField>
+            <EventBasicsFields values={values} update={update} messageFor={messageFor} />
           </FormSection>
 
           <FormSection legend="Schedule">
-            <FormField
-              id="event-timezone"
-              label="Time zone"
-              hint="Start and end times are read in this zone, and attendees see them in it."
-              error={messageFor("timezone")}
-            >
-              {(a11y) => (
-                <select
-                  {...a11y}
-                  value={values.timezone}
-                  onChange={(e) => update("timezone", e.target.value)}
-                  className={controlClassName}
-                >
-                  {zones.map((zone) => (
-                    <option key={zone} value={zone}>
-                      {zone.replace(/_/g, " ")}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </FormField>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              <FormField id="event-starts" label="Starts" error={messageFor("starts_at")}>
-                {(a11y) => (
-                  <input
-                    {...a11y}
-                    type="datetime-local"
-                    required
-                    value={values.starts_at}
-                    onChange={(e) => update("starts_at", e.target.value)}
-                    className={controlClassName}
-                  />
-                )}
-              </FormField>
-
-              <FormField id="event-ends" label="Ends" error={messageFor("ends_at")}>
-                {(a11y) => (
-                  <input
-                    {...a11y}
-                    type="datetime-local"
-                    required
-                    value={values.ends_at}
-                    onChange={(e) => update("ends_at", e.target.value)}
-                    className={controlClassName}
-                  />
-                )}
-              </FormField>
-            </div>
-
-            <FormField id="event-location" label="Location" optional error={messageFor("location")}>
-              {(a11y) => (
-                <input
-                  {...a11y}
-                  type="text"
-                  maxLength={255}
-                  value={values.location}
-                  onChange={(e) => update("location", e.target.value)}
-                  placeholder="Engineering Quad Lab 101"
-                  className={controlClassName}
-                />
-              )}
-            </FormField>
+            <EventScheduleFields values={values} update={update} messageFor={messageFor} />
           </FormSection>
 
           <FormSection legend="Cover image">
@@ -894,77 +618,7 @@ export const CreateEventPage: React.FC = () => {
           </FormSection>
 
           <FormSection legend="Capacity">
-            <FormField
-              id="event-capacity"
-              label="Capacity"
-              optional
-              hint="Leave blank for no limit."
-              error={messageFor("capacity")}
-            >
-              {(a11y) => (
-                <input
-                  {...a11y}
-                  type="number"
-                  min={1}
-                  step={1}
-                  inputMode="numeric"
-                  value={values.capacity}
-                  onChange={(e) => update("capacity", e.target.value)}
-                  className={controlClassName}
-                />
-              )}
-            </FormField>
-
-            {values.capacity.trim() !== "" && (
-              <fieldset className="min-w-0 space-y-3 border-0 p-0">
-                <legend className="mb-2 text-body font-semibold text-text">
-                  When the event is full
-                </legend>
-                <div className="space-y-1">
-                  {WAITLIST_OPTIONS.map((option) => (
-                    <label
-                      key={option.value}
-                      className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control px-1 py-2"
-                    >
-                      <input
-                        type="radio"
-                        name="event-waitlist"
-                        value={option.value}
-                        checked={values.waitlist === option.value}
-                        onChange={() => update("waitlist", option.value)}
-                        className="mt-1 size-4 shrink-0 accent-primary"
-                      />
-                      <span className="min-w-0 space-y-0.5">
-                        <span className="block text-body text-text">{option.label}</span>
-                        <span className="block text-small text-muted">{option.hint}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-                {values.waitlist === "offer" && (
-                  <FormField
-                    id="event-offer-hours"
-                    label="Hours to claim the spot"
-                    hint={`Between 1 and ${MAX_OFFER_HOURS} hours.`}
-                    error={messageFor("offer_hours")}
-                  >
-                    {(a11y) => (
-                      <input
-                        {...a11y}
-                        type="number"
-                        min={1}
-                        max={MAX_OFFER_HOURS}
-                        step={1}
-                        inputMode="numeric"
-                        value={values.offer_hours}
-                        onChange={(e) => update("offer_hours", e.target.value)}
-                        className={controlClassName}
-                      />
-                    )}
-                  </FormField>
-                )}
-              </fieldset>
-            )}
+            <EventCapacityFields values={values} update={update} messageFor={messageFor} />
           </FormSection>
 
           <FormSection legend="Questions for attendees">
