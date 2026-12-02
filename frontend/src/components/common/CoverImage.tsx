@@ -25,14 +25,19 @@ export interface CoverImageProps {
   className?: string;
   /** Size of the fallback box when it should differ from `className`, e.g. a shorter band. */
   fallbackClassName?: string;
+  /**
+   * When an uploaded picture starts loading. Lazy by default; use `eager` for a picture at the top
+   * of a page, which should not wait for scrolling.
+   */
+  loading?: "lazy" | "eager";
 }
 
 /**
  * Shows an uploaded picture, or a flat tinted box with an optional icon when there is none. The
  * box keeps the same size either way, so a list never shifts when an image loads. Uploaded
- * pictures load lazily.
+ * pictures load lazily unless `loading` says otherwise.
  *
- * @param props - The image, its alt text, the fallback key and the box size.
+ * @param props - The image, its alt text, the fallback key, the box size and the load priority.
  * @returns An `img`, or a decorative `div` for the fallback.
  */
 export const CoverImage: React.FC<CoverImageProps> = ({
@@ -43,6 +48,7 @@ export const CoverImage: React.FC<CoverImageProps> = ({
   iconClassName = "size-8",
   className,
   fallbackClassName,
+  loading = "lazy",
 }) => {
   const safeSrc = safeAssetUrl(src);
   if (safeSrc) {
@@ -50,7 +56,7 @@ export const CoverImage: React.FC<CoverImageProps> = ({
       <img
         src={safeSrc}
         alt={alt}
-        loading="lazy"
+        loading={loading}
         decoding="async"
         className={cn("object-cover", className)}
       />

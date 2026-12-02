@@ -184,6 +184,7 @@ export const ClubProfileView: React.FC = () => {
         src={organization.cover_image_url}
         alt={organization.cover_alt_text ?? ""}
         toneKey={organization.name}
+        loading="eager"
         className="aspect-[16/5] w-full rounded-control border border-border"
         fallbackClassName="h-24 w-full rounded-control border border-border sm:h-32"
       />

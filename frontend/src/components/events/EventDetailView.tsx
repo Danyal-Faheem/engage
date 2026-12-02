@@ -440,6 +440,7 @@ export const EventDetailView: React.FC = () => {
         src={event.cover_url}
         alt=""
         toneKey={event.id}
+        loading="eager"
         icon={eventCategoryIcon(event.category)}
         className="aspect-[16/5] w-full rounded-control border border-border"
         fallbackClassName="h-24 w-full rounded-control border border-border sm:h-32"

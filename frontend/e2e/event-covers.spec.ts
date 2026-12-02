@@ -55,7 +55,8 @@ test.describe("event covers", () => {
     // It is the first picture on the page; the club logo comes after it. Its stored URL is kept.
     const cover = page.locator('img[src^="/media/"]').first();
     await expect(cover).toHaveAttribute("src", /^\/media\/[0-9a-f]{64}.*\.webp$/);
-    await expect(cover).toHaveAttribute("loading", "lazy");
+    // The header picture is at the top of the page, so it loads eagerly.
+    await expect(cover).toHaveAttribute("loading", "eager");
     await expect
       .poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth))
       .toBeGreaterThan(0);
