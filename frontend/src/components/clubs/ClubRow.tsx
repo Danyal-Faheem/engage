@@ -26,7 +26,7 @@ export interface ClubRowProps {
  * Club list row: name first, then category and member count, a status label (Member or Request
  * pending) and, where the student can join, one primary "Join club" action. Members and pending
  * requests get no action; leaving lives on the club page. Course spaces never offer Join,
- * because enrolment decides their members. The logo shows only when the club has one.
+ * because enrolment decides their members. A club without a logo shows its initials on its tone.
  *
  * Render inside a `ul`.
  *
@@ -69,14 +69,12 @@ export const ClubRow: React.FC<ClubRowProps> = ({ organization, peerBucketBadge 
       title={organization.name}
       meta={meta}
       leading={
-        organization.logo_url ? (
-          <OrganizationLogo
-            name={organization.name}
-            logoUrl={organization.logo_url}
-            decorative
-            className="size-10 rounded-control border border-border"
-          />
-        ) : undefined
+        <OrganizationLogo
+          name={organization.name}
+          logoUrl={organization.logo_url}
+          decorative
+          className="size-10 rounded-control border border-border"
+        />
       }
       status={statusKind ? <StatusBadge status={statusKind} /> : undefined}
       action={

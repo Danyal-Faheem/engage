@@ -57,6 +57,24 @@
   --color-neutral-bg: #eef1f4;
   --color-neutral-text: #3f4750;
 
+  /*
+   * Fallback tones for club and event images that have none: a flat tint with its own ink. A
+   * club or event always gets the same tone, picked from its name or id (lib/tone.ts). Each
+   * `on-tone-*` passes 4.5:1 on its own tone, in both schemes.
+   */
+  --color-tone-sky: #c4e3f7;
+  --color-on-tone-sky: #0b3b66;
+  --color-tone-mint: #c2ebd6;
+  --color-on-tone-mint: #0c4a31;
+  --color-tone-sand: #f9e0a8;
+  --color-on-tone-sand: #5c3c00;
+  --color-tone-rose: #f9cbd6;
+  --color-on-tone-rose: #7a1830;
+  --color-tone-lilac: #dccff6;
+  --color-on-tone-lilac: #3d2a75;
+  --color-tone-teal: #bfe9e7;
+  --color-on-tone-teal: #0b4b4b;
+
   /* Overlays: scrim behind dialogs and on photos, and the text drawn on it */
   --color-scrim: rgb(0 0 0 / 0.5);
   --color-on-scrim: #ffffff;
@@ -147,6 +165,18 @@
     --color-info-text: #8cbcf0;
     --color-neutral-bg: #2e353d;
     --color-neutral-text: #c9cfd6;
+    --color-tone-sky: #1c3450;
+    --color-on-tone-sky: #cfe5fa;
+    --color-tone-mint: #17352a;
+    --color-on-tone-mint: #cdeedd;
+    --color-tone-sand: #3a2f15;
+    --color-on-tone-sand: #f6e2b8;
+    --color-tone-rose: #3b1d26;
+    --color-on-tone-rose: #f6d3dc;
+    --color-tone-lilac: #2d2544;
+    --color-on-tone-lilac: #e2dbf8;
+    --color-tone-teal: #173636;
+    --color-on-tone-teal: #c9ecec;
     --color-scrim: rgb(0 0 0 / 0.6);
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow-2: 0 4px 12px rgb(0 0 0 / 0.5);

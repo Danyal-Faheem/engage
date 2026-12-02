@@ -74,6 +74,13 @@ const TEXT_PAIRS: ReadonlyArray<[string, string]> = [
   ["info-text", "surface-raised"],
   ["neutral-text", "neutral-bg"],
   ["on-scrim", "scrim-solid"],
+  // Fallback tones for images that are missing: the initials and the category icon on them.
+  ["on-tone-sky", "tone-sky"],
+  ["on-tone-mint", "tone-mint"],
+  ["on-tone-sand", "tone-sand"],
+  ["on-tone-rose", "tone-rose"],
+  ["on-tone-lilac", "tone-lilac"],
+  ["on-tone-teal", "tone-teal"],
 ];
 
 /** Non-text colours (control borders, icons, focus) that must reach 3:1 on their surfaces. */

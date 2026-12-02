@@ -22,10 +22,10 @@ import {
   useUpdateMemberStatus,
 } from "../../hooks/useOrganizations";
 import { organizationCategoryLabel } from "../../lib/labels";
-import { safeAssetUrl } from "../../lib/url";
 import { pluralize } from "../../lib/utils";
 import type { Organization, PublicMember } from "../../types";
 import { Button } from "../common/Button";
+import { CoverImage } from "../common/CoverImage";
 import { EmptyState } from "../common/EmptyState";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
@@ -180,14 +180,12 @@ export const ClubProfileView: React.FC = () => {
     <div className="mx-auto max-w-4xl space-y-4">
       <Breadcrumbs items={[{ label: "Clubs", to: backPath }, { label: organization.name }]} />
 
-      {safeAssetUrl(organization.cover_image_url) && (
-        <img
-          src={safeAssetUrl(organization.cover_image_url) ?? undefined}
-          alt={organization.cover_alt_text ?? ""}
-          loading="lazy"
-          className="aspect-[16/5] w-full rounded-control border border-border object-cover"
-        />
-      )}
+      <CoverImage
+        src={organization.cover_image_url}
+        alt={organization.cover_alt_text ?? ""}
+        toneKey={organization.name}
+        className="aspect-[16/5] w-full rounded-control border border-border"
+      />
 
       <header className="space-y-3">
         <div className="flex flex-wrap items-start gap-x-4 gap-y-3">

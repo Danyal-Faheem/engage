@@ -1,8 +1,9 @@
 /**
- * Club logo image, or a monogram of the club's initials when it has no logo yet.
+ * Club logo image, or a monogram of the club's initials on its fallback tone when it has no logo.
  */
 
 import type React from "react";
+import { monogramFor, toneClassesFor } from "../../lib/tone";
 import { safeAssetUrl } from "../../lib/url";
 import { cn } from "../../lib/utils";
 
@@ -20,23 +21,8 @@ export interface OrganizationLogoProps {
 }
 
 /**
- * Initials of the first two words that start with a letter or digit, e.g. "Robotics & Autonomous"
- * becomes "RA". Falls back to "?" for a name with no such word.
- *
- * @param name - Club name.
- * @returns One or two uppercase characters.
- */
-function monogram(name: string): string {
-  const letters = name
-    .split(/\s+/)
-    .filter((word) => /^[\p{L}\p{N}]/u.test(word))
-    .slice(0, 2)
-    .map((word) => word.charAt(0));
-  return letters.join("").toUpperCase() || "?";
-}
-
-/**
- * Renders a club's logo, falling back to a monogram rather than an empty image box.
+ * Renders a club's logo. Without one it shows the club's initials on a tone chosen from the name,
+ * so the same club always gets the same colour, rather than an empty box.
  *
  * @param props - Club identity, logo URL and sizing from the caller.
  * @returns Image element or monogram tile.
@@ -59,21 +45,24 @@ export const OrganizationLogo: React.FC<OrganizationLogoProps> = ({
       />
     );
   }
+  const tone = toneClassesFor(name);
   const tileClassName = cn(
-    "flex items-center justify-center bg-surface-subtle text-muted font-bold select-none",
+    "flex items-center justify-center font-bold select-none",
+    tone.fill,
+    tone.ink,
     textClassName,
     className,
   );
   if (decorative) {
     return (
       <span aria-hidden="true" className={tileClassName}>
-        {monogram(name)}
+        {monogramFor(name)}
       </span>
     );
   }
   return (
     <span role="img" aria-label={name} className={tileClassName}>
-      {monogram(name)}
+      {monogramFor(name)}
     </span>
   );
 };
