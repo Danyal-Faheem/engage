@@ -10,6 +10,7 @@ import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
@@ -22,12 +23,15 @@ from engage.events.services import (
 )
 from engage.feedback.models import EventFeedback
 from engage.feedback.services import feedback_status, feedback_summary, save_feedback
+from engage.integrations.models import ApiScope
+from engage.integrations.services import issue_api_token
 from engage.organizations.models import Organization
 from engage.organizations.services import (
     appoint_officer,
     create_membership_for_staff,
     create_organization,
 )
+from test_api import auth_header_for_user
 
 WINDOW_REFUSAL = "Feedback is open for 14 days after the event, for people who checked in."
 
@@ -370,3 +374,145 @@ def test_concurrent_saves_leave_one_row(
 
     assert outcomes == [None, None]
     assert EventFeedback.objects.filter(event=event, user=learner).count() == 1
+
+
+def _feedback_url(event: Event) -> str:
+    """Return the student feedback action for an event."""
+    return f"/api/v1/events/{event.pk}/feedback/"
+
+
+def _summary_url(event: Event) -> str:
+    """Return the officer summary action for an event."""
+    return f"/api/v1/events/{event.pk}/feedback-summary/"
+
+
+@pytest.mark.django_db
+def test_api_student_reads_and_sends_feedback(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _ended_event(staff, club, "API feedback")
+    _attend(staff, event, learner)
+    headers = auth_header_for_user(learner)
+    api = APIClient()
+
+    before = api.get(_feedback_url(event), **headers)
+    sent = api.put(
+        _feedback_url(event), {"rating": 4, "comment": " Useful "}, format="json", **headers
+    )
+    after = api.get(_feedback_url(event), **headers)
+
+    assert before.status_code == 200
+    assert before.json()["can_give"] is True
+    assert before.json()["rating"] is None
+    assert sent.status_code == 200
+    assert sent.json()["rating"] == 4
+    assert sent.json()["comment"] == "Useful"
+    assert after.json()["rating"] == 4
+
+
+@pytest.mark.django_db
+def test_api_refuses_feedback_from_a_student_who_did_not_check_in(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _ended_event(staff, club, "No check-in API")
+    Registration.objects.create(event=event, user=learner, status=Registration.Status.REGISTERED)
+    headers = auth_header_for_user(learner)
+
+    response = APIClient().put(
+        _feedback_url(event), {"rating": 5, "comment": ""}, format="json", **headers
+    )
+
+    assert response.status_code == 400
+    assert WINDOW_REFUSAL in json.dumps(response.json())
+    assert not EventFeedback.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"rating": 0, "comment": ""},
+        {"rating": 6, "comment": ""},
+        {"rating": True, "comment": ""},
+        {"rating": 4, "comment": "a" * 501},
+    ],
+)
+def test_api_refuses_bad_ratings_and_long_comments(
+    staff: User, club: Organization, learner: User, body: dict[str, Any]
+) -> None:
+    event = _ended_event(staff, club, "Bad input API")
+    _attend(staff, event, learner)
+    headers = auth_header_for_user(learner)
+
+    response = APIClient().put(_feedback_url(event), body, format="json", **headers)
+
+    assert response.status_code == 400
+    assert not EventFeedback.objects.exists()
+
+
+@pytest.mark.django_db
+def test_api_summary_is_for_managers_and_names_nobody(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _ended_event(staff, club, "API summary")
+    member = User.objects.create_user(email="fb-api-member@example.edu")
+    create_membership_for_staff(staff, club, member)
+    host_officer = User.objects.create_user(email="fb-api-officer@example.edu")
+    appoint_officer(
+        staff,
+        create_membership_for_staff(staff, club, host_officer),
+        title="President",
+    )
+    people = _peers(5, prefix="fb-api-peer")
+    for person in people:
+        _attend(staff, event, person)
+        save_feedback(person, event, rating=5, comment="Great night")
+    api = APIClient()
+
+    officer = api.get(_summary_url(event), **auth_header_for_user(host_officer))
+    staff_view = api.get(_summary_url(event), **auth_header_for_user(staff))
+    denied = api.get(_summary_url(event), **auth_header_for_user(member))
+
+    assert officer.status_code == 200
+    assert staff_view.status_code == 200
+    assert denied.status_code == 403
+    body = officer.json()
+    assert body["response_count"] == 5
+    assert body["average"] == 5.0
+    assert body["distribution"] == {"1": 0, "2": 0, "3": 0, "4": 0, "5": 5}
+    assert body["comments"] == ["Great night"] * 5
+    assert set(body) == {
+        "response_count",
+        "minimum_shown",
+        "average",
+        "distribution",
+        "comments",
+    }
+    payload = json.dumps(body)
+    for person in people:
+        assert person.email not in payload
+
+
+@pytest.mark.django_db
+def test_api_tokens_and_anonymous_visitors_cannot_reach_feedback(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _ended_event(staff, club, "Token refused")
+    _attend(staff, event, learner)
+    _token, raw = issue_api_token(staff, name="Events reader", scopes=[ApiScope.READ_EVENTS])
+    bearer = {"HTTP_AUTHORIZATION": f"Bearer {raw}"}
+    api = APIClient()
+
+    assert api.get(_feedback_url(event), **bearer).status_code == 403
+    assert (
+        api.put(
+            _feedback_url(event), {"rating": 4, "comment": ""}, format="json", **bearer
+        ).status_code
+        == 403
+    )
+    assert api.get(_summary_url(event), **bearer).status_code == 403
+    assert not EventFeedback.objects.exists()
+
+    anonymous = APIClient()
+    assert anonymous.get(_feedback_url(event)).status_code in (401, 403)
+    assert anonymous.get(_summary_url(event)).status_code in (401, 403)
