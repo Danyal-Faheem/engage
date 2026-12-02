@@ -192,7 +192,7 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Django Admin:** Staff can run the `"Erase selected users (anonymize)"` action on `UserAdmin` (self and superusers are skipped) and inspect `ErasureRequestAdmin` (read-only). Raw `User` deletion in Django admin is disabled.
 - **Tombstone behavior (`erase_user`):**
   - Anonymizes `User` in place: `email=None`, `display_name="Former member"`, `is_active=False`, `is_staff=False`, `is_superuser=False`, `share_course_signals=False`, `deleted_at=<timestamp>`, unusable password, and cleared groups/permissions.
-  - Deletes `ProviderAccount`, `LTIIdentity`, `CalendarFeedToken`, `Follow`, `EventInterest`, `LaunchGrant`, `DeepLinkSession`, `AgsScoreJob`, `CheckInAttempt`, `OutboundEmail`, and matched `PendingLaunch` / `OAuthAttempt` / `SAMLAttempt` rows. Because `ProviderAccount` and `LTIIdentity` are deleted, any future SSO or LTI login creates a brand-new `User` instead of reviving the tombstone.
+  - Deletes `ProviderAccount`, `LTIIdentity`, `CalendarFeedToken`, `Follow`, `EventInterest`, `EventFeedback`, `LaunchGrant`, `DeepLinkSession`, `AgsScoreJob`, `CheckInAttempt`, `OutboundEmail`, and matched `PendingLaunch` / `OAuthAttempt` / `SAMLAttempt` rows. Because `ProviderAccount` and `LTIIdentity` are deleted, any future SSO or LTI login creates a brand-new `User` instead of reviving the tombstone.
   - Unlinks `ExternalUser` (`user=None`, `username=""`).
   - Deletes the user's draft club applications with their founder rows, and the user's founder rows on other people's applications. Submitted applications and renewals stay as club records with `submitted_by` cleared, and decisions the user made as staff keep their comment with `reviewer` cleared. Advisor name and email on a submitted application describe a third party, so erasing the submitter does not remove them. Remove them through the operator process when the advisor asks.
   - Clears the author of club updates the user wrote (`Announcement.author=None`). The update stays visible to members, without a name. Inbox items and emails already sent are not changed.
@@ -238,6 +238,15 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Membership figures:** Engage keeps no membership history. Membership counts use the current active memberships and their join dates. A past day's figure can therefore differ from the figure at the time, and a membership that ended before the rollup is not counted on earlier days.
 - **Recent days move:** rollups for the last seven complete days are recomputed hourly, so a late check-in or a voided attendance reaches the reports. Older days are not recomputed except by `engage_rollup_stats`.
 - **CSV downloads** have a budget of five per hour per user of their own, separate from the personal data export's budget, and the JSON report does not use it.
+
+### 8.2 Event feedback
+
+- **What is stored:** one row per student and event, with the rating (1 to 5), an optional comment of up to 500 characters, and when it was first and last saved. The row is kept while the event exists.
+- **Who can give it:** a student who checked in to the event, while the event is published and within 14 days after it ends.
+- **Who sees what:** the student sees their own rating and comment. Officers and staff of the event see an anonymous summary only: the number of responses and, once five people have answered, the average, the count for each rating and the comments. The comments are sorted alphabetically, so their order does not show who sent them or when. No name, user ID or time appears with a rating. Staff can read the rows in the Django admin, and can delete a comment there.
+- **Threshold:** results are hidden until five people have answered (`SMALL_COUNT_THRESHOLD`). Below that, officers see the count and nothing else. This is a minimum count, not an anonymity guarantee. With few responses, someone who knows who attended can work out individual ratings from the average and the distribution. Decide whether that suits your institution. A higher threshold needs a code change, because it is a constant and not a setting.
+- **Export and erasure:** the student's own rows are in their personal data export, under `event_feedback`, with the event title, rating, comment and times. Erasing the account deletes them.
+- **Not in reports:** feedback does not appear in the campus or club reports or in their CSV files.
 
 ## 9. Your obligations as the operator
 
