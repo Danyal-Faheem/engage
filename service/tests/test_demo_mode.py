@@ -287,6 +287,15 @@ def test_seed_builds_the_showcase_and_runs_once(settings: Any, tmp_path: Path) -
         assert default_storage.exists(club.logo.file.name)
         assert default_storage.exists(club.cover.file.name)
 
+    # Robotics shows every club detail, including the members-only chat. Culinary has no chat link.
+    assert robotics.meeting_info.startswith("Tuesdays and Thursdays")
+    assert robotics.links == [
+        {"label": "Build log", "url": "https://robotics.example.org/build-log"}
+    ]
+    assert robotics.member_chat_url == "https://chat.example.org/robotics-society"
+    assert culinary.meeting_info.startswith("Every other Sunday") and culinary.links == []
+    assert culinary.member_chat_url == ""
+
     student = User.objects.get(email=STUDENT.email)
     staff = User.objects.get(email=STAFF.email)
     assert staff.is_staff and not student.is_staff
@@ -294,9 +303,7 @@ def test_seed_builds_the_showcase_and_runs_once(settings: Any, tmp_path: Path) -
     build_night = Event.objects.get(title="Intro to ROS 2 Build Night")
     assert build_night.capacity == 12 and build_night.waitlist_enabled
     assert build_night.registrations.filter(status=Registration.Status.REGISTERED).count() == 12
-    assert (
-        build_night.registrations.get(user=student).status == Registration.Status.WAITLISTED
-    )
+    assert build_night.registrations.get(user=student).status == Registration.Status.WAITLISTED
     assert Event.objects.filter(title="Friday Rover Lab", series__isnull=False).count() >= 2
     # Every demo event has a picture uploaded for its own club, and each series date has its cover.
     showcase_events = Event.objects.filter(organization__in=[robotics, culinary]).select_related(

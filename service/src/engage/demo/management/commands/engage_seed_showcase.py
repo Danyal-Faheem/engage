@@ -326,6 +326,25 @@ def _clubs(cast: Cast) -> Clubs:
     return Clubs(robotics=robotics, culinary=culinary)
 
 
+def _seed_club_details(clubs: Clubs) -> None:
+    """Give the demo clubs a meeting time, links and a group chat link.
+
+    Robotics has all three, so the demo shows the members-only chat link. Culinary has only a
+    meeting time, so the demo also shows a club without a chat link.
+
+    Args:
+        clubs: The two demo clubs.
+    """
+    robotics = clubs.robotics
+    robotics.meeting_info = "Tuesdays and Thursdays, 6–8 pm, Engineering Lab 101"
+    robotics.links = [{"label": "Build log", "url": "https://robotics.example.org/build-log"}]
+    robotics.member_chat_url = "https://chat.example.org/robotics-society"
+    robotics.save(update_fields=["meeting_info", "links", "member_chat_url"])
+
+    clubs.culinary.meeting_info = "Every other Sunday, 2–5 pm, Teaching Kitchen"
+    clubs.culinary.save(update_fields=["meeting_info"])
+
+
 def _pin() -> str:
     """Return a random six-digit check-in PIN.
 
@@ -802,6 +821,7 @@ class Command(BaseCommand):
 
             self.stdout.write("2. Seeding clubs with local images...")
             clubs = _clubs(cast)
+            _seed_club_details(clubs)
 
             self.stdout.write("3. Seeding events, a series and a waitlist...")
             _events(cast, clubs)
