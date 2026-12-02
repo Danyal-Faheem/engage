@@ -3947,10 +3947,11 @@ def update_event_series_template(actor: User, series: EventSeries, **changes: An
         raise ValidationError(
             {name: "Only the shared details change for all events." for name in unknown}
         )
+    # The manager check comes first, so a non-manager is refused with 403 whatever the link says.
+    locked = _lock_series(actor, series.pk, active=True)
     if "online_url" in changes:
         # The series row is saved directly, and with no upcoming dates nothing else checks the link.
         changes["online_url"] = _clean_online_url(changes["online_url"])
-    locked = _lock_series(actor, series.pk, active=True)
     cover_given = "cover_id" in changes
     cover_id: UUID | None = changes.pop("cover_id", None)
     date_changes: dict[str, Any] = dict(changes)

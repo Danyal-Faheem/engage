@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from PIL import Image
@@ -572,3 +572,37 @@ def test_the_series_scopes_take_the_link_and_refuse_a_bad_one(
         f"{url}?scope=this&occurrence={first.pk}", {"free_food": True}, format="json"
     )
     assert refused.status_code == 403
+
+
+def test_a_non_manager_is_refused_before_a_bad_series_link_is_checked(
+    staff: User, club: Organization, learner: User
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+
+    with pytest.raises(PermissionDenied):
+        update_event_series_template(learner, series, online_url="http://insecure.example.org/")
+
+
+def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
+    staff: User, club: Organization, co_host_officer: User
+) -> None:
+    series = create_event_series(
+        staff, club, rrule=WEEKLY, starts_at=START, ends_at=END, title="Lab", event_timezone="UTC"
+    )
+
+    refused = _client(co_host_officer).patch(
+        f"/api/v1/event-series/{series.pk}/?scope=all",
+        {"online_url": "http://insecure.example.org/"},
+        format="json",
+    )
+    assert refused.status_code == 403
+
+    # The manager check comes before the body is read, so any bad body is refused the same way.
+    too_long = _client(co_host_officer).patch(
+        f"/api/v1/event-series/{series.pk}/?scope=all",
+        {"title": "x" * 300},
+        format="json",
+    )
+    assert too_long.status_code == 403

@@ -4624,6 +4624,10 @@ class EventSeriesViewSet(
         """
         user = cast(User, request.user)
         series = self.get_object()
+        # The manager check comes before the body is read, so a non-manager gets 403 whatever the
+        # body holds, and never a 400 that shows which fields are valid.
+        if not can_manage_organization(user, series.organization):
+            raise PermissionDenied("You cannot change this series.")
         scope, occurrence_id = _series_scope(request)
         body = request.data
         if not isinstance(body, dict):
