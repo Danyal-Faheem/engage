@@ -671,6 +671,35 @@ def _events(cast: Cast, clubs: Clubs) -> None:
     )
 
 
+def _seed_spots_left(cast: Cast, clubs: Clubs) -> None:
+    """Add an upcoming capped event with three seats left, so the label shows in the demo.
+
+    The other capped events are full or have plenty of room, so none of them would show it.
+
+    Args:
+        cast: The demo people.
+        clubs: The demo clubs.
+    """
+    event = _upcoming(
+        clubs.robotics,
+        cast.officer,
+        title="Rover Parts Swap",
+        starts_at=_evening(timezone.now(), 2),
+        hours=1.5,
+        category=Event.Category.SOCIAL,
+        location="Engineering Quad Lab 101",
+        description="Bring spare motors, sensors and batteries to swap with other builders.",
+        capacity=8,
+        cover=_event_cover(cast.officer, clubs.robotics, "event-rover-lab.webp"),
+    )
+    for person in cast.peers[:5]:
+        Registration.objects.update_or_create(
+            event=event,
+            user=person,
+            defaults={"status": Registration.Status.REGISTERED},
+        )
+
+
 def _announcements(cast: Cast, clubs: Clubs) -> None:
     """Post a few updates, back-dated so the feed reads as an active club.
 
@@ -805,6 +834,7 @@ class Command(BaseCommand):
 
             self.stdout.write("3. Seeding events, a series and a waitlist...")
             _events(cast, clubs)
+            _seed_spots_left(cast, clubs)
 
             self.stdout.write("4. Seeding updates and the campus term...")
             _announcements(cast, clubs)
