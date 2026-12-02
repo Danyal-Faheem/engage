@@ -138,4 +138,22 @@ test.describe("event poster", () => {
     const pages = pdf.toString("latin1").match(/\/Type\s*\/Page(?![a-zA-Z])/g) ?? [];
     expect(pages).toHaveLength(1);
   });
+
+  test("on a phone, the breadcrumb keeps the word Poster whole and cuts the event title", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await signInAs(page, "Officer", "/events");
+    await openEvent(page, AI_TALK);
+    await page.getByRole("link", { name: "Poster", exact: true }).click();
+
+    const trail = page.getByRole("navigation", { name: "Breadcrumb" });
+    const current = trail.getByText("Poster", { exact: true });
+    await expect(current).toBeVisible();
+    // A truncated box holds less than its text, so its scroll width is larger than its width.
+    expect(await current.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await trail.locator("ol").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const title = trail.getByRole("link", { name: AI_TALK }).locator("span");
+    expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  });
 });

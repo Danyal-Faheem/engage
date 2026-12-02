@@ -71,6 +71,7 @@ export const EventPoster: React.FC = () => {
     <div className="space-y-6">
       <div className="print:hidden space-y-4">
         <Breadcrumbs
+          keepLastWhole
           items={[
             { label: "Events", to: "/events" },
             { label: event.title, to: eventPath },
