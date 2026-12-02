@@ -51,6 +51,9 @@ const SCOPE_OPTIONS: { value: EditScope; label: string }[] = [
 /** The copy that explains a change to a date that RSVPs have already seen. */
 const RSVP_NOTICE = "People who RSVP'd get a notice when the time or place changes.";
 
+/** The copy that explains a join link change to a date that RSVPs have already seen. */
+const JOIN_LINK_NOTICE = "People who RSVP'd get a notice when a join link is added or changed.";
+
 /**
  * Loads the event, then shows the form, or the reason it cannot be edited.
  *
@@ -159,10 +162,13 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
   const allDatesOffered = series !== null && singleDateOnly === null;
   const effectiveScope: EditScope = allDatesOffered ? scope : "this";
   const timesDisabled = series !== null && effectiveScope === "all";
-  const changeHint =
-    event.status === "published" && (event.active_registrations_count ?? 0) > 0
-      ? RSVP_NOTICE
-      : undefined;
+  // No change notice goes out once the event has ended, so the hints say nothing about one then.
+  const hasRsvps =
+    event.status === "published" &&
+    (event.active_registrations_count ?? 0) > 0 &&
+    Date.parse(event.ends_at) >= loadedAt.getTime();
+  const changeHint = hasRsvps ? RSVP_NOTICE : undefined;
+  const linkChangeHint = hasRsvps ? JOIN_LINK_NOTICE : undefined;
 
   const handleSave = (submit: React.FormEvent<HTMLFormElement>) => {
     submit.preventDefault();
@@ -270,7 +276,12 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
           </FormSection>
 
           <FormSection legend="Getting there">
-            <EventAccessFields values={values} update={update} messageFor={messageFor} />
+            <EventAccessFields
+              values={values}
+              update={update}
+              messageFor={messageFor}
+              changeHint={linkChangeHint}
+            />
           </FormSection>
 
           <FormSection legend="Capacity">

@@ -295,24 +295,35 @@ export const EventScheduleFields: React.FC<EventScheduleFieldsProps> = ({
   );
 };
 
+/** Props for {@link EventAccessFields}. */
+export interface EventAccessFieldsProps extends EventFieldGroupProps {
+  /** A note under the Online link, such as the RSVP notice a new link sends. */
+  changeHint?: string;
+}
+
+/** The Online link's hint. The link is shown only to people who RSVP, and must be https. */
+const ONLINE_LINK_HINT =
+  "Only people who RSVP see this link. Use a link that starts with https://.";
+
 /**
  * How people get to an event online, and how it is set up for access: the join link and the notes
  * on access. Both are optional and go under their own "Getting there" section.
  *
- * @param props - The form's values, its update function and its messages.
+ * @param props - The form's values, its update function, its messages and the link's change note.
  * @returns The fields, for the page's Getting there section.
  */
-export const EventAccessFields: React.FC<EventFieldGroupProps> = ({
+export const EventAccessFields: React.FC<EventAccessFieldsProps> = ({
   values,
   update,
   messageFor,
+  changeHint,
 }) => (
   <>
     <FormField
       id="event-online-url"
       label="Online link"
       optional
-      hint="Only people who RSVP see this link. Use a link that starts with https://."
+      hint={changeHint ? `${ONLINE_LINK_HINT} ${changeHint}` : ONLINE_LINK_HINT}
       error={messageFor("online_url")}
     >
       {(a11y) => (
