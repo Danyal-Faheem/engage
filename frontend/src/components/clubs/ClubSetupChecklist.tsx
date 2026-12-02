@@ -1,15 +1,23 @@
 /**
  * Officer checklist on a club's Overview tab: what the club page still needs, with one action for
- * the club details and one for an event. Students never see it, and neither do course spaces and
- * inactive clubs. It also goes once the page is complete or the officer hides it.
+ * the club details and one for an event. Only the club's own officers see it, so staff who are not
+ * officers of the club do not, and neither do students, course spaces and inactive clubs. It goes
+ * once the page is complete or the officer hides it, and it stays hidden if the events request
+ * fails.
  */
 
 import { Circle, CircleCheck } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useEvents } from "../../hooks/useEvents";
-import { type ClubChecklistItem, clubChecklist } from "../../lib/clubChecklist";
+import { useAuth } from "../../hooks/useAuth";
+import { useClubPublishedEvents } from "../../hooks/useEvents";
+import {
+  type ClubChecklistItem,
+  checklistHiddenKey,
+  clubChecklist,
+  hasFutureEvent,
+} from "../../lib/clubChecklist";
 import type { Organization } from "../../types";
 import { Button } from "../common/Button";
 
@@ -22,54 +30,46 @@ export interface ClubSetupChecklistProps {
 }
 
 /**
- * Storage key for the officer's choice to hide the checklist for one club.
- *
- * @param clubId - The club's id.
- * @returns The localStorage key.
- */
-function hiddenKey(clubId: string): string {
-  return `engage.club-checklist-hidden.${clubId}`;
-}
-
-/**
- * Reads whether the officer hid this club's checklist. Storage can be blocked, so a failure
+ * Reads whether this officer hid this club's checklist. Storage can be blocked, so a failure
  * reads as not hidden.
  *
+ * @param userId - The signed-in user's id.
  * @param clubId - The club's id.
- * @returns True when the checklist is hidden for this club.
+ * @returns True when the checklist is hidden for this user and club.
  */
-function readHidden(clubId: string): boolean {
+function readHidden(userId: string, clubId: string): boolean {
   try {
-    return window.localStorage.getItem(hiddenKey(clubId)) === "true";
+    return window.localStorage.getItem(checklistHiddenKey(userId, clubId)) === "true";
   } catch {
     return false;
   }
 }
 
 /**
- * Remembers that the officer hid this club's checklist. A failed write only means the checklist
+ * Remembers that this officer hid this club's checklist. A failed write only means the checklist
  * shows again on the next visit.
  *
+ * @param userId - The signed-in user's id.
  * @param clubId - The club's id.
  */
-function writeHidden(clubId: string): void {
+function writeHidden(userId: string, clubId: string): void {
   try {
-    window.localStorage.setItem(hiddenKey(clubId), "true");
+    window.localStorage.setItem(checklistHiddenKey(userId, clubId), "true");
   } catch {
     // Storage is unavailable, so the checklist stays visible until the club page is complete.
   }
 }
 
 /**
- * Renders the checklist for club managers. The events request runs only when the checklist could
- * show, so students and course spaces never trigger it.
+ * Renders the checklist for the club's officers. The events request runs only when the checklist
+ * could show, so students, staff who are not officers, and course spaces never trigger it.
  *
  * @param props - The club and the action that opens its edit dialog.
  * @returns The checklist section, or nothing when it does not apply.
  */
 export const ClubSetupChecklist: React.FC<ClubSetupChecklistProps> = ({ organization, onEdit }) => {
   const showsForClub =
-    organization.can_manage === true &&
+    organization.is_officer === true &&
     organization.kind === "club" &&
     organization.status === "active";
   if (!showsForClub) return null;
@@ -77,20 +77,23 @@ export const ClubSetupChecklist: React.FC<ClubSetupChecklistProps> = ({ organiza
 };
 
 /**
- * The checklist itself, for a club that the officer can manage. It waits for the upcoming-event
- * list before it shows, so the count never changes after the first paint.
+ * The checklist itself, for a club's officer. It waits for the published-event check, so the count
+ * never changes after the first paint. If that request fails, nothing shows: a failed request
+ * must not report the event as missing.
  *
  * @param props - The club and the action that opens its edit dialog.
- * @returns The checklist section, or nothing when it is hidden or complete.
+ * @returns The checklist section, or nothing when it is hidden, complete or unavailable.
  */
 const ChecklistForClub: React.FC<ClubSetupChecklistProps> = ({ organization, onEdit }) => {
-  const [hidden, setHidden] = useState(() => readHidden(organization.id));
-  const upcoming = useEvents({ organization: organization.id, tab: "upcoming" });
-  if (upcoming.isPending) return null;
+  const { user } = useAuth();
+  const userId = user?.id;
+  const [hiddenNow, setHiddenNow] = useState(false);
+  const published = useClubPublishedEvents(organization.id);
+  // Without a signed-in user there is nobody to remember a hidden checklist for.
+  if (!userId || !published.isSuccess) return null;
 
-  const hasUpcomingEvent = (upcoming.data?.pages ?? []).some((page) =>
-    page.results.some((event) => event.status === "published"),
-  );
+  const hidden = hiddenNow || readHidden(userId, organization.id);
+  const hasUpcomingEvent = hasFutureEvent(published.data.results, Date.now());
   const checklist = clubChecklist(organization, hasUpcomingEvent);
   if (hidden || checklist.done === checklist.total) return null;
 
@@ -135,8 +138,8 @@ const ChecklistForClub: React.FC<ClubSetupChecklistProps> = ({ organization, onE
         <Button
           variant="tertiary"
           onClick={() => {
-            writeHidden(organization.id);
-            setHidden(true);
+            writeHidden(userId, organization.id);
+            setHiddenNow(true);
           }}
         >
           Hide

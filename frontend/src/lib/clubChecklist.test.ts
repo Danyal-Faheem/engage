@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Organization } from "../types";
-import { clubChecklist } from "./clubChecklist";
+import type { CampusEvent, Organization } from "../types";
+import { checklistHiddenKey, clubChecklist, hasFutureEvent } from "./clubChecklist";
 
 /**
  * A club with nothing filled in beyond what the API always returns.
@@ -27,7 +27,7 @@ describe("clubChecklist", () => {
 
     expect(checklist.items.map((item) => item.label)).toEqual([
       "Add a logo",
-      "Add a cover picture",
+      "Add a cover image",
       "Describe what the club does",
       "Say when you meet",
       "Add a contact email",
@@ -95,5 +95,44 @@ describe("clubChecklist", () => {
     const after = clubChecklist(club({ meeting_info: "Tuesdays, 6 pm" }), false).done;
 
     expect(after).toBe(before + 1);
+  });
+});
+
+/**
+ * An event with only the fields the checklist reads.
+ *
+ * @param status - The event's status.
+ * @param startsAt - The event's start time, as the API sends it.
+ * @returns The event.
+ */
+function event(status: CampusEvent["status"], startsAt: string): CampusEvent {
+  return { id: `event-${startsAt}`, status, starts_at: startsAt } as CampusEvent;
+}
+
+describe("checklistHiddenKey", () => {
+  it("is separate for each user and each club", () => {
+    expect(checklistHiddenKey("user-1", "club-1")).toBe(
+      "engage.club-checklist-hidden.user-1.club-1",
+    );
+    expect(checklistHiddenKey("user-2", "club-1")).not.toBe(checklistHiddenKey("user-1", "club-1"));
+    expect(checklistHiddenKey("user-1", "club-2")).not.toBe(checklistHiddenKey("user-1", "club-1"));
+  });
+});
+
+describe("hasFutureEvent", () => {
+  const now = Date.parse("2030-03-01T12:00:00Z");
+
+  it("counts a published event that has not started yet", () => {
+    expect(hasFutureEvent([event("published", "2030-03-02T18:00:00Z")], now)).toBe(true);
+  });
+
+  it("does not count drafts, cancelled events, or events already under way", () => {
+    expect(hasFutureEvent([event("draft", "2030-03-02T18:00:00Z")], now)).toBe(false);
+    expect(hasFutureEvent([event("cancelled", "2030-03-02T18:00:00Z")], now)).toBe(false);
+    expect(hasFutureEvent([event("published", "2030-03-01T11:00:00Z")], now)).toBe(false);
+  });
+
+  it("is false for an empty list", () => {
+    expect(hasFutureEvent([], now)).toBe(false);
   });
 });

@@ -41,6 +41,7 @@ import type {
   EventSeries,
   EventSeriesScope,
   EventSeriesWrite,
+  EventStatus,
   EventUpdate,
   EventWrite,
   InvolvementRecord,
@@ -837,6 +838,10 @@ export const api = {
       organization?: string;
       /** Search, This week, Following and Interested, as built by `eventDiscoveryQuery`. */
       discovery?: EventDiscoveryQuery;
+      /** Only events with this status. Officers' lists otherwise include drafts. */
+      status?: EventStatus;
+      /** Sort order. The default follows the tab. */
+      ordering?: "starts_at" | "-starts_at";
       signal?: AbortSignal;
     }): Promise<PaginatedResponse<CampusEvent>> => {
       const query = new URLSearchParams();
@@ -846,6 +851,8 @@ export const api = {
       if (params?.audience) query.set("audience", params.audience);
       if (params?.context) query.set("context", params.context);
       if (params?.organization) query.set("organization", params.organization);
+      if (params?.status) query.set("status", params.status);
+      if (params?.ordering) query.set("ordering", params.ordering);
       eventDiscoveryParams(params?.discovery ?? {}).forEach((value, key) => {
         query.set(key, value);
       });

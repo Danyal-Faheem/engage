@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.api.serializers import PublicOrganizationSerializer
 from engage.audit.models import AuditEvent
+from engage.events.models import Event
+from engage.events.services import create_event, publish_event
 from engage.integrations.models import ApiScope
 from engage.integrations.services import issue_api_token
 from engage.organizations.models import Membership, Organization
@@ -411,3 +415,51 @@ def test_each_change_to_the_group_chat_link_is_audited(officer: User, club: Orga
         {"member_chat_url": [CHAT_URL, "https://chat.example.org/new"]},
     ]
     assert all(event.actor_id == officer.pk for event in events)
+
+
+@pytest.mark.django_db
+def test_checklist_query_lists_published_events_still_to_come_latest_first(
+    officer: User, club: Organization
+) -> None:
+    """The checklist reads the first row of this query. It must be the latest-starting published
+    event that has not ended, so a row that starts in the future proves one is scheduled."""
+    now = timezone.now()
+    for title, days in (("Soon", 2), ("Later", 9)):
+        start = now + timedelta(days=days)
+        event = create_event(
+            officer, club, title=title, starts_at=start, ends_at=start + timedelta(hours=2)
+        )
+        publish_event(officer, event)
+    start = now + timedelta(days=20)
+    create_event(officer, club, title="Draft", starts_at=start, ends_at=start + timedelta(hours=2))
+    Event.objects.create(
+        organization=club,
+        title="Running",
+        status=Event.Status.PUBLISHED,
+        starts_at=now - timedelta(hours=1),
+        ends_at=now + timedelta(hours=3),
+        creator=officer,
+    )
+    Event.objects.create(
+        organization=club,
+        title="Ended",
+        status=Event.Status.PUBLISHED,
+        starts_at=now - timedelta(days=3),
+        ends_at=now - timedelta(days=3) + timedelta(hours=2),
+        creator=officer,
+    )
+    client = APIClient()
+    client.force_authenticate(officer)
+
+    response = client.get(
+        "/api/v1/events/",
+        {
+            "tab": "upcoming",
+            "organization": str(club.pk),
+            "status": "published",
+            "ordering": "-starts_at",
+        },
+    )
+
+    assert response.status_code == 200
+    assert [row["title"] for row in response.json()["results"]] == ["Later", "Soon", "Running"]

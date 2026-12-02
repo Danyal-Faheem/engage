@@ -3,7 +3,7 @@
  * empty, in the order an officer should fill them in.
  */
 
-import type { Organization } from "../types";
+import type { CampusEvent, Organization } from "../types";
 
 /** Where an unfinished checklist item sends the officer. */
 export type ClubChecklistAction = "edit" | "create-event";
@@ -41,6 +41,30 @@ function hasText(value: string | null | undefined): boolean {
 }
 
 /**
+ * The key that remembers an officer's choice to hide one club's checklist. The choice belongs to
+ * one user and one club, so hiding one checklist never hides another officer's.
+ *
+ * @param userId - The signed-in user's id.
+ * @param clubId - The club's id.
+ * @returns The localStorage key.
+ */
+export function checklistHiddenKey(userId: string, clubId: string): string {
+  return `engage.club-checklist-hidden.${userId}.${clubId}`;
+}
+
+/**
+ * Whether any event is published and has not started yet. Drafts and events already under way do
+ * not count, because the checklist asks for an event still to come.
+ *
+ * @param events - Events from the club's first page, latest start first.
+ * @param now - The current time, in milliseconds since the epoch.
+ * @returns True when a published event starts after `now`.
+ */
+export function hasFutureEvent(events: readonly CampusEvent[], now: number): boolean {
+  return events.some((event) => event.status === "published" && Date.parse(event.starts_at) > now);
+}
+
+/**
  * Works out which parts of a club's page are still empty.
  *
  * @param org - The club to check.
@@ -52,7 +76,7 @@ export function clubChecklist(org: Organization, hasUpcomingEvent: boolean): Clu
     { id: "logo", label: "Add a logo", done: hasText(org.logo_url), action: "edit" },
     {
       id: "cover",
-      label: "Add a cover picture",
+      label: "Add a cover image",
       done: hasText(org.cover_image_url),
       action: "edit",
     },
