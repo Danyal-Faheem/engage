@@ -441,8 +441,8 @@ export const EventDetailView: React.FC = () => {
         alt={event.title}
         toneKey={event.id}
         icon={eventCategoryIcon(event.category)}
-        iconClassName="size-12"
         className="aspect-[16/5] w-full rounded-control border border-border"
+        fallbackClassName="h-24 w-full rounded-control border border-border sm:h-32"
       />
 
       <header className="space-y-3">

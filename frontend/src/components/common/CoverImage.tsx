@@ -23,6 +23,8 @@ export interface CoverImageProps {
   iconClassName?: string;
   /** Fixed size or aspect ratio and borders. The picture always fills this box. */
   className?: string;
+  /** Size of the fallback box when it should differ from `className`, e.g. a shorter band. */
+  fallbackClassName?: string;
 }
 
 /**
@@ -40,6 +42,7 @@ export const CoverImage: React.FC<CoverImageProps> = ({
   icon: Icon,
   iconClassName = "size-8",
   className,
+  fallbackClassName,
 }) => {
   const safeSrc = safeAssetUrl(src);
   if (safeSrc) {
@@ -57,7 +60,12 @@ export const CoverImage: React.FC<CoverImageProps> = ({
   return (
     <div
       aria-hidden="true"
-      className={cn("flex items-center justify-center", tone.fill, tone.ink, className)}
+      className={cn(
+        "flex items-center justify-center",
+        tone.fill,
+        tone.ink,
+        fallbackClassName ?? className,
+      )}
     >
       {Icon && <Icon className={iconClassName} aria-hidden="true" strokeWidth={1.75} />}
     </div>
