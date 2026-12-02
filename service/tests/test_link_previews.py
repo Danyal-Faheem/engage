@@ -234,32 +234,28 @@ def test_event_time_is_read_in_the_event_time_zone(
     "build",
     [
         pytest.param("draft", id="draft"),
+        pytest.param("pending-campus", id="pending-review-campus"),
+        pytest.param("pending-members", id="pending-review-members"),
         pytest.param("cancelled", id="cancelled"),
         pytest.param("members-only", id="members-only"),
         pytest.param("unlisted-club", id="unlisted-club"),
+        pytest.param("inactive-club", id="inactive-club"),
+        pytest.param("archived-club", id="archived-club"),
         pytest.param("unknown", id="unknown-id"),
     ],
 )
 def test_other_event_pages_get_no_tags(
     client: Client, previews_on: Any, staff: User, build: str
 ) -> None:
-    """Drafts, cancelled events, events of unlisted clubs and unknown ids are served unchanged."""
-    if build == "unlisted-club":
-        club = _club(staff, slug="secret-club", name="Secret Club", visibility="unlisted")
-        event = _event(staff, club)
-        path = f"/events/{event.pk}"
-    elif build == "members-only":
-        club = _club(staff)
-        event = _event(staff, club, audience=Event.Audience.MEMBER)
-        path = f"/events/{event.pk}"
-    elif build == "unknown":
+    """Events that are not public are served unchanged, and so are unknown ids.
+
+    A case that is not public is a draft, an event waiting for review, a cancelled event, a
+    members-only event, or an event of an unlisted, inactive or archived club.
+    """
+    if build == "unknown":
         path = f"/events/{uuid.uuid4()}"
     else:
-        club = _club(staff)
-        event = _event(staff, club, publish=build == "cancelled")
-        if build == "cancelled":
-            cancel_event(staff, event)
-        path = f"/events/{event.pk}"
+        path = f"/events/{_non_public_event(staff, build).pk}"
 
     previews_on.ENGAGE_LINK_PREVIEWS = False
     plain = _html(client, path)
@@ -303,13 +299,74 @@ def test_club_without_a_tagline_gets_a_default_description(
 
 
 @pytest.mark.django_db
-def test_unlisted_club_page_gets_no_tags(client: Client, previews_on: Any, staff: User) -> None:
-    """A club that is not listed is served unchanged."""
-    _club(staff, slug="hidden", name="Hidden", visibility="unlisted")
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param("unlisted", id="unlisted"),
+        pytest.param("inactive", id="inactive"),
+        pytest.param("archived", id="archived"),
+    ],
+)
+def test_club_pages_that_are_not_public_get_no_tags(
+    client: Client, previews_on: Any, staff: User, build: str
+) -> None:
+    """A club that is unlisted, inactive or archived is served unchanged."""
+    if build == "unlisted":
+        _club(staff, slug="hidden", name="Hidden", visibility="unlisted")
+    else:
+        club = _club(staff, slug="hidden", name="Hidden")
+        status = (
+            Organization.Status.INACTIVE if build == "inactive" else Organization.Status.ARCHIVED
+        )
+        Organization.objects.filter(pk=club.pk).update(status=status)
+        club.refresh_from_db()
+        assert club.status == status
 
+    previews_on.ENGAGE_LINK_PREVIEWS = False
+    plain = _html(client, "/clubs/hidden")
+    previews_on.ENGAGE_LINK_PREVIEWS = True
     html = _html(client, "/clubs/hidden")
 
+    assert html == plain
     assert "og:" not in html
+    assert preview_tags("/clubs/hidden") == ""
+
+
+def _non_public_event(staff: User, build: str) -> Event:
+    """Create an event in a state that must never get a preview.
+
+    Only a draft is left unpublished. The club's status is changed after the event exists.
+
+    Args:
+        staff: The staff member who creates the club and the event.
+        build: The case name from the parametrisation.
+
+    Returns:
+        The event.
+    """
+    if build == "unlisted-club":
+        club = _club(staff, slug="secret-club", name="Secret Club", visibility="unlisted")
+    else:
+        club = _club(staff)
+    members_only = build in ("members-only", "pending-members")
+    audience = Event.Audience.MEMBER if members_only else None
+    event = _event(staff, club, audience=audience, publish=build != "draft")
+    if build == "cancelled":
+        cancel_event(staff, event)
+    if build.startswith("pending"):
+        Event.objects.filter(pk=event.pk).update(status=Event.Status.PENDING_REVIEW)
+        event.refresh_from_db()
+        assert event.status == Event.Status.PENDING_REVIEW
+    if build in ("inactive-club", "archived-club"):
+        status = (
+            Organization.Status.INACTIVE
+            if build == "inactive-club"
+            else Organization.Status.ARCHIVED
+        )
+        Organization.objects.filter(pk=club.pk).update(status=status)
+        club.refresh_from_db()
+        assert club.status == status
+    return event
 
 
 @pytest.mark.django_db
