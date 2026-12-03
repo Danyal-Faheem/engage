@@ -4,11 +4,13 @@
 
 **An open-source alternative to commercial campus engagement platforms, run on your own servers.**
 
-[Try the demo](docs/install/demo.md) · [Docs](#documentation) · [Install](#install) · [Changelog](CHANGELOG.md)
+[Watch the demo](https://youtu.be/wlpfIZYqsyI) · [Try the demo](docs/install/demo.md) · [Docs](#documentation) · [Install](#install) · [Changelog](CHANGELOG.md)
 
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE) [![Release](https://img.shields.io/github/v/release/Danyal-Faheem/engage)](https://github.com/Danyal-Faheem/engage/releases) [![CI](https://github.com/Danyal-Faheem/engage/actions/workflows/ci.yml/badge.svg)](https://github.com/Danyal-Faheem/engage/actions/workflows/ci.yml)
 
-![Engage on a 1280-pixel desktop, showing the student events list with event pictures and a "3 spots left" label, beside a 375-pixel phone showing a full event with a picture, free food and the learner's place on its waitlist, in the light theme](docs/images/hero-light.png)
+[![Engage on a 1280-pixel desktop, showing the student events list with event pictures and a "3 spots left" label, beside a 375-pixel phone showing a full event with a picture, free food and the learner's place on its waitlist, in the light theme](docs/images/hero-light.png)](https://youtu.be/wlpfIZYqsyI)
+
+[Watch the 2-minute overview on YouTube](https://youtu.be/wlpfIZYqsyI)
 
 </div>
 
