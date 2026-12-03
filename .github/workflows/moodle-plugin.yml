@@ -57,7 +57,7 @@ jobs:
           path: plugin
 
       - name: Set up PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@d52fc211a0436f8839a587b3b5b8efddab4744ea # v2
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: ctype, curl, dom, gd, iconv, intl, json, mbstring, openssl, pgsql, pdo_pgsql, simplexml, soap, spl, tokenizer, xml, xmlreader, xmlwriter, zip, sodium
