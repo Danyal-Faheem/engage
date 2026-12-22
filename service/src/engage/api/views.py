@@ -1639,7 +1639,7 @@ class ThemeView(APIView):
 
     @extend_schema(responses=ThemeSerializer, auth=[])
     def get(self, request: Request) -> Response:
-        """Return the resolved preset, primary colour, logo URL and brand name.
+        """Return the resolved preset, primary colour, logo URL, brand name and campus time zone.
 
         Args:
             request: The incoming HTTP request.

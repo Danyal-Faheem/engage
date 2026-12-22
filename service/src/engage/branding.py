@@ -44,6 +44,7 @@ class Theme(TypedDict):
     primary: str | None
     logoUrl: str | None
     name: str
+    campus_timezone: str | None
 
 
 def _warn(var: str, reason: str) -> None:
@@ -135,7 +136,8 @@ def resolve_theme() -> Theme:
     """Resolve the theme from settings, falling back to the connector kind.
 
     Returns:
-        The preset, the optional primary colour and logo, and the brand name.
+        The preset, the optional primary colour and logo, the brand name, and the campus time zone,
+        which is None when ``ENGAGE_TIME_ZONE`` is not set.
     """
     preset = getattr(settings, "ENGAGE_THEME_PRESET", "") or preset_from_connectors()
     return {
@@ -143,4 +145,5 @@ def resolve_theme() -> Theme:
         "primary": getattr(settings, "ENGAGE_BRAND_PRIMARY_COLOR", "") or None,
         "logoUrl": getattr(settings, "ENGAGE_BRAND_LOGO_URL", "") or None,
         "name": getattr(settings, "ENGAGE_BRAND_NAME", "") or DEFAULT_NAME,
+        "campus_timezone": getattr(settings, "ENGAGE_TIME_ZONE", "") or None,
     }

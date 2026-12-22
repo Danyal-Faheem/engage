@@ -2907,7 +2907,7 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * @description Return the resolved preset, primary colour, logo URL and brand name.
+     * @description Return the resolved preset, primary colour, logo URL, brand name and campus time zone.
      *
      *     Args:
      *         request: The incoming HTTP request.
@@ -5035,6 +5035,7 @@ export interface components {
       readonly primary: string | null;
       readonly logoUrl: string | null;
       readonly name: string;
+      readonly campus_timezone: string | null;
     };
     /**
      * @description * `org` - org
