@@ -286,7 +286,7 @@ def test_canvas_token_response_must_include_an_immutable_user_id(
 def test_canvas_guarded_ssrf_refusal_and_debug_allow_private_hosts(
     monkeypatch: pytest.MonkeyPatch, settings: Any, target_ip: str
 ) -> None:
-    """Unmocked guard refuses private hosts unless DEBUG + ENGAGE_DR_ALLOW_PRIVATE_HOSTS."""
+    """DEBUG + ENGAGE_DR_ALLOW_PRIVATE_HOSTS admits private hosts, but never a link-local one."""
     monkeypatch.setenv("CANVAS_SSRF_SECRET", "ssrf-secret")
     base = f"https://{target_ip}"
     lp = LoginProvider.objects.create(
@@ -325,10 +325,11 @@ def test_canvas_guarded_ssrf_refusal_and_debug_allow_private_hosts(
         pool.urlopen.side_effect = OSError("connection blocked in test")
         return pool
 
+    link_local = target_ip.startswith("169.254.")
     with patch("engage.http_guard._connection_pool", side_effect=fail_pool):
-        with pytest.raises(CanvasOAuthError, match="transport"):
+        with pytest.raises(CanvasOAuthError, match="host_refused" if link_local else "transport"):
             adapter.exchange("code", "", REDIRECT)
-    assert seen_pools == [(target_ip, 443, target_ip)]
+    assert seen_pools == ([] if link_local else [(target_ip, 443, target_ip)])
 
 
 def test_canvas_login_initiation_stores_no_pkce_verifier(
