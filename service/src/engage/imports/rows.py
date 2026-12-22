@@ -25,8 +25,9 @@ from engage.organizations.models import Membership, Organization
 from .files import CellError
 from .models import ImportKind
 
-# Some systems write year 1 for "no date".
-_EARLIEST_DAY = date(1900, 1, 1)
+# Some systems write a very early date when they have none, and SQL Server writes this one.
+_EMPTY_DAY = date(1900, 1, 1)
+_NO_DATE = "This date seems to stand for an empty one. Engage takes dates after 1900-01-01."
 # How a spreadsheet writes a long number. An id such as 12E4 has no plus sign.
 _SHORTENED_NUMBER = re.compile(r"-?\d+([.,]\d+)?E\+\d+", re.IGNORECASE)
 # The code of a remark about the cell itself, which stays true whatever the import does.
@@ -138,7 +139,7 @@ class MomentCell(serializers.Field[datetime, Any, str, Any]):
 
     default_error_messages = {
         "invalid": "Write the date and time as 2024-09-01 18:00.",
-        "too_early": "This date is before 1900.",
+        "too_early": _NO_DATE,
     }
 
     def to_internal_value(self, data: Any) -> datetime:
@@ -146,7 +147,7 @@ class MomentCell(serializers.Field[datetime, Any, str, Any]):
         parsed = _moment(data)
         if parsed is None:
             self.fail("invalid")
-        if parsed.date() < _EARLIEST_DAY:
+        if parsed.date() <= _EMPTY_DAY:
             self.fail("too_early")
         return parsed
 
@@ -201,10 +202,10 @@ class MembershipRowSerializer(serializers.Serializer[Any]):
         """Refuse impossible dates, and officer columns that say two different things."""
         joined_on, left_on = attrs.get("joined_on"), attrs.get("left_on")
         for field, day in (("joined_on", joined_on), ("left_on", left_on)):
-            if day and not _EARLIEST_DAY <= day <= timezone.localdate():
-                raise serializers.ValidationError(
-                    {field: "This date is in the future or before 1900."}
-                )
+            if day and day <= _EMPTY_DAY:
+                raise serializers.ValidationError({field: _NO_DATE})
+            if day and day > timezone.localdate():
+                raise serializers.ValidationError({field: "This date is in the future."})
         if left_on and not joined_on:
             raise serializers.ValidationError(
                 {"joined_on": "Add the day they joined. A past membership needs both dates."}
@@ -388,12 +389,13 @@ class RowCleaner:
             cells: The mapped cells, by field.
 
         Returns:
-            One entry for each column that needs a time and has midnight without an offset.
+            One entry for each start or check-in at midnight without an offset. Many events end at
+            midnight, so an end gets none. When its time is missing, so is that of the start.
         """
         moments = {
             field: _moment(cell)
             for field, cell in cells.items()
-            if isinstance(self._serializer.fields[field], MomentCell)
+            if field != "ends_at" and isinstance(self._serializer.fields[field], MomentCell)
         }
         return [
             error(field, MIDNIGHT, _MIDNIGHT_REMARK)

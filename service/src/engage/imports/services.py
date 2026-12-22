@@ -7,6 +7,7 @@ every change of status that starts a job queues that job in the same transaction
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -15,7 +16,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -32,6 +33,8 @@ from .kinds import KINDS
 from .models import ImportBatch, ImportedSeat, ImportRow, ImportUpload
 from .people import SEAT_WAITS, closed_sign_in, identifies_by_address
 from .rows import import_fields
+
+logger = logging.getLogger("engage.imports")
 
 IMPORT_PARSE_JOB = "imports.parse"
 IMPORT_VALIDATE_JOB = "imports.validate"
@@ -376,7 +379,8 @@ def decide_seats(actor: User, seat_ids: Iterable[int], *, approve: bool) -> int:
     """Appoint the officers that a file named, or turn their seats down.
 
     Each seat has its own transaction, so one that cannot be given does not stop the others. It is
-    marked as skipped with the reason. No one is told about a seat.
+    marked as skipped with the reason. One that fails unexpectedly keeps waiting. No one is told
+    about a seat.
 
     Args:
         actor: Campus staff member. The officers are appointed in their name.
@@ -390,11 +394,18 @@ def decide_seats(actor: User, seat_ids: Iterable[int], *, approve: bool) -> int:
         PermissionDenied: If the actor is not campus staff.
     """
     _require_staff(actor)
-    outcomes = Counter(
-        outcome
-        for seat_id in dict.fromkeys(seat_ids)
-        if (outcome := _decide_seat(actor, seat_id, approve=approve)) is not None
-    )
+    outcomes: Counter[str] = Counter()
+    for seat_id in dict.fromkeys(seat_ids):
+        try:
+            outcome = _decide_seat(actor, seat_id, approve=approve)
+        except Exception as exc:
+            if not connection.is_usable():
+                raise
+            # The message or the traceback could quote a name.
+            logger.error("Deciding seat %s failed (%s)", seat_id, type(exc).__name__)
+            continue
+        if outcome is not None:
+            outcomes[outcome] += 1
     if outcomes:
         record("import.seats_decided", None, actor=actor, changes=dict(outcomes))
     return outcomes.total()

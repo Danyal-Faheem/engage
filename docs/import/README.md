@@ -14,6 +14,7 @@ Import them in this order. Memberships need the clubs and people, events need th
 
 ## Before you start
 
+- **Set the campus time zone** (`ENGAGE_TIME_ZONE`) and check it before the first import. Event times without a time zone or an offset are read in it, and so are the check-in times of those events. A later file cannot correct a wrong check-in time.
 - **Tell the people in the file.** They are in the member lists of their clubs as soon as you apply it.
 - **Take out people who asked to be erased,** from every file. Engage refuses people it erased itself from v0.4.0 on, but only when the file names them by the same sign-in.
 - **Add the terms and officer positions** that the memberships file names. Terms are in Django admin, under **Organizations > Terms**, and positions are on the club page.
@@ -24,9 +25,9 @@ Import them in this order. Memberships need the clubs and people, events need th
 - **Format:** CSV in UTF-8, or XLSX. In a workbook, Engage reads the first visible sheet. The first row has the column names.
 - **Size:** at most 5 MB and 20,000 rows (`ENGAGE_IMPORT_MAX_ROWS`). Split a longer file. A workbook can hold about 500,000 filled cells in all its sheets, so 20,000 rows fit with up to about 20 columns. A CSV has no such limit.
 - **IDs must be text.** Format the ID columns as text in the spreadsheet before you type or paste. A number cell loses its leading zeros and rounds long numbers, so Engage refuses it, and an ID such as `1.23457E+11` too. **In a CSV, Engage cannot see that leading zeros are missing.** Check a few IDs in a text editor before you upload it.
-- **Dates** before 1900 are refused, because some systems write such a date when they have none.
+- **Dates** up to 1900-01-01 are refused, because some systems write such a date when they have none.
 - **An empty cell says nothing.** A new record gets the default, and an existing one keeps its value.
-- **Formulas:** Engage reads the last result that the spreadsheet saved, and refuses a workbook with a formula that has none.
+- **Formulas:** Engage reads the last result that the spreadsheet saved, and refuses a workbook with a formula that has none. When another program made a file with formulas, open it in a spreadsheet and save it first.
 - **Merged cells** are refused. Unmerge them and fill in each cell.
 - **Hidden rows and columns** are read like all others, also rows that a filter hides. Delete the ones you do not want.
 - **The short name of the other system** ties the files together. Use the same one for all files from that system. Its IDs only have to be unique within it.
@@ -83,7 +84,7 @@ An officer seat waits for approval by campus staff. Someone who left gets no sea
 | `source_id` | Yes | The event's ID in the other system. |
 | `club_source_id` | Yes | `source_id` of the club. |
 | `title` | Yes | Text. |
-| `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00`. A date without a time is refused, but a date cell of a workbook is read as midnight. Engage adds a remark to a time at midnight that has no offset, because the real time may be missing. |
+| `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00`. A date without a time is refused, but a date cell of a workbook is read as midnight. Engage adds a remark to a start or a check-in at midnight that has no offset, because the real time may be missing. An end gets none. |
 | `timezone` | | Such as `America/New_York`. The campus time zone when empty, also when the event was imported with another one before. |
 | `location`, `description` | | Text. |
 | `category` | | `workshop`, `social`, `speaker`, `competition` or `meeting` |
@@ -140,8 +141,8 @@ If people sign in through the login provider and also open Engage from the LMS, 
 
 ## Import a file again
 
-- **After you correct the campus time zone** (`ENGAGE_TIME_ZONE`), import the file of events again. The events move, and so do the check-ins that had no time in the file. A check-in with a time keeps it.
-- **Clubs and events** change only where the file has a new value and nobody edited the field in Engage since the last import. A club or event that was deleted in Engage does not come back.
+- **After you correct the campus time zone** (`ENGAGE_TIME_ZONE`), import the file of events again. The events move, and so do the check-ins that had no time in the file. **A check-in time that was read in the wrong time zone stays wrong**, also when you import the attendance again, because Engage keeps the check-in it has. An import that was checked before the correction still has the old time zone, so check it again before you import it.
+- **Clubs and events** change only where the file has a new value and nobody edited the field in Engage since the last import. The start, end and time zone of an event count as one field. A club or event that was deleted in Engage does not come back.
 - **People:** a later file never changes a person's name or sign-in ID. A person whose sign-in ID changed is an error.
 - **Memberships and attendance** are only ever added. An existing membership stays as it is, whatever its state.
 - **A row that is no longer in the file** changes nothing. An import deletes nothing.

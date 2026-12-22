@@ -21,6 +21,7 @@ from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, RecordSource, Registration
 from engage.events.services import (
+    check_in_registration,
     create_event,
     import_attendance,
     publish_event,
@@ -222,6 +223,37 @@ def test_a_difference_with_a_live_membership_is_reported(
     assert outcome(run(staff, "memberships", {**MEMBER, **row}))[0] == action
 
 
+@pytest.mark.parametrize("corrected", ["America/Los_Angeles", "Asia/Karachi"])
+def test_a_join_date_is_the_same_day_after_the_campus_time_zone_is_corrected(
+    staff: User, campus: Organization, settings: Any, corrected: str
+) -> None:
+    settings.TIME_ZONE = "UTC"
+    run(staff, "memberships", {**MEMBER, "joined_on": "2023-09-01"})
+
+    settings.TIME_ZONE = corrected
+
+    joined_at = Membership.objects.get().decision_at
+    assert joined_at is not None
+    assert timezone.localdate(joined_at) == date(2023, 9, 1)
+
+
+def test_somebody_who_joined_this_morning_is_still_imported(
+    staff: User, campus: Organization, settings: Any
+) -> None:
+    """A join date after the row was made would say that the person joined in Engage."""
+    hour = timezone.now().astimezone(UTC).hour
+    # A zone in which it is not one o'clock at night yet. "GMT+5" is five hours behind.
+    settings.TIME_ZONE = f"Etc/GMT{hour if hour <= 12 else hour - 24:+d}"
+    today = timezone.localdate()
+
+    run(staff, "memberships", {**MEMBER, "joined_on": today.isoformat()})
+
+    membership = Membership.objects.get()
+    assert membership.is_imported_history
+    assert membership.decision_at is not None
+    assert timezone.localdate(membership.decision_at) == today
+
+
 def test_someone_who_left_the_club_elsewhere_stays_a_member_here(
     staff: User, campus: Organization
 ) -> None:
@@ -405,6 +437,7 @@ def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> 
         ({"position": "President", "role": "member"}, "role"),
         ({"role": "officer", "position": "President", "officer_title": "Chair"}, "officer_title"),
         ({"joined_on": "0001-01-01"}, "joined_on"),
+        ({"joined_on": "1900-01-01"}, "joined_on"),
         ({"joined_on": "2024-01-01", "left_on": "2999-01-01"}, "left_on"),
         ({"left_on": "2024-05-01"}, "joined_on"),
         ({"joined_on": "2024-05-01", "left_on": "2024-01-01"}, "left_on"),
@@ -509,6 +542,7 @@ def test_attendance_that_was_voided_or_cancelled_in_engage_stays_so(
         ({"checked_in_at": "2999-01-01 10:00"}, "checked_in_at", "upcoming"),
         ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "too_early"),
         ({"checked_in_at": "0001-01-01T00:00:00Z"}, "checked_in_at", "too_early"),
+        ({"checked_in_at": "1900-01-01 00:00:00"}, "checked_in_at", "too_early"),
         ({"checked_in_at": "2024-04-01"}, "checked_in_at", "invalid"),
     ],
 )
@@ -595,25 +629,34 @@ def test_a_corrected_campus_time_zone_corrects_events_and_assumed_check_ins(
     assert outcome(run(staff, "events", party)) == ("unchanged", [])
 
 
-def test_assumed_check_ins_follow_an_event_that_an_officer_moves(
+def test_only_assumed_check_ins_follow_an_event_that_an_officer_moves(
     staff: User, campus: Organization
 ) -> None:
+    """A time from the file stays, also when it is exactly the start."""
+    ada = {"source_id": "p-3", "subject": "sub-3", "display_name": "Ada"}
+    run(staff, "people", ada, login_provider=LoginProvider.objects.get())
     run(
         staff,
         "attendance",
         CAME,
-        {**CAME, "person_source_id": "p-2", "checked_in_at": "2024-04-01 18:20"},
+        {**CAME, "person_source_id": "p-2", "checked_in_at": "2024-04-01 18:00"},
+        {**CAME, "person_source_id": "p-3"},
     )
     event = Event.objects.get()
-    earlier = event.starts_at - timedelta(days=1)
+    start, earlier = event.starts_at, event.starts_at - timedelta(days=1)
+    # Staff give the same time in Engage, so it is not assumed any more.
+    registration = Registration.objects.get(user=person("sub-3"))
+    check_in_registration(staff, registration, checked_in_at=start)
+
+    def times() -> list[datetime | None]:
+        """Return when Sara, Tom and Ada came."""
+        came = dict(Attendance.objects.values_list("registration__user", "checked_in_at"))
+        return [came[person(subject).pk] for subject in ("sub-1", "sub-2", "sub-3")]
 
     update_event(staff, event, starts_at=earlier)
-
-    times = Attendance.objects.values_list("registration__user", "checked_in_at")
-    assert dict(times) == {
-        person().pk: earlier,
-        person("sub-2").pk: datetime(2024, 4, 1, 22, 20, tzinfo=UTC),
-    }
+    assert times() == [earlier, start, start]
+    update_event(staff, event, starts_at=start)
+    assert times() == [start, start, start]
 
 
 def test_one_refused_row_does_not_stop_the_others_of_its_event(

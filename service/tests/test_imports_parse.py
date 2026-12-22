@@ -142,11 +142,31 @@ def test_merged_cells_are_refused_on_the_sheet_that_is_read() -> None:
     ]
 
 
+def _saved_in_a_spreadsheet(book: bytes) -> bytes:
+    """Return a workbook without the wish of openpyxl that all formulas are computed again."""
+    return _patched(book, "xl/workbook.xml", b' fullCalcOnLoad="1"', b"")
+
+
 def test_a_formula_gives_its_saved_result_and_never_its_text() -> None:
     unsaved = _book(["id", "name"], ["1", '=HYPERLINK("http://x","y")'])
     saved = _patched(unsaved, SHEET, b"<v></v>", b"<v>42</v>")
 
-    assert _read(saved).rows == [(2, ["1", 42])]
+    assert _read(_saved_in_a_spreadsheet(saved)).rows == [(2, ["1", 42])]
+
+
+@pytest.mark.parametrize("flag", [b"1", b"true"])
+@pytest.mark.parametrize("sheet_is_last", [False, True])
+def test_a_result_that_no_spreadsheet_computed_is_refused(flag: bytes, sheet_is_last: bool) -> None:
+    """A library that cannot compute saves 0, and asks the spreadsheet to compute it later."""
+    book = _patched(_book(["id", "name"], ["1", "=A2"]), SHEET, b"<v></v>", b"<v>0</v>")
+    book = _patched(book, "xl/workbook.xml", b'OnLoad="1"', b'OnLoad="%s"' % flag)
+    source, out = zipfile.ZipFile(io.BytesIO(book)), io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for name in sorted(source.namelist(), key=lambda name: (name == SHEET) == sheet_is_last):
+            target.writestr(name, source.read(name))
+
+    with pytest.raises(ImportFileError, match="formula without a saved result"):
+        _read(out.getvalue())
 
 
 def test_a_formula_without_a_saved_result_is_refused_on_the_sheet_that_is_read() -> None:
@@ -164,7 +184,7 @@ def test_a_formula_without_a_saved_result_is_refused_on_the_sheet_that_is_read()
     assert _read(_book(["id"], ["1"], change=add_elsewhere)).rows == [(2, ["1"])]
     # A spreadsheet marks the result as text, and here that text is empty.
     empty = _patched(unsaved, SHEET, b'<c r="B2">', b'<c r="B2" t="str">')
-    assert _read(empty).rows == [(2, ["1"])]
+    assert _read(_saved_in_a_spreadsheet(empty)).rows == [(2, ["1"])]
 
 
 def test_a_spreadsheet_error_is_not_text() -> None:
@@ -618,10 +638,41 @@ def test_an_event_time_that_cannot_be_right_is_an_error(change: dict[str, Any], 
     ],
 )
 def test_midnight_without_an_offset_is_questioned(cell: Any, is_questioned: bool) -> None:
-    cells = {"title": "2024-04-01 00:00", "starts_at": cell, "ends_at": "2024-04-01 20:00"}
+    # Many events end at midnight, so an end is never questioned.
+    cells = {"title": "2024-04-01 00:00", "starts_at": cell, "ends_at": "2024-04-02 00:00"}
 
     remarks = RowCleaner(ImportKind.EVENTS).remarks(cells)
 
     assert [(e["field"], e["code"]) for e in remarks] == (
         [("starts_at", "midnight")] if is_questioned else []
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [
+        (ImportKind.MEMBERSHIPS, "joined_on"),
+        (ImportKind.MEMBERSHIPS, "left_on"),
+        (ImportKind.EVENTS, "starts_at"),
+        (ImportKind.ATTENDANCE, "checked_in_at"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("day", "is_refused"), [("0001-01-01", True), ("1900-01-01", True), ("1900-01-02", False)]
+)
+def test_a_date_that_stands_for_an_empty_one_is_refused(
+    kind: ImportKind, field: str, day: str, is_refused: bool
+) -> None:
+    """SQL Server writes 1900-01-01 when it has no date, and other systems the year 1."""
+    text = f"{day} 00:00:00" if field.endswith("_at") else day
+    row = {**_sample(kind), "joined_on": day} if field == "left_on" else _sample(kind)
+
+    for cell in (text, datetime.fromisoformat(day)):
+        _, errors = RowCleaner(kind).clean({**row, field: cell})
+
+        messages = [e["message"] for e in errors]
+        assert messages == (
+            ["This date seems to stand for an empty one. Engage takes dates after 1900-01-01."]
+            if is_refused
+            else []
+        )

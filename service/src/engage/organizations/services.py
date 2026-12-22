@@ -1042,14 +1042,13 @@ def _merge_club_memberships(
     """Decide what two memberships in one club become.
 
     Only an import explains why both accounts are in the club, so one of the rows must be
-    imported. The origin cannot say which row is the real one, because someone who leaves or
+    imported. The origin alone cannot say which row is the real one, because someone who leaves or
     joins again keeps it. So what a person did wins, and a file never removes anybody.
 
     Args:
         own: The row of the account that stays.
         other: The row of the account that goes.
-        left_by_choice: Primary keys of the rows whose person left at some time. Such a row is
-            active when they joined again.
+        left_by_choice: Primary keys of the rows whose person left at some time.
 
     Returns:
         The result, or None when the accounts must not be joined.
@@ -1065,15 +1064,18 @@ def _merge_club_memberships(
         left = (
             row.state == Membership.State.LEFT
             and (row.origin != imported or row.pk in left_by_choice)
-            and rival.pk not in left_by_choice
+            # Somebody who joined again in Engage is a member, whenever the other one left.
+            and rival.is_imported_history
         )
         only_listed = rival.origin == imported and rival.is_active and not rival.is_officer
         if (left or row.state == Membership.State.DECLINED) and only_listed:
             return _MergedMembership(row, row.state, None)
-    for row in (own, other):
-        if row.is_active:
-            seat = next((seated for seated in (own, other) if seated.is_officer), None)
-            return _MergedMembership(row, row.state, seat)
+    active = [row for row in (own, other) if row.is_active]
+    if active:
+        # A real membership must not turn into history.
+        source = next((row for row in active if not row.is_imported_history), active[0])
+        seat = next((row for row in active if row.is_officer), None)
+        return _MergedMembership(source, source.state, seat)
     return _MergedMembership(own, own.state, None)
 
 
@@ -1247,9 +1249,11 @@ def join_memberships(
         MembershipConflictError: If both accounts have a membership in one organization and the two
             cannot be merged.
     """
+    # No key lock: a seat change that holds a registration names the club when it commits, and the
+    # registrations are locked after this. Everyone who adds a member takes a lock that waits here.
     organizations = {
         organization.pk: organization
-        for organization in Organization.objects.select_for_update()
+        for organization in Organization.objects.select_for_update(no_key=True)
         .filter(
             pk__in=list(
                 Membership.objects.filter(user=joined).values_list("organization_id", flat=True)
@@ -2598,11 +2602,12 @@ def import_membership(
         return existing, False
     if organization.status == Organization.Status.ARCHIVED:
         raise ValidationError("Archived organizations cannot accept members.")
-    joined_at = (
-        timezone.make_aware(datetime.combine(joined_on, time.min))
-        if joined_on is not None
-        else timezone.now()
-    )
+    joined_at = timezone.now()
+    if joined_on is not None:
+        # Noon stays on the same day when the campus time zone is corrected later by less than 12
+        # hours. A time in the future would say that the person joined in Engage after the import.
+        noon = timezone.make_aware(datetime.combine(joined_on, time(12)))
+        joined_at = min(noon, joined_at)
     membership = Membership.objects.create(
         organization=organization,
         user=user,

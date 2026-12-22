@@ -46,8 +46,9 @@ logger = logging.getLogger("engage.imports")
 _Status = ImportBatch.Status
 # How long one apply job works before it queues the next.
 APPLY_SECONDS = 60.0
-# The next one waits this long. The worker takes several due jobs before it turns to email and
-# grades, and it sends reminders only when nothing is due, so without a wait they would come last.
+# The next one is not due for this long. The worker sends reminders only once nothing is due, and a
+# long import would keep it from them. With nothing due it sleeps for its whole interval, which is
+# 30 seconds unless it was started with another one, so that is the usual pause.
 _PAUSE = timedelta(seconds=5)
 _ROWS_PER_INSERT = 1000
 # Their accounts stay locked until the group is done, so it must be short.
