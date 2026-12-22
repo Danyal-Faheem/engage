@@ -64,6 +64,8 @@ The response is signed as an RS256 JWT with the active tool key, and the key ID 
 
 For production, the LMS must send an `https://` return URL, and `ENGAGE_PUBLIC_BASE_URL` must be the public HTTPS address of Engage. It has no usable default outside `DJANGO_DEBUG`: with it empty, Deep Linking returns 503 and does not build a relative launch URL. `http://testserver`, the development default, is refused by `engage_doctor`, which fails on both an empty value and the placeholder and warns on `http://` outside `DJANGO_DEBUG`. Tutor sets it from `ENGAGE_HOST` and `ENABLE_HTTPS`, and Docker Compose reads it from `.env`.
 
+On Open edX, Deep Linking and grades also need the tool keyset URL on each LTI component. See [Set the tool keyset URL](../install/open-edx-tutor.md#set-the-tool-keyset-url).
+
 The endpoints are `GET /api/v1/deep-links/<id>/`, `GET /api/v1/deep-links/<id>/candidates/` and `POST /api/v1/deep-links/<id>/respond/`. They require a signed-in user who owns the session, and for a course-context session, an active elevated launch.
 
 ### Framed picker (Moodle)

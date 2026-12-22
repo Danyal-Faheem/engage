@@ -74,7 +74,7 @@ During initialization tasks (`do init`), the plugin automatically:
 1. Bootstraps the `engage_app` role on PostgreSQL and applies all Engage Django migrations.
 2. Creates an `Lti1p3Passport` in Open edX with an RSA 2048 keypair.
 3. Registers the Open edX platform and default deployment in Engage's database with container-internal network fallback (`http://lms:8000/...`).
-4. Sets the passport's tool keyset URL to `http://engage:8000/lti/jwks/`, the internal service address, and resets it on every init.
+4. Sets the passport's tool keyset URL to `http://engage:8000/lti/jwks/`, the internal service address, and resets it on every init. Each Engage component in a course needs the same URL for grades and Deep Linking. See [Adding Engage to Your Course](../docs/install/open-edx-tutor.md#adding-engage-to-your-course).
 
 Known issues on a first install:
 - **Missing `engage` database on Docker Desktop.** The `engage-postgres` container can report wrong ownership on its bind-mounted data directory (`data/engage-postgres`) and skip creating the `engage` database. The healthcheck does not detect it. If `tutor local launch` fails or `engage_doctor` reports a missing database, run `tutor local launch` again: the Engage init task creates the database.
