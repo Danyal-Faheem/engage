@@ -203,25 +203,33 @@ From v0.2.0 the project intends to follow SemVer: patch releases for fixes, mino
 ### Standard Upgrade Procedure (Docker Compose)
 
 ```bash
-# 1. Back up database before upgrading
+# 1. Back up the database before upgrading, and check that the file is readable
 docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > engage_pre_upgrade.dump
+chmod 600 engage_pre_upgrade.dump   # it holds personal data
+docker compose exec -T postgres pg_restore --list < engage_pre_upgrade.dump
 
-# 2. Rebuild local image (default compose.yml uses ENGAGE_IMAGE:-engage:local)
+# 2. Check out the new version. If you set ENGAGE_IMAGE in .env, change it to the new image.
+
+# 3. Get the new image: build it, or pull it if ENGAGE_IMAGE names a published image
 docker compose build engage engage-init
-# Or, when using published registry images (for example ENGAGE_IMAGE=ghcr.io/danyal-faheem/engage:<version>):
 # docker compose pull engage engage-init
 
-# 3. Apply schema migrations via the idempotent init runner
+# 4. Apply schema migrations via the idempotent init runner
 #    Before this step, set ENGAGE_PUBLIC_BASE_URL and ENGAGE_SECRETS_KEY in .env (see Environment
 #    Setup). engage-init fails in engage_doctor until both are set.
 docker compose run --rm engage-init
 
-# 4. Recreate the web service and the worker. Expect a short restart while they come back.
+# 5. Recreate the web service and the worker. Expect a short restart while they come back.
 docker compose up -d engage engage-worker
 
-# 5. Verify system health
+# 6. Verify system health
 docker compose exec engage python service/manage.py engage_doctor --strict
 ```
+
+- **If step 4 fails, do not run step 5.** The old web service is still running. Step 5 would stop it, and the new one does not start until init succeeds.
+- If the new release changes the PostgreSQL image, step 4 also replaces the `postgres` container while the old web service is still running. The data volume stays.
+- `engage_doctor --strict` also exits with 1 for warnings, for example when no login provider or LTI tool is enabled. Read its output.
+- If you repeat the upgrade, use another file name in step 1. The command overwrites the first backup.
 
 ### Standard Upgrade Procedure (Tutor)
 
@@ -282,33 +290,50 @@ docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > "engage_bac
 
 ### Database Restoration (`pg_restore`)
 
-To restore on a server where Engage is already installed, load the dump into a new, empty database and then swap the two. The current database stays untouched until the dump has loaded without an error:
+Load the dump into a new, empty database, then swap the two. Your current database stays unchanged, and step 3 keeps it under the name `engage_replaced`. Run the steps one at a time.
 
 ```bash
-# 1. Stop Engage. PostgreSQL keeps running.
+# 1. Stop Engage, both services. PostgreSQL keeps running.
 docker compose stop engage engage-worker
 docker compose up -d postgres
 
-# 2. Load the dump into a new database
-docker compose exec -T postgres createdb -U engage_admin engage_restored
-docker compose exec -T postgres pg_restore -U engage_admin -d engage_restored --exit-on-error < engage_backup.dump
+# 2. Load the dump into a new database. Go on only if the last line is "Dump loaded".
+docker compose exec -T postgres createdb -U engage_admin engage_restored \
+  && docker compose exec -T postgres pg_restore -U engage_admin -d engage_restored --exit-on-error < engage_backup.dump \
+  && echo "Dump loaded"
 
-# 3. Swap the databases
-docker compose exec -T postgres psql -U engage_admin -d postgres \
+# 3. Swap the databases. Either both renames happen or neither.
+docker compose exec -T postgres psql -U engage_admin -d postgres --single-transaction -v ON_ERROR_STOP=1 \
   -c "ALTER DATABASE engage RENAME TO engage_replaced" \
   -c "ALTER DATABASE engage_restored RENAME TO engage"
 
-# 4. Only to go back to the previous release: check out its version and set its image again.
-#    Without this, step 5 migrates the restored database to the new release.
+# 4. Only to go back to the previous release: check out its version and set its image in .env.
+#    If you build the image yourself, run `docker compose build engage engage-init` again.
+#    To go back from v0.3.1 to v0.3.0, also keep PostgreSQL 16.16, as described below.
+#    Without this step, step 5 migrates the restored database to the new release.
 
 # 5. Align the database role and the migrations, then start Engage
 docker compose run --rm engage-init
 docker compose up -d engage engage-worker
 ```
 
-Do not use `pg_restore --clean` on the current database to undo an upgrade. It removes only what the dump contains, so tables that the new release added stay behind and the next upgrade fails on them. When the restored site works, remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`.
+- **If step 2 does not print "Dump loaded", do not run step 3.** The new database is incomplete. `engage-init` still succeeds and `engage_doctor` reports no failure, although rows, keys and indexes are missing. Remove it with `docker compose exec postgres dropdb -U engage_admin engage_restored`, then repeat step 2 with a good file. `pg_restore --list` can succeed on a truncated file, so it does not prove that the file is complete.
+- `database "engage_restored" already exists` in step 2: an earlier attempt left it. Remove it as above and repeat step 2.
+- `database "engage" is being accessed by other users` in step 3: Engage is still running. Nothing was changed. Repeat step 1, then step 3. Do not rely on this error: if only the web service is running, the swap can succeed, and the site then uses the restored database before step 5.
+- `database "engage_replaced" already exists` in step 3: it is left from an earlier restore. Nothing was changed. Remove it if you no longer need it, then repeat step 3.
+- When the restored site works, remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`. Until then, it is your way back.
 
-If restoring onto a brand-new empty Postgres volume (before `engage-init` has created `engage_app`), either create `engage_app` first (for example via `docker compose run --rm engage-init` or `service/scripts/ensure_db_role.py`) or pass `--no-owner --no-acl` to `pg_restore` before running `engage-init`.
+**Going back from v0.3.1 to v0.3.0: keep PostgreSQL 16.16.** The `compose.yml` of v0.3.0 starts PostgreSQL 16.4. Backups that 16.4 makes of a database created on 16.16 cannot be loaded into 16.4 again (`unrecognized parameter "pg_attver"`). Before step 5, create `compose.override.yml` next to `compose.yml`, and delete it when you upgrade again:
+
+```yaml
+services:
+  postgres:
+    image: postgres:16.16-bookworm
+```
+
+**On a new server,** copy the old `.env` first, because another `ENGAGE_SECRETS_KEY` cannot read the stored secrets. Run `docker compose run --rm engage-init`, which creates the `engage_app` role and an empty database. Then follow steps 1 to 5, and restore the [media files](#media--file-assets). Do not load the dump with `--no-owner --no-acl`: `engage-init` and `engage_doctor` then succeed, but the tables belong to `engage_admin`, and the migrations of a later release fail with `must be owner of table`.
+
+Do not use `pg_restore --clean` on the current database to undo an upgrade. It removes only what the dump contains, so tables that the new release added stay behind and the next upgrade fails on them.
 
 ### Backup and Restore with Tutor
 
@@ -320,14 +345,15 @@ To restore, load the dump into a new, empty database and then swap the two. The 
 # 1. Stop Engage. PostgreSQL keeps running.
 tutor local stop engage engage-worker
 
-# 2. Load the dump into a new database
+# 2. Load the dump into a new database. Go on only if the last line is "Dump loaded".
 tutor local dc cp ./engage_pre_upgrade.dump engage-postgres:/tmp/engage.dump
-tutor local exec engage-postgres createdb -U engage_admin engage_restored
-tutor local exec engage-postgres pg_restore -U engage_admin -d engage_restored --exit-on-error /tmp/engage.dump
+tutor local exec engage-postgres createdb -U engage_admin engage_restored \
+  && tutor local exec engage-postgres pg_restore -U engage_admin -d engage_restored --exit-on-error /tmp/engage.dump \
+  && echo "Dump loaded"
 tutor local exec engage-postgres rm /tmp/engage.dump
 
-# 3. Swap the databases
-tutor local exec engage-postgres psql -U engage_admin -d postgres \
+# 3. Swap the databases. Either both renames happen or neither.
+tutor local exec engage-postgres psql -U engage_admin -d postgres --single-transaction -v ON_ERROR_STOP=1 \
   -c "ALTER DATABASE engage RENAME TO engage_replaced" \
   -c "ALTER DATABASE engage_restored RENAME TO engage"
 
@@ -336,6 +362,8 @@ tutor local exec engage-postgres psql -U engage_admin -d postgres \
 pip install /path/to/previous/checkout/tutor-plugin
 install -m 600 ./config.yml.pre_upgrade "$(tutor config printroot)/config.yml"
 tutor config save
+#    To go back from v0.3.1 to v0.3.0, keep PostgreSQL 16.16 (see "Database Restoration" above):
+#    tutor config save --set ENGAGE_POSTGRES_IMAGE=postgres:16.16-bookworm
 
 # 5. Align the database role and the migrations, then start Engage
 tutor local do init --limit=engage
@@ -343,6 +371,7 @@ tutor local start -d
 ```
 
 - Do not use `pg_restore --clean` on the current database to undo an upgrade. It removes only what the dump contains, so tables that the new release added stay behind and the next upgrade fails on them.
+- **If step 2 does not print "Dump loaded", do not run step 3.** Remove the incomplete database with `tutor local exec engage-postgres dropdb -U engage_admin engage_restored` and repeat step 2 with a good file. The error messages of steps 2 and 3 are explained under [Database Restoration](#database-restoration-pg_restore).
 - The dump needs the `engage_app` role. On a new server, install Engage with the old `config.yml` first, so that init creates the role, and then restore.
 - When the restored site works, remove the replaced database with `tutor local exec engage-postgres dropdb -U engage_admin engage_replaced`.
 
@@ -350,7 +379,10 @@ tutor local start -d
 
 Officers can upload a club logo and cover image. The uploads are re-encoded to WebP (PNG if the Pillow build cannot write WebP), so the files are not the originals and carry no EXIF or other metadata. They are referenced from the database, so **back them up with the database dump**; a restored database without its media files shows broken images.
 
-- **Compose:** the `engage-media` named volume, mounted at `/app/media`. Back it up with `docker run --rm -v engage_engage-media:/media -v "$PWD":/backup alpine tar -czf /backup/engage-media.tgz -C /media .`, or with whatever volume backup tool you use. The volume name has the Compose project prefix (`engage_` by default).
+- **Compose:** the `engage-media` named volume, mounted at `/app/media`. The volume name has the Compose project prefix (`engage_` by default).
+  - Back up: `docker run --rm -v engage_engage-media:/data:ro -v "$PWD":/backup alpine tar -czf /backup/engage-media.tgz -C /data .`
+  - Restore, after `engage-init` has created the volume: `docker run --rm -v engage_engage-media:/data -v "$PWD":/backup alpine tar -xzf /backup/engage-media.tgz -C /data`
+  - Do not mount the volume at `/media` in the `alpine` image. If it is still empty, Docker fills it with that image's own `/media` folders and gives it to root, and Engage can no longer save uploads.
 - **Tutor:** the `data/engage-media` directory under the Tutor data root (`tutor config printroot`, then `data/`). Copy it together with the [database dump](#backup-and-restore-with-tutor).
 - **S3 (`ENGAGE_MEDIA_BACKEND=s3`):** back up the bucket's `media/` prefix. Files are public-read by URL, so the bucket policy must allow `s3:GetObject` on that prefix.
 
