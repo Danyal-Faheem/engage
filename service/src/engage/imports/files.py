@@ -14,9 +14,11 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
+from xml.parsers import expat
 
 from django.conf import settings
 from openpyxl import load_workbook
+from openpyxl.xml.constants import SHEET_MAIN_NS
 
 from .models import ImportBatch
 
@@ -27,11 +29,27 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_EXPANDED_BYTES = 50 * 1024 * 1024
 MAX_COLUMNS = 100
 MAX_HEADER_LENGTH = 200
-# The last row that a spreadsheet can have.
+# The last row that a spreadsheet can have, and the most cells in one row.
 _LAST_ROW = 1_048_576
+_LAST_COLUMN = 16_384
+# What a workbook may hold in all its parts. 50 MB can be 12 million empty cells, which take over a
+# gigabyte once they are loaded. A filled cell is two or three elements, so this is about 500,000
+# cells, and at this number no part costs more than about 150 MB.
+_MAX_ELEMENTS = 1_200_000
+# The most attributes that are loaded at the same time: those of one row or one shared text, or of
+# everything around them. An element costs as much as four. 20,000 rows can have three links each.
+_MAX_LOADED = 600_000
+_ELEMENT_COST = 4
+# Expat keeps one tag in memory until it ends. A real one is far shorter.
+_MAX_TAG_BYTES = 1 << 20
+_PIECE_BYTES = 1 << 16
 
 _TOO_LARGE = "This file expands to more than 50 MB. Split it into smaller files."
 _UNREADABLE_XLSX = "This workbook could not be read. Save it again as XLSX or as CSV UTF-8."
+_TOO_COMPLEX = (
+    "This workbook has too many cells or styles. Keep only the sheet and the columns you need, or "
+    "save the sheet as CSV UTF-8."
+)
 _NOT_UTF8 = "This file could not be read as text. Save it as CSV UTF-8 or as XLSX."
 
 
@@ -213,7 +231,9 @@ def _csv_rows(content: bytes) -> Iterator[list[Any]]:
     number = 1
     try:
         for cells in reader:
-            yield list(cells)
+            if len(cells) > _LAST_COLUMN:
+                raise ImportFileError(f"Row {number} has too many cells. Delete the empty ones.")
+            yield cells
             number += 1
     except csv.Error:
         raise ImportFileError(
@@ -221,8 +241,77 @@ def _csv_rows(content: bytes) -> Iterator[list[Any]]:
         ) from None
 
 
-def _check_workbook_size(content: bytes) -> None:
-    """Refuse a workbook that expands past the limit, before anything loads it.
+class _PartGuard:
+    """Counts what is in the parts of a workbook, and refuses one that costs too much to load.
+
+    openpyxl loads the rows and the shared texts one by one, and everything else whole. A part with
+    a document type is refused, because a workbook has none and entities are declared there.
+    """
+
+    # The elements that are loaded one by one, and how deep they are.
+    _RECORDS = {f"{SHEET_MAIN_NS}}}row": 3, f"{SHEET_MAIN_NS}}}si": 2}
+
+    def __init__(self) -> None:
+        """Start counting for one workbook."""
+        self._elements = 0
+        self.start_part()
+
+    def start_part(self) -> None:
+        """Start reading the next part."""
+        self._fed = 0
+        self._depth = self._record_depth = 0
+        self._in_record = self._around = 0
+        self._parser = expat.ParserCreate(namespace_separator="}")
+        self._parser.StartElementHandler = self._start
+        self._parser.EndElementHandler = self._end
+        self._parser.StartDoctypeDeclHandler = self._refuse_document_type
+
+    def feed(self, piece: bytes, *, last: bool = False) -> None:
+        """Read the next bytes of the part.
+
+        Args:
+            piece: The bytes.
+            last: Whether the part ends here.
+
+        Raises:
+            ImportFileError: If the part is not valid XML or holds too much.
+        """
+        try:
+            self._parser.Parse(piece, last)
+        except expat.ExpatError:
+            raise ImportFileError(_UNREADABLE_XLSX) from None
+        self._fed += len(piece)
+        if self._fed - self._parser.CurrentByteIndex > _MAX_TAG_BYTES:
+            raise ImportFileError(_TOO_COMPLEX)
+
+    def _start(self, name: str, attributes: dict[str, str]) -> None:
+        """Count an element."""
+        self._elements += 1
+        self._depth += 1
+        cost = _ELEMENT_COST + len(attributes)
+        if self._record_depth:
+            self._in_record += cost
+        elif self._RECORDS.get(name) == self._depth:
+            self._record_depth = self._depth
+            self._in_record = cost
+        else:
+            self._around += cost
+        if self._elements > _MAX_ELEMENTS or max(self._in_record, self._around) > _MAX_LOADED:
+            raise ImportFileError(_TOO_COMPLEX)
+
+    def _end(self, name: str) -> None:
+        """Leave an element."""
+        if self._depth == self._record_depth:
+            self._record_depth = 0
+        self._depth -= 1
+
+    def _refuse_document_type(self, *args: object) -> None:
+        """Refuse a part that declares a document type."""
+        raise ImportFileError(_UNREADABLE_XLSX)
+
+
+def _check_workbook(content: bytes) -> None:
+    """Refuse a workbook that costs too much to load, before openpyxl loads it.
 
     The sizes in a zip directory are written by whoever made the file, and reading a member whole
     expands all of it whatever the directory says. So each member is expanded here in small pieces
@@ -232,9 +321,11 @@ def _check_workbook_size(content: bytes) -> None:
         content: The uploaded file.
 
     Raises:
-        ImportFileError: If the workbook is too large or a size in its directory is false.
+        ImportFileError: If the workbook is over a limit, is damaged, or a size in its directory is
+            false.
     """
     total = 0
+    guard = _PartGuard()
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         members = archive.infolist()
         if sum(member.file_size for member in members) > MAX_EXPANDED_BYTES:
@@ -245,11 +336,17 @@ def _check_workbook_size(content: bytes) -> None:
             declared = member.file_size
             member.file_size = MAX_EXPANDED_BYTES + 1  # Reading stops at this size.
             expanded = 0
+            is_xml = member.filename.lower().endswith((".xml", ".rels", ".vml"))
+            guard.start_part()
             with archive.open(member) as stream:
-                while piece := stream.read(1 << 16):
+                while piece := stream.read(_PIECE_BYTES):
                     expanded += len(piece)
                     if total + expanded > MAX_EXPANDED_BYTES:
                         raise ImportFileError(_TOO_LARGE)
+                    if is_xml:
+                        guard.feed(piece)
+            if is_xml:
+                guard.feed(b"", last=True)
             if expanded != declared:
                 raise ImportFileError(_UNREADABLE_XLSX)
             total += expanded
@@ -271,7 +368,7 @@ def _xlsx_rows(content: bytes) -> Iterator[list[Any]]:
         ImportFileError: If the workbook is too large or cannot be read.
     """
     try:
-        _check_workbook_size(content)
+        _check_workbook(content)
         # A warning can quote the value of a cell, and warnings reach the log.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

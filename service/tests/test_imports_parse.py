@@ -175,6 +175,7 @@ def test_a_csv_renamed_to_xlsx_is_read_as_the_csv_it_is() -> None:
         (b"id,Name,name\n1,a,b\n", "Columns 2 and 3"),
         (b",".join([b"c%d" % n for n in range(101)]) + b"\n" + b"1," * 100 + b"1\n", "100 columns"),
         (b"PK\x03\x04 not really a zip", "could not be read"),
+        (b"id,name\n1,2\n" + b"," * 20_000, "Row 3 has too many cells"),
     ],
     ids=[
         "cp1252",
@@ -189,6 +190,7 @@ def test_a_csv_renamed_to_xlsx_is_read_as_the_csv_it_is() -> None:
         "same-header",
         "too-many-columns",
         "broken-zip",
+        "too-many-cells",
     ],
 )
 def test_a_file_that_cannot_be_used_is_refused_with_a_reason(content: bytes, message: str) -> None:
@@ -279,19 +281,73 @@ def _with_entities(book: bytes, part: str) -> bytes:
     return _patched(book, part, root, _ENTITIES + root)
 
 
-def test_xml_entities_in_the_styles_are_never_filled_in() -> None:
-    """openpyxl reads the styles with lxml, which stops at the bomb and leaves the file unread."""
-
-    def styled(entity: bytes) -> bytes:
-        named = b'<numFmts count="1"><numFmt numFmtId="200" formatCode="%s"/></numFmts><fonts'
-        book = _patched(_book(["id"], ["1"]), "xl/styles.xml", b"<fonts", named % entity)
-        return _with_entities(book, "xl/styles.xml")
-
-    for entity in (b"&e9;", b"&file;"):
+def test_a_part_that_declares_a_document_type_is_refused_even_when_nothing_uses_it() -> None:
+    """No workbook has one, and the parsers do not all treat it the same."""
+    for part in (SHEET, "xl/styles.xml", "xl/_rels/workbook.xml.rels"):
+        root = {SHEET: b"<worksheet", "xl/styles.xml": b"<styleSheet"}.get(part, b"<Relationships")
+        content = _patched(_book(["id"], ["1"]), part, root, _ENTITIES + root)
         with pytest.raises(ImportFileError, match="could not be read"):
-            _read(styled(entity))
-    text = _patched(_book(["id"], ["1"]), "xl/styles.xml", b"<fonts", b"<x>&file;</x><fonts")
-    assert _read(_with_entities(text, "xl/styles.xml")).rows == [(2, ["1"])]
+            _read(content)
+
+
+_RELATIONS = "xl/_rels/workbook.xml.rels"
+
+
+@pytest.mark.parametrize(
+    ("part", "end", "body"),
+    [
+        (SHEET, b"</sheetData>", b"<row>" + b"<c/>" * 150_001 + b"</row>"),
+        (SHEET, b"</sheetData>", (b"<row>" + b"<c/>" * 1_000 + b"</row>") * 1_200),
+        (SHEET, b"</sheetData>", b"<row/>" * 1_200_000),
+        (SHEET, b"</sheetData>", b"<x/>" * 150_001),
+        (SHEET, b"</sheetData>", b"<row a='" + b"x" * 2_000_000 + b"'/>"),
+        ("xl/sharedStrings.xml", b"</sst>", b"<si/>" * 1_200_000),
+        ("xl/sharedStrings.xml", b"</sst>", b"<si>" + b"<r/>" * 150_001 + b"</si>"),
+        ("xl/styles.xml", b"</cellXfs>", b"<xf/>" * 150_001),
+        (_RELATIONS, b"</Relationships>", b'<Relationship Id="a" Type="b"/>' * 100_001),
+    ],
+    ids=[
+        "one-wide-row",
+        "wide-rows",
+        "empty-rows",
+        "beside-the-rows",
+        "one-long-tag",
+        "shared-texts",
+        "one-shared-text",
+        "styles",
+        "relationships",
+    ],
+)
+def test_a_small_workbook_that_would_fill_the_memory_is_refused_early(
+    part: str, end: bytes, body: bytes
+) -> None:
+    """12 million empty cells fit in 50 KB, and loading them takes more than a gigabyte."""
+    content = _patched(_shared_string_book(b"1"), part, end, body + end)
+
+    assert len(content) < 100_000
+    with pytest.raises(ImportFileError, match="too many cells or styles"):
+        _read(content)
+
+
+def test_a_full_sheet_with_three_links_in_every_row_is_read() -> None:
+    """Spreadsheets make a link of every address, and each one is an element and a relationship."""
+    book = _patched(
+        _book(["id"], ["1"]),
+        SHEET,
+        b"</worksheet>",
+        b"""<hyperlinks>%s</hyperlinks>
+        </worksheet>"""
+        % (b'<hyperlink ref="C2" xmlns:r="urn:r" r:id="rId1"/>' * 60_000),
+    )
+    out = io.BytesIO(book)
+    link = b'<Relationship Id="rId1" Type="link" Target="https://a.example" TargetMode="External"/>'
+    with zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            b"<Relationships>%s</Relationships>" % (link * 60_000),
+        )
+
+    assert _read(out.getvalue()).rows == [(2, ["1"])]
 
 
 def test_a_cell_far_below_and_beside_the_table_is_left_out() -> None:
