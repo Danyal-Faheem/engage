@@ -31,6 +31,11 @@ _KEPT = "This was changed in Engage, so the file does not change it."
 _NOT_FROM_A_FILE = (
     "Engage has a value here that did not come from a file, so the file does not change it."
 )
+# An event is wrong with a time from one place and a time or zone from another.
+_SCHEDULE = (*_EVENT_TIMES, "timezone")
+_SCHEDULE_KEPT = (
+    "The start, the end or the time zone was changed in Engage, so the file changes none of them."
+)
 
 
 @dataclass(frozen=True)
@@ -110,9 +115,9 @@ def _compare(
     """Find what a file changes on a record that was imported before.
 
     A field changes only when the file has a new value and nobody edited the field since the last
-    import. A field that no import has written counts as edited unless it still has the default. A
-    null means that an erasure removed the value. No import writes over a stored one, and one in
-    the row is not written.
+    import. The start, end and time zone of an event count as one field. A field that no import has
+    written counts as edited unless it still has the default. A null means that an erasure removed
+    the value. No import writes over a stored one, and one in the row is not written.
 
     Args:
         record: What the last import wrote.
@@ -127,17 +132,26 @@ def _compare(
         return {}, Outcome(ImportRow.Action.SKIP, notes=[deleted])
     changes: dict[str, Any] = {}
     kept: list[dict[str, str]] = []
-    for name, value in fields.items():
+    previous, live = {}, {}
+    for name in fields:
         if name in record.imported_values:
-            previous = record.imported_values[name]
+            previous[name] = record.imported_values[name]
         else:
             model_field: Any = target._meta.get_field(name)
-            previous = stored_value(model_field.get_default())
-        live = stored_value(getattr(target, name))
-        if value is None or value in (previous, live):
+            previous[name] = stored_value(model_field.get_default())
+        live[name] = stored_value(getattr(target, name))
+    edited = {name for name in fields if live[name] != previous[name]}
+    if edited.intersection(_SCHEDULE):
+        edited.update(_SCHEDULE)
+    for name, value in fields.items():
+        if value is None or value in (previous[name], live[name]):
             continue
-        if live == previous:
+        if name not in edited:
             changes[name] = value
+        elif name in _SCHEDULE:
+            note = error("", "kept", _SCHEDULE_KEPT)
+            if note not in kept:
+                kept.append(note)
         else:
             was_imported = name in record.imported_values
             kept.append(error(name, "kept", _KEPT if was_imported else _NOT_FROM_A_FILE))

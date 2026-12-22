@@ -372,6 +372,35 @@ def test_importing_events_again_changes_only_what_nobody_edited(staff: User) -> 
     assert first.calendar_sequence == calendar_sequence + 1
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"starts_at": datetime(2024, 4, 1, 22, 30, tzinfo=UTC)},
+        {"ends_at": datetime(2024, 4, 1, 23, tzinfo=UTC)},
+        {"timezone": "America/Chicago"},
+    ],
+)
+def test_start_end_and_time_zone_of_an_edited_event_change_together_or_not_at_all(
+    staff: User, edit: dict[str, Any]
+) -> None:
+    """One new time beside two old ones can put an event hours away, or make it days long."""
+    run(staff, "clubs", CLUB)
+    run(staff, "events", EVENT)
+    update_event(staff, Event.objects.get(), **edit)
+    schedule = Event.objects.values_list("starts_at", "ends_at", "timezone")
+    edited = schedule.get()
+    # The file has the same times as before, so there is nothing to say.
+    assert outcome(run(staff, "events", EVENT)) == ("unchanged", [])
+
+    moved = {**EVENT, "timezone": "Asia/Karachi", "title": "New title"}
+    batch = run(staff, "events", moved)
+
+    assert outcome(batch) == ("update", [("", "kept")])
+    assert "start, the end or the time zone" in batch.rows.get().errors[0]["message"]
+    assert schedule.get() == edited
+    assert Event.objects.get().title == "New title"
+
+
 def test_a_remark_about_a_cell_stays_after_an_event_was_updated(staff: User) -> None:
     run(staff, "clubs", CLUB)
     event = {**EVENT, "starts_at": "2024-04-01 00:00:00"}

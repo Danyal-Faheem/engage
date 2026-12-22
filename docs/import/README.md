@@ -141,7 +141,7 @@ If people sign in through the login provider and also open Engage from the LMS, 
 ## Import a file again
 
 - **After you correct the campus time zone** (`ENGAGE_TIME_ZONE`), import the file of events again. The events move, and so do the check-ins that had no time in the file. A check-in with a time keeps it.
-- **Clubs and events** change only where the file has a new value and nobody edited the field in Engage since the last import. A club or event that was deleted in Engage does not come back.
+- **Clubs and events** change only where the file has a new value and nobody edited the field in Engage since the last import. The start, end and time zone of an event count as one field. A club or event that was deleted in Engage does not come back.
 - **People:** a later file never changes a person's name or sign-in ID. A person whose sign-in ID changed is an error.
 - **Memberships and attendance** are only ever added. An existing membership stays as it is, whatever its state.
 - **A row that is no longer in the file** changes nothing. An import deletes nothing.
