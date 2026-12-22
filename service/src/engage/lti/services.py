@@ -21,6 +21,7 @@ from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -36,6 +37,7 @@ from engage.http_guard import (
     url_is_under_site,
 )
 from engage.identity.models import LoginProvider
+from engage.imports.models import ImportBatch, ImportedPerson
 
 from .models import (
     DeepLinkSession,
@@ -1896,6 +1898,22 @@ def same_issuer_registrations(registration: LTIRegistration) -> list[LTIRegistra
     return [other for other in others if registration_supersede_key(other) == target_key]
 
 
+def _move_imported_people(old: LTIRegistration, new: LTIRegistration) -> None:
+    """Point imports and the people they brought in at the registration that replaces theirs.
+
+    A person whose identifier one source already has at the new registration stays where they are.
+
+    Args:
+        old: The registration that is superseded.
+        new: The registration that replaces it.
+    """
+    known = ImportedPerson.objects.filter(
+        lti_registration=new, source_key=OuterRef("source_key"), subject=OuterRef("subject")
+    )
+    ImportedPerson.objects.filter(~Exists(known), lti_registration=old).update(lti_registration=new)
+    ImportBatch.objects.filter(lti_registration=old).update(lti_registration=new)
+
+
 def approve_registration(
     registration: LTIRegistration,
     *,
@@ -1914,7 +1932,8 @@ def approve_registration(
         approved_by: The staff user approving it.
         supersede_same_issuer: When True, disable other registrations for the same normalized
             issuer site and move their login provider (if compatible and unset), connectors,
-            and non-conflicting LTI identities to this registration.
+            imports with the people in them, and non-conflicting LTI identities to this
+            registration.
         nrps_auto_mirror: Optional override for ``nrps_auto_mirror`` set from the approval
             confirmation form. ``None`` preserves the registration's existing value.
 
@@ -1935,6 +1954,12 @@ def approve_registration(
         if supersede_same_issuer:
             candidates = same_issuer_registrations(registration)
             lock_ids = sorted({registration.pk, *(c.pk for c in candidates)})
+            # An import holds its batch while it adds people to a registration, so take these first.
+            list(
+                ImportBatch.objects.select_for_update(no_key=True)
+                .filter(lti_registration__in=lock_ids)
+                .order_by("pk")
+            )
             locked_rows = list(
                 LTIRegistration.objects.select_for_update(of=("self",))
                 .select_related("login_provider")
@@ -1979,6 +2004,7 @@ def approve_registration(
                 ):
                     conn.registration = locked
                     conn.save(update_fields=["registration", "updated_at"])
+                _move_imported_people(old, locked)
                 existing_subjects = set(
                     LTIIdentity.objects.filter(registration=locked).values_list(
                         "subject", flat=True

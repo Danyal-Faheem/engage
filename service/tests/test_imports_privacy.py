@@ -29,6 +29,7 @@ from engage.imports.models import (
 )
 from engage.imports.services import apply_batch
 from engage.lti.models import LTIIdentity, LTIRegistration
+from engage.lti.services import approve_registration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import create_organization
 from imports_support import apply, check, run
@@ -306,6 +307,47 @@ def test_an_erasure_that_nobody_asked_for_leaves_no_key(
     assert run(staff, "people", ROW, login_provider=provider).counts["create"] == 1
 
 
+def test_a_platform_that_is_registered_again_keeps_its_imported_people(
+    staff: User, registration: LTIRegistration
+) -> None:
+    run(staff, "clubs", {"source_id": "c-1", "name": "Chess"})
+    gone = {**ROW, "source_id": "p-2", "subject": "sub-2"}
+    run(staff, "people", ROW, gone, lti_registration=registration)
+    erase_user(LTIIdentity.objects.get(subject="sub-2").user)
+    waiting = check(staff, "people", ROW, lti_registration=registration)
+    new = _registration("second", enabled=False)
+
+    assert approve_registration(new, approved_by=staff, supersede_same_issuer=True)
+
+    assert apply(staff, waiting).counts["unchanged"] == 1
+    person = ImportedPerson.objects.get()
+    user = LTIIdentity.objects.get().user
+    assert (person.lti_registration, LTIIdentity.objects.get().registration) == (new, new)
+    joined = {"club_source_id": "c-1", "person_source_id": "p-1"}
+    assert run(staff, "memberships", joined).counts["create"] == 1
+    assert Membership.objects.get().user == user
+    assert _refused(run(staff, "people", gone, lti_registration=new))
+
+    erase_user(user)
+    assert not ImportedPerson.objects.exists()
+    assert not ImportRow.objects.exclude(values={}).filter(batch__kind="people").exists()
+
+
+def test_a_person_who_is_at_both_registrations_does_not_stop_the_approval(
+    staff: User, registration: LTIRegistration
+) -> None:
+    run(staff, "people", ROW, lti_registration=registration)
+    new = _registration("second", enabled=False)
+    run(staff, "people", {**ROW, "source_id": "p-9"}, lti_registration=new)
+
+    assert approve_registration(new, approved_by=staff, supersede_same_issuer=True)
+
+    assert dict(ImportedPerson.objects.values_list("source_id", "lti_registration")) == {
+        "p-1": registration.pk,
+        "p-9": new.pk,
+    }
+
+
 _race_guarantee = pytest.mark.skipif(
     connection.vendor != "postgresql",
     reason="needs two connections at the same time, so PostgreSQL only",
@@ -369,3 +411,29 @@ def test_an_import_waits_for_an_erasure_that_is_still_running_before_it_reads_th
 
     assert isinstance(refused, ErasedPersonError)
     assert User.objects.get().deleted_at is not None
+
+
+@_race_guarantee
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("attempt", range(6))
+def test_an_import_racing_the_approval_of_a_new_registration_ends_at_the_new_one(
+    staff: User,
+    registration: LTIRegistration,
+    race: Callable[..., list[BaseException | None]],
+    attempt: int,
+) -> None:
+    rows = ({**ROW, "source_id": f"p-{n}", "subject": f"sub-{n}"} for n in range(20))
+    batch = apply_batch(staff, check(staff, "people", *rows, lti_registration=registration))
+    payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
+    new = _registration("second", enabled=False)
+
+    def approve() -> None:
+        time.sleep(attempt * 0.02)
+        approve_registration(new, approved_by=staff, supersede_same_issuer=True)
+
+    assert race(lambda: run_apply(payload), approve) == [None, None]
+
+    assert ImportedPerson.objects.filter(lti_registration=new).count() == 20
+    assert LTIIdentity.objects.filter(registration=new).count() == 20
+    batch.refresh_from_db()
+    assert (batch.status, batch.counts["create"]) == ("applied", 20)
