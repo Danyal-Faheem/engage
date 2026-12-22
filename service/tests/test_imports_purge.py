@@ -31,6 +31,7 @@ from engage.imports.models import (
 )
 from engage.imports.purge import purge_unclaimed_accounts
 from engage.imports.services import apply_batch, create_batch, set_mapping
+from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
 from engage.organizations.models import Membership, Organization
@@ -231,9 +232,14 @@ def _imported(staff: User, provider: LoginProvider, **ago: Any) -> User:
     return ProviderAccount.objects.get(external_user_id="sub-1").user
 
 
+# Webhooks are queued after a commit, so this needs real transactions.
+@pytest.mark.django_db(transaction=True)
 def test_an_account_that_nobody_used_is_erased_after_the_set_time(
     staff: User, provider: LoginProvider, caplog: pytest.LogCaptureFixture
 ) -> None:
+    WebhookEndpoint.objects.create(
+        name="Campus", url="https://hooks.example.edu/engage", events=list(WebhookEventType.values)
+    )
     user = _imported(staff, provider, days=399, hours=23)
     club = Organization.objects.create(slug="chess", name="Chess")
     Membership.objects.create(organization=club, user=user, role="officer", state="active")

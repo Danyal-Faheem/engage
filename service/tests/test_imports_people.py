@@ -25,6 +25,7 @@ from engage.identity.models import (
 )
 from engage.identity.services import create_imported_account, resolve_provider_user
 from engage.imports.models import ImportBatch, ImportedPerson, ImportRow
+from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.lti.models import LTIIdentity, LTIRegistration
 from imports_support import NOTHING, apply, check, outcome, run, sent
 
@@ -86,9 +87,14 @@ def _row(user: User) -> dict[str, Any]:
     return values
 
 
+# Webhooks are queued after a commit, so this needs real transactions.
+@pytest.mark.django_db(transaction=True)
 def test_a_person_gets_an_account_without_an_address_a_password_or_rights(
     staff: User, provider: LoginProvider
 ) -> None:
+    WebhookEndpoint.objects.create(
+        name="Campus", url="https://hooks.example.edu/engage", events=list(WebhookEventType.values)
+    )
     batch = run(
         staff,
         "people",
