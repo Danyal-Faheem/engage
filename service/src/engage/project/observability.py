@@ -21,8 +21,17 @@ _SENSITIVE_KEY_PART = (
 )
 
 _SCRUB_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?i)(Authorization\s*:\s*Bearer\s+)[^\s\"',;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(Authorization\s*:\s*[a-z][\w-]*\s+)[^\s\"',;]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1[REDACTED]"),
+    # "JWT" and "Basic" are also ordinary words, so what follows must look like a credential: a
+    # digit, a "=" or a capital inside the word.
+    (
+        re.compile(
+            r"\b((?i:JWT|Basic)\s+)(?=[A-Za-z0-9._~+/=-]*(?:[0-9=]|[a-z][A-Z]))"
+            r"[A-Za-z0-9._~+/=-]{8,}"
+        ),
+        r"\1[REDACTED]",
+    ),
     (
         re.compile(
             rf"(?i)({_SENSITIVE_KEY_PART}|\bcode)(\s*=\s*)(?:\"[^\"]*\"|'[^']*'|[^&\s\"',;]+)"

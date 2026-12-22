@@ -1554,6 +1554,39 @@ def test_scrub_sensitive_text_prefixed_keys_and_spaced_json_and_sentry_exception
         assert secret not in dumped
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Basic xyz-0042",
+        "Authorization: Basic Y2M6cy0wMDQy",
+        "Authorization: JWT eyJhbGci.0042.sig",
+        "Authorization: Token 0042",
+        "Authorization: Bearer abc-0042",
+        "{'Authorization': 'JWT eyJhbGci.0042.sig'}",
+        "ValueError: Invalid header value b'JWT eyJhbGci.0042.sig\\r\\n'",
+        "ValueError: Invalid header value b'Basic Y2M6cy0042=='",
+        "retry with JWT eyJhbGci.0042.sig",
+    ],
+)
+def test_scrub_sensitive_text_covers_every_authorization_scheme(text: str) -> None:
+    """Credentials after JWT, Basic or an unknown scheme are redacted like bearer tokens."""
+    assert "0042" not in scrub_sensitive_text(text)
+    assert "xyz" not in scrub_sensitive_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "JWT verification failed, falling back to API: expired",
+        "Basic authentication required",
+        "Missing required JWT parameter.",
+    ],
+)
+def test_scrub_sensitive_text_keeps_plain_words_after_a_scheme_name(text: str) -> None:
+    """JWT and Basic are also ordinary words in log lines."""
+    assert scrub_sensitive_text(text) == text
+
+
 @pytest.mark.django_db
 def test_metrics_merges_empty_and_unknown_sync_error_codes(client: Client) -> None:
     connector = Connector.objects.create(
