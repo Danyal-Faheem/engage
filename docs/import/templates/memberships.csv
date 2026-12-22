@@ -1,0 +1,6 @@
+club_source_id,person_source_id,role,officer_title,position,term,joined_on,left_on
+club-101,S-0001,officer,President,,,2023-09-04,
+club-101,S-0002,member,,,,2023-09-11,
+club-101,S-0003,,,,,2022-09-05,2024-05-31
+club-102,S-0002,member,,,,2024-01-22,
+club-102,S-0004,,,,,,

@@ -77,6 +77,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 ### For staff and IT
 
 - **Approve clubs, renewals and events.** Staff review club applications and renewals, with a renewal grace period, and review events when approval is on. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
+- **Bring history from another system.** Staff import clubs, people, memberships, officers, past events and attendance from CSV or XLSX files, and review every row before anything is written. People are in their clubs before they ever sign in, and get no message until they do. See [Imports](docs/features/imports.md).
 - **Read campus reports.** Reports are built from daily rollups, and the campus breakdown by club hides counts from 1 to 4. Attendance can be exported as CSV.
 
   ![Staff reports page on a 1280-pixel screen in the light theme, full page, showing campus activity by day, events by category and clubs by check-ins](docs/images/reports-1280-light.png)
@@ -289,6 +290,8 @@ The full command list and the fake LMS harness are in [docs/development.md](docs
 | [Reports and exports](docs/features/reports-and-exports.md) | Reports and CSV exports |
 | [Calendar feeds](docs/features/calendar-feeds.md) | Personal and public calendar feeds |
 | [Clubs and officers](docs/features/clubs-and-officers.md) | Officer positions, appointments and who may make them |
+| [Imports](docs/features/imports.md) | Bringing clubs, people and history from another system |
+| [Import files](docs/import/README.md) | The columns of each file, sign-in IDs and templates |
 | [Changelog](CHANGELOG.md) | What changed in each release, and the upgrade steps |
 | [Operations](docs/operations.md) | Health checks, upgrades, backups, retention and course data |
 | [Development](docs/development.md) | Test commands, tooling and the fake LMS harness |

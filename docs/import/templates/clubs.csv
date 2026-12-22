@@ -1,0 +1,4 @@
+source_id,name,slug,category,description,membership_policy,visibility,status,contact_email,website_url
+club-101,Chess Club,chess-club,social_community,"Casual games every Tuesday, and a tournament each term.",open,listed,active,chess@example.edu,https://chess.example.edu
+club-102,Robotics Society,robotics-society,engineering_tech,We build one robot a year.,approval,listed,active,robotics@example.edu,
+club-103,Film Circle,film-circle,arts_media,,,,inactive,,
