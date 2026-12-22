@@ -279,6 +279,13 @@ describe("the steps of an import", () => {
     expect(screen.queryByText("Imported")).toBeNull();
   });
 
+  it("sends staff from the people to the memberships", async () => {
+    open({ kind: "people", status: "applied", counts: { create: 3, written: 3 } });
+
+    expect(await screen.findByText("3 created")).toBeVisible();
+    expect(screen.getByText(/^Next, import the memberships/)).toBeVisible();
+  });
+
   it("says how far a running import is", async () => {
     open({ status: "applying", counts: { create: 20000, written: 7300 } });
 

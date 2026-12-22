@@ -36,7 +36,7 @@ Engage deletes the rows of old imports. Their page then has only the counts, and
 
 ## What people see
 
-- **Imported people have an account at once.** They are in the member lists of their clubs before they ever sign in. Managers of a club see who has not signed in yet.
+- **Imported people have an account at once.** Once the memberships are imported too, they are in the member lists of their clubs, before they ever sign in. Managers of a club see who has not signed in yet.
 - **They get nothing until they sign in.** No notice, email or push goes to them. An import sends nothing to anyone else either, and it sends no webhook and no grade.
 - **At the first sign-in** they find their clubs and history. Their name and email address then come from the sign-in and replace the name from the file.
 - **On the involvement record,** imported clubs and events are listed apart, as "Imported from" and the name of the other system. They are not shown as check-ins that Engage verified. Someone who left an imported club and joins it again in Engage is a member like any other from that day.

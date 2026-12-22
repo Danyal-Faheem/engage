@@ -88,7 +88,7 @@ test.describe("imports", () => {
     await importFile(
       page,
       "people",
-      "This creates 3 accounts. Clubs show these people as members at once, and people who can see a club's member list will see their names.",
+      "This creates 3 accounts. These people appear in clubs when you import the memberships.",
     );
     await importFile(page, "memberships", "1 officer seat waits for your approval afterwards.");
 

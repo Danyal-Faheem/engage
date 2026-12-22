@@ -501,7 +501,9 @@ const StageBody: React.FC<StageBodyProps> = ({
           >
             {errors > 0
               ? `Correct the ${pluralize(errors, "row")} with an error in your file and upload it again.`
-              : "Go on with the next file, or check the result in the clubs."}
+              : batch.kind === "people"
+                ? "Next, import the memberships. These people appear in clubs after that."
+                : "Go on with the next file, or check the result in the clubs."}
             {tone === "warning" && ' The other rows then say "No change".'}
           </Alert>
           <div className="flex flex-wrap items-start gap-2">

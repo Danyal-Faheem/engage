@@ -275,10 +275,8 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   } else if (batch.kind === "people") {
     lines.push(
       `This ${changes("account")}. ${
-        created === 1
-          ? "Clubs show this person as a member at once, and people who can see a club's member list will see their name."
-          : "Clubs show these people as members at once, and people who can see a club's member list will see their names."
-      }`,
+        created + updated === 1 ? "This person appears" : "These people appear"
+      } in clubs when you import the memberships.`,
     );
   } else if (batch.kind === "memberships") {
     lines.push(

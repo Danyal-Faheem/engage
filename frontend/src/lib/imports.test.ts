@@ -81,14 +81,14 @@ describe("the result of an import", () => {
 });
 
 describe("applyConsequences", () => {
-  it("says who sees imported people, for one person and for many", () => {
+  it("says that people are in no club yet, for one person and for many", () => {
     expect(applyConsequences({ kind: "people", counts: { create: 120 } })).toEqual([
-      "This creates 120 accounts. Clubs show these people as members at once, and people who can see a club's member list will see their names.",
+      "This creates 120 accounts. These people appear in clubs when you import the memberships.",
       "Nobody gets a message.",
       "An import cannot be undone.",
     ]);
     expect(applyConsequences({ kind: "people", counts: { create: 1 } })[0]).toBe(
-      "This creates 1 account. Clubs show this person as a member at once, and people who can see a club's member list will see their name.",
+      "This creates 1 account. This person appears in clubs when you import the memberships.",
     );
   });
 
