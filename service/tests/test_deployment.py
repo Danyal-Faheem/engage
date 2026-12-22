@@ -919,16 +919,56 @@ def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
         assert env_vars["ENGAGE_CACHE_URL"] == "${ENGAGE_CACHE_URL:-}"
 
 
-def test_compose_passes_the_club_and_event_policies_to_the_web_service() -> None:
-    """Each policy must reach the web service with the same default as the settings module."""
-    yaml = pytest.importorskip("yaml")
-    repo_root = Path(__file__).resolve().parents[2]
-    compose = yaml.safe_load((repo_root / "compose.yml").read_text("utf-8"))
+# Settings that engage-init may lack, because no value of theirs stops Engage at start-up.
+_COMPOSE_NOT_IN_INIT = {
+    "ENGAGE_BRAND_LOGO_URL",
+    "ENGAGE_BRAND_NAME",
+    "ENGAGE_BRAND_PRIMARY_COLOR",
+    "ENGAGE_LINK_PREVIEWS",
+    "ENGAGE_METRICS_TOKEN",
+    "ENGAGE_MOODLE_LEARNER_ROLES",
+    "ENGAGE_MOODLE_STAFF_ROLES",
+    "ENGAGE_PUBLIC_CALENDAR",
+    "ENGAGE_THEME_PRESET",
+    "ENGAGE_VAPID_PRIVATE_KEY",
+    "ENGAGE_VAPID_PUBLIC_KEY",
+    "ENGAGE_VAPID_SUBJECT",
+    "ENGAGE_WORKER_INTERVAL",
+    "GUNICORN_TIMEOUT",
+    "GUNICORN_WORKERS",
+    "LTI_FRAME_ANCESTORS",
+}
 
-    env_vars = compose["services"]["engage"]["environment"]
-    assert env_vars["ENGAGE_OFFICER_APPOINTMENTS"] == "${ENGAGE_OFFICER_APPOINTMENTS:-staff}"
-    assert env_vars["ENGAGE_CLUB_APPLICATIONS"] == "${ENGAGE_CLUB_APPLICATIONS:-open}"
-    assert env_vars["ENGAGE_EVENT_APPROVAL"] == "${ENGAGE_EVENT_APPROVAL:-none}"
+
+def test_compose_init_reads_every_setting_that_can_stop_the_start() -> None:
+    """A bad value must stop an upgrade in engage-init, not later in the new web service.
+
+    A setting that this test names is new to engage or engage-worker. Pass it to engage-init too, or
+    add it to the list when no value of it raises an error in the settings module.
+    """
+    yaml = pytest.importorskip("yaml")
+    services = yaml.safe_load((_REPO_ROOT / "compose.yml").read_text("utf-8"))["services"]
+    passed = {name: set(services[name]["environment"]) for name in _COMPOSE_ENGAGE_SERVICES}
+
+    missing = (passed["engage"] | passed["engage-worker"]) - passed["engage-init"]
+
+    assert missing == _COMPOSE_NOT_IN_INIT
+    probe = _run_with_settings(
+        _ALL_SETTINGS_PROBE, dict.fromkeys(_COMPOSE_NOT_IN_INIT, "not a valid value")
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_compose_passes_the_club_and_event_policies_to_every_service() -> None:
+    """Each policy must reach every service with the same default as the settings module."""
+    yaml = pytest.importorskip("yaml")
+    services = yaml.safe_load((_REPO_ROOT / "compose.yml").read_text("utf-8"))["services"]
+
+    for name in _COMPOSE_ENGAGE_SERVICES:
+        env_vars = services[name]["environment"]
+        assert env_vars["ENGAGE_OFFICER_APPOINTMENTS"] == "${ENGAGE_OFFICER_APPOINTMENTS:-staff}"
+        assert env_vars["ENGAGE_CLUB_APPLICATIONS"] == "${ENGAGE_CLUB_APPLICATIONS:-open}"
+        assert env_vars["ENGAGE_EVENT_APPROVAL"] == "${ENGAGE_EVENT_APPROVAL:-none}"
 
 
 def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> None:
@@ -984,15 +1024,20 @@ _COMPOSE_ENGAGE_SERVICES = {"engage-init", "engage", "engage-worker"}
             ),
             _COMPOSE_ENGAGE_SERVICES,
         ),
-        (("ENGAGE_LOG_FORMAT", "ENGAGE_LOG_LEVEL"), _COMPOSE_ENGAGE_SERVICES),
-        # Operators run engage_sync in engage.
         (
             (
+                "ENGAGE_LOG_FORMAT",
+                "ENGAGE_LOG_LEVEL",
                 "ENGAGE_SPACE_ARCHIVE_AFTER_DAYS",
                 "ENGAGE_SYNC_MAX_ENROLLMENTS",
-                "ENGAGE_MOODLE_STAFF_ROLES",
-                "ENGAGE_MOODLE_LEARNER_ROLES",
+                "ENGAGE_RECOMMENDATION_MIN_PEERS",
+                "ENGAGE_LTI_VALIDATOR",
             ),
+            _COMPOSE_ENGAGE_SERVICES,
+        ),
+        # Operators run engage_sync in engage.
+        (
+            ("ENGAGE_MOODLE_STAFF_ROLES", "ENGAGE_MOODLE_LEARNER_ROLES"),
             {"engage", "engage-worker"},
         ),
         (("ENGAGE_METRICS_TOKEN",), {"engage"}),
