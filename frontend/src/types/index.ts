@@ -9,6 +9,12 @@
 import type { components } from "./api.gen";
 
 /**
+ * Why a launched course's own pages are still closed to the student: the course list from the LMS
+ * is on its way (`waiting`), or it did not add them (`unavailable`).
+ */
+export type CourseAccess = "waiting" | "unavailable";
+
+/**
  * LTI course context attached to an authenticated session.
  */
 export interface UserContext {
@@ -22,6 +28,8 @@ export interface UserContext {
   elevated_until: string | null;
   /** Course space of this context's course, present only when the viewer can see it (plan 6.7). */
   course_space?: CourseSpaceLink | null;
+  /** Set while the student is not in the course yet. Null once they are. */
+  course_access?: CourseAccess | null;
   /** Safe LMS return URL from launch_presentation, when present. */
   return_url?: string | null;
 }

@@ -49,6 +49,7 @@ import {
 import type { CampusEvent, EventQuestion } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
+import { CourseAccess } from "../common/CourseAccess";
 import { CoverImage } from "../common/CoverImage";
 import { EmptyState } from "../common/EmptyState";
 import { OrganizationLogo } from "../common/OrganizationLogo";
@@ -369,11 +370,11 @@ export const EventDetailView: React.FC = () => {
         />
       </div>
     );
-    return attended ? (
-      <HiddenEventPage event={attended.registration.event} notFound={notFound} />
-    ) : (
-      notFound
-    );
+    if (attended) {
+      return <HiddenEventPage event={attended.registration.event} notFound={notFound} />;
+    }
+    // Only a 404 can mean that the student is not in the course yet.
+    return isHidden ? <CourseAccess fallback={notFound} /> : notFound;
   }
 
   const checkIns = (involvement?.attendances ?? []).filter(

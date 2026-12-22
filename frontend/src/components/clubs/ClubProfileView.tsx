@@ -21,10 +21,12 @@ import {
   useReactivateOrganization,
   useUpdateMemberStatus,
 } from "../../hooks/useOrganizations";
+import { ApiError } from "../../lib/api";
 import { organizationCategoryLabel } from "../../lib/labels";
 import { pluralize } from "../../lib/utils";
 import type { Organization, PublicMember } from "../../types";
 import { Button } from "../common/Button";
+import { CourseAccess } from "../common/CourseAccess";
 import { CoverImage } from "../common/CoverImage";
 import { EmptyState } from "../common/EmptyState";
 import { OrganizationLogo } from "../common/OrganizationLogo";
@@ -67,7 +69,7 @@ export const ClubProfileView: React.FC = () => {
   const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
   const [nominee, setNominee] = useState<PublicMember | null>(null);
 
-  const { data: organization, isLoading, isError } = useOrganization(slug, contextId);
+  const { data: organization, isLoading, isError, error } = useOrganization(slug, contextId);
 
   const isStaff = Boolean(user?.is_staff);
   const isOfficer = Boolean(organization?.is_officer || organization?.can_manage || isStaff);
@@ -137,7 +139,7 @@ export const ClubProfileView: React.FC = () => {
   }
 
   if (isError || !organization) {
-    return (
+    const notFound = (
       <div className="mx-auto max-w-md pt-12">
         <EmptyState
           icon={<Users aria-hidden="true" />}
@@ -151,6 +153,9 @@ export const ClubProfileView: React.FC = () => {
         />
       </div>
     );
+    // Only a 404 can mean that the student is not in the course yet.
+    const isMissing = error instanceof ApiError && error.status === 404;
+    return isMissing ? <CourseAccess fallback={notFound} /> : notFound;
   }
 
   const officers = members?.filter((m) => m.role === "officer") ?? [];
