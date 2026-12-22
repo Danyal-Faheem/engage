@@ -41,6 +41,7 @@ from engage.health.models import RUN_STATES, HealthCheckRun
 from engage.health.services import doc_url
 from engage.identity.models import LoginProvider
 from engage.imports.models import ImportBatch, ImportedSeat, ImportKind, ImportRow
+from engage.imports.people import closed_sign_in
 from engage.lti.models import LTIRegistration
 from engage.media.models import MediaAsset
 from engage.moderation.models import (
@@ -2986,6 +2987,18 @@ class ImportBatchCreateSerializer(serializers.Serializer[dict[str, Any]]):
     lti_registration_id = serializers.PrimaryKeyRelatedField(
         queryset=LTIRegistration.objects.all(), required=False, allow_null=True
     )
+
+    def validate_login_provider_id(self, value: LoginProvider | None) -> LoginProvider | None:
+        """Refuse a login provider that is turned off."""
+        if problem := closed_sign_in(value):
+            raise serializers.ValidationError(problem)
+        return value
+
+    def validate_lti_registration_id(self, value: LTIRegistration | None) -> LTIRegistration | None:
+        """Refuse an LTI registration that is turned off or waits for approval."""
+        if problem := closed_sign_in(value):
+            raise serializers.ValidationError(problem)
+        return value
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         """Require one sign-in for a file of people, and none for other files."""

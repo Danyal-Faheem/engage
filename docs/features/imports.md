@@ -4,7 +4,7 @@ Campus staff can bring clubs, people, memberships, officers, past events and att
 
 ## How an import goes
 
-1. **Upload** one file. Say what it holds, which system it comes from and, for a file of people, which sign-in they use.
+1. **Upload** one file. Say what it holds, which system it comes from and, for a file of people, which sign-in they use. The sign-in must be turned on, and an LTI registration must be approved first.
 2. **Choose the columns.** Engage suggests a field for each column whose name it knows, and remembers your choice for the next file from the same system.
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. The problems can be downloaded as a CSV file.
 4. **Apply.** Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.

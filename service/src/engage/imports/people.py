@@ -30,7 +30,7 @@ from engage.identity.models import (
     SAMLProviderConfig,
 )
 from engage.identity.services import create_imported_account
-from engage.lti.models import LTIIdentity
+from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership, OfficerPosition, Organization, Term
 from engage.organizations.services import import_membership
 
@@ -50,6 +50,26 @@ class _Account:
 
     user_id: uuid.UUID
     is_open: bool
+
+
+def closed_sign_in(source: LoginProvider | LTIRegistration | None) -> str:
+    """Say what to do about a sign-in that is turned off.
+
+    Nobody can open an account that is made for it. An LTI registration is also turned off while it
+    waits for approval. An account made for it then would keep the one that the person has at the
+    old registration from moving there with the approval.
+
+    Args:
+        source: The sign-in that a file of people names.
+
+    Returns:
+        What staff read, or an empty text when the sign-in works.
+    """
+    if source is None or source.enabled:
+        return ""
+    if isinstance(source, LoginProvider):
+        return "This login provider is turned off. Enable it, then try again."
+    return "This LTI registration is turned off. Enable it or approve it, then try again."
 
 
 def identifies_by_address(provider: LoginProvider | None) -> bool:

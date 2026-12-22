@@ -471,8 +471,10 @@ def test_a_person_who_is_at_both_registrations_does_not_stop_the_approval(
     staff: User, registration: LTIRegistration
 ) -> None:
     run(staff, "people", ROW, lti_registration=registration)
-    new = _registration("second", enabled=False)
+    new = _registration("second")
     run(staff, "people", {**ROW, "source_id": "p-9"}, lti_registration=new)
+    new.enabled = False
+    new.save()
 
     assert approve_registration(new, approved_by=staff, supersede_same_issuer=True)
 

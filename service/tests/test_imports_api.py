@@ -214,6 +214,24 @@ def test_an_upload_that_cannot_work_is_refused(
     assert not ImportBatch.objects.exists()
 
 
+@pytest.mark.parametrize("sign_in", ["login_provider", "lti_registration"])
+def test_a_people_file_for_a_sign_in_that_is_turned_off_says_what_to_do(
+    api: APIClient, provider: LoginProvider, sign_in: str
+) -> None:
+    LoginProvider.objects.update(enabled=False)
+    waiting = LTIRegistration.objects.create(
+        issuer="https://moodle.example.edu", client_id="lti", enabled=False
+    )
+    pk = provider.pk if sign_in == "login_provider" else waiting.pk
+
+    response = upload(api, kind="people", **{f"{sign_in}_id": str(pk)})
+
+    assert response.status_code == 400
+    [message] = response.json()[f"{sign_in}_id"]
+    assert "turned off" in message
+    assert "Enable it" in message
+
+
 def test_a_file_that_is_too_large_is_refused_before_it_is_read(api: APIClient) -> None:
     response = upload(api, b"x" * (MAX_UPLOAD_BYTES + 100_000))
 

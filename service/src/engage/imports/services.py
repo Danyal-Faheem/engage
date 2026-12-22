@@ -28,7 +28,7 @@ from engage.organizations.services import appoint_officer
 from .files import MAX_UPLOAD_BYTES, ImportFileError, sniff_format
 from .kinds import KINDS
 from .models import ImportBatch, ImportedSeat, ImportUpload
-from .people import identifies_by_address
+from .people import closed_sign_in, identifies_by_address
 from .rows import import_fields
 
 IMPORT_PARSE_JOB = "imports.parse"
@@ -139,11 +139,18 @@ def create_batch(
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the kind cannot be imported, or the file or a field is refused.
+        ValidationError: If the kind cannot be imported, the sign-in is turned off, or the file or
+            a field is refused.
     """
     _require_staff(actor)
     if kind not in KINDS:
         raise ValidationError({"kind": "This kind of file cannot be imported."})
+    for field, source in (
+        ("login_provider", login_provider),
+        ("lti_registration", lti_registration),
+    ):
+        if problem := closed_sign_in(source):
+            raise ValidationError({field: problem})
     if identifies_by_address(login_provider):
         raise ValidationError(
             {
@@ -287,7 +294,8 @@ def apply_batch(actor: User, batch: ImportBatch) -> ImportBatch:
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the rows were not checked, or were deleted.
+        ValidationError: If the rows were not checked or were deleted, or the sign-in of a file of
+            people is turned off.
     """
     _require_staff(actor)
     locked = locked_batch(batch.pk)
@@ -295,6 +303,8 @@ def apply_batch(actor: User, batch: ImportBatch) -> ImportBatch:
         raise ValidationError("Check the rows of this import before you apply it.")
     if not locked.headers:
         raise ValidationError(_DATA_GONE)
+    if problem := closed_sign_in(locked.login_provider or locked.lti_registration):
+        raise ValidationError(problem)
     locked.applied_by = actor
     return queue_step(locked, _Status.APPLYING)
 

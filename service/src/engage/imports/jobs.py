@@ -17,7 +17,7 @@ from operator import itemgetter
 from typing import Any
 from uuid import UUID
 
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, InterfaceError, OperationalError, transaction
 from django.utils import timezone
 
@@ -28,7 +28,7 @@ from engage.organizations.models import Membership
 from .files import ImportFileError, Sheet, read_sheet
 from .kinds import KINDS
 from .models import ImportBatch, ImportKind, ImportRow, ImportUpload
-from .people import erased_outcome, rows_of_erased_people
+from .people import closed_sign_in, erased_outcome, rows_of_erased_people
 from .records import Outcome, RowCheck
 from .rows import RowCleaner, error, errors_from, suggest_mapping
 from .services import is_import_staff, locked_batch, queue_step
@@ -294,6 +294,10 @@ def _audited(batch: ImportBatch) -> dict[str, Any]:
     return {"kind": batch.kind, "source": batch.source_key, "counts": batch.counts}
 
 
+class _StoppedError(Exception):
+    """Raised when no row of an import may be applied now. Staff read its text."""
+
+
 class _GroupFailedError(Exception):
     """Raised when rows that are applied together must be applied one at a time instead."""
 
@@ -354,7 +358,8 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
         False when the job no longer owns the batch and must stop.
 
     Raises:
-        PermissionDenied: If the person who started the import is not campus staff any more.
+        _StoppedError: If the person who started the import is not campus staff any more, or the
+            sign-in of a file of people was turned off.
         _GroupFailedError: If several rows were given and one of them failed.
     """
     with transaction.atomic():
@@ -366,7 +371,10 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
         )
         actor = batch.applied_by
         if actor is None or not is_import_staff(actor):
-            raise PermissionDenied(_NOT_STAFF)
+            raise _StoppedError(_NOT_STAFF)
+        # The batch is locked, so an approval has not moved it to another registration since.
+        if problem := closed_sign_in(batch.login_provider or batch.lti_registration):
+            raise _StoppedError(problem)
         outcomes = (
             _group_outcomes(actor, batch, rows)
             if len(rows) > 1
@@ -429,8 +437,8 @@ def run_apply(payload: dict[str, Any]) -> None:
                 still_owned = all(_apply_rows(batch_id, attempt, [row_id]) for row_id in row_ids)
             if not still_owned:
                 return
-        except PermissionDenied:
-            _fail(batch_id, attempt, _Status.APPLYING, _NOT_STAFF)
+        except _StoppedError as exc:
+            _fail(batch_id, attempt, _Status.APPLYING, str(exc))
             return
     with transaction.atomic():
         batch = _owned(batch_id, attempt, _Status.APPLYING)
