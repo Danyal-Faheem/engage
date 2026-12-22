@@ -181,7 +181,7 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_LTI_DEPLOYMENT_ID`| `1` | LTI 1.3 deployment ID. Fixed: Open edX sends `1` for passport-based tools. |
 | `ENGAGE_SECRETS_KEY` | Random Fernet key per install (`{{ 32\|fernet_key }}`) | Encrypts event check-in PINs and room codes, and stored connector secrets. Rendered as `ENGAGE_SECRETS_KEY` on `engage`, `engage-worker` and `engage-job`. Engage refuses check-in without it. Keep it: stored values cannot be read without it. |
 | `ENGAGE_DOCKER_IMAGE` | `ghcr.io/danyal-faheem/engage:{{ ENGAGE_VERSION }}` | Image name for the Engage service. `tutor images build engage` tags the source build with it. |
-| `ENGAGE_POSTGRES_IMAGE` | `postgres:16.4-bookworm` | Docker image for Engage database. |
+| `ENGAGE_POSTGRES_IMAGE` | `postgres:16.16-bookworm` | Docker image for Engage database. |
 | `ENGAGE_SOURCE_DIR` | empty | Path to an Engage checkout. Enables source mounts in `dev` and source builds with `tutor images build engage`. |
 | `ENGAGE_SYNC_ENABLED` | `true` | Renders the `engage-worker` service in `dev` and `local`. Set `false` for images that predate `engage_worker` / `engage_sync`. |
 | `ENGAGE_WORKER_INTERVAL` | `30` | Seconds between the worker's polls for queued sync jobs. |
