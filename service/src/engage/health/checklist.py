@@ -256,7 +256,7 @@ def acknowledge_item(user: User, key: str, note: str) -> SetupAcknowledgement:
     Args:
         user: The staff member who says that it is done.
         key: One of ``MANUAL_KEYS``.
-        note: Optional short text, such as where the backups are.
+        note: Optional short text, such as when it was last checked.
 
     Returns:
         The stored acknowledgement.

@@ -14,7 +14,7 @@ from django.db import DatabaseError
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.accounts.privacy import export_user_data
+from engage.accounts.privacy import erase_user, export_user_data
 from engage.audit.models import AuditEvent
 from engage.connectors.models import Connector, SyncJob
 from engage.health.checklist import (
@@ -254,6 +254,22 @@ def test_staff_mark_a_manual_item_and_take_it_back() -> None:
     ]
     assert all(event.changes == {"item": "backups"} for event in events)
     assert all(event.actor == staff for event in events)
+
+
+def test_erasing_who_marked_an_item_clears_the_note_and_keeps_the_mark() -> None:
+    """The note can name a person. That the item is done is about the install."""
+    staff = User.objects.create(display_name="Sam", is_staff=True)
+    colleague = User.objects.create(display_name="Kim", is_staff=True)
+    acknowledge_item(staff, "backups", "Ask Sam, sam@example.edu")
+    acknowledge_item(colleague, "privacy_notice", "On the campus site")
+
+    erase_user(staff)
+
+    status = _status("backups")
+    assert status.state == "done"
+    assert status.acknowledgement is not None
+    assert status.acknowledgement.note == ""
+    assert SetupAcknowledgement.objects.get(key="privacy_notice").note == "On the campus site"
 
 
 def _anchors(page: str) -> set[str]:

@@ -169,7 +169,8 @@ TENANCY: dict[str, Tenancy] = {
     "connectors.Program": Tenancy("review", personal_data=False),
     "connectors.SyncJob": Tenancy("chain", "connector", personal_data=False),
     "health.HealthCheckRun": Tenancy("root", personal_data=False),
-    "health.SetupAcknowledgement": Tenancy("root", personal_data=False, install_unique=("key",)),
+    # Its note is free text of staff, which can name a person.
+    "health.SetupAcknowledgement": Tenancy("root", personal_data=True, install_unique=("key",)),
     "jobs.Job": Tenancy("root", personal_data=True, install_unique=("jobs_job_dedupe_key_uniq",)),
     # Its recipient's account is optional.
     "notifications.OutboundEmail": Tenancy(

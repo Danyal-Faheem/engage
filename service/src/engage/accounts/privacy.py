@@ -212,8 +212,7 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("integrations.ApiToken", "created_by"): "kept_anonymized_actor",
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
     ("health.HealthCheckRun", "requested_by"): "kept_anonymized_actor",
-    # The note stays, because it records a decision about the install and not about a person.
-    ("health.SetupAcknowledgement", "acknowledged_by"): "kept_anonymized_actor",
+    ("health.SetupAcknowledgement", "acknowledged_by"): "kept_anonymized_actor_note_cleared",
 }
 
 # Models about a person that no relation above links to that person's account. The row is theirs
@@ -230,6 +229,11 @@ INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
     "connectors.Enrollment": ("course_data.enrollments", "kept_unlinked"),
     "connectors.CourseGroupMembership": ("course_data.course_group_memberships", "kept_unlinked"),
     "connectors.SiteGroupMembership": ("course_data.site_group_memberships", "kept_unlinked"),
+    # The mark is about the install and stays. Its note is free text, so it can name a person.
+    "health.SetupAcknowledgement": (
+        "acted_references.setup_acknowledgements",
+        "note_cleared_with_its_author",
+    ),
     "jobs.Job": ("push_notices", "push_notices_deleted_other_jobs_name_ids_only"),
     "notifications.ReminderDispatch": ("reminder_dispatches", "deleted"),
 }
@@ -1413,6 +1417,7 @@ def _tombstone_locked_user(
     # An open report still reaches staff. Only the reporter link and the free text go.
     ContentReport.objects.filter(reporter=locked).update(reporter=None, details="")
     ContentReport.objects.filter(handled_by=locked).update(handled_by=None)
+    SetupAcknowledgement.objects.filter(acknowledged_by=locked).update(note="")
     locked.groups.clear()
     locked.user_permissions.clear()
 
