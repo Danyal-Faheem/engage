@@ -91,6 +91,14 @@ export function formatAuditEvent(event: AuditEvent): FormattedAuditEvent {
     case "event.schedule_changed":
       summary = eventTitle ? `Event time changed (${eventTitle})` : "Event time changed";
       break;
+    case "event.audience_changed": {
+      const base =
+        transitionTarget(changes, "audience") === "member"
+          ? "Event limited to members"
+          : "Event opened to everyone on campus";
+      summary = eventTitle ? `${base} (${eventTitle})` : base;
+      break;
+    }
     case "event.online_link_changed":
       summary = eventTitle ? `Join link changed (${eventTitle})` : "Join link changed";
       break;

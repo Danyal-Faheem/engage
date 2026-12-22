@@ -83,6 +83,24 @@ def test_a_time_change_is_audited_with_the_old_and_new_values(
     assert row.actor == staff and row.organization == club
 
 
+def test_an_audience_change_is_audited_where_the_club_can_see_it(
+    staff: User, club: Organization, officer: User
+) -> None:
+    event = _published(staff, club)
+
+    update_event(officer, event, audience=Event.Audience.MEMBER)
+    update_event(officer, event, audience=Event.Audience.MEMBER, title="Winter mixer")
+
+    activity = APIClient().get(
+        f"/api/v1/organizations/{club.pk}/audit-events/", **auth_header_for_user(officer)
+    )
+    rows = [row for row in activity.json()["results"] if row["action"] == "event.audience_changed"]
+    assert [row["changes"] for row in rows] == [
+        {"title": "Mixer", "audience": ["campus", "member"]}
+    ]
+    assert rows[0]["object_id"] == str(event.pk)
+
+
 def test_times_sent_again_unchanged_are_not_audited(staff: User, club: Organization) -> None:
     event = _published(staff, club)
 

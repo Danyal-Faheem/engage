@@ -56,6 +56,20 @@ describe("formatAuditEvent", () => {
     expect(changed.summary).toBe("Event time changed (Robotics Expo)");
   });
 
+  it("says who an event was limited or opened to", () => {
+    const summary = (audience: [string, string]) =>
+      formatAuditEvent(
+        makeEvent({
+          action: "event.audience_changed",
+          changes: { title: "Robotics Expo", audience },
+        }),
+      ).summary;
+    expect(summary(["campus", "member"])).toBe("Event limited to members (Robotics Expo)");
+    expect(summary(["member", "campus"])).toBe(
+      "Event opened to everyone on campus (Robotics Expo)",
+    );
+  });
+
   it("names a join link change by its event, and never shows the link", () => {
     const changed = formatAuditEvent(
       makeEvent({

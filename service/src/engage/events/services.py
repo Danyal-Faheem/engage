@@ -1150,6 +1150,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
 
     old_status = locked.status
     old_schedule = {field: getattr(locked, field) for field in SCHEDULE_FIELDS}
+    old_audience = locked.audience
     old_online_url = locked.online_url
     requested_status = changes.pop("status", locked.status)
     if requested_status == Event.Status.CANCELLED and not can_manage_organization(
@@ -1257,6 +1258,14 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
             actor=actor,
             organization=locked.organization,
             changes={"title": locked.title, **schedule_changes},
+        )
+    if locked.audience != old_audience:
+        record(
+            "event.audience_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={"title": locked.title, "audience": [old_audience, locked.audience]},
         )
     if join_link_changed:
         record(
