@@ -25,7 +25,7 @@ from jwt.algorithms import RSAAlgorithm
 
 from engage.accounts.models import User
 from engage.connectors.models import Connector, Course, Enrollment, ExternalUser
-from engage.events.models import ContextEvent, Event
+from engage.events.models import Attendance, ContextEvent, Event, RecordSource
 from engage.events.services import (
     check_in_registration,
     register_for_event,
@@ -2217,6 +2217,10 @@ def test_approve_registration_backfills_attendance_recorded_while_disabled(
     reg2 = register_for_event(event, learner2)
     att2 = check_in_registration(instructor, reg2)
     void_attendance(instructor, att2)
+    imported_learner = User.objects.create_user(email="learner3-bf@example.edu")
+    _enroll_user(context, imported_learner, "sub-bf-3")
+    imported = check_in_registration(instructor, register_for_event(event, imported_learner))
+    Attendance.objects.filter(pk=imported.pk).update(source=RecordSource.IMPORTED)
 
     assert AgsScoreJob.objects.filter(line_item=li).count() == 0
     assert backfill_ags_scores_for_registration(registration) == 0
@@ -2230,6 +2234,8 @@ def test_approve_registration_backfills_attendance_recorded_while_disabled(
     job2 = AgsScoreJob.objects.get(line_item=li, user=learner2)
     assert job2.status == AgsScoreJob.Status.QUEUED
     assert job2.target_state == AgsScoreJob.TargetState.VOIDED
+    # An imported check-in was not verified by Engage, so it never becomes a grade.
+    assert not AgsScoreJob.objects.filter(user=imported_learner).exists()
 
 
 @pytest.mark.django_db
