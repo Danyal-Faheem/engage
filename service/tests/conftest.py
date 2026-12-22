@@ -2,9 +2,11 @@ import datetime
 import functools
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,12 +37,20 @@ def _secrets_key(settings: Any) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_rate_limit_counters() -> Iterator[None]:
-    """Clear throttle counters around every test so they cannot leak between tests.
+def _reset_rate_limit_counters(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Clear throttle counters around every test and hold the rate limiter's clock during it.
+
+    Limits count per fixed window. With a moving clock, a test that spends a one-minute budget
+    fails when the minute turns over before its last request.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture, which restores the clock after each test.
 
     Returns:
         Nothing; the counters are cleared before and after the test body.
     """
+    now = time.time()
+    monkeypatch.setattr("engage.project.ratelimit.time", SimpleNamespace(time=lambda: now))
     cache.clear()
     yield
     cache.clear()
