@@ -30,27 +30,29 @@ import {
 } from "../reports/ReportParts";
 
 /** Columns of the members-over-time table. */
-const MEMBER_COLUMNS: DataTableColumn<ReportSeriesPoint>[] = [
-  { key: "period", header: "Day", cell: (row) => shortDay(row.start), rowHeader: true },
-  {
-    key: "members",
-    header: "Members",
-    cell: (row) => formatCount(row.active_members),
-    align: "right",
-  },
-  {
-    key: "new",
-    header: "New members",
-    cell: (row) => formatCount(row.new_members),
-    align: "right",
-  },
-  {
-    key: "attendances",
-    header: "Check-ins",
-    cell: (row) => formatCount(row.attendances),
-    align: "right",
-  },
-];
+function memberColumns(periodHeader: string): DataTableColumn<ReportSeriesPoint>[] {
+  return [
+    { key: "period", header: periodHeader, cell: (row) => shortDay(row.start), rowHeader: true },
+    {
+      key: "members",
+      header: "Members",
+      cell: (row) => formatCount(row.active_members),
+      align: "right",
+    },
+    {
+      key: "new",
+      header: "New members",
+      cell: (row) => formatCount(row.new_members),
+      align: "right",
+    },
+    {
+      key: "attendances",
+      header: "Check-ins",
+      cell: (row) => formatCount(row.attendances),
+      align: "right",
+    },
+  ];
+}
 
 /** The events table columns, one row per event of the report. */
 type EventRow = OrganizationReport["events"][number];
@@ -196,7 +198,7 @@ export const ClubReportsPage: React.FC = () => {
             />
             <DataTable
               caption={`Members by ${data.granularity === "week" ? "week" : "day"}`}
-              columns={MEMBER_COLUMNS}
+              columns={memberColumns(data.granularity === "week" ? "Week starting" : "Day")}
               rows={data.series}
               rowKey={(row) => row.start}
             />
