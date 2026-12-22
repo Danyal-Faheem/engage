@@ -435,7 +435,7 @@ const TestEmailButton: React.FC = () => {
   const send = useSendTestEmail();
 
   return (
-    <div className="space-y-2 sm:max-w-xs">
+    <div className="flex flex-col items-start gap-2 sm:max-w-xs">
       <Button variant="outline" isLoading={send.isPending} onClick={() => send.mutate()}>
         Send a test email
       </Button>
