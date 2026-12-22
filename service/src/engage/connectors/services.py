@@ -923,8 +923,8 @@ def _failure_detail(exc: BaseException) -> str:
         exc: Exception raised while fetching or applying a course.
 
     Returns:
-        For a ConnectorHttpError, its HTTP status, endpoint template and transport
-        class. For any other exception, only its class name.
+        For a ConnectorHttpError, its fixed hint if any, HTTP status, endpoint template and
+        transport class. For any other exception, only its class name.
     """
     if isinstance(exc, ConnectorHttpError):
         return exc.detail()

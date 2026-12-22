@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import requests
-from django.conf import settings
 from django.core.cache import cache
 from requests.auth import HTTPBasicAuth
 
@@ -31,10 +30,13 @@ from engage.http_guard import (
     REASON_URL,
     STREAM_CHUNK_SIZE,
     TOTAL_DEADLINE_SECONDS,
+    EgressPolicy,
     GuardError,
     ResponseTooLarge,
     check_declared_length,
+    egress_policy_for,
     guarded_request,
+    parse_target,
     read_capped_body,
 )
 from engage.http_guard import origin_of as _origin_of
@@ -55,6 +57,48 @@ TOKEN_TYPE_JWT = "jwt"
 TOKEN_SCHEME_PREFIX: dict[str, str] = {TOKEN_TYPE_BEARER: "Bearer", TOKEN_TYPE_JWT: "JWT"}
 
 _NUMERIC_SEGMENT = re.compile(r"\d+")
+
+# Refused before the guard runs. The guard itself reports plain http as REASON_URL, which does not
+# tell an operator what is wrong.
+_PLAIN_HTTP = "plain_http"
+# The error code and the hint for an operator, by the reason a guarded request failed. Hints are
+# stored on sync jobs, so they are fixed text with nothing from the request.
+_GUARD_FAILURES: dict[str, tuple[str, str]] = {
+    REASON_HOST_REFUSED: (
+        "forbidden",
+        "The LMS address is private. Set the internal URL on this connector. "
+        "It can be the same as the base URL.",
+    ),
+    _PLAIN_HTTP: (
+        "forbidden",
+        "The LMS URL uses plain HTTP. Use an https:// URL on this connector.",
+    ),
+    REASON_URL: (
+        "forbidden",
+        "The LMS URL is not usable. Check the base URL and the internal URL on this connector: "
+        "no user name or password, and no dot at the end of the host name.",
+    ),
+    REASON_REDIRECT: (
+        "upstream_error",
+        "The LMS answered with a redirect, and redirects are not followed. "
+        "Set the URL on this connector to the final address of the LMS.",
+    ),
+    REASON_ENCODING: (
+        "invalid_payload",
+        "The LMS sent a compressed response that was not asked for. "
+        "Turn off forced compression in front of the LMS.",
+    ),
+    REASON_UNRESOLVABLE: (
+        "upstream_error",
+        "The LMS host name does not resolve from the Engage server. "
+        "Check DNS and the URLs on this connector. Proxy settings are ignored.",
+    ),
+    REASON_TRANSPORT: (
+        "upstream_error",
+        "Engage got no complete answer from the LMS. Check that the Engage server can reach it "
+        "directly, because proxy settings are ignored.",
+    ),
+}
 
 
 def endpoint_template(method: str, path_or_url: str) -> str:
@@ -118,6 +162,7 @@ class ConnectorHttpError(Exception):
         message: str = "",
         *,
         endpoint: str = "",
+        hint: str = "",
     ) -> None:
         """Initialize ConnectorHttpError.
 
@@ -126,12 +171,15 @@ class ConnectorHttpError(Exception):
             status_code: Optional upstream HTTP status code.
             message: Safe error message (secrets must be omitted).
             endpoint: Endpoint template from endpoint_template (no query string), if known.
+            hint: Fixed text that tells an operator what to do. It is stored on the sync job, so
+                it must never contain anything from the request or the response.
         """
         super().__init__(message or error_code)
         self.error_code = error_code
         self.status_code = status_code
         self.message = message
         self.endpoint = endpoint
+        self.hint = hint
 
     def __str__(self) -> str:
         """Format human-readable error representation."""
@@ -146,20 +194,25 @@ class ConnectorHttpError(Exception):
     def detail(self) -> str:
         """Describe the failure for storage on a sync job, without messages or URLs.
 
-        The text is built only from the HTTP status, the endpoint template and the class name of
-        the underlying transport exception. Exception text is never included, because
-        requests embeds full URLs (and so usernames in query strings) in it.
+        The text is built only from the fixed hint, the HTTP status, the endpoint template and
+        the class name of the underlying transport exception. Exception text is never included,
+        because requests embeds full URLs (and so usernames in query strings) in it.
 
         Returns:
             Short detail such as "HTTP 401 POST /courses/{course_key}/instructor/...".
         """
         parts: list[str] = []
+        if self.hint:
+            parts.append(self.hint)
         if self.status_code is not None:
             parts.append(f"HTTP {self.status_code}")
         if self.endpoint:
             parts.append(self.endpoint)
-        if self.__cause__ is not None:
-            parts.append(f"({type(self.__cause__).__name__})")
+        cause = self.__cause__
+        if isinstance(cause, GuardError) and cause.__cause__ is not None:
+            cause = cause.__cause__  # the transport error, such as SSLError
+        if cause is not None:
+            parts.append(f"({type(cause).__name__})")
         return " ".join(parts)
 
 
@@ -214,8 +267,32 @@ def _extract_next_link(link_header: str) -> str | None:
     return None
 
 
+def connector_egress_policy(connector: Connector, url: str) -> EgressPolicy:
+    """Decide which addresses and schemes a connector may use for one URL.
+
+    Only an Open edX connector may have an ``http://`` base URL, because ``Connector`` requires
+    https for the other kinds.
+
+    Args:
+        connector: The connector that makes the request.
+        url: The absolute URL that will be requested.
+
+    Returns:
+        The policy for this URL.
+    """
+    return egress_policy_for(
+        url,
+        internal_base_url=connector.internal_base_url,
+        http_base_url=connector.base_url if connector.kind == Connector.Kind.OPENEDX else "",
+    )
+
+
 class ConnectorHttpClient:
-    """HTTP client wrapper enforcing timeouts, response caps, allowlists, and retries."""
+    """HTTP client wrapper enforcing timeouts, response caps, allowlists, and retries.
+
+    Every request goes through ``engage.http_guard.guarded_request``, unless a session was
+    injected.
+    """
 
     def __init__(
         self,
@@ -230,7 +307,6 @@ class ConnectorHttpClient:
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
         session: requests.Session | None = None,
-        guarded: bool = False,
     ) -> None:
         """Initialize ConnectorHttpClient.
 
@@ -246,9 +322,7 @@ class ConnectorHttpClient:
             max_pages: Guard limit for pagination loops.
             max_attempts: Maximum retry attempts for transient errors.
             backoff_factor: Base factor for exponential backoff calculations.
-            session: Optional pre-configured requests.Session.
-            guarded: When True and no custom session is injected, route outbound requests through
-                ``engage.http_guard.guarded_request``.
+            session: Session that sends the requests without the guard. For tests only.
         """
         self.connector = connector
         self.allowlist = tuple(allowlist)
@@ -261,8 +335,7 @@ class ConnectorHttpClient:
         self.max_pages = max_pages
         self.max_attempts = max_attempts
         self.backoff_factor = backoff_factor
-        self.session = session or requests.Session()
-        self._use_guard = bool(guarded) and session is None
+        self.session = session
 
     def __repr__(self) -> str:
         """Return safe debug representation without secrets."""
@@ -272,8 +345,9 @@ class ConnectorHttpClient:
         )
 
     def close(self) -> None:
-        """Close the underlying requests session."""
-        self.session.close()
+        """Close the injected session, if any."""
+        if self.session is not None:
+            self.session.close()
 
     def __enter__(self) -> ConnectorHttpClient:
         """Enter context manager."""
@@ -550,6 +624,9 @@ class ConnectorHttpClient:
 
         Returns:
             Buffered requests.Response built from the GuardedResponse.
+
+        Raises:
+            GuardError: If the guard refuses the request, or it fails.
         """
         target_url = full_url
         if params:
@@ -604,9 +681,9 @@ class ConnectorHttpClient:
         else:
             body_bytes = None
 
-        allow_private = bool(settings.DEBUG) and bool(
-            getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False)
-        )
+        policy = connector_egress_policy(self.connector, target_url)
+        if not policy.allow_http and parse_target(target_url, allow_http=True).scheme == "http":
+            raise GuardError(_PLAIN_HTTP)
         deadline = max(TOTAL_DEADLINE_SECONDS, self.timeout[0] + self.timeout[1] + 10.0)
         guarded_resp = guarded_request(
             method.upper(),
@@ -614,8 +691,8 @@ class ConnectorHttpClient:
             max_bytes=self.max_bytes,
             headers=send_headers,
             body=body_bytes,
-            allow_http=bool(settings.DEBUG),
-            allow_private=allow_private,
+            allow_http=policy.allow_http,
+            allow_private=policy.allow_private,
             timeout=self.timeout,
             total_deadline=deadline,
         )
@@ -699,7 +776,7 @@ class ConnectorHttpClient:
             )
 
             try:
-                if self._use_guard:
+                if self.session is None:
                     resp = self._send_guarded(
                         method=method.upper(),
                         full_url=full_url,
@@ -723,28 +800,10 @@ class ConnectorHttpClient:
                         allow_redirects=False,
                     )
             except GuardError as err:
-                if err.reason in (REASON_HOST_REFUSED, REASON_URL):
-                    raise ConnectorHttpError(
-                        "forbidden",
-                        message="Upstream host refused by SSRF guard",
-                        endpoint=endpoint,
-                    ) from err
-                if err.reason == REASON_REDIRECT:
-                    raise ConnectorHttpError(
-                        "upstream_error",
-                        message="Upstream redirect refused; redirects are not followed",
-                        endpoint=endpoint,
-                    ) from err
                 if err.reason == REASON_TOO_LARGE:
                     raise ConnectorHttpError(
                         "too_large",
                         message=f"Response size exceeded maximum limit of {self.max_bytes} bytes",
-                        endpoint=endpoint,
-                    ) from err
-                if err.reason == REASON_ENCODING:
-                    raise ConnectorHttpError(
-                        "invalid_payload",
-                        message="Upstream returned an unsupported content encoding",
                         endpoint=endpoint,
                     ) from err
                 if err.reason in (REASON_TRANSPORT, REASON_UNRESOLVABLE):
@@ -759,15 +818,11 @@ class ConnectorHttpClient:
                     if attempt < self.max_attempts:
                         time.sleep(self._calculate_backoff(attempt))
                         continue
-                    raise ConnectorHttpError(
-                        "upstream_error",
-                        message="Upstream connection error",
-                        endpoint=endpoint,
-                    ) from err
+                error_code, hint = _GUARD_FAILURES.get(
+                    err.reason, _GUARD_FAILURES[REASON_TRANSPORT]
+                )
                 raise ConnectorHttpError(
-                    "upstream_error",
-                    message="Upstream request failed",
-                    endpoint=endpoint,
+                    error_code, message=hint, endpoint=endpoint, hint=hint
                 ) from err
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
                 logger.warning(

@@ -506,14 +506,14 @@ def test_sync_query_count_is_constant_for_moodle_rosters(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("target_ip", ["127.0.0.1", "10.0.0.5", "169.254.169.254"])
-@pytest.mark.parametrize("mode", ["pushed", "dynamic"])
-def test_pushed_or_dynamic_moodle_connector_refuses_internal_ips(
+@pytest.mark.parametrize("mode", ["pushed", "dynamic", "manual"])
+def test_moodle_connector_refuses_internal_ips_however_it_was_set_up(
     settings: Any,
     monkeypatch: pytest.MonkeyPatch,
     target_ip: str,
     mode: str,
 ) -> None:
-    """Pushed/dynamic Moodle connectors route through SSRF guard and refuse internal IPs."""
+    """Every Moodle connector goes through the SSRF guard, also one with an environment token."""
     from unittest.mock import patch
 
     from engage.lti.models import LTIRegistration
@@ -555,7 +555,6 @@ def test_pushed_or_dynamic_moodle_connector_refuses_internal_ips(
         )
 
     built = MoodleConnectorAdapter(conn)
-    assert built.client._use_guard is True
     with (
         patch("engage.http_guard._connection_pool") as mock_pool,
         pytest.raises(ConnectorHttpError) as exc_info,
@@ -566,14 +565,15 @@ def test_pushed_or_dynamic_moodle_connector_refuses_internal_ips(
 
 
 @pytest.mark.django_db
-def test_moodle_connector_with_internal_base_url_bypasses_guard(settings: Any) -> None:
-    """Explicit internal_base_url bypasses guarded_request even for pushed Moodle connectors."""
+def test_moodle_connector_with_internal_base_url_stays_guarded(settings: Any) -> None:
+    """An internal_base_url lets the guard reach a private address; it does not remove the guard."""
     from unittest.mock import patch
 
+    from engage.http_guard import GuardedResponse
     from engage.lti.models import LTIRegistration
     from engage.secret_store import encrypt, generate_key
-    from moodle_support import response
 
+    settings.DEBUG = False
     settings.ENGAGE_SECRETS_KEYS = [generate_key()]
     reg = LTIRegistration.objects.create(
         issuer="https://moodle.example.edu",
@@ -592,16 +592,14 @@ def test_moodle_connector_with_internal_base_url_bypasses_guard(settings: Any) -
         client_secret_encrypted=encrypt(TOKEN),
     )
     built = MoodleConnectorAdapter(conn)
-    assert built.client._use_guard is False
-    with (
-        patch("engage.connectors.http.guarded_request") as mock_guard,
-        patch.object(
-            built.client.session,
-            "request",
-            return_value=response({"courses": []}),
-        ) as mock_session,
-    ):
+    with patch(
+        "engage.connectors.http.guarded_request",
+        return_value=GuardedResponse(200, b'{"courses": []}', {}),
+    ) as mock_guard:
         assert built.get_course("2") is None
-    assert mock_guard.call_count == 0
-    assert mock_session.call_count == 1
-    assert mock_session.call_args.kwargs["url"] == "https://moodle.internal/webservice/rest/server.php"
+    assert mock_guard.call_count == 1
+    assert mock_guard.call_args.args == (
+        "POST",
+        "https://moodle.internal/webservice/rest/server.php",
+    )
+    assert mock_guard.call_args.kwargs["allow_private"] is True

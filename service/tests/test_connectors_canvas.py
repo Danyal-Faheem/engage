@@ -24,6 +24,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.connectors.services import discover_courses, sync_course, track_course
+from engage.http_guard import GuardedResponse
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.organizations.models import Organization
 
@@ -544,7 +545,7 @@ def test_get_course_401_and_check_diagnostics(
 def test_canvas_connector_guarded_ssrf_refusal(
     monkeypatch: pytest.MonkeyPatch, target_base: str
 ) -> None:
-    """Unmocked guarded=True CanvasConnectorAdapter refuses private/metadata IPs."""
+    """An unmocked CanvasConnectorAdapter refuses private/metadata IPs."""
     monkeypatch.setenv("CANVAS_SSRF_TOKEN", "ssrf-token")
     conn = Connector.objects.create(
         kind=Connector.Kind.CANVAS,
@@ -553,7 +554,6 @@ def test_canvas_connector_guarded_ssrf_refusal(
         client_secret_env="CANVAS_SSRF_TOKEN",
     )
     built = CanvasConnectorAdapter(conn)
-    assert built.client._use_guard is True
     with (
         patch("engage.http_guard._connection_pool") as mock_pool,
         pytest.raises(ConnectorHttpError) as exc_info,
@@ -583,8 +583,9 @@ def test_canvas_discover_and_sync_course_end_to_end_without_pii_username(
         username="known.login",
     )
 
-    def fake_request(_self: Any, method: str, url: str, **_kwargs: Any) -> requests.Response:
+    def fake_answer(method: str, url: str) -> requests.Response:
         assert method == "GET"
+        url = url.split("?")[0]
         if url.endswith("/api/v1/accounts/self/courses"):
             return _response(
                 [{"id": 500, "name": "Physics 101", "course_code": "PHYS-101"}]
@@ -616,7 +617,10 @@ def test_canvas_discover_and_sync_course_end_to_end_without_pii_username(
             return _response([{"id": 20, "name": "Lab A"}])
         raise AssertionError(f"Unexpected URL: {url}")
 
-    monkeypatch.setattr(requests.Session, "request", fake_request)
+    def fake_guarded_request(method: str, url: str, **_kwargs: Any) -> GuardedResponse:
+        return GuardedResponse(200, fake_answer(method, url).content, {})
+
+    monkeypatch.setattr("engage.connectors.http.guarded_request", fake_guarded_request)
 
     discovered = discover_courses(connector)
     assert len(discovered) == 1

@@ -100,6 +100,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+USERNAME_BATCH_SIZE = 50
+# The guard refuses URLs over MAX_URL_LENGTH (2048). A name outside ASCII grows several times longer
+# when it is encoded, so 50 of them do not always fit. The rest is room for the base URL.
+USERNAME_QUERY_LENGTH = 1500
+
 # The Teams views accept only opaque Bearer tokens (see the module docstring).
 _TEAMS_PATH = re.compile(r"/api/team/v0/(?:teams|team_membership)/?")
 
@@ -127,6 +132,29 @@ def token_type_for_path(path: str) -> str:
         TOKEN_TYPE_BEARER for the Teams endpoints, otherwise TOKEN_TYPE_JWT.
     """
     return TOKEN_TYPE_BEARER if _TEAMS_PATH.fullmatch(path) else TOKEN_TYPE_JWT
+
+
+def _username_batches(usernames: Sequence[str]) -> Iterator[list[str]]:
+    """Split usernames into batches that fit in one accounts request.
+
+    Args:
+        usernames: Usernames to look up.
+
+    Yields:
+        Batches of at most USERNAME_BATCH_SIZE names whose encoded, comma-joined length is at most
+        USERNAME_QUERY_LENGTH. A longer single name is a batch of its own.
+    """
+    batch: list[str] = []
+    length = 0
+    for username in usernames:
+        size = len(quote_plus(username)) + 1
+        if batch and (len(batch) == USERNAME_BATCH_SIZE or length + size > USERNAME_QUERY_LENGTH):
+            yield batch
+            batch, length = [], 0
+        batch.append(username)
+        length += size
+    if batch:
+        yield batch
 
 
 def _parse_datetime(val: Any) -> datetime | None:
@@ -744,9 +772,7 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
         if not usernames_list:
             return resolved
 
-        batch_size = 50
-        for i in range(0, len(usernames_list), batch_size):
-            batch = usernames_list[i : i + batch_size]
+        for batch in _username_batches(usernames_list):
             batch_set = set(batch)
             encoded_param = ",".join(quote_plus(u) for u in batch)
             path = f"/api/user/v1/accounts?username={encoded_param}"

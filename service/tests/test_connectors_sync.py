@@ -53,6 +53,7 @@ from engage.connectors.services import (
     sync_course,
     track_course,
 )
+from engage.http_guard import GuardedResponse
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import resolve_provider_user
@@ -4282,16 +4283,12 @@ def test_canvas_discovery_and_sync_hand_over_nrps_context_via_canvas_course_id(
         enabled=True,
     )
 
-    def fake_response(payload: Any) -> requests.Response:
-        resp = requests.Response()
-        resp.status_code = 200
-        resp.headers = requests.structures.CaseInsensitiveDict({})
-        resp._content = json.dumps(payload).encode("utf-8")
-        resp.url = "http://canvas.internal"
-        return resp
+    def fake_response(payload: Any) -> GuardedResponse:
+        return GuardedResponse(200, json.dumps(payload).encode("utf-8"), {})
 
-    def fake_request(_self: Any, method: str, url: str, **_kwargs: Any) -> requests.Response:
+    def fake_request(method: str, url: str, **_kwargs: Any) -> GuardedResponse:
         assert method == "GET"
+        url = url.split("?")[0]
         if url.endswith("/api/v1/accounts/self/courses"):
             return fake_response(
                 [
@@ -4326,7 +4323,7 @@ def test_canvas_discovery_and_sync_hand_over_nrps_context_via_canvas_course_id(
             return fake_response([])
         raise AssertionError(f"Unexpected Canvas URL: {url}")
 
-    monkeypatch.setattr(requests.Session, "request", fake_request)
+    monkeypatch.setattr("engage.connectors.http.guarded_request", fake_request)
 
     discovered = discover_courses(canvas_connector)
     assert [c.external_id for c in discovered] == ["42"]

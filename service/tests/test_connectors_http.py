@@ -694,7 +694,7 @@ def test_guarded_host_refused_blocks_immediately_without_retry(
         client_id="c",
         client_secret_env="TEST_CONNECTOR_SECRET",
     )
-    client = ConnectorHttpClient(conn, allowlist, backoff_factor=0.0, guarded=True)
+    client = ConnectorHttpClient(conn, allowlist, backoff_factor=0.0)
     with (
         patch("engage.http_guard._connection_pool") as mock_pool,
         patch("time.sleep") as mock_sleep,
@@ -723,7 +723,7 @@ def test_guarded_terminal_guard_errors_do_not_retry(
     """Redirect, too_large, and encoding GuardErrors fail immediately without retrying."""
     from engage.http_guard import GuardError
 
-    client = ConnectorHttpClient(connector, allowlist, backoff_factor=0.0, guarded=True)
+    client = ConnectorHttpClient(connector, allowlist, backoff_factor=0.0)
     with (
         patch("engage.connectors.http.guarded_request", side_effect=GuardError(reason)) as mock_req,
         patch("time.sleep") as mock_sleep,
@@ -744,9 +744,7 @@ def test_guarded_transient_guard_errors_retry_then_fail(
     """Transport and unresolvable GuardErrors retry up to max_attempts before failing."""
     from engage.http_guard import GuardError
 
-    client = ConnectorHttpClient(
-        connector, allowlist, max_attempts=3, backoff_factor=0.0, guarded=True
-    )
+    client = ConnectorHttpClient(connector, allowlist, max_attempts=3, backoff_factor=0.0)
     with (
         patch("engage.connectors.http.guarded_request", side_effect=GuardError(reason)) as mock_req,
         patch("time.sleep") as mock_sleep,
@@ -789,7 +787,7 @@ def test_guarded_forwards_query_form_json_and_basic_auth(
         ("GET", re.compile(r"^/api/courses/v1/courses/.*$")),
         ("POST", re.compile(r"^/oauth2/access_token/?$")),
     )
-    client = ConnectorHttpClient(conn, rules, guarded=True)
+    client = ConnectorHttpClient(conn, rules)
 
     get_resp = client.get(
         "/api/courses/v1/courses/?existing=1",
@@ -841,7 +839,7 @@ def test_guarded_redirect_and_too_large_against_local_server(
         client_id="c",
         client_secret_env="TEST_CONNECTOR_SECRET",
     )
-    client = ConnectorHttpClient(conn, allowlist, max_bytes=64, max_attempts=3, guarded=True)
+    client = ConnectorHttpClient(conn, allowlist, max_bytes=64, max_attempts=3)
 
     def redirect_handler(_req: RecordedRequest) -> StubResponse:
         return StubResponse(302, headers={"Location": "https://evil.example.net/"})

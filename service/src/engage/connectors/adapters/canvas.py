@@ -117,11 +117,7 @@ class CanvasConnectorAdapter(ConnectorAdapter):
         """
         self.connector = connector
         if client is None:
-            client = ConnectorHttpClient(
-                connector=connector,
-                allowlist=CANVAS_ALLOWLIST,
-                guarded=not bool(connector.internal_base_url),
-            )
+            client = ConnectorHttpClient(connector=connector, allowlist=CANVAS_ALLOWLIST)
         self.client = client
         self._enrollment_cache_course: str | None = None
         self._enrollment_cache: list[tuple[RemoteEnrollment, str | None]] = []
@@ -636,7 +632,8 @@ class CanvasConnectorAdapter(ConnectorAdapter):
         try:
             next(self.iter_courses(), None)
         except ConnectorHttpError as exc:
-            return [f"Canvas API check failed: {exc.error_code}"]
+            hint = f". {exc.hint}" if exc.hint else ""
+            return [f"Canvas API check failed: {exc.error_code}{hint}"]
         return []
 
 
