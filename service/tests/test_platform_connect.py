@@ -164,6 +164,17 @@ def test_second_push_rotates_in_place(registration: LTIRegistration) -> None:
     assert LoginProvider.objects.get().client_secret == "rotated-secret-0123456789"
 
 
+def test_push_keeps_a_container_name_as_internal_url(registration: LTIRegistration) -> None:
+    first = _body()
+    assert _post(first, _token(first)).status_code == 200
+    LoginProvider.objects.update(internal_base_url="http://moodle:8080")
+    second = _body(ws_token="rotated-token-0123456789")
+    response = _post(second, _token(second))
+    assert response.status_code == 200, response.content
+    assert LoginProvider.objects.get().internal_base_url == "http://moodle:8080"
+    assert Connector.objects.get().client_secret == "rotated-token-0123456789"
+
+
 def test_push_queues_sync_for_tracked_courses(
     registration: LTIRegistration, django_capture_on_commit_callbacks: Callable[..., Any]
 ) -> None:

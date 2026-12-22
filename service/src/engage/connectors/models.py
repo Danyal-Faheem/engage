@@ -5,76 +5,19 @@ from __future__ import annotations
 import datetime
 import re
 import uuid
-from typing import Any
 
-from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
-from engage.http_guard import GuardError, normalize_site_url, parse_target
+from engage.http_guard import normalize_site_url
 from engage.identity.models import LoginProvider, validate_secret_env_name
 from engage.secret_store import describe_secret_source, resolve_client_secret
+from engage.url_fields import InternalURLField
 
 EXTERNAL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]*$")
 NATIVE_LOGIN_PROVIDER_KINDS = LoginProvider.LMS_KINDS
-
-
-def validate_internal_url(value: str) -> None:
-    """Accept the internal URLs that the request guard accepts, and no others.
-
-    Args:
-        value: The URL to check.
-
-    Raises:
-        ValidationError: If no connector request could use the URL.
-    """
-    try:
-        normalize_site_url(value)
-        parse_target(value, allow_http=True)
-    except (GuardError, ValueError):
-        raise ValidationError(
-            "Enter an http:// or https:// URL, without a user name, a query or a dot at the end "
-            "of the host name."
-        ) from None
-
-
-class InternalURLFormField(forms.URLField):
-    """Form field for ``InternalURLField``."""
-
-    default_validators = [validate_internal_url]
-
-
-class InternalURLField(models.URLField):
-    """URL of a server on Engage's own network, such as ``http://lms:8000``.
-
-    Django's own URL check refuses a host without a dot, which is what container networks use.
-    Migrations see a plain ``URLField``, because the column is the same.
-    """
-
-    default_validators = [validate_internal_url]
-
-    def formfield(self, *args: Any, **kwargs: Any) -> Any:
-        """Build the form field with the same check.
-
-        Args:
-            *args: Positional options for the form field.
-            **kwargs: Options for the form field.
-
-        Returns:
-            The form field.
-        """
-        return super().formfield(*args, **{"form_class": InternalURLFormField, **kwargs})
-
-    def deconstruct(self) -> Any:
-        """Describe the field to migrations as a plain ``URLField``.
-
-        Returns:
-            The name, import path, positional and keyword arguments.
-        """
-        name, _path, args, kwargs = super().deconstruct()
-        return name, "django.db.models.URLField", args, kwargs
 
 
 class Connector(models.Model):

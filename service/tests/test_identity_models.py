@@ -7,6 +7,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
+from django.forms import model_to_dict
 from django.test import Client
 from django.urls import reverse
 
@@ -298,6 +299,38 @@ def test_pending_launch_and_lti_registration_linkage(
     # Deleting pending launch cascades to OAuthAttempt
     pending.delete()
     assert not OAuthAttempt.objects.filter(id=attempt.id).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("url", "accepted"),
+    [
+        ("http://lms:8000", True),
+        ("http://lms:8000/", True),
+        ("https://lms.internal.example", True),
+        ("", True),
+        ("http://user:pass@lms:8000", False),
+        ("http://lms.:8000", False),
+        ("http://lms:8000/?a=b", False),
+        ("lms:8000", False),
+    ],
+)
+def test_admin_saves_a_provider_with_a_container_name_as_internal_url(
+    admin_client: Client, login_provider: LoginProvider, url: str, accepted: bool
+) -> None:
+    """Tutor sets http://lms:8000 itself, so staff must be able to save that provider."""
+    data = {key: value for key, value in model_to_dict(login_provider).items() if value is not None}
+    response = admin_client.post(
+        reverse("admin:identity_loginprovider_change", args=[login_provider.pk]),
+        {**data, "internal_base_url": url},
+    )
+    login_provider.refresh_from_db()
+    if accepted:
+        assert response.status_code == 302, response.context["adminform"].form.errors
+        assert login_provider.internal_base_url == url.rstrip("/")
+    else:
+        assert list(response.context["adminform"].form.errors) == ["internal_base_url"]
+        assert login_provider.internal_base_url == ""
 
 
 @pytest.mark.django_db

@@ -22,6 +22,7 @@ from engage.secret_store import (
     is_blocked_secret_env,
     resolve_client_secret,
 )
+from engage.url_fields import InternalURLField
 
 
 def is_loopback_host(host: str | None) -> bool:
@@ -128,7 +129,7 @@ class LoginProvider(models.Model):
     kind = models.CharField(max_length=50, choices=PROVIDER_KINDS)
     name = models.CharField(max_length=120)
     base_url = models.URLField(max_length=500, blank=True, default="")
-    internal_base_url = models.URLField(max_length=500, blank=True)
+    internal_base_url = InternalURLField(max_length=500, blank=True)
     issuer = models.URLField(
         max_length=500,
         blank=True,
