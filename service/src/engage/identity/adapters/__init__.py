@@ -45,6 +45,24 @@ def get_adapter(provider: LoginProvider) -> OAuthAdapter:
     raise ValueError(f"Unsupported login provider kind: {provider.kind}")
 
 
+def sign_in_is_guarded(provider: LoginProvider) -> bool:
+    """Say whether the server's own requests during a sign-in go through the outbound guard.
+
+    A diagnostic asks this, so that it never calls a sign-in broken that works.
+
+    Args:
+        provider: A provider of any kind but SAML, whose sign-in sends no request.
+
+    Returns:
+        False when the adapter reaches private and plain http addresses, and uses the proxy of the
+        environment.
+
+    Raises:
+        ValueError: If provider kind is unsupported.
+    """
+    return bool(getattr(get_adapter(provider), "_use_guard", True))
+
+
 def verify_launch_subject(
     provider: LoginProvider, profile: Profile, pending: PendingLaunch
 ) -> LaunchSubjectCheck:
@@ -79,5 +97,6 @@ __all__ = [
     "OpenEdxOAuthError",
     "Profile",
     "get_adapter",
+    "sign_in_is_guarded",
     "verify_launch_subject",
 ]

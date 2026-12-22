@@ -4,6 +4,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
+import { lazy, Suspense } from "react";
 import {
   BrowserRouter,
   Link,
@@ -39,13 +40,18 @@ import { CreateClubPage } from "./components/manage/CreateClubPage";
 import { CreateEventPage } from "./components/manage/CreateEventPage";
 import { EditEventPage } from "./components/manage/EditEventPage";
 import { EventReviewPage } from "./components/manage/EventReviewPage";
-import { RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
+import { ManageLoading, RequireEventManager, RequireStaff } from "./components/manage/ManageGuards";
 import { ReportsPage } from "./components/manage/ReportsPage";
 import { PublicRecordPage } from "./components/record/PublicRecordPage";
 import { StudentRecordPage } from "./components/record/StudentRecordPage";
 import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
 import { useAuth } from "./hooks/useAuth";
+
+// Few people open this page, so its code loads only when somebody does.
+const SetupHealthPage = lazy(async () => ({
+  default: (await import("./components/manage/SetupHealthPage")).SetupHealthPage,
+}));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -190,6 +196,16 @@ export default function App() {
                   element={
                     <RequireStaff>
                       <ContentReportQueuePage />
+                    </RequireStaff>
+                  }
+                />
+                <Route
+                  path="/manage/setup"
+                  element={
+                    <RequireStaff>
+                      <Suspense fallback={<ManageLoading />}>
+                        <SetupHealthPage />
+                      </Suspense>
                     </RequireStaff>
                   }
                 />

@@ -1,0 +1,16 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[OK]   SECRET_KEY is configured.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[OK]   All database migrations are applied.
+[OK]   DatabaseCache table 'engage_doctor_cache' exists.
+[WARN] No enabled login providers or LTI tools are configured.
+[OK]   An active LTI tool key exists and can sign.
+[OK]   No grade for an LMS failed in the last 7 days.
+[INFO] The campus time zone is Asia/Dubai.
+[OK]   Static files manifest check skipped (DEBUG=True).
+[FAIL] ENGAGE_PUBLIC_BASE_URL is the placeholder http://testserver, which Deep Linking would send learners to. Set it to the public HTTPS address of Engage.
+[OK]   SECURE_PROXY_SSL_HEADER is unset; DEBUG on plain http has no TLS proxy.
+
+Doctor diagnostics complete: 9 passed, 1 warnings, 1 failures.
+CommandError: Doctor diagnostics found 1 failure(s).

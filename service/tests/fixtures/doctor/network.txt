@@ -1,0 +1,44 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[OK]   SECRET_KEY is configured securely.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[OK]   All database migrations are applied.
+[OK]   DatabaseCache table 'engage_doctor_cache' exists.
+[OK]   LoginProvider 'Answers 200' (00000000-0000-0000-0000-00000000003c): secret found in environment 'LOGIN_SECRET'.
+[OK]   LoginProvider 'Answers 200' endpoint reachable (http://127.0.0.1:<port>/200) [status 200].
+[OK]   LoginProvider 'Answers 301' (00000000-0000-0000-0000-00000000003d): secret found in environment 'LOGIN_SECRET'.
+[OK]   LoginProvider 'Answers 301' endpoint reachable (http://127.0.0.1:<port>/301) [status 301].
+[OK]   LoginProvider 'Answers 403' (00000000-0000-0000-0000-00000000003e): secret found in environment 'LOGIN_SECRET'.
+[OK]   LoginProvider 'Answers 403' endpoint reachable (http://127.0.0.1:<port>/403) [status 403].
+[OK]   LoginProvider 'Answers 404' (00000000-0000-0000-0000-00000000003f): secret found in environment 'LOGIN_SECRET'.
+[WARN] LoginProvider 'Answers 404' endpoint returned HTTP 404 at http://127.0.0.1:<port>/404.
+[OK]   LoginProvider 'Answers 503' (00000000-0000-0000-0000-000000000040): secret found in environment 'LOGIN_SECRET'.
+[WARN] LoginProvider 'Answers 503' endpoint returned HTTP 503 at http://127.0.0.1:<port>/503.
+[OK]   LoginProvider 'Down' (00000000-0000-0000-0000-000000000046): secret found in environment 'LOGIN_SECRET'.
+[WARN] LoginProvider 'Down' endpoint unreachable at http://127.0.0.1:1 (ConnectionRefusedError).
+[OK]   LoginProvider 'Private' (00000000-0000-0000-0000-00000000004a): secret found in environment 'LOGIN_SECRET'.
+[OK]   LoginProvider 'Private' endpoint reachable (http://127.0.0.1:<port>/200) [status 200].
+[OK]   LoginProvider 'Private OIDC' (00000000-0000-0000-0000-00000000004b): secret found in environment 'LOGIN_SECRET'.
+[WARN] LoginProvider 'Private OIDC' OIDC discovery unreachable at http://127.0.0.1:<port>/200/.well-known/openid-configuration (its URL uses plain http:// or is not valid).
+[OK]   LTIRegistration 'https://jwks200.example.edu (engage-tool)' JWKS endpoint reachable (http://127.0.0.1:<port>/200/jwks?format=json) [status 200].
+[WARN] LTIRegistration 'https://jwks404.example.edu (engage-tool)' JWKS endpoint returned HTTP 404 at http://127.0.0.1:<port>/404/jwks?format=json.
+[OK]   Connector 'Crashes' (00000000-0000-0000-0000-000000000052): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Crashes' upstream probe failed: RuntimeError
+[OK]   Connector 'Crashes': job queue healthy.
+[OK]   Connector 'Refused' (00000000-0000-0000-0000-000000000051): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Refused' check finding: Courses API check failed: [auth_failed] Upstream authentication failed
+[OK]   Connector 'Refused': job queue healthy.
+[OK]   Connector 'Works' (00000000-0000-0000-0000-000000000050): secret found in environment 'CONNECTOR_SECRET'.
+[OK]   Connector 'Works' upstream probe passed.
+[OK]   Connector 'Works': job queue healthy.
+[OK]   An active LTI tool key exists and can sign.
+[OK]   No grade for an LMS failed in the last 7 days.
+[INFO] The campus time zone is Asia/Dubai.
+[INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
+[OK]   Static files manifest found at <tmp>/static/staticfiles.json.
+[OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
+[OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
+[OK]   SECURE_PROXY_SSL_HEADER is configured.
+
+Doctor diagnostics complete: 31 passed, 7 warnings, 0 failures.
+exit code 1

@@ -75,6 +75,8 @@ Set `EMAIL_HOST` and the other `EMAIL_*` values in `.env` (see [Email & Notifica
 docker compose exec engage python service/manage.py sendtestemail you@institution.edu
 ```
 
+Campus staff can also send one to themselves from [Setup health](../operations.md#setup-health-page), which tests the background worker too.
+
 `ConnectionRefusedError` means that no mail server answers at that address. Failed messages also show in two other places:
 
 - `docker compose logs engage-worker` has lines such as `Engage email delivery failed (ConnectionRefusedError)`.

@@ -36,6 +36,7 @@ from engage.events.models import (
 )
 from engage.events.services import _promote_waitlist
 from engage.feedback.models import EventFeedback
+from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
 from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.jobs.models import Job
@@ -143,6 +144,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("audit.AuditEvent", "actor"): "audit_events",
     ("integrations.ApiToken", "created_by"): "acted_references.api_tokens_created",
     ("integrations.WebhookEndpoint", "created_by"): ("acted_references.webhook_endpoints_created"),
+    ("health.HealthCheckRun", "requested_by"): "acted_references.health_check_runs_requested",
+    ("health.SetupAcknowledgement", "acknowledged_by"): "acted_references.setup_acknowledgements",
 }
 
 ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
@@ -208,6 +211,8 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("audit.AuditEvent", "actor"): "kept_anonymized_actor",
     ("integrations.ApiToken", "created_by"): "kept_anonymized_actor",
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
+    ("health.HealthCheckRun", "requested_by"): "kept_anonymized_actor",
+    ("health.SetupAcknowledgement", "acknowledged_by"): "kept_anonymized_actor_note_cleared",
 }
 
 # Models about a person that no relation above links to that person's account. The row is theirs
@@ -224,6 +229,11 @@ INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
     "connectors.Enrollment": ("course_data.enrollments", "kept_unlinked"),
     "connectors.CourseGroupMembership": ("course_data.course_group_memberships", "kept_unlinked"),
     "connectors.SiteGroupMembership": ("course_data.site_group_memberships", "kept_unlinked"),
+    # The mark is about the install and stays. Its note is free text, so it can name a person.
+    "health.SetupAcknowledgement": (
+        "acted_references.setup_acknowledgements",
+        "note_cleared_with_its_author",
+    ),
     "jobs.Job": ("push_notices", "push_notices_deleted_other_jobs_name_ids_only"),
     "notifications.ReminderDispatch": ("reminder_dispatches", "deleted"),
 }
@@ -806,6 +816,16 @@ def export_user_data(user: User) -> dict[str, Any]:
             for pk in WebhookEndpoint.objects.filter(created_by=user)
             .order_by("created_at", "id")
             .values_list("id", flat=True)
+        ],
+        "health_check_runs_requested": [
+            {"requested_at": _iso(created_at)}
+            for created_at in HealthCheckRun.objects.filter(requested_by=user)
+            .order_by("created_at", "id")
+            .values_list("created_at", flat=True)
+        ],
+        "setup_acknowledgements": [
+            {"item": row.key, "note": row.note, "acknowledged_at": _iso(row.acknowledged_at)}
+            for row in SetupAcknowledgement.objects.filter(acknowledged_by=user).order_by("key")
         ],
         "organizations_created": [
             str(pk)
@@ -1398,6 +1418,7 @@ def _tombstone_locked_user(
     # An open report still reaches staff. Only the reporter link and the free text go.
     ContentReport.objects.filter(reporter=locked).update(reporter=None, details="")
     ContentReport.objects.filter(handled_by=locked).update(handled_by=None)
+    SetupAcknowledgement.objects.filter(acknowledged_by=locked).update(note="")
     locked.groups.clear()
     locked.user_permissions.clear()
 

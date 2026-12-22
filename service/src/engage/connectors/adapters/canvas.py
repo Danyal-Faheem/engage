@@ -631,11 +631,21 @@ class CanvasConnectorAdapter(ConnectorAdapter):
     def check(self) -> list[str]:
         """Verify Canvas API credentials with one catalogue request.
 
+        One page is enough, also when it is empty and has a link to more.
+
         Returns:
             A list of safe diagnostic findings, empty when the request succeeds.
         """
         try:
-            next(self.iter_courses(), None)
+            path = f"/api/v1/accounts/{self._account_id()}/courses"
+            endpoint = endpoint_template("GET", path)
+            response = self._get(path, params={"per_page": 1})
+            if not isinstance(
+                self._json(response, "Canvas response is not valid JSON", endpoint), list
+            ):
+                raise ConnectorHttpError(
+                    "invalid_payload", message="Canvas endpoint did not return a list"
+                )
         except ConnectorHttpError as exc:
             hint = f". {exc.hint}" if exc.hint else ""
             return [f"Canvas API check failed: {exc.error_code}{hint}"]

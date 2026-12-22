@@ -6,7 +6,6 @@ import contextlib
 import http.server
 import io
 import threading
-import urllib.error
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,6 +32,8 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.events.models import CheckInAttempt, Event
+from engage.health.install_checks import check_proxy_ssl
+from engage.http_guard import REASON_TRANSPORT, GuardedResponse, GuardError
 from engage.identity.models import LoginProvider, OAuthAttempt
 from engage.lti.models import (
     DeepLinkSession,
@@ -109,6 +110,18 @@ def test_login_provider(db: Any) -> LoginProvider:
 
 
 # --- engage_doctor tests ---
+
+
+def _answer_probes(monkeypatch: pytest.MonkeyPatch, status: int) -> list[str]:
+    """Answer every doctor probe with one status, and return the list of URLs it asks for."""
+    probed: list[str] = []
+
+    def answer(method: str, url: str, **kwargs: Any) -> GuardedResponse:
+        probed.append(url)
+        return GuardedResponse(status, b"", {})
+
+    monkeypatch.setattr("engage.health.lms_checks.guarded_request", answer)
+    return probed
 
 
 @pytest.mark.django_db
@@ -266,8 +279,8 @@ def test_doctor_postgres_superuser_warns(monkeypatch: pytest.MonkeyPatch) -> Non
     """Test doctor issues warning if PostgreSQL user is superuser."""
     monkeypatch.setattr(connection, "vendor", "postgresql")
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
-        lambda self: True,
+        "engage.health.install_checks.is_postgres_superuser",
+        lambda: True,
     )
 
     out = io.StringIO()
@@ -301,10 +314,10 @@ def test_doctor_unreachable_network_endpoint_warns(
     """Test doctor issues warning if a network endpoint cannot be reached."""
     monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
 
-    def mock_open(*args: Any, **kwargs: Any) -> Any:
-        raise urllib.error.URLError("Connection refused")
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise GuardError(REASON_TRANSPORT) from ConnectionRefusedError("Connection refused")
 
-    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+    monkeypatch.setattr("engage.health.lms_checks.guarded_request", refuse)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -362,23 +375,18 @@ def test_doctor_proxy_warning_skips_only_debug_plain_http(
     A DEBUG install on plain http has no proxy in front (the dev stack publishes the runserver
     port directly), so a missing header is expected there. Every other install still warns.
     """
-    from engage.accounts.management.commands.engage_doctor import Command
-
     monkeypatch.setattr(settings, "DEBUG", debug)
     monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
     monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", None)
-    out = io.StringIO()
-    command = Command(stdout=out, no_color=True)
 
-    command.check_proxy_ssl()
+    [result] = check_proxy_ssl()
 
     if expect_warning:
-        assert command.warn_count == 1
-        assert "[WARN] SECURE_PROXY_SSL_HEADER is None" in out.getvalue()
+        assert result.level == "warn"
+        assert result.command.startswith("SECURE_PROXY_SSL_HEADER is None")
     else:
-        assert command.warn_count == 0
-        assert command.ok_count == 1
-        assert "SECURE_PROXY_SSL_HEADER is unset" in out.getvalue()
+        assert result.level == "ok"
+        assert "SECURE_PROXY_SSL_HEADER is unset" in result.command
 
 
 @pytest.mark.django_db
@@ -425,16 +433,7 @@ def test_doctor_network_probe_http_error_warns(
     """Test doctor records warning when provider probe returns 404 or 500."""
     monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
 
-    def mock_open(*args: Any, **kwargs: Any) -> Any:
-        raise urllib.error.HTTPError(
-            url=test_login_provider.base_url,
-            code=status_code,
-            msg=f"HTTP Error {status_code}",
-            hdrs=MagicMock(),
-            fp=None,
-        )
-
-    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+    _answer_probes(monkeypatch, status_code)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -453,25 +452,7 @@ def test_doctor_network_probe_provider_allowed_status_passes(
     """Test doctor records OK when provider endpoint returns 200, 401, 403, or 405."""
     monkeypatch.setenv(test_login_provider.client_secret_env, "dummy-secret-value")
 
-    if status_code == 200:
-        mock_resp = MagicMock()
-        mock_resp.getcode.return_value = 200
-        mock_resp.status = 200
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.__exit__.return_value = None
-        monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *a, **kw: mock_resp)
-    else:
-
-        def mock_open(*args: Any, **kwargs: Any) -> Any:
-            raise urllib.error.HTTPError(
-                url=test_login_provider.base_url,
-                code=status_code,
-                msg=f"HTTP Error {status_code}",
-                hdrs=MagicMock(),
-                fp=None,
-            )
-
-        monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+    _answer_probes(monkeypatch, status_code)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -491,19 +472,7 @@ def test_doctor_login_provider_probes_internal_base_url_when_set(
     test_login_provider.internal_base_url = "http://lms.internal:8000"
     test_login_provider.save()
 
-    probed_urls: list[str] = []
-
-    def mock_open(self: Any, req: Any, *args: Any, **kwargs: Any) -> Any:
-        url = req.full_url if hasattr(req, "full_url") else str(req)
-        probed_urls.append(url)
-        mock_resp = MagicMock()
-        mock_resp.getcode.return_value = 200
-        mock_resp.status = 200
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.__exit__.return_value = None
-        return mock_resp
-
-    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+    probed_urls = _answer_probes(monkeypatch, 200)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -518,12 +487,7 @@ def test_doctor_lti_jwks_probe_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test LTIRegistration JWKS probe logs OK on HTTP 200."""
-    mock_resp = MagicMock()
-    mock_resp.getcode.return_value = 200
-    mock_resp.status = 200
-    mock_resp.__enter__.return_value = mock_resp
-    mock_resp.__exit__.return_value = None
-    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *a, **kw: mock_resp)
+    _answer_probes(monkeypatch, 200)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -538,17 +502,7 @@ def test_doctor_lti_jwks_probe_404_warns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test LTIRegistration JWKS probe logs warning on HTTP 404."""
-
-    def mock_open(*args: Any, **kwargs: Any) -> Any:
-        raise urllib.error.HTTPError(
-            url=test_lti_registration.platform_jwks_url,
-            code=404,
-            msg="Not Found",
-            hdrs=MagicMock(),
-            fp=None,
-        )
-
-    monkeypatch.setattr("urllib.request.OpenerDirector.open", mock_open)
+    _answer_probes(monkeypatch, 404)
 
     out = io.StringIO()
     call_command("engage_doctor", no_color=True, stdout=out)
@@ -1584,7 +1538,8 @@ def test_doctor_counts_a_redirect_as_reachable_and_never_follows_it(
     LoginProvider.objects.create(
         kind="openedx",
         name="Redirecting LMS",
-        base_url=url,
+        base_url="https://lms.example.edu",
+        internal_base_url=url,
         client_id="redirect-client",
         client_secret_env="REDIRECT_LMS_SECRET",
     )
@@ -1722,8 +1677,8 @@ def test_doctor_strict_fails_on_insecure_local_alone(
     monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")
     monkeypatch.setattr(settings, "ENGAGE_INSECURE_LOCAL", True)
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
-        lambda self: False,
+        "engage.health.install_checks.is_postgres_superuser",
+        lambda: False,
     )
 
     out = io.StringIO()
@@ -1888,15 +1843,15 @@ def test_doctor_notes_production_rate_limits_on_a_non_atomic_cache(
     """
     monkeypatch.setattr(settings, "DEBUG", debug)
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
-        lambda self: False,
+        "engage.health.install_checks.is_postgres_superuser",
+        lambda: False,
     )
     monkeypatch.setattr(
         settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
     )
     monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.database_cache_status",
+        "engage.health.install_checks.database_cache_status",
         lambda: {"table": "engage_cache", "present": True},
     )
     if debug:  # Debug mode on a public address warns on its own.

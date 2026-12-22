@@ -801,3 +801,14 @@ export type ClubRenewal = components["schemas"]["ClubRenewal"];
 export type ClubRenewalStatus = components["schemas"]["ClubRenewalStatus"];
 /** A staff decision on a submitted renewal. */
 export type ClubRenewalReview = components["schemas"]["ClubRenewalReview"];
+
+/** The setup page's data from `GET /api/v1/staff/setup/`. Campus staff only. */
+export type SetupHealth = components["schemas"]["SetupHealth"];
+/** One finding of the checks that `engage_doctor` also runs. */
+export type SetupCheck = components["schemas"]["SetupCheck"];
+/** One item of the first-run checklist. */
+export type SetupChecklistItem = components["schemas"]["SetupChecklistItem"];
+/** One test of the connections to the LMS, run by the background worker. */
+export type SetupNetworkRun = components["schemas"]["SetupNetworkRun"];
+/** Input for marking a manual checklist item as done. */
+export type SetupAcknowledge = components["schemas"]["SetupAcknowledge"];

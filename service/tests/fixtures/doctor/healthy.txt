@@ -1,0 +1,25 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[OK]   SECRET_KEY is configured securely.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[OK]   All database migrations are applied.
+[OK]   DatabaseCache table 'engage_doctor_cache' exists.
+[OK]   LoginProvider 'Campus' (00000000-0000-0000-0000-000000000002): secret found in the database (encrypted).
+[OK]   LoginProvider 'Open edX' (00000000-0000-0000-0000-000000000001): secret found in environment 'LOGIN_SECRET'.
+[OK]   LoginProvider 'Shibboleth' (00000000-0000-0000-0000-000000000003): primary IdP X.509 certificate is valid.
+[OK]   LoginProvider 'Shibboleth' (00000000-0000-0000-0000-000000000003): SAML SP configured (entityID=https://engage.example.edu/auth/saml/metadata/00000000-0000-0000-0000-000000000003/, acs=https://engage.example.edu/auth/saml/acs/00000000-0000-0000-0000-000000000003/).
+[OK]   Connector 'NRPS': LTI Advantage signing key and token URL configured.
+[OK]   Connector 'NRPS': job queue healthy.
+[OK]   Connector 'Rosters' (00000000-0000-0000-0000-000000000005): secret found in environment 'CONNECTOR_SECRET'.
+[OK]   Connector 'Rosters': job queue healthy.
+[OK]   An active LTI tool key exists and can sign.
+[OK]   No grade for an LMS failed in the last 7 days.
+[INFO] The campus time zone is Asia/Dubai.
+[INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
+[OK]   Static files manifest found at <tmp>/static/staticfiles.json.
+[OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
+[OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
+[OK]   SECURE_PROXY_SSL_HEADER is configured.
+
+Doctor diagnostics complete: 19 passed, 0 warnings, 0 failures.
+exit code 0

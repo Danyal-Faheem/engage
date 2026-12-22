@@ -47,6 +47,7 @@ from rest_framework.exceptions import (
     MethodNotAllowed,
     NotFound,
     PermissionDenied,
+    Throttled,
     ValidationError,
 )
 from rest_framework.generics import ListAPIView, get_object_or_404
@@ -134,6 +135,19 @@ from engage.feedback.services import (
     feedback_status,
     feedback_summary,
     save_feedback,
+)
+from engage.health.checklist import (
+    MANUAL_KEYS,
+    acknowledge_item,
+    checklist_status,
+    unacknowledge_item,
+)
+from engage.health.services import (
+    TooSoonError,
+    latest_network_run,
+    local_check_rows,
+    queue_test_email,
+    request_network_checks,
 )
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
@@ -326,6 +340,9 @@ from .serializers import (
     RecordShareSerializer,
     RegistrationSerializer,
     RosterRegistrationSerializer,
+    SetupAcknowledgeSerializer,
+    SetupHealthSerializer,
+    SetupNetworkRunSerializer,
     TermSerializer,
     ThemeSerializer,
     UserAccountDeleteRequestSerializer,
@@ -1612,6 +1629,152 @@ class OrganizationReportView(APIView):
         return _report_csv_response(
             columns, rows, f"{slug}-{table}-{window.start}-{window.end}.csv"
         )
+
+
+def _setup_staff(request: Request) -> User:
+    """Return the signed-in user, who must be campus staff to use the setup page.
+
+    Args:
+        request: The incoming HTTP request.
+
+    Returns:
+        The staff member.
+
+    Raises:
+        PermissionDenied: If the caller is not campus staff.
+    """
+    user = cast(User, request.user)
+    if not user.is_staff:
+        raise PermissionDenied("Only campus staff can use the setup page.")
+    return user
+
+
+class SetupHealthView(APIView):
+    """The setup page: what ``engage_doctor`` finds, and the first-run checklist (staff only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=SetupHealthSerializer)
+    def get(self, request: Request) -> Response:
+        """Run the checks that need no request to another system.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing the findings and the checklist.
+        """
+        _setup_staff(request)
+        return Response(
+            SetupHealthSerializer(
+                {
+                    "generated_at": timezone.now(),
+                    "checks": local_check_rows(),
+                    "checklist": checklist_status(),
+                    "latest_network_run": latest_network_run(),
+                }
+            ).data
+        )
+
+
+class SetupNetworkChecksView(APIView):
+    """Test the connections to the LMS, in the background worker (staff only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses={202: SetupNetworkRunSerializer})
+    def post(self, request: Request) -> Response:
+        """Queue one test. Its results come with the setup page once it is finished.
+
+        Args:
+            request: The incoming HTTP request. Its body is not used.
+
+        Returns:
+            Response with status 202, containing the waiting test.
+
+        Raises:
+            Throttled: Within five minutes of the last test, whoever asked for it.
+        """
+        user = _setup_staff(request)
+        try:
+            run = request_network_checks(user)
+        except TooSoonError as error:
+            raise Throttled(wait=error.seconds) from None
+        return Response(SetupNetworkRunSerializer(run).data, status=status.HTTP_202_ACCEPTED)
+
+
+class SetupAcknowledgeView(APIView):
+    """Mark a checklist item that Engage cannot check as done (staff only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=SetupAcknowledgeSerializer, responses={204: None})
+    def post(self, request: Request) -> Response:
+        """Mark the item as done, or change its note.
+
+        Args:
+            request: The incoming HTTP request, with the item's ``key`` and an optional ``note``.
+
+        Returns:
+            Empty response.
+        """
+        user = _setup_staff(request)
+        body = SetupAcknowledgeSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        acknowledge_item(user, body.validated_data["key"], body.validated_data["note"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SetupUnacknowledgeView(APIView):
+    """Take back the mark on a checklist item (staff only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={204: None})
+    def delete(self, request: Request, key: str) -> Response:
+        """Mark the item as not done.
+
+        Args:
+            request: The incoming HTTP request.
+            key: Key of a manual checklist item.
+
+        Returns:
+            Empty response, also when the item was not marked.
+
+        Raises:
+            NotFound: If there is no manual item with this key.
+        """
+        user = _setup_staff(request)
+        if key not in MANUAL_KEYS:
+            raise NotFound()
+        unacknowledge_item(user, key)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SetupTestEmailView(APIView):
+    """Send a test email to the staff member who asks for it (staff only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses={204: None})
+    def post(self, request: Request) -> Response:
+        """Queue the email. The address always comes from the caller's own account.
+
+        Args:
+            request: The incoming HTTP request. Its body is not used.
+
+        Returns:
+            Empty response. The background worker sends the email.
+
+        Raises:
+            Throttled: After three emails in one hour.
+        """
+        user = _setup_staff(request)
+        try:
+            queue_test_email(user)
+        except TooSoonError as error:
+            raise Throttled(wait=error.seconds) from None
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class UserRecommendationsView(APIView):

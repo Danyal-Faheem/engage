@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Flag,
+  HeartPulse,
   Settings2,
   Users,
 } from "lucide-react";
@@ -164,6 +165,15 @@ export const ManageMenu: React.FC = () => {
                 icon={<ChartNoAxesColumn className="h-4 w-4" aria-hidden="true" />}
                 title="Reports"
                 description="Campus activity, check-ins and downloads"
+                onSelect={menu.close}
+              />
+            )}
+            {isStaff && (
+              <ManageMenuItem
+                to="/manage/setup"
+                icon={<HeartPulse className="h-4 w-4" aria-hidden="true" />}
+                title="Setup health"
+                description="Problems with this install and first steps"
                 onSelect={menu.close}
               />
             )}
