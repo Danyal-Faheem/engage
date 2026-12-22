@@ -1,4 +1,4 @@
-"""What campus staff do with an import: upload, choose columns, apply and cancel.
+"""What campus staff do with an import: upload, choose columns, apply, cancel, and decide seats.
 
 The work on the rows is in ``jobs.py``. A batch is always locked first, before any other row, and
 every change of status that starts a job queues that job in the same transaction.
@@ -7,7 +7,8 @@ every change of status that starts a job queues that job in the same transaction
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from pathlib import PurePath
 from typing import Any, Protocol
 from uuid import UUID
@@ -21,10 +22,12 @@ from engage.audit.services import record
 from engage.identity.models import LoginProvider
 from engage.jobs.services import enqueue
 from engage.lti.models import LTIRegistration
+from engage.organizations.models import Membership, Organization
+from engage.organizations.services import appoint_officer
 
 from .files import MAX_UPLOAD_BYTES, ImportFileError, sniff_format
 from .kinds import KINDS
-from .models import ImportBatch, ImportUpload
+from .models import ImportBatch, ImportedSeat, ImportUpload
 from .people import identifies_by_address
 from .rows import import_fields
 
@@ -33,6 +36,7 @@ IMPORT_VALIDATE_JOB = "imports.validate"
 IMPORT_APPLY_JOB = "imports.apply"
 
 _Status = ImportBatch.Status
+_Outcome = ImportedSeat.Outcome
 # The job that moves a batch on from each working status.
 _JOBS: dict[str, str] = {
     _Status.READING: IMPORT_PARSE_JOB,
@@ -293,6 +297,87 @@ def apply_batch(actor: User, batch: ImportBatch) -> ImportBatch:
         raise ValidationError(_DATA_GONE)
     locked.applied_by = actor
     return queue_step(locked, _Status.APPLYING)
+
+
+def decide_seats(actor: User, seat_ids: Iterable[int], *, approve: bool) -> int:
+    """Appoint the officers that a file named, or turn their seats down.
+
+    Each seat has its own transaction, so one that cannot be given does not stop the others. It is
+    marked as skipped with the reason. No one is told about a seat.
+
+    Args:
+        actor: Campus staff member. The officers are appointed in their name.
+        seat_ids: Primary keys of seats. One that is unknown or decided already is left alone.
+        approve: True to appoint, False to decline.
+
+    Returns:
+        How many seats were decided.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+    """
+    _require_staff(actor)
+    outcomes = Counter(
+        outcome
+        for seat_id in dict.fromkeys(seat_ids)
+        if (outcome := _decide_seat(actor, seat_id, approve=approve)) is not None
+    )
+    if outcomes:
+        record("import.seats_decided", None, actor=actor, changes=dict(outcomes))
+    return outcomes.total()
+
+
+@transaction.atomic
+def _decide_seat(actor: User, seat_id: int, *, approve: bool) -> str | None:
+    """Decide one seat and return the outcome, or None when it does not wait for a decision.
+
+    The rows are locked in the documented order: user, organization, membership, then the seat.
+    """
+    found = ImportedSeat.objects.select_related("membership").filter(pk=seat_id).first()
+    if found is None:
+        return None
+    member = User.objects.select_for_update(no_key=True).get(pk=found.membership.user_id)
+    Organization.objects.select_for_update().get(pk=found.membership.organization_id)
+    membership = Membership.objects.select_for_update().filter(pk=found.membership_id).first()
+    seat = (
+        ImportedSeat.objects.select_for_update(of=("self",))
+        .select_related("position", "term")
+        .filter(pk=seat_id, outcome=_Outcome.PENDING)
+        .first()
+    )
+    # Two accounts can have been joined since the first read, and the seat moved with them.
+    if membership is None or seat is None or seat.membership_id != membership.pk:
+        return None
+    seat.outcome = _Outcome.DECLINED
+    if approve:
+        seat.skip_reason = _seat_refusal(actor, member, membership, seat)
+        seat.outcome = _Outcome.SKIPPED if seat.skip_reason else _Outcome.APPOINTED
+    seat.decided_by = actor
+    seat.decided_at = timezone.now()
+    seat.save(update_fields=["outcome", "skip_reason", "decided_by", "decided_at"])
+    return seat.outcome
+
+
+def _seat_refusal(actor: User, member: User, membership: Membership, seat: ImportedSeat) -> str:
+    """Appoint the officer of a locked seat, and return why not when that is not possible."""
+    if not member.is_active:
+        return "This person's account is closed."
+    if membership.role == Membership.Role.OFFICER:
+        return "This person is an officer of the club already."
+    try:
+        with transaction.atomic():
+            appoint_officer(
+                actor,
+                membership,
+                title="" if seat.position else seat.officer_title,
+                position=seat.position,
+                term=seat.term,
+                ends_on=seat.ends_on,
+                notify_member=False,
+            )
+    except ValidationError as exc:
+        return str(exc.messages[0])[:200]
+    return ""
 
 
 @transaction.atomic

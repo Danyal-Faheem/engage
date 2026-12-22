@@ -1893,6 +1893,7 @@ def appoint_officer(
     position: OfficerPosition | None = None,
     term: Term | None = None,
     ends_on: date | None = None,
+    notify_member: bool = True,
 ) -> Membership:
     """Make an active member an officer, seated in a position, a term and an end date.
 
@@ -1907,6 +1908,8 @@ def appoint_officer(
         position: The club's position to seat the officer in.
         term: The academic term the seat belongs to.
         ends_on: The last day of the seat. Overrides the term's last day.
+        notify_member: False to tell neither the officer nor other systems, for a seat from an
+            import.
 
     Returns:
         Updated Membership instance with officer role.
@@ -1978,6 +1981,8 @@ def appoint_officer(
             "term_ends_on": [old_term_ends, seat_ends],
         },
     )
+    if not notify_member:
+        return locked
     organization = locked.organization
     role_text = f" ({locked.officer_title})" if locked.officer_title else ""
     text = f"You are now an officer of {organization.name}{role_text}."
