@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -466,6 +467,85 @@ def test_site_group_admin_retracking_reactivates_archived_space(
     space.refresh_from_db()
     assert group.tracked is True
     assert space.status == Organization.Status.ACTIVE
+
+
+def _registration_form(registration: LTIRegistration, **overrides: str) -> dict[str, str]:
+    data = {
+        "issuer": registration.issuer,
+        "client_id": registration.client_id,
+        "auth_login_url": registration.auth_login_url,
+        "auth_token_url": registration.auth_token_url,
+        "platform_jwks_url": registration.platform_jwks_url,
+        "allowed_service_origins": json.dumps(registration.allowed_service_origins),
+        "enabled": "on",
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("field", "value", "accepted"),
+    [
+        ("auth_token_url", "https://lms.example.edu./token", False),
+        ("auth_token_url", "https://user:pass@lms.example.edu/token", False),
+        ("auth_token_url", "https://lms.example.edu/token#x", False),
+        ("auth_token_url", "https://lms.example.edu/new-token?tenant=1", True),
+        ("auth_token_url", "http://lms.example.edu/token", True),
+        ("allowed_service_origins", '["https://tenant.example.edu."]', False),
+        (
+            "allowed_service_origins",
+            '["https://ok.example.edu", "https://bad.example.edu."]',
+            False,
+        ),
+        ("allowed_service_origins", '["https://tenant.example.edu"]', True),
+    ],
+)
+def test_lti_registration_admin_refuses_a_url_that_engage_would_never_request(
+    admin_client: Client, field: str, value: str, accepted: bool
+) -> None:
+    """Such a URL used to pass here, and then every roster and grade failed with only (url)."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="client",
+        auth_login_url="https://lms.example.edu/auth",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    response = admin_client.post(
+        reverse("admin:lti_ltiregistration_change", args=[registration.pk]),
+        _registration_form(registration, **{field: value}),
+    )
+    if accepted:
+        assert response.status_code == 302
+        return
+    [message] = response.context["adminform"].form.errors[field]
+    assert "Remove any user name, password or fragment (#)" in message
+    assert "dot at the end of the host name" in message
+
+
+@pytest.mark.django_db
+def test_lti_registration_admin_can_still_disable_a_row_saved_with_such_a_url(
+    admin_client: Client,
+) -> None:
+    """Only a changed value is checked, so an older row can be switched off as it is."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="client",
+        auth_login_url="https://lms.example.edu/auth",
+        auth_token_url="https://lms.example.edu./token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+        allowed_service_origins=["https://tenant.example.edu."],
+    )
+    form = _registration_form(registration)
+    del form["enabled"]
+    response = admin_client.post(
+        reverse("admin:lti_ltiregistration_change", args=[registration.pk]), form
+    )
+    assert response.status_code == 302
+    registration.refresh_from_db()
+    assert registration.enabled is False
+    assert registration.auth_token_url == "https://lms.example.edu./token"
 
 
 @pytest.mark.django_db

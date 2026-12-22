@@ -8,7 +8,7 @@ from typing import Any, cast
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
@@ -21,7 +21,7 @@ from engage.accounts.models import User
 from engage.admin_log import NamelessLogAdminMixin
 from engage.audit.services import record
 from engage.connectors.models import Connector
-from engage.http_guard import origin_of
+from engage.http_guard import GuardError, origin_of, parse_target
 from engage.identity.models import LoginProvider
 
 from .models import (
@@ -47,6 +47,52 @@ from .services import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _check_requestable(url: str) -> None:
+    """Refuse a URL that the request guard would refuse on every roster and grade.
+
+    Args:
+        url: A token URL or a service origin.
+
+    Raises:
+        ValidationError: If Engage would never send a request to the URL.
+    """
+    try:
+        parse_target(url, allow_http=True)  # whether http is allowed depends on DJANGO_DEBUG
+    except GuardError:
+        raise ValidationError(
+            "Engage cannot send requests to this URL. Remove any user name, password or fragment "
+            "(#), and any dot at the end of the host name."
+        ) from None
+
+
+class LTIRegistrationForm(forms.ModelForm):
+    """Registration form that checks only new URLs, so an older row can still be switched off."""
+
+    def clean_auth_token_url(self) -> str:
+        """Check a new token URL.
+
+        Returns:
+            The URL as entered, because the platform compares it with the token's audience.
+        """
+        url = str(self.cleaned_data["auth_token_url"])
+        if url != self.initial.get("auth_token_url"):
+            _check_requestable(url)
+        return url
+
+    def clean_allowed_service_origins(self) -> Any:
+        """Check new service origins. The model checks their type and normalizes them.
+
+        Returns:
+            The value as entered.
+        """
+        origins = self.cleaned_data["allowed_service_origins"]
+        saved = self.initial.get("allowed_service_origins") or []
+        for origin in origins if isinstance(origins, list) else []:
+            if isinstance(origin, str) and origin not in saved:
+                _check_requestable(origin)
+        return origins
 
 
 class RegistrationInviteForm(forms.Form):
@@ -160,6 +206,7 @@ def _provider_site_mismatch(registration: LTIRegistration) -> bool:
 class LTIRegistrationAdmin(admin.ModelAdmin):
     """Admin configuration for LTIRegistration."""
 
+    form = LTIRegistrationForm
     list_display = (
         "issuer",
         "client_id",
