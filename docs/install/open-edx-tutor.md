@@ -122,7 +122,7 @@ Grades and Deep Linking need the address of Engage's public keys on the LTI comp
 1. In Studio, edit the component and open **Advantage Settings**.
 2. Set **Tool Public Key Mode** to **Keyset URL**.
 3. Set **Tool Keyset URL** to exactly `http://engage:8000/lti/jwks/`.
-4. Save, then publish the unit.
+4. Select **Next**, then **Save**, and publish the unit.
 
 Studio shows the first field only while **Deep linking**, **Names & Roles (NRPS)** or **Assignment and Grades** is on, and the second only in the mode **Keyset URL**.
 
