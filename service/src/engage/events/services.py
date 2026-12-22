@@ -114,6 +114,11 @@ _LIVE_STATUSES: tuple[str, ...] = (
 # Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
 CHECKIN_PIN_LENGTH = 6
 UPCOMING_EVENT_REFUSAL = "Create upcoming events in Engage so members are notified."
+# Reports, badges and feedback leave an imported event out, so it stays in the past.
+IMPORTED_EVENT_REFUSAL = (
+    "This event was imported from another system, so it cannot end in the future. Create a new "
+    "event instead."
+)
 
 # What an officer sees when no usable ENGAGE_SECRETS_KEY is set on the server.
 CHECKIN_KEY_NEEDS_ADMIN = (
@@ -1323,8 +1328,9 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
 
     Raises:
         PermissionDenied: If actor lacks management rights, or may not change the cover.
-        ValidationError: If event is cancelled, organization is archived, capacity negative, or
-            the cover is not an event cover uploaded for the hosting club.
+        ValidationError: If event is cancelled, organization is archived, capacity negative, an
+            imported event would end in the future, or the cover is not an event cover uploaded for
+            the hosting club.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_manage_event(actor, locked):
@@ -1391,6 +1397,8 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     # calendar sequence, because the calendar never carries the link.
     join_link_changed = locked.online_url != old_online_url
     locked.full_clean()
+    if locked.source == RecordSource.IMPORTED and locked.ends_at > timezone.now():
+        raise ValidationError({"ends_at": IMPORTED_EVENT_REFUSAL})
     if locked.capacity is not None:
         _check_capacity(locked)
     if calendar_changed and requested_status != Event.Status.CANCELLED:

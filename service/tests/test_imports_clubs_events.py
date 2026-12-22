@@ -6,13 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user
 from engage.events.models import Event
-from engage.events.services import create_event, import_past_event, publish_event
+from engage.events.services import create_event, import_past_event, publish_event, update_event
 from engage.imports.models import ImportedRecord, ImportRow
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB
@@ -304,6 +304,26 @@ def test_the_event_service_refuses_an_upcoming_event_by_itself(staff: User) -> N
             {"title": "Later", "starts_at": now, "ends_at": now + timedelta(hours=1)},
         )
     assert not Event.objects.exists()
+
+
+def test_an_imported_event_can_move_within_the_past_only(staff: User) -> None:
+    """Reports and feedback leave it out, so nothing that happens there from now on would count."""
+    run(staff, "clubs", CLUB)
+    run(staff, "events", EVENT)
+    event, club = Event.objects.get(), Organization.objects.get()
+    officer = User.objects.create_user(email="officer@example.edu")
+    Membership.objects.create(organization=club, user=officer, role="officer", state="active")
+    now = timezone.now()
+
+    for ends_at in (now + timedelta(days=7), now + timedelta(minutes=5)):
+        with pytest.raises(ValidationError, match="Create a new event"):
+            update_event(officer, event, starts_at=now - timedelta(hours=1), ends_at=ends_at)
+    moved = update_event(
+        officer, event, starts_at=now - timedelta(hours=3), ends_at=now - timedelta(hours=1)
+    )
+
+    assert moved.starts_at == now - timedelta(hours=3)
+    assert update_event(officer, event, title="Renamed").title == "Renamed"
 
 
 def test_importing_events_again_changes_only_what_nobody_edited(staff: User) -> None:

@@ -29,6 +29,8 @@ A file never makes anyone an officer. A person with the role officer joins as a 
 - **Feedback:** nobody can rate an imported event.
 - **Course spaces:** an import never puts anyone in one.
 
+So an imported event stays in the past. An officer can correct its times, but cannot move it to the future. Create a new event instead.
+
 ## What an import never changes
 
 - **An account that somebody uses.** An imported file changes no name, address or role of it. It can only add memberships and attendance.
