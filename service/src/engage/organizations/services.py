@@ -1511,9 +1511,9 @@ _PRIMARY_SEAT_REFUSAL = "Only campus staff can change who holds the primary cont
 def _require_seat_control(actor: User, locked: Membership, action: str) -> None:
     """Refuse an officer change that the actor may not make for this member.
 
-    The caller holds the club and membership locks. Every membership and position writer takes the
-    club lock first, so the actor's own seat, the member's seat and the primary contact flag read
-    here cannot change before the caller commits.
+    The caller holds the club and membership locks. The services that appoint officers, end seats
+    and edit positions take the club lock first, so the actor's own seat, the member's seat and the
+    primary contact flag read here cannot change before the caller commits.
 
     Args:
         actor: The user making the change.
@@ -1571,9 +1571,9 @@ def appoint_officer(
             erased, or a primary contact appoints themselves, moves someone out of the primary
             contact seat or appoints someone to it.
         ValidationError: If member is not active, the organization is archived, the position is
-            not this club's, a position and a title are both given, the seat has already ended, or
-            a course space is given a term, an end date or a position. An inactive club may take
-            officers.
+            not this club's, a position and a title are both given, the seat has already ended,
+            a primary contact gives a term that has ended, or a course space is given a term, an
+            end date or a position. An inactive club may take officers.
     """
     lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
@@ -1595,6 +1595,9 @@ def appoint_officer(
     seat_ends = ends_on if ends_on is not None else (term.ends_on if term is not None else None)
     if seat_ends is not None and seat_ends < today:
         raise ValidationError("The end of an officer's seat cannot be in the past.")
+    # A past term would add to the member's officer history, which badges count by term.
+    if term is not None and term.ends_on < today and not _is_staff(actor):
+        raise ValidationError("That term has ended. Choose a current or later term.")
     old_role = locked.role
     old_title = locked.officer_title
     old_term_ends = locked.term_ends_on

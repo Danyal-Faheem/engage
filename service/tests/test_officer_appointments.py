@@ -322,6 +322,27 @@ def test_a_later_own_end_keeps_the_seat_after_its_term_ends(cast: Cast) -> None:
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("contact_appoints")
+def test_only_staff_seat_someone_under_a_term_that_has_ended(cast: Cast) -> None:
+    # Badges count officer terms, so a contact could otherwise write a friend a history.
+    today = timezone.localdate()
+    ended = Term.objects.create(
+        name="Past term", starts_on=today - timedelta(days=90), ends_on=today - timedelta(days=1)
+    )
+    # A term still counts as current on its last day.
+    current = Term.objects.create(
+        name="This term", starts_on=today - timedelta(days=30), ends_on=today
+    )
+
+    with pytest.raises(ValidationError, match="That term has ended"):
+        appoint_officer(cast.contact, cast.seat(cast.member), term=ended, ends_on=today)
+    assert not cast.seat(cast.member).is_officer
+
+    appoint_officer(cast.contact, cast.seat(cast.member), term=current)
+    assert appoint_officer(cast.staff, cast.seat(cast.member), term=ended, ends_on=today).is_officer
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("contact_appoints")
 def test_a_vacant_primary_contact_seat_leaves_appointments_to_staff(cast: Cast) -> None:
     remove_officer_role(cast.staff, cast.seat(cast.contact))
 

@@ -38,6 +38,7 @@ With `primary_contact`, some changes still need campus staff:
 - The primary contact cannot change, extend or end their own seat.
 - Only staff can appoint someone to the primary contact position, or end the seat of someone who holds it.
 - Only staff can add, rename or delete positions, or choose which one is the primary contact.
+- Only staff can appoint someone under a term that has ended.
 - A primary contact whose seat has passed its last day can no longer appoint anyone, even before the worker ends the seat.
 - While nobody holds the primary contact position, only staff can appoint. The club page says so.
 - In course spaces, only staff can appoint. Archived clubs take no new officers.
