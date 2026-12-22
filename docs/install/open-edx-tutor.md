@@ -109,7 +109,7 @@ A user that does not exist yet is reported by name in the import output, with th
 
 The demo course's LTI block shares the learner's username, so demo learners are matched directly and never see the account-link page.
 
-The import leaves the tool keyset URL of that block blank. Set it as described in the next section, and check it again after every import.
+The import also sets the tool keyset URL of that block, which the next section explains. Engage 0.3 left it blank. To correct a demo course from that version, run the import again, or set the fields by hand if you changed the course.
 
 ## Adding Engage to Your Course
 
@@ -117,7 +117,7 @@ Copy the **Engage Community Hub** component from the demo course and paste it in
 
 ### Set the tool keyset URL
 
-Grades and Deep Linking need the address of Engage's public keys on the LTI component itself. Set it on the demo component first, because later copies keep it:
+Grades and Deep Linking need the address of Engage's public keys on the LTI component itself. The import sets it on the demo component, and a copy keeps it. Check it on a component that was made earlier or by hand:
 
 1. In Studio, edit the component and open **Advantage Settings**.
 2. Set **Tool Public Key Mode** to **Keyset URL**.
