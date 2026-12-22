@@ -14,6 +14,7 @@ Import them in this order. Memberships need the clubs and people, events need th
 
 ## Before you start
 
+- **Set the campus time zone** (`ENGAGE_TIME_ZONE`) and check it before the first import. Event times without a time zone or an offset are read in it, and so are the check-in times of those events. A later file cannot correct a wrong check-in time.
 - **Tell the people in the file.** They are in the member lists of their clubs as soon as you apply it.
 - **Take out people who asked to be erased,** from every file. Engage refuses people it erased itself from v0.4.0 on, but only when the file names them by the same sign-in.
 - **Add the terms and officer positions** that the memberships file names. Terms are in Django admin, under **Organizations > Terms**, and positions are on the club page.
@@ -140,7 +141,7 @@ If people sign in through the login provider and also open Engage from the LMS, 
 
 ## Import a file again
 
-- **After you correct the campus time zone** (`ENGAGE_TIME_ZONE`), import the file of events again. The events move, and so do the check-ins that had no time in the file. A check-in with a time keeps it.
+- **After you correct the campus time zone** (`ENGAGE_TIME_ZONE`), import the file of events again. The events move, and so do the check-ins that had no time in the file. **A check-in time that was read in the wrong time zone stays wrong**, also when you import the attendance again, because Engage keeps the check-in it has. An import that was checked before the correction still has the old time zone, so check it again before you import it.
 - **Clubs and events** change only where the file has a new value and nobody edited the field in Engage since the last import. The start, end and time zone of an event count as one field. A club or event that was deleted in Engage does not come back.
 - **People:** a later file never changes a person's name or sign-in ID. A person whose sign-in ID changed is an error.
 - **Memberships and attendance** are only ever added. An existing membership stays as it is, whatever its state.
