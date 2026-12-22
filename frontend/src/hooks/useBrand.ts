@@ -1,5 +1,5 @@
 /**
- * Institution brand (name and logo) for the shell.
+ * Institution theme: brand (name and logo) for the shell, and the campus time zone.
  */
 
 import { useQuery } from "@tanstack/react-query";
@@ -12,6 +12,7 @@ const FALLBACK: ThemeConfig = {
   primary: null,
   logoUrl: null,
   name: DEFAULT_BRAND_NAME,
+  campus_timezone: null,
 };
 
 /**

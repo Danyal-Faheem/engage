@@ -3,6 +3,8 @@
  * Every preset ends yesterday, because the reports count only complete days.
  */
 
+import { resolveTimeZone } from "./eventTime";
+
 /** A report range, inclusive, as YYYY-MM-DD dates. */
 export interface ReportRange {
   from: string;
@@ -31,15 +33,22 @@ export function addDays(day: string, delta: number): string {
 }
 
 /**
- * Returns today's calendar day in the browser's time zone as YYYY-MM-DD.
+ * Returns the calendar day on campus, which is the day the server counts by, as YYYY-MM-DD.
  *
- * @param now - The instant to read. Defaults to now.
- * @returns The local calendar day.
+ * @param timeZone - The campus time zone from the theme. The browser's own zone is used when it is
+ *   null, because the campus has not set one, or when the browser does not know it.
+ * @param now - The instant to read.
+ * @returns The campus calendar day.
  */
-export function localToday(now: Date = new Date()): string {
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const date = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${date}`;
+export function campusToday(timeZone: string | null, now: Date): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolveTimeZone(timeZone),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const field = (type: string): string => parts.find((part) => part.type === type)?.value ?? "";
+  return `${field("year")}-${field("month")}-${field("day")}`;
 }
 
 /**

@@ -225,6 +225,8 @@ export interface ThemeConfig {
   logoUrl: string | null;
   /** Brand name: header text and logo alt. */
   name: string;
+  /** The campus IANA time zone, or null when the campus has not set one. */
+  campus_timezone: string | null;
 }
 
 /** Name shown when no theme is available. */
@@ -295,6 +297,7 @@ export function readInlinedTheme(doc: Document = document): ThemeConfig | null {
       primary: typeof value.primary === "string" ? value.primary : null,
       logoUrl: typeof value.logoUrl === "string" ? value.logoUrl : null,
       name: typeof value.name === "string" && value.name ? value.name : DEFAULT_BRAND_NAME,
+      campus_timezone: typeof value.campus_timezone === "string" ? value.campus_timezone : null,
     };
   } catch {
     return null;
