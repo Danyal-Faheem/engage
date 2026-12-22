@@ -130,6 +130,17 @@ def test_a_member_is_in_the_club_at_once(staff: User, campus: Organization) -> N
     }
 
 
+def test_a_member_sees_when_they_joined_and_not_when_the_file_came(
+    staff: User, campus: Organization, client: Client
+) -> None:
+    run(staff, "memberships", {**MEMBER, "joined_on": "2023-09-01"})
+    client.force_login(person())
+
+    (membership,) = client.get("/api/v1/me/involvement/").json()["memberships"]
+
+    assert membership["joined_on"] == "2023-09-01"
+
+
 def test_a_member_without_a_date_joined_today_and_one_with_an_end_has_left(
     staff: User, campus: Organization
 ) -> None:

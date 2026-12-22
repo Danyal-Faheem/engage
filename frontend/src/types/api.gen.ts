@@ -4830,6 +4830,11 @@ export interface components {
       readonly officer_title: string;
       /** Format: date */
       readonly term_ends_on: string | null;
+      /**
+       * Format: date
+       * @description The day the person joined. For a pending request, the day they asked.
+       */
+      readonly joined_on: string;
       /** @description False for a member whose account came from an import and is not used yet. */
       readonly has_signed_in: boolean;
       /** Format: date-time */

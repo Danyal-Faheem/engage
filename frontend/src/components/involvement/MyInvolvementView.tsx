@@ -7,6 +7,7 @@ import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { pickNextUp } from "../../lib/eventList";
+import { formatRecordDay } from "../../lib/record";
 import { pluralize } from "../../lib/utils";
 import type { Attendance, CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
@@ -187,7 +188,7 @@ export const MyInvolvementView: React.FC = () => {
                 to={`${base}/clubs/${membership.organization.slug}`}
                 meta={[
                   membership.role === "officer" ? membership.officer_title || "Officer" : "Member",
-                  `Since ${shortDate(membership.created_at)}`,
+                  `Since ${formatRecordDay(membership.joined_on)}`,
                 ]}
                 status={
                   membership.state === "pending" ? <StatusBadge status="request_pending" /> : null
