@@ -226,6 +226,25 @@ docker compose up -d engage engage-worker
 docker compose exec engage python service/manage.py engage_doctor --strict
 ```
 
+### Standard Upgrade Procedure (Tutor)
+
+```bash
+# 1. Back up the database and config.yml before upgrading
+tutor local exec -T engage-postgres pg_dump -U engage_admin -Fc engage > engage_pre_upgrade.dump
+
+# 2. Upgrade the plugin, then render the new image versions
+pip install --upgrade ./tutor-plugin
+tutor config save
+
+# 3. Only if ENGAGE_SOURCE_DIR is set: build the image
+tutor images build engage
+
+# 4. Recreate the services and run the migrations. `tutor local start` runs no migrations.
+tutor local launch
+
+# 5. Verify system health
+tutor local exec engage python service/manage.py engage_doctor --strict
+```
 
 ## Backup & Disaster Recovery
 
