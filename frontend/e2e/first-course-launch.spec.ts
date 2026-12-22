@@ -40,6 +40,14 @@ async function closeCourse(page: Page, eventId: string): Promise<(next: Access) 
   };
 }
 
+/** Checks the page against the WCAG 2.1 A and AA rules, as the other specs do. */
+async function expectNoAxeViolations(page: Page): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  expect(results.violations).toEqual([]);
+}
+
 for (const colorScheme of ["light", "dark"] as const) {
   for (const width of [375, 1280]) {
     test(`a first launch waits, then opens the event (${width}, ${colorScheme})`, async ({
@@ -55,14 +63,14 @@ for (const colorScheme of ["light", "dark"] as const) {
       await tab.goto(eventPath);
       await expect(tab.getByRole("heading", { level: 1, name: WAITING })).toBeVisible();
       await expect(tab.getByText("Event not found")).toHaveCount(0);
-      expect((await new AxeBuilder({ page: tab }).analyze()).violations).toEqual([]);
+      await expectNoAxeViolations(tab);
       await tab.screenshot({ path: testInfo.outputPath("waiting.png") });
 
       setAccess("unavailable");
       await expect(tab.getByRole("heading", { level: 1, name: NOT_ADDED })).toBeVisible({
         timeout: 20_000,
       });
-      expect((await new AxeBuilder({ page: tab }).analyze()).violations).toEqual([]);
+      await expectNoAxeViolations(tab);
       await tab.screenshot({ path: testInfo.outputPath("not-added.png") });
 
       setAccess("waiting");
