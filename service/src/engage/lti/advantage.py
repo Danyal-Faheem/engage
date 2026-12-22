@@ -5,14 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlencode, urlsplit
 
 import jwt
-import requests
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
@@ -21,16 +19,15 @@ from django.views.decorators.debug import sensitive_variables
 from engage.http_guard import (
     _DEFAULT_PORTS,
     _HOST_PATTERN,
-    STREAM_CHUNK_SIZE,
+    REASON_REDIRECT,
+    REASON_TOO_LARGE,
     GuardError,
     ResponseTooLarge,
     _is_ip_literal,
     ascii_host,
-    check_declared_length,
     guarded_request,
     normalize_site_url,
     origin_of,
-    read_capped_body,
     url_is_under_site,
 )
 from engage.identity.models import LoginProvider
@@ -52,10 +49,6 @@ TOKEN_TIMEOUT: tuple[float, float] = (5.0, 10.0)
 SERVICE_TIMEOUT: tuple[float, float] = (5.0, 15.0)
 TOTAL_MANUAL_DEADLINE_SECONDS = 30.0
 CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
-
-
-class _ManualDeadlineExceededError(Exception):
-    """Internal signal that a manual requests.Session call exceeded the wall-clock deadline."""
 
 
 class LTIAdvantageError(Exception):
@@ -110,28 +103,6 @@ def _allow_private() -> bool:
 def _uses_guarded_transport(registration: LTIRegistration) -> bool:
     """Return whether outbound calls for ``registration`` must go through the SSRF guard."""
     return registration.source == LTIRegistration.Source.DYNAMIC
-
-
-def _fold_headers(raw_items: Any) -> dict[str, str]:
-    """Fold header pairs into a lowercased dict, joining repeated keys with ``', '``."""
-    folded: dict[str, str] = {}
-    for key, value in raw_items:
-        lower_key = str(key).lower()
-        str_value = str(value)
-        if lower_key in folded:
-            folded[lower_key] = f"{folded[lower_key]}, {str_value}"
-        else:
-            folded[lower_key] = str_value
-    return folded
-
-
-def _requests_response_headers(response: requests.Response) -> dict[str, str]:
-    """Extract and fold response headers from a ``requests.Response``."""
-    raw = getattr(response, "raw", None)
-    raw_headers = getattr(raw, "headers", None)
-    if raw_headers is not None and hasattr(raw_headers, "items"):
-        return _fold_headers(raw_headers.items())
-    return _fold_headers(response.headers.items())
 
 
 @sensitive_variables("key", "assertion")
@@ -377,85 +348,49 @@ def _send_manual_request(
     max_bytes: int,
     timeout: tuple[float, float],
 ) -> tuple[int, dict[str, str], bytes]:
-    """Send one bounded, non-redirecting request through a ``requests.Session``."""
+    """Send one request to a platform that staff registered by hand.
+
+    Staff typed the URLs, so a private address is allowed; plain http still is not. A compressed
+    answer is decompressed rather than refused: the platform may have recorded the score already,
+    and an error would send it again.
+    """
     parsed = urlsplit(url)
     scheme = parsed.scheme.lower()
     if scheme not in _DEFAULT_PORTS or not parsed.netloc:
         raise LTIAdvantageError("invalid_url", detail="Target URL is invalid.")
     if scheme == "http" and not _allow_http():
         raise LTIAdvantageError("invalid_url", detail="Target URL must use HTTPS.")
-
-    deadline = time.monotonic() + TOTAL_MANUAL_DEADLINE_SECONDS
-    with requests.Session() as session:
-        session.trust_env = False
-        try:
-            response = session.request(
-                method,
-                url,
-                headers=dict(headers),
-                data=body,
-                timeout=timeout,
-                allow_redirects=False,
-                stream=True,
-            )
-        except requests.RequestException:
+    try:
+        response = guarded_request(
+            method,
+            url,
+            max_bytes=max_bytes,
+            headers=headers,
+            body=body,
+            allow_http=_allow_http(),
+            allow_private=True,
+            timeout=timeout,
+            total_deadline=TOTAL_MANUAL_DEADLINE_SECONDS,
+            decode_content=True,
+        )
+    except GuardError as err:
+        if err.reason == REASON_REDIRECT:
             raise LTIAdvantageError(
-                "service_request_failed", detail="Outbound LTI service request failed."
+                "service_redirect",
+                status_code=err.status_code,
+                detail="LTI service endpoint attempted a redirect.",
             ) from None
-
-        try:
-            if time.monotonic() > deadline:
-                raise LTIAdvantageError(
-                    "service_request_failed",
-                    detail="Outbound LTI service request exceeded deadline.",
-                )
-            status_code = int(response.status_code)
-            if 300 <= status_code < 400:
-                raise LTIAdvantageError(
-                    "service_redirect",
-                    status_code=status_code,
-                    detail="LTI service endpoint attempted a redirect.",
-                )
-            resp_headers = _requests_response_headers(response)
-
-            def _timed_chunks() -> Iterator[bytes]:
-                for chunk in response.iter_content(chunk_size=STREAM_CHUNK_SIZE):
-                    if time.monotonic() > deadline:
-                        raise _ManualDeadlineExceededError()
-                    yield chunk
-
-            try:
-                check_declared_length(resp_headers.get("content-length"), max_bytes)
-                if response._content is not False and response._content is not None:
-                    if len(response._content) > max_bytes:
-                        raise ResponseTooLarge(max_bytes)
-                    resp_body = bytes(response._content)
-                elif response.raw is None:
-                    resp_body = b""
-                else:
-                    resp_body = read_capped_body(_timed_chunks(), max_bytes)
-            except _ManualDeadlineExceededError:
-                raise LTIAdvantageError(
-                    "service_request_failed",
-                    detail="Reading LTI service response exceeded deadline.",
-                ) from None
-            except ResponseTooLarge:
-                if status_code >= 400:
-                    resp_body = b""
-                else:
-                    raise LTIAdvantageError(
-                        "response_too_large",
-                        status_code=status_code,
-                        detail="LTI service response exceeded size cap.",
-                    ) from None
-            except requests.RequestException:
-                raise LTIAdvantageError(
-                    "service_request_failed", detail="Reading LTI service response failed."
-                ) from None
-        finally:
-            if response.raw is not None:
-                response.close()
-    return status_code, resp_headers, resp_body
+        if err.reason == REASON_TOO_LARGE:
+            raise LTIAdvantageError(
+                "response_too_large",
+                status_code=err.status_code,
+                detail="LTI service response exceeded size cap.",
+            ) from None
+        raise LTIAdvantageError(
+            "service_request_failed",
+            detail=f"Outbound LTI service request failed ({err.reason}).",
+        ) from None
+    return response.status_code, dict(response.headers), response.body
 
 
 @sensitive_variables("assertion", "access_token", "encoded_body")

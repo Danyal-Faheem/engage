@@ -6,7 +6,7 @@ import http.server
 import ssl
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 
@@ -27,7 +27,7 @@ class StubResponse:
     status: int = 200
     body: bytes = b""
     headers: Mapping[str, str] | Sequence[tuple[str, str]] = field(default_factory=dict)
-    chunks: list[bytes] | None = None  # streamed after the headers, with no Content-Length
+    chunks: Iterable[bytes] | None = None  # streamed after the headers, with no Content-Length
     delay: float = 0.0  # seconds to wait before answering
 
 

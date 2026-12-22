@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import gzip
 import json
-from collections.abc import Callable
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest import mock
 from urllib.parse import parse_qs
@@ -595,7 +599,7 @@ def test_fetch_service_token_dynamic_ssrf_vs_manual_session(
     assert resp.status_code == 200
     assert guarded_urls == ["https://127.0.0.1/token", "https://lms.example.edu/nrps"]
 
-    # Manual registration uses bounded requests.Session with trust_env=False and no redirects
+    # A manual registration may also be private and plain http under DEBUG, and may compress
     settings.DEBUG = True
     settings.ENGAGE_INSECURE_LOCAL = True
     manual_reg = _make_registration(
@@ -607,32 +611,28 @@ def test_fetch_service_token_dynamic_ssrf_vs_manual_session(
         trusted_internal_jwks_url="http://intranet.local/jwks",
         source=LTIRegistration.Source.MANUAL,
     )
-    captured: dict[str, Any] = {}
-    trust_env_values: list[bool] = []
-
-    def fake_request(
-        self: requests.Session, method: str, url: str | bytes, **kwargs: Any
-    ) -> requests.Response:
-        trust_env_values.append(self.trust_env)
-        captured.update(kwargs)
-        resp_obj = requests.Response()
-        resp_obj.status_code = 200
-        resp_obj._content = json.dumps({"access_token": "manual-tok", "expires_in": 120}).encode()
-        return resp_obj
-
-    monkeypatch.setattr(requests.Session, "request", fake_request)
+    manual_mock = mock.Mock(
+        return_value=GuardedResponse(
+            200, json.dumps({"access_token": "manual-tok", "expires_in": 120}).encode(), {}
+        )
+    )
+    monkeypatch.setattr("engage.lti.advantage.guarded_request", manual_mock)
     assert fetch_service_token(manual_reg, [NRPS_SCOPE]) == "manual-tok"
-    assert trust_env_values == [False]
-    assert captured["allow_redirects"] is False
-    assert captured["timeout"] == (5.0, 10.0)
+    assert manual_mock.call_args.args == ("POST", "http://intranet.local/token")
+    limits = {k: v for k, v in manual_mock.call_args.kwargs.items() if k not in {"headers", "body"}}
+    assert limits == {
+        "max_bytes": 64 * 1024,
+        "allow_http": True,
+        "allow_private": True,
+        "timeout": (5.0, 10.0),
+        "total_deadline": 30.0,
+        "decode_content": True,
+    }
 
 
 @pytest.mark.django_db
-def test_manual_session_enforces_https_in_prod_and_total_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-    settings: Any,
-) -> None:
-    """Manual session rejects HTTP in prod (even with trusted_internal_jwks_url) and times out."""
+def test_manual_registration_requires_https_in_prod(settings: Any) -> None:
+    """Plain http is refused in production, even with trusted_internal_jwks_url."""
     rotate_tool_key()
     settings.DEBUG = False
     settings.ENGAGE_INSECURE_LOCAL = False
@@ -646,7 +646,7 @@ def test_manual_session_enforces_https_in_prod_and_total_deadline(
         trusted_internal_jwks_url="http://intranet.local/jwks",
         source=LTIRegistration.Source.MANUAL,
     )
-    # Manual session rejects HTTP when DEBUG=False even if ENGAGE_INSECURE_LOCAL=True
+    # ENGAGE_INSECURE_LOCAL does not change that while DEBUG is off
     settings.ENGAGE_INSECURE_LOCAL = True
     with pytest.raises(LTIAdvantageTokenError) as http_insecure_err:
         fetch_service_token(manual_http_reg, [NRPS_SCOPE])
@@ -659,36 +659,6 @@ def test_manual_session_enforces_https_in_prod_and_total_deadline(
     with pytest.raises(LTIAdvantageTokenError) as http_err:
         fetch_service_token(manual_http_reg, [NRPS_SCOPE])
     assert http_err.value.code == "invalid_url"
-
-    # Total wall-clock deadline aborts slow streaming manual responses
-    manual_https_reg = _make_registration(
-        client_id="manual-deadline",
-        source=LTIRegistration.Source.MANUAL,
-    )
-
-    class _SlowRawResponse:
-        def __init__(self) -> None:
-            self.headers: dict[str, str] = {}
-
-        def close(self) -> None:
-            return None
-
-    def slow_request(
-        self: requests.Session, method: str, url: str | bytes, **kwargs: Any
-    ) -> requests.Response:
-        resp_obj = requests.Response()
-        resp_obj.status_code = 200
-        resp_obj.raw = _SlowRawResponse()
-        resp_obj.iter_content = lambda chunk_size=1: iter([b"part1", b"part2"])  # type: ignore[method-assign]
-        return resp_obj
-
-    monkeypatch.setattr(requests.Session, "request", slow_request)
-    monotonic_ticks = iter([100.0, 101.0, 102.0, 131.0])
-    monkeypatch.setattr("engage.lti.advantage.time.monotonic", lambda: next(monotonic_ticks))
-
-    with pytest.raises(LTIAdvantageTokenError) as deadline_err:
-        fetch_service_token(manual_https_reg, [NRPS_SCOPE])
-    assert deadline_err.value.code == "token_request_failed"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -787,7 +757,7 @@ def test_advantage_request_retries_once_on_401_with_cache_eviction(
 def test_advantage_request_manual_session_preserves_duplicate_link_headers_and_json_body(
     local_server: Callable[..., Any], settings: Any
 ) -> None:
-    """Manual registration uses bounded requests.Session and folds duplicate Link headers."""
+    """A manual registration sends the JSON body and folds duplicate Link headers."""
     settings.DEBUG = True
     settings.ENGAGE_INSECURE_LOCAL = True
     rotate_tool_key()
@@ -842,7 +812,7 @@ def test_advantage_request_manual_session_preserves_duplicate_link_headers_and_j
 def test_advantage_request_manual_session_rejects_oversize_and_redirect(
     monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any], settings: Any
 ) -> None:
-    """Manual bounded session rejects 3xx redirects and oversize 200 responses."""
+    """A manual registration rejects 3xx redirects and oversize 200 responses."""
     settings.DEBUG = True
     settings.ENGAGE_INSECURE_LOCAL = True
     rotate_tool_key()
@@ -903,3 +873,297 @@ def test_advantage_request_guarded_transport_maps_response_too_large() -> None:
                 max_bytes=1024,
             )
     assert exc_info.value.code == "response_too_large"
+
+
+# ---------------------------------------------------------------------------------------------
+# Manually registered platforms over real sockets
+# ---------------------------------------------------------------------------------------------
+
+SCORE = {"scoreGiven": 1.0, "scoreMaximum": 1.0, "userId": "42"}
+GZIP = {"Content-Encoding": "gzip"}
+
+
+def _token(_request: RecordedRequest) -> StubResponse:
+    """Issue a service token that Engage caches."""
+    return StubResponse(200, json.dumps({"access_token": "tok", "expires_in": 300}).encode())
+
+
+@pytest.fixture
+def manual_platform(local_server: Callable[..., Any], settings: Any) -> Callable[..., Any]:
+    """Return a factory for a local LMS and the manual registration that points at it."""
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = False  # manual platforms need no such switch
+    rotate_tool_key()
+
+    def make(scores: Any, token: Any = _token) -> tuple[Any, LTIRegistration]:
+        server = local_server()
+        server.responder = lambda req: token(req) if req.path == "/token" else scores(req)
+        site = f"http://127.0.0.1:{server.port}"
+        return server, _make_registration(
+            issuer=site,
+            auth_login_url=f"{site}/auth",
+            auth_token_url=f"{site}/token",
+            platform_jwks_url=f"{site}/jwks",
+        )
+
+    return make
+
+
+def _post_score(registration: LTIRegistration, **kwargs: Any) -> AdvantageResponse:
+    """Send one score to the platform."""
+    return advantage_request(
+        registration,
+        "POST",
+        f"{registration.issuer}/ags/1/scores?type_id=7",
+        scopes=[AGS_LINEITEM_SCOPE],
+        headers={"Content-Type": "application/vnd.ims.lis.v1.score+json"},
+        json_body=SCORE,
+        **kwargs,
+    )
+
+
+def _paths(server: Any) -> list[str]:
+    """Return the paths a server was asked for, without queries."""
+    return [request.path.split("?")[0] for request in server.requests]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status", [200, 201, 202, 204, 400, 403, 404, 408, 409, 415, 422, 429, 500, 502, 503]
+)
+def test_manual_score_is_sent_once_and_the_status_comes_back(
+    manual_platform: Callable[..., Any], status: int
+) -> None:
+    """Every status except 401 is returned as it is, after exactly one POST of the score."""
+    body = b"" if status == 204 else b'{"resultUrl": "r"}'
+    server, registration = manual_platform(
+        lambda _req: StubResponse(status, body, headers={"Retry-After": "9"})
+    )
+    response = _post_score(registration)
+    assert (response.status_code, response.body) == (status, body)
+    assert response.headers["retry-after"] == "9"
+    assert _paths(server) == ["/token", "/ags/1/scores"]
+    sent = server.requests[1]
+    assert sent.path == "/ags/1/scores?type_id=7"
+    assert json.loads(sent.body) == SCORE
+    assert sent.headers["authorization"] == "Bearer tok"
+    assert sent.headers["content-type"] == "application/vnd.ims.lis.v1.score+json"
+    assert sent.headers["accept"] == "application/json"
+
+    _post_score(registration)
+    assert _paths(server)[2:] == ["/ags/1/scores"]  # the token is reused
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("encoded", [False, True])
+def test_manual_score_retries_once_with_a_new_token_on_401(
+    manual_platform: Callable[..., Any], encoded: bool
+) -> None:
+    """A 401 refreshes the token and repeats the score once, and a second 401 is returned."""
+    body = gzip.compress(b"expired") if encoded else b"expired"
+    server, registration = manual_platform(
+        lambda _req: StubResponse(401, body, headers=GZIP if encoded else {})
+    )
+    response = _post_score(registration)
+    assert (response.status_code, response.body) == (401, b"expired")
+    assert _paths(server) == ["/token", "/ags/1/scores"] * 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [200, 422, 503])
+def test_manual_response_that_the_platform_compresses_unasked_is_read(
+    manual_platform: Callable[..., Any], status: int
+) -> None:
+    """A platform that always compresses still works, or a recorded score would be sent again."""
+    server, registration = manual_platform(
+        lambda _req: StubResponse(status, gzip.compress(b'{"ok": true}'), headers=GZIP),
+        lambda req: StubResponse(200, gzip.compress(_token(req).body), headers=GZIP),
+    )
+    response = _post_score(registration)
+    assert (response.status_code, response.body) == (status, b'{"ok": true}')
+    assert _paths(server) == ["/token", "/ags/1/scores"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("answer", "code", "status_code"),
+    [
+        (StubResponse(301, headers={"Location": "/other"}), "service_redirect", 301),
+        (StubResponse(302, headers={"Location": "/other"}), "service_redirect", 302),
+        (StubResponse(307, headers={"Location": "/other"}), "service_redirect", 307),
+        (StubResponse(304), "service_redirect", 304),
+        (StubResponse(200, b"x" * 2048), "response_too_large", 200),
+        (StubResponse(200, chunks=[b"x" * 600] * 4), "response_too_large", 200),
+        (StubResponse(201, gzip.compress(b"x" * 2048), GZIP), "response_too_large", 201),
+        (StubResponse(200, b"not gzip", headers=GZIP), "service_request_failed", None),
+        (
+            StubResponse(200, b"cut", headers={"Content-Length": "9"}),
+            "service_request_failed",
+            None,
+        ),
+    ],
+)
+def test_manual_answer_that_is_not_usable_is_reported_after_one_post(
+    manual_platform: Callable[..., Any], answer: StubResponse, code: str, status_code: int | None
+) -> None:
+    """The error codes decide whether a grade job retries, so they are part of the contract."""
+    server, registration = manual_platform(lambda _req: answer)
+    with pytest.raises(LTIAdvantageError) as error:
+        _post_score(registration, max_bytes=1024)
+    assert (error.value.code, error.value.status_code) == (code, status_code)
+    retryable, auth_failed, job_code, _detail = _handle_advantage_exception(error.value)
+    assert (retryable, auth_failed, job_code) == (True, False, code)
+    assert _paths(server) == ["/token", "/ags/1/scores"]
+
+
+@pytest.mark.django_db
+def test_manual_error_status_with_a_huge_body_keeps_its_status(
+    manual_platform: Callable[..., Any],
+) -> None:
+    """The status of an error answer matters more than its body."""
+    _server, registration = manual_platform(lambda _req: StubResponse(503, b"x" * 2048))
+    response = _post_score(registration, max_bytes=1024)
+    assert (response.status_code, response.body) == (503, b"")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("answer", "code", "status_code"),
+    [
+        (StubResponse(302, headers={"Location": "/other"}), "service_redirect", 302),
+        (StubResponse(200, b"x" * 70_000), "response_too_large", 200),
+        (StubResponse(401, b"{}"), "token_rejected", 401),
+        (StubResponse(503, b"{}"), "token_rejected", 503),
+        (StubResponse(200, b"cut", headers={"Content-Length": "9"}), "token_request_failed", None),
+    ],
+)
+def test_manual_token_failure_keeps_its_code_and_sends_no_score(
+    manual_platform: Callable[..., Any], answer: StubResponse, code: str, status_code: int | None
+) -> None:
+    """A failed token request is reported by its own code, and no score leaves Engage."""
+    server, registration = manual_platform(lambda _req: StubResponse(500), lambda _req: answer)
+    with pytest.raises(LTIAdvantageTokenError) as error:
+        _post_score(registration)
+    assert (error.value.code, error.value.status_code) == (code, status_code)
+    assert _paths(server) == ["/token"]
+
+
+@pytest.mark.django_db
+def test_manual_score_is_not_repeated_when_the_platform_hangs_up(
+    manual_platform: Callable[..., Any],
+) -> None:
+    """The platform may have recorded the score, so only the grade job decides about a retry."""
+    received: list[bytes] = []
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def hang_up() -> None:
+        while True:
+            try:
+                connection, _peer = listener.accept()
+            except OSError:
+                return
+            received.append(connection.recv(65536))
+            connection.close()
+
+    threading.Thread(target=hang_up, daemon=True).start()
+    _server, registration = manual_platform(lambda _req: StubResponse(500))
+    fetch_service_token(registration, [AGS_LINEITEM_SCOPE])
+    registration.issuer = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    try:
+        with mock.patch("engage.lti.advantage.fetch_service_token", return_value="tok"):
+            with pytest.raises(LTIAdvantageError) as error:
+                _post_score(registration)
+    finally:
+        listener.close()
+    assert error.value.code == "service_request_failed"
+    assert len(received) == 1
+
+
+@pytest.mark.django_db
+def test_manual_request_ignores_proxy_settings_and_netrc(
+    manual_platform: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Neither a proxy nor stored credentials from the environment touch an LTI request."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login someone password else\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    server, registration = manual_platform(lambda _req: StubResponse(200, b"{}"))
+    assert _post_score(registration).status_code == 200
+    assert "authorization" not in server.requests[0].headers
+    assert server.requests[1].headers["authorization"] == "Bearer tok"
+
+
+@pytest.mark.django_db
+def test_manual_platform_that_drips_its_answer_cannot_hold_the_worker(
+    manual_platform: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The total deadline counts wall-clock time, not the 8 KB blocks that arrive."""
+
+    def drip() -> Iterator[bytes]:
+        for _ in range(16):
+            time.sleep(0.25)
+            yield b"x"
+
+    monkeypatch.setattr("engage.lti.advantage.TOTAL_MANUAL_DEADLINE_SECONDS", 0.6)
+    _server, registration = manual_platform(lambda _req: StubResponse(200, chunks=drip()))
+    fetch_service_token(registration, [AGS_LINEITEM_SCOPE])
+    started = time.monotonic()
+    with pytest.raises(LTIAdvantageError) as error:
+        _post_score(registration)
+    assert error.value.code == "service_request_failed"
+    assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("trusted", [True, False])
+def test_manual_platform_with_a_private_ca_needs_the_ca_bundle(
+    local_server: Callable[..., Any],
+    self_signed_cert: Callable[..., tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
+    trusted: bool,
+) -> None:
+    """REQUESTS_CA_BUNDLE covers manual platforms too, and TLS is still checked without it."""
+    settings.DEBUG = False
+    rotate_tool_key()
+    certificate = self_signed_cert("lms.example.test")
+    server = local_server(certificate)
+    server.responder = _token
+    if trusted:
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", certificate[0])
+    real = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda _host, port, *a, **kw: real("127.0.0.1", port, *a, **kw)
+    )
+    site = f"https://lms.example.test:{server.port}"
+    registration = _make_registration(issuer=site, auth_token_url=f"{site}/token")
+    if trusted:
+        assert fetch_service_token(registration, [NRPS_SCOPE]) == "tok"
+        return
+    with pytest.raises(LTIAdvantageTokenError) as error:
+        fetch_service_token(registration, [NRPS_SCOPE])
+    assert error.value.code == "token_request_failed"
+    assert server.requests == []
+
+
+@pytest.mark.django_db
+def test_manual_platform_may_be_private_but_never_link_local(
+    monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    """Staff typed these URLs, so a private LMS works; a metadata service is no LMS."""
+    settings.DEBUG = False
+    rotate_tool_key()
+    registration = _make_registration()
+    for address, dialled in (("10.0.0.5", True), ("169.254.169.254", False)):
+        answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, _answer=answer, **_kw: _answer)
+        with (
+            mock.patch("engage.http_guard._connection_pool") as pool,
+            pytest.raises(LTIAdvantageTokenError) as error,
+        ):
+            pool.return_value.urlopen.side_effect = OSError("no network in this test")
+            fetch_service_token(registration, [NRPS_SCOPE])
+        assert error.value.code == "token_request_failed"
+        assert bool(pool.call_count) is dialled

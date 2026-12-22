@@ -300,14 +300,16 @@ def read_capped_body(chunks: Iterable[bytes], max_bytes: int) -> bytes:
 class GuardError(Exception):
     """A guarded request was refused or failed. The message is a stable reason, never a URL."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, status_code: int | None = None) -> None:
         """Initialize the error.
 
         Args:
             reason: One of the REASON_* constants.
+            status_code: The HTTP status, when the server answered with one that was refused.
         """
         super().__init__(reason)
         self.reason = reason
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -749,6 +751,7 @@ def guarded_request(
     allow_private: bool = False,
     timeout: tuple[float, float] = (DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT),
     total_deadline: float | None = None,
+    decode_content: bool = False,
 ) -> GuardedResponse:
     """Send one HTTP request to a URL a remote party supplied, without trusting it.
 
@@ -772,6 +775,8 @@ def guarded_request(
         total_deadline: Overall deadline in seconds for connecting, sending and reading, counted
             from the call. Defaults to ``TOTAL_DEADLINE_SECONDS`` when ``None``. It is enforced by
             shutting the connection down, so a receiver that drips bytes cannot hold the call.
+        decode_content: Decompress a body that the server compressed although it was asked not to,
+            instead of refusing it. max_bytes then counts the decompressed bytes.
 
     Returns:
         The status, headers and bounded body. The body of an error status that is over
@@ -821,7 +826,7 @@ def guarded_request(
                     preload_content=False,
                     decode_content=False,
                 )
-                return _read_guarded(response, max_bytes, deadline)
+                return _read_guarded(response, max_bytes, deadline, decode_content)
             except GuardError:
                 raise
             except (urllib3_exceptions.HTTPError, OSError) as err:
@@ -844,7 +849,7 @@ def guarded_request(
 
 
 def _read_guarded(
-    response: urllib3.BaseHTTPResponse, max_bytes: int, deadline: _Deadline
+    response: urllib3.BaseHTTPResponse, max_bytes: int, deadline: _Deadline, decode_content: bool
 ) -> GuardedResponse:
     """Check a response's status and encoding, then read its body within the caps.
 
@@ -852,6 +857,7 @@ def _read_guarded(
         response: A streaming urllib3 response.
         max_bytes: Maximum body size.
         deadline: The request's deadline. Reading stops once it has passed.
+        decode_content: Decompress an encoded body instead of refusing it.
 
     Returns:
         The bounded response.
@@ -870,12 +876,13 @@ def _read_guarded(
         else:
             headers[lower_key] = str_value
     if 300 <= status < 400:
-        raise GuardError(REASON_REDIRECT)
-    if headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
+        raise GuardError(REASON_REDIRECT, status_code=status)
+    encoding = headers.get("content-encoding", "identity").lower()
+    if encoding not in {"", "identity"} and not decode_content:
         raise GuardError(REASON_ENCODING)
 
     def chunks() -> Iterator[bytes]:
-        for chunk in response.stream(STREAM_CHUNK_SIZE, decode_content=False):
+        for chunk in response.stream(STREAM_CHUNK_SIZE, decode_content=decode_content):
             if deadline.expired:
                 raise GuardError(REASON_TRANSPORT)
             yield chunk
@@ -886,7 +893,7 @@ def _read_guarded(
     except ResponseTooLarge:
         if status >= 400:
             return GuardedResponse(status, b"", headers)
-        raise GuardError(REASON_TOO_LARGE) from None
+        raise GuardError(REASON_TOO_LARGE, status_code=status) from None
     # A shut-down socket reads as the end of the body, so a body cut short by the deadline must
     # be refused here rather than returned as if it were complete.
     if deadline.expired:
