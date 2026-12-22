@@ -80,7 +80,7 @@ export const ClubMembersPanel: React.FC<ClubMembersPanelProps> = ({
                     {name}
                   </span>
                   {view === "active" ? (
-                    <div className="flex items-center">
+                    <div className="flex items-center gap-2">
                       {onMakeOfficer && (
                         <Button
                           size="sm"
