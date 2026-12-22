@@ -150,6 +150,20 @@ def test_engage_seed_demo_multi_context_course() -> None:
 
 @pytest.mark.django_db
 @override_settings(DEBUG=True)
+def test_flush_refuses_when_an_account_was_joined_to_a_demo_one() -> None:
+    """The refusal is a message for the operator, not a traceback."""
+    call_command("engage_seed_demo", flush=True)
+    learner = User.objects.get(email="learner@campus.edu")
+    User.objects.create(display_name="Zoe", is_active=False, joined_into=learner)
+
+    with pytest.raises(CommandError, match=r"Flush refused: .*\(User\)"):
+        call_command("engage_seed_demo", flush=True)
+
+    assert User.objects.filter(pk=learner.pk).exists()
+
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
 def test_flush_removes_demo_club_updates_and_images_instead_of_refusing() -> None:
     """After e2e runs the club has updates and images. A flush deletes them with the club."""
     call_command("engage_seed_demo", flush=True)
