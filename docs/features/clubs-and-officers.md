@@ -4,7 +4,7 @@
 
 A position is a seat in a club, such as President. Staff add, rename and delete positions on the club page, under **Members**, and can mark one position as the primary contact. Each position keeps handover notes, which staff and the officer who holds it can edit.
 
-The club's officers and campus staff see who holds each position and until when. Plain members do not.
+Only the club's officers and campus staff can open the list of positions, with its handover notes and seat holders. The names and titles of a club's officers are not private: the club page lists them for everyone who can see it.
 
 More than one officer can hold a position, for example during a handover. Appointing someone to a position that is already held does not end the other seat.
 
@@ -40,6 +40,6 @@ With `primary_contact`, some changes still need campus staff:
 - Only staff can add, rename or delete positions, or choose which one is the primary contact.
 - A primary contact whose seat has passed its last day can no longer appoint anyone, even before the worker ends the seat.
 - While nobody holds the primary contact position, only staff can appoint. The club page says so.
-- Course spaces and archived clubs stay with staff.
+- In course spaces, only staff can appoint. Archived clubs take no new officers.
 
 The audit log records who appointed each officer and who ended each seat.
