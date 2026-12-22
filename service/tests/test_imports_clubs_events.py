@@ -187,6 +187,18 @@ def test_a_new_file_changes_only_what_nobody_edited_in_engage(staff: User) -> No
     assert ImportedRecord.objects.get().imported_values["name"] == "Chess Club"
 
 
+def test_the_remark_about_a_made_up_web_address_blames_nobody(staff: User) -> None:
+    run(staff, "clubs", {"source_id": "c-1", "name": "Chess Club"})
+
+    batch = run(staff, "clubs", {"source_id": "c-1", "name": "Chess Club", "slug": "chess"})
+
+    assert outcome(batch) == ("unchanged", [("slug", "kept")])
+    assert batch.rows.get().errors[0]["message"] == (
+        "Engage has a value here that did not come from a file, so the file does not change it."
+    )
+    assert Organization.objects.get().slug == "chess-club"
+
+
 def test_an_edit_between_the_check_and_the_import_is_kept(staff: User) -> None:
     run(staff, "clubs", CLUB)
     batch = check(staff, "clubs", {**CLUB, "description": "From the file"})

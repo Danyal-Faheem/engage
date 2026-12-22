@@ -28,6 +28,10 @@ from .rows import error, stored_value
 
 _EVENT_TIMES = ("starts_at", "ends_at")
 _KEPT = "This was changed in Engage, so the file does not change it."
+# Someone can have filled it in, or Engage made it, such as the web address of a new club.
+_NOT_FROM_A_FILE = (
+    "Engage has a value here that did not come from a file, so the file does not change it."
+)
 
 
 @dataclass(frozen=True)
@@ -134,7 +138,8 @@ def _compare(
         if live == previous:
             changes[name] = value
         else:
-            kept.append(error(name, "kept", _KEPT))
+            was_imported = name in record.imported_values
+            kept.append(error(name, "kept", _KEPT if was_imported else _NOT_FROM_A_FILE))
     action = ImportRow.Action.UPDATE if changes else ImportRow.Action.UNCHANGED
     return changes, Outcome(action, target, kept)
 
