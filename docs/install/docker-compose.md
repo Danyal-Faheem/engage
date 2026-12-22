@@ -51,7 +51,36 @@ The `engage-init` task runs idempotently on every deployment:
 3. Creates the database cache table (`manage.py createcachetable`).
 4. Purges stale transient records (`manage.py engage_purge_expired`).
 5. Creates the LTI 1.3 tool signing key if none is active (`manage.py engage_rotate_tool_key --if-missing`). Without it, `/lti/jwks/` publishes no keys and Deep Linking cannot sign.
-6. Executes the diagnostic doctor (`manage.py engage_doctor`) to verify configuration integrity before traffic is admitted.
+6. Executes the diagnostic doctor (`manage.py engage_doctor`) to verify configuration integrity before traffic is admitted. A new install shows the warning `No enabled login providers or LTI tools are configured.` until you add one. Only a `[FAIL]` line stops the start.
+
+## Reach Engage and Sign In
+
+1. **Put a TLS reverse proxy in front, on the same host.** Compose publishes Engage on `127.0.0.1` only, at port `8000`, or at `ENGAGE_PORT` if you set it in `.env`. The proxy must pass the original `Host` header, set `X-Forwarded-Proto` to `https`, and add the client address to `X-Forwarded-For`. Caddy does all three by default:
+
+   ```caddyfile
+   engage.institution.edu {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ```
+
+   Image uploads can be 5 MB, so raise a lower request limit in the proxy. With more than one proxy, set [`ENGAGE_TRUSTED_PROXY_COUNT`](../configuration.md#core--security). To keep tokens out of the proxy's log, see [Access logs](../operations.md#access-logs).
+2. **Create the first staff account and sign in**, as the [README](../../README.md#docker-compose) shows. Then add a [login provider](../configuration.md#authentication--login-providers) or connect [Moodle](../lms/moodle.md) or [Canvas](../lms/canvas.md), so that learners can sign in. A client secret that you name in *Client secret env* must also [reach the containers](../configuration.md#docker-compose-variables).
+3. **Set up email**, as described next.
+
+## Email
+
+Set `EMAIL_HOST` and the other `EMAIL_*` values in `.env` (see [Email & Notifications](../configuration.md#email--notifications)), then run `docker compose up -d`. The default `EMAIL_HOST=localhost` means the container itself, which runs no mail server, so every email fails. `engage_doctor` does not check email. Send a test message to find out:
+
+```bash
+docker compose exec engage python service/manage.py sendtestemail you@institution.edu
+```
+
+`ConnectionRefusedError` means that no mail server answers at that address. Failed messages also show in two other places:
+
+- `docker compose logs engage-worker` has lines such as `Engage email delivery failed (ConnectionRefusedError)`.
+- **Outbound emails** in the Django admin shows each message with its status and last error.
+
+Engage tries a message five times in about eight minutes, then marks it `failed` and does not send it again. Set up email before you invite people.
 
 ## Network & Security Isolation
 

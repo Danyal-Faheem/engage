@@ -208,9 +208,14 @@ From v0.2.0 the project intends to follow SemVer: patch releases for fixes, mino
 # 1. Back up database before upgrading
 docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > engage_pre_upgrade.dump
 
-# 2. Rebuild local image (default compose.yml uses ENGAGE_IMAGE:-engage:local)
+# 2. Get the new version and read its upgrade notes in CHANGELOG.md. Then build the image.
+git fetch --tags
+git checkout v<version>
+#    Set the new required values in .env before you go on. Without ENGAGE_SECRETS_KEY, for example,
+#    Compose refuses every command, the build included.
 docker compose build engage engage-init
-# Or, when using published registry images (for example ENGAGE_IMAGE=ghcr.io/danyal-faheem/engage:<version>):
+# Or, when using published registry images: check out the new version all the same, because compose.yml
+# can change with it. Set ENGAGE_IMAGE=ghcr.io/danyal-faheem/engage:<version> in .env, then run
 # docker compose pull engage engage-init
 
 # 3. Stop the web service and the worker. The site is down from here until step 5 is done.
@@ -229,6 +234,10 @@ docker compose up -d engage engage-worker
 # 6. Verify system health
 docker compose exec engage python service/manage.py engage_doctor --strict
 ```
+
+Step 4 also recreates the PostgreSQL container when the new `compose.yml` names another PostgreSQL image, so the site is down in this step in any case. The data stays in the `postgres-data` volume.
+
+In step 6, `--strict` exits with code 1 for a `[WARN]` line as well as for a `[FAIL]` line. A warning does not mean that the upgrade failed, so read the lines. An install without a login provider or LTI tool always has one: `No enabled login providers or LTI tools are configured.` Leave out `--strict` on such an install, or when you have read the warnings and accept them: plain `engage_doctor` exits with 1 only for a `[FAIL]` line. Step 4 already ran it that way.
 
 ### Standard Upgrade Procedure (Tutor)
 
