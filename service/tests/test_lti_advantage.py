@@ -19,6 +19,12 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from jwt.algorithms import RSAAlgorithm
+from urllib3.exceptions import (
+    ConnectTimeoutError,
+    NewConnectionError,
+    ProtocolError,
+    ReadTimeoutError,
+)
 
 from engage import http_guard
 from engage.http_guard import GuardedResponse, GuardError
@@ -27,6 +33,7 @@ from engage.lti.advantage import (
     AdvantageResponse,
     LTIAdvantageError,
     LTIAdvantageTokenError,
+    _send_manual_request,
     advantage_request,
     build_client_assertion,
     fetch_service_token,
@@ -1077,6 +1084,42 @@ def test_manual_score_is_not_repeated_when_the_platform_hangs_up(
         listener.close()
     assert error.value.code == "service_request_failed"
     assert len(received) == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts"),
+    [
+        (ProtocolError("Connection aborted."), 1),
+        (ReadTimeoutError(mock.Mock(), "/scores", "Read timed out."), 1),
+        (ConnectionResetError(), 1),
+        (NewConnectionError(mock.Mock(), "refused"), 2),
+        (ConnectTimeoutError(mock.Mock(), "timed out"), 2),
+    ],
+)
+def test_manual_score_goes_to_a_second_address_only_if_it_was_never_sent(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, attempts: int
+) -> None:
+    """A host with two addresses must not record one score twice."""
+    answers = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))
+        for address in ("10.0.0.5", "10.0.0.6")
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_kw: answers)
+    with (
+        mock.patch("engage.http_guard._connection_pool") as pool,
+        pytest.raises(LTIAdvantageError) as error,
+    ):
+        pool.return_value.urlopen.side_effect = failure
+        _send_manual_request(
+            "POST",
+            "https://lms.example.edu/scores",
+            headers={},
+            body=b"{}",
+            max_bytes=1024,
+            timeout=(5.0, 15.0),
+        )
+    assert error.value.code == "service_request_failed"
+    assert pool.return_value.urlopen.call_count == attempts
 
 
 @pytest.mark.django_db
