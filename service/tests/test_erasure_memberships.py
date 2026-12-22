@@ -423,6 +423,8 @@ def test_staff_erasure_of_sole_officer_proceeds_and_leaves_club_without_officer(
 def _assert_documented_lock_order(locked: list[str]) -> None:
     """Assert the whole lock sequence follows User, Event, Organization, Membership, Registration.
 
+    The import tables come last: an import locks the club before its own rows too.
+
     The User row may be taken again later in the same transaction, for example by the officer
     check, so only the first lock of each model is compared. An Event lock must never come after an
     Organization lock, because event services lock an event before its club. The full sequence is
@@ -438,6 +440,8 @@ def _assert_documented_lock_order(locked: list[str]) -> None:
         "Organization",
         "Membership",
         "Registration",
+        "ImportedRecord",
+        "ImportRow",
     ], locked
     first_organization = locked.index("Organization")
     assert "Event" not in locked[first_organization:], locked
