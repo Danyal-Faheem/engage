@@ -197,13 +197,13 @@ def _officer_term_evidence(
     A current seat counts under the term it is set to, once that term has started. A past seat is
     placed in its own term, or without one in the term that holds its start day, as the involvement
     record places it. A current seat with no term or a term that has not started yet does not
-    count, nor one in a club the student joined after ``today``. A past seat that started after
-    ``today``, or that ended before its term started, does not count either.
+    count, nor one in a club the student joined after ``today``. A past seat does not count when it
+    or its term started after ``today``, or when it ended before its term started.
 
     Args:
         badge: The badge whose rule is counted.
         terms: Every term, ordered latest start first.
-        today: The campus day. A seat counts only when it, or its term, started by this day.
+        today: The campus day. A seat counts only when it and its term started by this day.
         only: Which seats to read, by user and organization. All of them when omitted.
 
     Returns:
@@ -221,6 +221,7 @@ def _officer_term_evidence(
     past = OfficerTermRecord.objects.filter(
         only or Q(),
         Q(term__isnull=True) | Q(term__starts_on__lte=F("ended_on")),
+        Q(term__isnull=True) | Q(term__starts_on__lte=today),
         organization__kind=Organization.Kind.CLUB,
         started_on__lte=today,
     )

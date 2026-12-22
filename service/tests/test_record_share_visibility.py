@@ -416,6 +416,24 @@ def test_a_badge_older_than_the_club_joined_as_an_officer_is_left_out(
 
 
 @pytest.mark.django_db
+def test_a_seat_for_a_coming_term_does_not_keep_an_older_badge(staff: User, learner: User) -> None:
+    """A badge given after a seat began, but before that seat's term did, was not earned by it."""
+    quiet = _club(staff, learner, "Quiet Circle", visibility=UNLISTED)
+    _do_what_counts(BadgeClass.RuleType.OFFICER_TERM, staff, quiet, learner, FALL)
+    robotics = _club(staff, learner, "Robotics")
+    _do_what_counts(BadgeClass.RuleType.OFFICER_TERM, staff, robotics, learner, SPRING)
+    appointed_on = SPRING[0] - timedelta(days=5)
+    OfficerTermRecord.objects.filter(organization=robotics).update(started_on=appointed_on)
+    BadgeClass.objects.create(name="Campus Badge", rule_type=BadgeClass.RuleType.OFFICER_TERM)
+    assert evaluate_badges() == 1
+
+    BadgeAward.objects.update(awarded_at=_noon(appointed_on))
+    assert _badge_names(_open_share(learner)) == []
+    BadgeAward.objects.update(awarded_at=_noon(SPRING[0]))
+    assert _badge_names(_open_share(learner)) == ["Campus Badge"]
+
+
+@pytest.mark.django_db
 def test_a_listed_clubs_badge_does_not_count_events_the_link_leaves_out(
     staff: User, learner: User
 ) -> None:
