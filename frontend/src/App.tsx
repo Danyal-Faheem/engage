@@ -211,6 +211,7 @@ export default function App() {
                 <Route path="/c/:contextId">
                   <Route index element={<CourseContextHome />} />
                   <Route path="clubs/:slug" element={<ClubProfileView />} />
+                  <Route path="clubs/:slug/reports" element={<ClubReportsPage />} />
                   <Route path="organizations" element={<Navigate to="" replace />} />
                   <Route path="organizations/:slug" element={<LegacyOrgRedirect />} />
                   <Route path="events" element={<EventsFeed />} />

@@ -9,7 +9,7 @@
 import { Clock, Users } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import {
@@ -58,7 +58,11 @@ export const ClubProfileView: React.FC = () => {
 
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
   const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
-  const [selectedTab, setSelectedTab] = useState<ClubTab>("overview");
+  const [searchParams] = useSearchParams();
+  // A link can open one tab, such as ?tab=events. A tab the viewer does not have shows Overview.
+  const [selectedTab, setSelectedTab] = useState(
+    (searchParams.get("tab") ?? "overview") as ClubTab,
+  );
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
 
@@ -93,7 +97,8 @@ export const ClubProfileView: React.FC = () => {
 
   const isMember = Boolean(organization?.is_member);
   const isPendingApproval = organization?.membership_status === "pending";
-  const backPath = contextId ? `/c/${contextId}` : "/";
+  const contextPath = contextId ? `/c/${contextId}` : "";
+  const backPath = contextPath || "/";
 
   const handleUpdateMember = (
     member: PublicMember,
@@ -214,7 +219,9 @@ export const ClubProfileView: React.FC = () => {
             <ClubManageMenu
               canEdit={isOfficer}
               canArchive={isStaff}
-              reportsHref={isOfficer ? `/clubs/${organization.slug}/reports` : undefined}
+              reportsHref={
+                isOfficer ? `${contextPath}/clubs/${organization.slug}/reports` : undefined
+              }
               onEdit={() => setEditingOrg(organization)}
               onArchive={() => setIsArchiveModalOpen(true)}
             />

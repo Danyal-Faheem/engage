@@ -1,12 +1,14 @@
 /**
- * Reports for one club, for its officers and for campus staff: headline numbers, a members-over
- * time line chart, attendance for up to 20 events, and CSV downloads. Students and other
- * members never see it. The server enforces the same rule.
+ * Reports for one club or course space, for its officers and for campus staff: headline numbers, a
+ * members-over-time line chart, attendance for up to 20 events, and CSV downloads. Students and
+ * other members never see it. The server enforces the same rule. Under /c/:contextId its links
+ * stay in the course context.
  */
 
 import type React from "react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useCourseContext } from "../../context/CourseContext";
 import { useAuth } from "../../hooks/useAuth";
 import { useBrand } from "../../hooks/useBrand";
 import { useOrganization } from "../../hooks/useOrganizations";
@@ -29,19 +31,43 @@ import {
   shortDay,
 } from "../reports/ReportParts";
 
+/**
+ * What the page calls the people it counts. A course space's people include its staff, so they are
+ * not called learners.
+ */
+const PEOPLE_WORDS = {
+  club: {
+    now: "Members now",
+    overTime: "Members over time",
+    chart: "Club members",
+    count: "Members",
+    joined: "New members",
+  },
+  course_space: {
+    now: "People in this space",
+    overTime: "People in this space over time",
+    chart: "People in this space",
+    count: "People",
+    joined: "New people",
+  },
+};
+
 /** Columns of the members-over-time table. */
-function memberColumns(periodHeader: string): DataTableColumn<ReportSeriesPoint>[] {
+function memberColumns(
+  periodHeader: string,
+  words: { count: string; joined: string },
+): DataTableColumn<ReportSeriesPoint>[] {
   return [
     { key: "period", header: periodHeader, cell: (row) => shortDay(row.start), rowHeader: true },
     {
       key: "members",
-      header: "Members",
+      header: words.count,
       cell: (row) => formatCount(row.active_members),
       align: "right",
     },
     {
       key: "new",
-      header: "New members",
+      header: words.joined,
       cell: (row) => formatCount(row.new_members),
       align: "right",
     },
@@ -81,14 +107,15 @@ const EVENT_COLUMNS: DataTableColumn<EventRow>[] = [
 ];
 
 /**
- * The club reports screen.
+ * The reports screen of a club or course space.
  *
- * @returns The report for the club named in the URL, or an explanation when it is not available.
+ * @returns The report for the club or space in the URL, or an explanation when it is not available.
  */
 export const ClubReportsPage: React.FC = () => {
   const { slug = "" } = useParams();
+  const contextId = useCourseContext() ?? undefined;
   const { user } = useAuth();
-  const organization = useOrganization(slug);
+  const organization = useOrganization(slug, contextId);
   const [openedAt] = useState(() => new Date());
   const today = campusToday(useBrand().campus_timezone, openedAt);
   const [preset, setPreset] = useState<ReportPreset>("last_30_days");
@@ -111,30 +138,44 @@ export const ClubReportsPage: React.FC = () => {
       />
     );
   }
+  const words = PEOPLE_WORDS[org.kind ?? "club"];
+  const isCourseSpace = org.kind === "course_space";
+  const spaceName = org.site_group ? "Cohort" : "Course space";
   if (!canView) {
     return (
       <ForbiddenPage
         title="Officer access required"
-        description="Only officers of this club and campus staff can see its reports."
+        description={`Only officers of this ${isCourseSpace ? spaceName.toLowerCase() : "club"} and campus staff can see its reports.`}
       />
     );
   }
 
   const reportPath = `/api/v1/reports/organizations/${org.id}/`;
+  const profilePath = `${contextId ? `/c/${contextId}` : ""}/clubs/${org.slug}`;
 
   return (
     <div data-density="compact" className="mx-auto w-full max-w-[960px] space-y-6 px-4 py-6">
       <nav aria-label="Breadcrumb">
-        <Link to={`/clubs/${org.slug}`} className="text-small font-semibold text-link underline">
+        <Link to={profilePath} className="text-small font-semibold text-link underline">
           Back to {org.name}
         </Link>
       </nav>
       <header className="space-y-1">
-        <h1 className="text-title text-text">Reports for {org.name}</h1>
+        <h1 className="text-title text-text">
+          {isCourseSpace ? `${spaceName} report` : "Reports"} for {org.name}
+        </h1>
         <p className="text-body text-muted">
-          Activity for complete days. Co-hosted events count for the club that runs them. Counts are
-          exact, because you can already see your members.
+          Activity for complete days.{" "}
+          {isCourseSpace
+            ? "Counts are exact, because you can already see who is in this space."
+            : "Co-hosted events count for the club that runs them. Counts are exact, because you can already see your members."}
         </p>
+        {isCourseSpace && (
+          <p className="text-body text-muted">
+            Students who turned off &ldquo;Include me in course recommendations&rdquo; are not
+            counted, so figures can be lower than on the member and attendance lists.
+          </p>
+        )}
       </header>
 
       <ReportRangePresets
@@ -179,17 +220,17 @@ export const ClubReportsPage: React.FC = () => {
             />
             <StatTile label="No-show rate" value={formatRate(data.totals.no_show_rate)} />
             <StatTile
-              label="Members now"
+              label={words.now}
               value={formatCount(data.series.at(-1)?.active_members ?? null)}
             />
           </dl>
 
           <section aria-labelledby="members-heading" className="space-y-3">
             <h2 id="members-heading" className="text-heading text-text">
-              Members over time
+              {words.overTime}
             </h2>
             <LineChart
-              label={`Club members per ${data.granularity === "week" ? "week" : "day"}`}
+              label={`${words.chart} per ${data.granularity === "week" ? "week" : "day"}`}
               points={data.series.map((point) => ({
                 label: shortDay(point.start),
                 value: point.active_members,
@@ -197,8 +238,8 @@ export const ClubReportsPage: React.FC = () => {
               emptyText="No member figures in this range yet."
             />
             <DataTable
-              caption={`Members by ${data.granularity === "week" ? "week" : "day"}`}
-              columns={memberColumns(data.granularity === "week" ? "Week starting" : "Day")}
+              caption={`${words.count} by ${data.granularity === "week" ? "week" : "day"}`}
+              columns={memberColumns(data.granularity === "week" ? "Week starting" : "Day", words)}
               rows={data.series}
               rowKey={(row) => row.start}
             />
@@ -219,6 +260,14 @@ export const ClubReportsPage: React.FC = () => {
               rowKey={(row) => row.event_id}
               empty="No events in this range."
             />
+            {org.course && (
+              <Link
+                to={`${profilePath}?tab=events`}
+                className="inline-flex min-h-11 items-center text-small font-semibold text-link underline"
+              >
+                See attendance for every event in this space
+              </Link>
+            )}
           </section>
 
           <section aria-labelledby="club-downloads-heading" className="space-y-3">

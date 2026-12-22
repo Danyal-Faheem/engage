@@ -131,6 +131,22 @@ export async function launchResourceWithTargetAsLearner(
 }
 
 /**
+ * Launches the course resource as the instructor, which lands on the course context home. The test
+ * course page has no link for this launch, so it starts from its address.
+ *
+ * @param context - Fresh browser context.
+ * @returns The new tab, showing `/c/<context>/`.
+ */
+export async function launchCourseAsInstructor(context: BrowserContext): Promise<Page> {
+  const tab = await context.newPage();
+  await tab.goto("/fake_lms/launch/?persona=instructor&kind=resource");
+  await tab.getByRole("button", { name: "Sign In as Instructor" }).click();
+  await tab.waitForURL(CONTEXT_PATH);
+  await expect(tab.getByTestId("user-menu")).toBeVisible();
+  return tab;
+}
+
+/**
  * Starts a deep linking request as the instructor, which lands on the picker.
  *
  * @param context - Fresh browser context.

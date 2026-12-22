@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { runManage } from "./support/demo";
+import { COURSE_SPACE_NAME, launchCourseAsInstructor, launchCourseAsLearner } from "./support/lti";
 
 /**
  * Signs in through the fake OAuth provider as one of the seeded personas.
@@ -57,6 +58,8 @@ test.describe("analytics reports", () => {
   test("staff read the campus report at phone and desktop widths", async ({ page }) => {
     await signInAs(page, "Admin", "/manage/reports");
     await expect(page.getByRole("heading", { level: 1, name: "Reports" })).toBeVisible();
+    await expect(page.getByText(/Totals and daily figures are exact/)).toBeVisible();
+    await expect(page.getByText(/hide counts of 1 to 4/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Last 90 days" })).toHaveAttribute(
       "aria-pressed",
       "false",
@@ -100,5 +103,49 @@ test.describe("analytics reports", () => {
     await page.context().clearCookies();
     await signInAs(page, "Learner", "/clubs/robotics-society/reports");
     await expect(page.getByRole("heading", { name: "Officer access required" })).toBeVisible();
+  });
+
+  test("the instructor reads the course space's report and a learner does not", async ({
+    browser,
+  }, testInfo) => {
+    const context = await browser.newContext();
+    const page = await launchCourseAsInstructor(context);
+    await page.getByRole("link", { name: "Open space" }).click();
+    await page.getByRole("button", { name: "Manage club" }).click();
+    await page.getByRole("menuitem", { name: "Reports" }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: `Course space report for ${COURSE_SPACE_NAME}` }),
+    ).toBeVisible();
+    await expect(page.getByText(/not counted, so figures can be lower/)).toBeVisible();
+    await expect(page.getByRole("img", { name: /People in this space per/ })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Attendance per event" })).toBeVisible();
+
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow, `the report should not scroll sideways at ${width}px`).toBeLessThanOrEqual(
+        0,
+      );
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expectNoSeriousViolations(page, `course report at ${width}px, ${colorScheme}`);
+        await page.screenshot({
+          path: testInfo.outputPath(`course-report-${width}-${colorScheme}.png`),
+          fullPage: true,
+        });
+      }
+    }
+
+    const reportPath = new URL(page.url()).pathname.replace(/^\/c\/[^/]+/, "");
+    await context.close();
+
+    const learnerContext = await browser.newContext();
+    const learner = await launchCourseAsLearner(learnerContext);
+    await learner.goto(reportPath);
+    await expect(learner.getByRole("heading", { name: "Officer access required" })).toBeVisible();
+    await expect(learner.getByText(/Only officers of this course space/)).toBeVisible();
+    await learnerContext.close();
   });
 });

@@ -1,6 +1,8 @@
-import { screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "../../App";
 import { renderWithProviders } from "../../test/render";
 import type { Organization, OrganizationReport } from "../../types";
 import { ClubReportsPage } from "./ClubReportsPage";
@@ -11,6 +13,14 @@ const CLUB = {
   name: "Robotics Society",
   kind: "club",
   can_manage: true,
+} as Organization;
+
+const SPACE = {
+  ...CLUB,
+  slug: "intro-to-robotics",
+  name: "Intro to Robotics",
+  kind: "course_space",
+  course: { id: "course-1", title: "Intro to Robotics", code: "ROBO101" },
 } as Organization;
 
 const REPORT: OrganizationReport = {
@@ -52,22 +62,27 @@ const REPORT: OrganizationReport = {
   ],
 };
 
-/** Answers the page's requests: the viewer, the terms, the organization and its report. */
+/** Answers requests for the viewer, the organization and its report. Every list is empty. */
 function stubApi(organization: Organization, report: Partial<OrganizationReport> = {}): void {
   vi.stubGlobal("fetch", async (url: string) => {
-    if (url.startsWith("/api/v1/organizations/")) return Response.json(organization);
-    if (url.startsWith("/api/v1/reports/")) return Response.json({ ...REPORT, ...report });
-    return Response.json(url.startsWith("/api/v1/terms/") ? [] : { id: "u1", is_staff: false });
+    const { pathname } = new URL(url, "http://engage.test");
+    if (pathname === `/api/v1/organizations/${organization.slug}/`) {
+      return Response.json(organization);
+    }
+    if (pathname.startsWith("/api/v1/reports/")) return Response.json({ ...REPORT, ...report });
+    if (pathname === "/api/v1/auth/me/") return Response.json({ id: "u1", is_staff: false });
+    if (pathname === "/api/v1/events/") return Response.json({ results: [], next: null });
+    return Response.json([]);
   });
 }
 
-/** Opens the report page at its campus address. */
-function openReport(): void {
+/** Opens an organization's report page at its campus address. */
+function openReport(organization: Organization): void {
   renderWithProviders(
     <Routes>
       <Route path="/clubs/:slug/reports" element={<ClubReportsPage />} />
     </Routes>,
-    { route: "/clubs/robotics/reports" },
+    { route: `/clubs/${organization.slug}/reports` },
   );
 }
 
@@ -76,7 +91,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("ClubReportsPage", () => {
   it("names the first column after the period that each row covers", async () => {
     stubApi(CLUB, { granularity: "week" });
-    openReport();
+    openReport(CLUB);
 
     const table = await screen.findByRole("table", { name: "Members by week" });
 
@@ -86,11 +101,61 @@ describe("ClubReportsPage", () => {
 
   it("says that a club's counts are exact, small ones included", async () => {
     stubApi(CLUB);
-    openReport();
+    openReport(CLUB);
 
     expect(await screen.findByText(/Counts are exact/)).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("<5");
     // RSVPs, then check-ins.
     expect(await screen.findByRole("row", { name: /^Build night .* 3 2$/ })).toBeInTheDocument();
+  });
+
+  it("says who a course space's report counts, and does not call them all learners", async () => {
+    stubApi(SPACE);
+    openReport(SPACE);
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Course space report for Intro to Robotics",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Students who turned off .* are not counted, so figures can be lower/),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "People by day" })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/learners|club/i);
+  });
+
+  it("explains who can see a course space's report to someone who cannot", async () => {
+    stubApi({ ...SPACE, can_manage: false });
+    openReport(SPACE);
+
+    expect(
+      await screen.findByText(
+        "Only officers of this course space and campus staff can see its reports.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("stays in the course on the way to the report, back, and to the attendance table", async () => {
+    stubApi(SPACE);
+    const user = userEvent.setup();
+    const space = "/c/context-1/clubs/intro-to-robotics";
+    window.history.pushState({}, "", space);
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Manage club" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reports" }));
+    expect(window.location.pathname).toBe(`${space}/reports`);
+    expect(await screen.findByRole("link", { name: "Back to Intro to Robotics" })).toHaveAttribute(
+      "href",
+      space,
+    );
+
+    await user.click(
+      await screen.findByRole("link", { name: "See attendance for every event in this space" }),
+    );
+    expect(window.location.pathname).toBe(space);
+    expect(await screen.findByRole("heading", { name: "Attendance" })).toBeInTheDocument();
   });
 });

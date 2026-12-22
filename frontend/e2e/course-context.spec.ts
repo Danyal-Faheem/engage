@@ -5,6 +5,7 @@ import {
   CLUB_NAME,
   COURSE_EVENT_NAME,
   COURSE_SPACE_NAME,
+  launchCourseAsInstructor,
   launchCourseAsLearner,
   launchCourseAsSignedInLearner,
   launchUnmirroredCourseAsLearner,
@@ -45,6 +46,30 @@ test.describe("course context home", () => {
     await expect(tab).toHaveURL(/\/c\/[0-9a-f-]{36}\/clubs\/[^/]+$/);
     await expect(tab.getByRole("heading", { level: 1, name: COURSE_SPACE_NAME })).toBeVisible();
     await expect(tab.getByText("Club not found", { exact: true })).toHaveCount(0);
+    await context.close();
+  });
+
+  test("the instructor's report stays in the course, and so do its links", async ({ browser }) => {
+    const context = await browser.newContext();
+    const tab = await launchCourseAsInstructor(context);
+
+    const hero = tab.getByRole("region", { name: COURSE_SPACE_NAME });
+    await hero.getByRole("link", { name: "Open space" }).click();
+    await tab.getByRole("button", { name: "Manage club" }).click();
+    await tab.getByRole("menuitem", { name: "Reports" }).click();
+    await expect(tab).toHaveURL(/\/c\/[0-9a-f-]{36}\/clubs\/[^/]+\/reports$/);
+    await expect(
+      tab.getByRole("heading", { level: 1, name: `Course space report for ${COURSE_SPACE_NAME}` }),
+    ).toBeVisible();
+    await expect(tab.getByTestId("course-bar")).toContainText(COURSE_SPACE_NAME);
+
+    await tab.getByRole("link", { name: "See attendance for every event in this space" }).click();
+    await expect(tab).toHaveURL(/\/c\/[0-9a-f-]{36}\/clubs\/[^/?]+\?tab=events$/);
+    await expect(
+      tab.getByRole("table", {
+        name: "Registered and attended counts for each event in this course space",
+      }),
+    ).toBeVisible();
     await context.close();
   });
 
