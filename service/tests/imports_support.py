@@ -68,7 +68,9 @@ def run(
     """Import rows. The check must have said what then happened."""
     batch = check(staff, kind, *rows, source=source, **binding)
     expected = batch.counts
-    assert apply(staff, batch).counts == expected
+    assert expected["written"] == 0
+    written = expected["create"] + expected["update"]
+    assert apply(staff, batch).counts == {**expected, "written": written}
     return batch
 
 

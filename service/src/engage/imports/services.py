@@ -395,7 +395,10 @@ def _seat_refusal(actor: User, member: User, membership: Membership, seat: Impor
 
 @transaction.atomic
 def cancel_batch(actor: User, batch: ImportBatch) -> ImportBatch:
-    """Stop an import that has not started writing, and delete its file.
+    """Give up an import that is not running, and delete its file.
+
+    This undoes nothing. When the import failed half-way, the rows it had written stay, and
+    ``counts`` says how many there are.
 
     Args:
         actor: Campus staff member.
@@ -429,5 +432,9 @@ def cancel_locked(batch: ImportBatch, *, actor: User | None) -> None:
     batch.finished_at = timezone.now()
     batch.save(update_fields=["status", "finished_at"])
     ImportUpload.objects.filter(pk=batch.pk).delete()
-    changes: dict[str, Any] = {"kind": batch.kind, "source": batch.source_key}
+    changes: dict[str, Any] = {
+        "kind": batch.kind,
+        "source": batch.source_key,
+        "written": batch.counts.get("written", 0),
+    }
     record("import.cancelled", batch, actor=actor, changes=changes)

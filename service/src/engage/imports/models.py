@@ -71,6 +71,8 @@ class ImportBatch(models.Model):
     file_sha256 = models.CharField(max_length=64)
     headers = models.JSONField(default=list, blank=True)
     mapping = models.JSONField(default=dict, blank=True)
+    # Rows by action, the officer seats among them, and ``written``: how many rows the import has
+    # created or updated so far. That stays when it fails, is cancelled or is checked again.
     counts = models.JSONField(default=dict, blank=True)
     # Written for staff. It never repeats a value from the file.
     error_message = models.CharField(max_length=500, blank=True)

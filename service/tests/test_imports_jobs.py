@@ -71,12 +71,14 @@ def validated(staff: User, text: str = CLUBS, **extra: Any) -> ImportBatch:
     return batch
 
 
-def fail_every_job(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> None:
+def _crash(*args: Any, **kwargs: Any) -> None:
+    raise RuntimeError("secret value")
+
+
+def fail_every_job(
+    monkeypatch: pytest.MonkeyPatch, module: Any, name: str, crash: Callable[..., Any] = _crash
+) -> None:
     """Make a step crash each time until its job has failed for good."""
-
-    def crash(*args: Any, **kwargs: Any) -> None:
-        raise RuntimeError("secret value")
-
     monkeypatch.setattr(module, name, crash)
     while Job.objects.filter(status=Job.Status.QUEUED).exists():
         Job.objects.filter(status=Job.Status.QUEUED).update(not_before=timezone.now())
@@ -109,6 +111,7 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "written": 0,
     }
     assert not Organization.objects.exists()
     assert ImportUpload.objects.filter(pk=batch.pk).exists()
@@ -125,7 +128,7 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
         .values_list("action", "actor", "changes")
     ) == [
         ("import.created", staff.pk, {"kind": "clubs", "source": "old"}),
-        ("import.validated", staff.pk, changes),
+        ("import.validated", staff.pk, {**changes, "counts": {**batch.counts, "written": 0}}),
         ("import.applied", staff.pk, changes),
     ]
 
@@ -337,6 +340,42 @@ def test_cancelling_deletes_the_file_and_stops_the_queued_job(staff: User) -> No
         apply_batch(staff, batch)
 
 
+@pytest.mark.parametrize("then", ["cancel", "resume", "check again"])
+def test_an_import_that_fails_half_way_says_how_much_it_wrote(
+    staff: User, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    Organization.objects.create(name="Go", slug="go")
+    batch = validated(staff)
+    assert (batch.counts["create"], batch.counts["error"]) == (2, 1)
+    batch = apply_batch(staff, batch)
+    real = records.import_organization
+
+    def lose_the_database(actor: User, club: Any, fields: Any) -> Organization:
+        """Work for the first club only."""
+        if fields["name"] == "Bridge":
+            raise OperationalError("the database is away")
+        return real(actor, club, fields)
+
+    fail_every_job(monkeypatch, records, "import_organization", lose_the_database)
+    batch.refresh_from_db()
+    assert (batch.status, batch.counts["create"], batch.counts["written"]) == ("failed", 2, 1)
+
+    if then == "cancel":
+        batch = cancel_batch(staff, batch)
+        event = AuditEvent.objects.get(action="import.cancelled")
+        assert event.changes == {"kind": "clubs", "source": "old", "written": 1}
+        assert (batch.status, batch.counts["written"]) == ("cancelled", 1)
+        return
+    if then == "check again":
+        batch = advance(set_mapping(staff, batch, batch.mapping))
+        # The club that is there already is not written twice, and it still came from this import.
+        assert (batch.counts["create"], batch.counts["unchanged"]) == (1, 1)
+        assert batch.counts["written"] == 1
+    batch = advance(apply_batch(staff, batch))
+    assert (batch.status, batch.counts["written"]) == ("applied", 2)
+    assert Organization.objects.count() == 3
+
+
 def test_an_import_that_started_cannot_be_cancelled_or_applied_twice(staff: User) -> None:
     batch = apply_batch(staff, validated(staff))
 
@@ -508,6 +547,7 @@ def test_a_row_that_cannot_be_written_does_not_stop_the_others(
         "skip": 0,
         "error": 1,
         "officer_pending": 0,
+        "written": 2,
     }
     failed = batch.rows.get(action="error")
     assert (failed.row_number, failed.errors[0]["code"]) == (3, "failed")
@@ -565,6 +605,7 @@ def test_two_apply_jobs_at_once_create_each_club_once(
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "written": 40,
     }
     assert Organization.objects.count() == 40
     assert AuditEvent.objects.filter(action="import.applied").count() == 1

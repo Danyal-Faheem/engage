@@ -97,8 +97,8 @@ def person(subject: str = "sub-1") -> User:
 
 
 def seen(batch: ImportBatch) -> dict[str, int]:
-    """Return the counts of a batch without the zeros."""
-    return {name: n for name, n in batch.counts.items() if n}
+    """Return how many rows had each result, without the zeros."""
+    return {name: n for name, n in batch.counts.items() if n and name != "written"}
 
 
 # Memberships

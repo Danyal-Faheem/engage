@@ -9,7 +9,7 @@ Campus staff can bring clubs, people, memberships, officers, past events and att
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. The problems can be downloaded as a CSV file.
 4. **Apply.** Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.
 
-An import can be cancelled until it is applied. There is no undo afterwards.
+You can cancel an import before you apply it, and also after it failed. Cancelling undoes nothing: the rows that were imported before it failed stay, and Engage says how many there are. There is no undo.
 
 ## What people see
 

@@ -46,6 +46,7 @@ _ROWS_PER_INSERT = 1000
 # Their accounts stay locked until the group is done, so it must be short.
 _ROWS_PER_GROUP = 200
 
+_WRITES = (ImportRow.Action.CREATE, ImportRow.Action.UPDATE)
 _NOT_STAFF = "The person who started this is no longer campus staff. Ask a colleague to start it."
 _FAILURES: dict[str, str] = {
     _Status.READING: "The file could not be read because of a technical problem. Try again.",
@@ -224,7 +225,7 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
     check = KINDS[batch.kind].check(batch, [row.values for row in valid])
     for row in valid:
         _store_outcome(row, _check_outcome(check, row))
-        if row.action in (ImportRow.Action.CREATE, ImportRow.Action.UPDATE):
+        if row.action in _WRITES:
             row.errors = [*remarks[row.row_number], *row.errors]
     return rows
 
@@ -248,7 +249,10 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
 
 
 def _counts(batch: ImportBatch) -> dict[str, int]:
-    """Count the stored rows of a batch by action, and the officer seats that wait for staff."""
+    """Count the stored rows of a batch by action, and the officer seats that wait for staff.
+
+    What was written so far is carried over, because a new check replaces the rows that say it.
+    """
     rows = ImportRow.objects.filter(batch=batch)
     found = Counter(rows.order_by().values_list("action", flat=True))
     counts = {action.value: found[action.value] for action in ImportRow.Action}
@@ -257,6 +261,7 @@ def _counts(batch: ImportBatch) -> dict[str, int]:
         values__role=Membership.Role.OFFICER,
         values__left_on__isnull=True,
     ).count()
+    counts["written"] = batch.counts.get("written", 0)
     return counts
 
 
@@ -388,6 +393,10 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
         if any(outcome.forget for outcome in outcomes):
             changed += ["values", "source_id", "person_source_id"]
         ImportRow.objects.bulk_update(rows, changed)
+        written = sum(row.action in _WRITES for row in rows)
+        if written:
+            batch.counts["written"] = batch.counts.get("written", 0) + written
+            batch.save(update_fields=["counts"])
     return True
 
 
