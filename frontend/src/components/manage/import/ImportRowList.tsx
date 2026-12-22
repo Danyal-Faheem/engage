@@ -197,7 +197,14 @@ const RowItem: React.FC<RowItemProps> = ({ row, kind, mapping, isPartial }) => {
           <span className="min-w-0 flex-1 break-words text-body font-semibold text-text">
             {title || "No values"}
             {rowMatches(kind, row).map((line) => (
-              <span key={line} className="block text-small font-normal">
+              <span
+                key={line}
+                className={cn(
+                  "block text-small font-normal",
+                  // Another name behind a sign-in ID is the best sign of a wrong ID column.
+                  kind === "people" && "font-semibold text-warning-text",
+                )}
+              >
                 {line}
               </span>
             ))}
