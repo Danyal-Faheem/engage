@@ -211,6 +211,12 @@ export const NotificationPreferences: React.FC = () => {
         </Alert>
       )}
 
+      {devicePush.error === "limited" && (
+        <Alert variant="danger" title="Push could not be changed">
+          Too many attempts. Try again later.
+        </Alert>
+      )}
+
       {devicePush.error === "failed" && (
         <Alert variant="danger" title="Push could not be changed">
           Your device setting was not changed. Try again.

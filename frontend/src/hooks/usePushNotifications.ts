@@ -5,7 +5,7 @@
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import {
   enableDevicePush,
   getPushSupport,
@@ -29,6 +29,18 @@ function readSubscribed(): Promise<boolean> {
   return thisDeviceIsOn((endpoint) => api.push.isOwnDevice(endpoint));
 }
 
+/**
+ * Sorts a failed enable or disable into the categories the copy explains.
+ *
+ * @param failure - The error the mutation threw, or null when nothing failed.
+ * @returns "denied" for a refused permission, "limited" when Engage asked to wait, else "failed".
+ */
+export function devicePushError(failure: Error | null): DevicePush["error"] {
+  if (!failure) return null;
+  if (failure instanceof PushPermissionDeniedError) return "denied";
+  return failure instanceof ApiError && failure.status === 429 ? "limited" : "failed";
+}
+
 /** What the device-push controls show. */
 export interface DevicePush {
   /** Whether this browser can do push, and what the learner must do first on iOS. */
@@ -40,7 +52,7 @@ export interface DevicePush {
   /** True while an enable or disable request is in flight. */
   pending: boolean;
   /** The last failure, in plain categories the copy can explain. */
-  error: "denied" | "failed" | null;
+  error: "denied" | "limited" | "failed" | null;
   /** Asks for permission and subscribes this device. */
   enable: () => void;
   /** Unsubscribes this device on the server and in the browser. */
@@ -102,18 +114,12 @@ export function useDevicePush(): DevicePush {
     },
   });
 
-  const failure = enable.error ?? disable.error;
-  let error: DevicePush["error"] = null;
-  if (failure) {
-    error = failure instanceof PushPermissionDeniedError ? "denied" : "failed";
-  }
-
   return {
     support,
     serverEnabled: config.data?.enabled === true,
     subscribed,
     pending: enable.isPending || disable.isPending,
-    error,
+    error: devicePushError(enable.error ?? disable.error),
     enable: () => {
       enable.reset();
       disable.reset();

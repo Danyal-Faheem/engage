@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, type Route, test } from "@playwright/test";
+import { signInAs } from "./support/session";
 
 /*
  * Officer attendance export (plan 6.8, 6.13). The success path downloads the real CSV from the
@@ -61,6 +62,38 @@ test.describe("officer roster table", () => {
         .map((node) => `${node.tagName}.${node.className}`);
     });
     expect(overflow).toEqual([]);
+  });
+});
+
+test.describe("officer attendance corrections", () => {
+  // The refusal is a route mock: the e2e backend raises every write limit, because the specs share
+  // a few seeded people. The limit itself is covered by the backend's tests.
+  test("a refused void says why and when to try again", async ({ page }, testInfo) => {
+    const refusal = "Too many attempts. Try again in 12 minutes.";
+    await page.route(/\/api\/v1\/events\/[0-9a-f-]{36}\/void-attendance\/$/, (route: Route) =>
+      route.fulfill({ status: 429, json: { detail: refusal } }),
+    );
+    await signInAs(page, "Officer", "/events?tab=past");
+    await page.getByRole("link", { name: "ROS2 Navigation Workshop", exact: true }).click();
+    await page.getByRole("button", { name: "Officer tools" }).click();
+    await page.getByRole("button", { name: "View Full Roster" }).click();
+
+    await page
+      .getByRole("button", { name: /^Void attendance for / })
+      .first()
+      .click();
+
+    await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const width of [375, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.screenshot({ path: testInfo.outputPath(`void-${width}-${colorScheme}.png`) });
+      }
+    }
+
+    await page.getByRole("button", { name: "Dismiss attendance error" }).click();
+    await expect(page.getByText(refusal)).toHaveCount(0);
   });
 });
 

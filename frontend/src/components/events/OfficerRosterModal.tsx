@@ -525,6 +525,25 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
                 </Alert>
               )}
 
+              {updateAttendanceMutation.isError && (
+                <Alert
+                  variant="danger"
+                  title="Attendance not changed"
+                  action={
+                    <Button
+                      variant="tertiary"
+                      size="sm"
+                      onClick={() => updateAttendanceMutation.reset()}
+                      aria-label="Dismiss attendance error"
+                    >
+                      Dismiss
+                    </Button>
+                  }
+                >
+                  {requestErrorMessage(updateAttendanceMutation.error)}
+                </Alert>
+              )}
+
               {isLoading ? (
                 <div className="space-y-2">
                   <Skeleton className="h-11 w-full" />
