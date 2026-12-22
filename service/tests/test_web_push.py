@@ -872,3 +872,30 @@ def test_erasure_deletes_every_device_of_the_learner(learner: User, vapid: None)
     erase_user(learner, reason="test")
     assert PushSubscription.objects.count() == 0
     assert get_user_model().objects.filter(pk=learner.pk).exists()
+
+
+def test_push_notices_are_exported_and_erased_with_their_owner(
+    learner: User, other_learner: User, vapid: None
+) -> None:
+    """A push job repeats the notice's title, so it is the learner's data, sent or still queued.
+
+    Args:
+        learner: The person who exports and erases.
+        other_learner: Someone else, whose push must stay.
+        vapid: Turns the configuration on.
+    """
+    _subscribe(learner)
+    _subscribe(other_learner, MOZILLA_ENDPOINT)
+    notify(learner, KIND, title="Mixer moved", body="", url="/events/1")
+    Job.objects.filter(kind=PUSH_SEND_JOB).update(status=Job.Status.SUCCEEDED)
+    notify(learner, KIND, title="Mixer cancelled", body="", url="/events/1")
+    notify(other_learner, KIND, title="Mixer moved", body="", url="/events/1")
+
+    notices = export_user_data(learner)["push_notices"]
+    assert [(row["title"], row["url"], row["status"]) for row in notices] == [
+        ("Mixer moved", "/events/1", "succeeded"),
+        ("Mixer cancelled", "/events/1", "queued"),
+    ]
+
+    erase_user(learner, reason="test")
+    assert [job.payload["user_id"] for job in _push_jobs()] == [str(other_learner.pk)]

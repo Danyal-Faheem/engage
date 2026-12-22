@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import ErasureRequest, User
@@ -38,6 +38,7 @@ from engage.events.services import _promote_waitlist
 from engage.feedback.models import EventFeedback
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
 from engage.integrations.models import ApiToken, WebhookEndpoint
+from engage.jobs.models import Job
 from engage.lti.models import (
     AgsScoreJob,
     DeepLinkSession,
@@ -56,6 +57,7 @@ from engage.notifications.models import (
     PushSubscription,
     ReminderDispatch,
 )
+from engage.notifications.push import PUSH_SEND_JOB
 from engage.organizations.models import (
     Announcement,
     ApplicationFounder,
@@ -252,6 +254,15 @@ def _saml_attempt_filter(user: User, pending_ids: list[Any]) -> Q | None:
         )
         has_clause = True
     return query if has_clause else None
+
+
+def _push_jobs_for(user: User) -> QuerySet[Job]:
+    """Return the queued and finished jobs that push a notice to one of the user's devices.
+
+    The payload repeats the notice's title and link. Webhook jobs are left out: they name people
+    only by user id, which points to the tombstone once the account is erased.
+    """
+    return Job.objects.filter(kind=PUSH_SEND_JOB, payload__user_id=str(user.pk))
 
 
 def export_user_data(user: User) -> dict[str, Any]:
@@ -458,6 +469,17 @@ def export_user_data(user: User) -> dict[str, Any]:
             "last_success_at": _iso(sub.last_success_at),
         }
         for sub in PushSubscription.objects.filter(user=user).order_by("created_at", "id")
+    ]
+
+    push_notices = [
+        {
+            "id": str(job.id),
+            "title": job.payload.get("title", ""),
+            "url": job.payload.get("url", ""),
+            "status": job.status,
+            "created_at": _iso(job.created_at),
+        }
+        for job in _push_jobs_for(user).order_by("created_at", "id")
     ]
 
     reminder_dispatches = [
@@ -1010,6 +1032,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "notifications": notifications,
         "notification_preferences": notification_preferences,
         "push_subscriptions": push_subscriptions,
+        "push_notices": push_notices,
         "announcements": announcements,
         "content_reports": content_reports,
         "reminder_dispatches": reminder_dispatches,
@@ -1317,6 +1340,7 @@ def _tombstone_locked_user(
     Notification.objects.filter(user=locked).delete()
     NotificationPreference.objects.filter(user=locked).delete()
     PushSubscription.objects.filter(user=locked).delete()
+    _push_jobs_for(locked).delete()
     ReminderDispatch.objects.filter(registration__user=locked).delete()
     RegistrationAnswer.objects.filter(registration__user=locked).delete()
     ExternalUser.objects.filter(user=locked).update(user=None, username="")
