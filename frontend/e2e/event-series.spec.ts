@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { upcomingTuesday } from "./support/dates";
 import { reseedDemoData } from "./support/demo";
 import { signInAs } from "./support/session";
 
@@ -11,9 +12,10 @@ import { signInAs } from "./support/session";
 /** The club the seeded officer runs, which hosts the series these tests create. */
 const CLUB_NAME = "Campus Culinary & Fermentation Guild";
 
-/** A first date on a fixed Tuesday, so the summary never depends on the day the test runs. */
-const FIRST_START = "2027-03-02T18:00";
-const FIRST_END = "2027-03-02T19:00";
+/** A first date on a Tuesday, so the summary never depends on the day the test runs. */
+const FIRST_DAY = upcomingTuesday();
+const FIRST_START = `${FIRST_DAY}T18:00`;
+const FIRST_END = `${FIRST_DAY}T19:00`;
 
 /**
  * A title no other run or test uses.

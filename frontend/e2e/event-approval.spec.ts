@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { upcomingTuesday } from "./support/dates";
 import { reseedDemoData } from "./support/demo";
 import { signInAs } from "./support/session";
 
@@ -12,9 +13,10 @@ import { signInAs } from "./support/session";
 const HOST_CLUB = "Campus Culinary & Fermentation Guild";
 /** A second active club for the co-host step. */
 const CO_HOST_CLUB = "Robotics & Autonomous Systems Society";
-/** A first date well in the future, so the event stays upcoming for the whole run. */
-const START = "2027-03-02T18:00";
-const END = "2027-03-02T19:00";
+/** A day well in the future, so the event stays upcoming for the whole run. */
+const DAY = upcomingTuesday();
+const START = `${DAY}T18:00`;
+const END = `${DAY}T19:00`;
 
 /**
  * A title no other run or test uses.
