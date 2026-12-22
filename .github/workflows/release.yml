@@ -97,7 +97,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:ci-only-postgres-password@localhost:5432/upgrade
     steps:
-      # The script extracts the pinned baseline commit with git archive, so it needs full history.
+      # The script finds the previous release tag and extracts it, so it needs full history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -105,7 +105,7 @@ jobs:
         with:
           version: "0.12.3"
           enable-cache: true
-      - name: Upgrade from the pre-Stage 6 baseline keeps seeded data
+      - name: Upgrade from the previous release keeps seeded data
         run: uv run python service/scripts/verify_upgrade.py
 
   e2e:

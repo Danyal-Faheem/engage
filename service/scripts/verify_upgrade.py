@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-"""Check that upgrading from the pre-Stage 6 baseline keeps every seeded row.
+"""Check that upgrading from the previous release keeps every seeded row.
 
-The baseline checkout is extracted with git archive, migrated into an empty PostgreSQL database,
-and seeded with its own demo command. The working tree then migrates the same database. Row
-counts must match exactly, and `migrate --check` must pass on the working tree.
+The baseline is the newest stable release tag before this commit, unless --baseline names another
+commit. It is extracted with git archive, migrated into an empty PostgreSQL database, and seeded
+with its own demo command. The working tree then migrates the same database. The row count of every
+table the baseline has must match exactly, and `migrate --check` must pass on the working tree.
 
 The database must be empty, because the script creates the schema and never cleans up. Each side
 runs under its own uv environment with PYTHONPATH removed, and the script confirms which engage
@@ -26,34 +27,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-# Last commit before Stage 6 (5c8e0d7^). There is no v0.1.0 tag yet; switch to it once it exists.
-BASELINE_SHA: Final = "238bfa6b3a936653df0e522546249ba405320b2f"
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 MARKER: Final = "ENGAGE_UPGRADE_SNAPSHOT="
 
 # Runs inside each checkout with Django loaded. Models are looked up through the app registry, so
-# the same snippet reads the baseline models and the working-tree models.
+# the same snippet reads the baseline models and the working-tree models. Both checkouts share one
+# django_migrations table, so only the migrations a checkout has on disk say which code ran.
 SNAPSHOT_CODE: Final = """
 import json
 import engage
 from django.apps import apps
 from django.db import connection
-from django.db.migrations.recorder import MigrationRecorder
+from django.db.migrations.loader import MigrationLoader
 
-targets = {
-    "users": ("accounts", "User"),
-    "organizations": ("organizations", "Organization"),
-    "memberships": ("organizations", "Membership"),
-    "events": ("events", "Event"),
-    "registrations": ("events", "Registration"),
-    "attendance": ("events", "Attendance"),
-}
-counts = {name: apps.get_model(*target).objects.count() for name, target in targets.items()}
-connectors = MigrationRecorder(connection).migration_qs.filter(app="connectors").count()
+loader = MigrationLoader(connection)
 print("ENGAGE_UPGRADE_SNAPSHOT=" + json.dumps({
     "engage_file": engage.__file__,
-    "counts": counts,
-    "connectors_migrations": connectors,
+    "counts": {
+        model._meta.label: model._base_manager.count()
+        for model in apps.get_models(include_auto_created=True)
+        if model.__module__.startswith("engage.")
+    },
+    "migrations": len(loader.applied_migrations.keys() & loader.disk_migrations.keys()),
 }))
 """
 
@@ -74,17 +69,19 @@ class Snapshot:
 
     Attributes:
         engage_file: Path of the engage package that Django imported.
-        counts: Row counts for the seeded tables.
-        connectors_migrations: Applied migrations for the connectors app.
+        counts: Row count of every Engage model.
+        migrations: Applied migrations that the checkout has on disk.
     """
 
     engage_file: str
     counts: dict[str, int]
-    connectors_migrations: int
+    migrations: int
 
 
 def find_count_changes(before: dict[str, int], after: dict[str, int]) -> list[str]:
-    """List every row count that differs between the baseline and the upgraded database.
+    """List every baseline row count that differs in the upgraded database.
+
+    A table that only the upgraded side has is new, so it is not compared.
 
     Args:
         before: Counts taken on the baseline, after its seed.
@@ -94,17 +91,60 @@ def find_count_changes(before: dict[str, int], after: dict[str, int]) -> list[st
         One message per changed or missing count. The list is empty when nothing changed.
     """
     return [
-        f"{name}: {before.get(name)} before, {after.get(name)} after"
-        for name in sorted(before.keys() | after.keys())
-        if before.get(name) != after.get(name)
+        f"{name}: {count} before, {after.get(name)} after"
+        for name, count in sorted(before.items())
+        if count != after.get(name)
     ]
 
 
-def _extract_baseline(baseline_sha: str, destination: Path) -> None:
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run a git command in a repository.
+
+    Args:
+        repo: Root of the repository.
+        args: Arguments passed to git.
+
+    Returns:
+        The finished process, whatever its exit code.
+    """
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+    )
+
+
+def find_previous_release(repo: Path = REPO_ROOT) -> str:
+    """Find the newest stable release tag before the checked-out commit.
+
+    On a commit that is itself a release, the search starts at its parent, so a release is never
+    compared with itself. Pre-release tags have a hyphen, such as v0.1.0-rc.1, and are skipped.
+
+    Args:
+        repo: Repository to search.
+
+    Returns:
+        The tag name.
+
+    Raises:
+        UpgradeCheckError: If no earlier release tag can be reached from the commit.
+    """
+    describe = ("describe", "--tags", "--abbrev=0", "--match=v*", "--exclude=*-*")
+    is_release = _git(repo, *describe, "--exact-match", "HEAD").returncode == 0
+    result = _git(repo, *describe, "HEAD^" if is_release else "HEAD")
+    if result.returncode != 0:
+        raise UpgradeCheckError(
+            "no release tag found before this commit. Fetch the full history and the tags: "
+            "`git fetch --tags`, with `--unshallow` in a shallow clone, or `fetch-depth: 0` for "
+            "actions/checkout. Or name the commit to upgrade from with --baseline. "
+            f"git said: {result.stderr.strip()}"
+        )
+    return result.stdout.strip()
+
+
+def _extract_baseline(baseline: str, destination: Path) -> None:
     """Extract a commit's tree into an empty directory.
 
     Args:
-        baseline_sha: Commit to extract.
+        baseline: Commit or tag to extract.
         destination: Empty directory to extract into.
 
     Raises:
@@ -112,13 +152,13 @@ def _extract_baseline(baseline_sha: str, destination: Path) -> None:
     """
     try:
         archive = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", baseline_sha],
+            ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", baseline],
             capture_output=True,
             check=True,
         ).stdout
     except subprocess.CalledProcessError as exc:
         raise UpgradeCheckError(
-            f"baseline {baseline_sha} is not in this clone; fetch full history (fetch-depth: 0). "
+            f"baseline {baseline} is not in this clone; fetch full history (fetch-depth: 0). "
             f"{exc.stderr.decode(errors='replace').strip()}"
         ) from exc
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -224,20 +264,19 @@ def _snapshot(checkout: Path, env: dict[str, str]) -> Snapshot:
     return Snapshot(
         engage_file=str(data["engage_file"]),
         counts={str(name): int(value) for name, value in counts.items()},
-        connectors_migrations=int(data["connectors_migrations"]),
+        migrations=int(data["migrations"]),
     )
 
 
-def _require_checkout(snapshot: Snapshot, checkout: Path, *, expect_connectors: bool) -> None:
+def _require_checkout(snapshot: Snapshot, checkout: Path) -> None:
     """Confirm the snapshot came from the expected code, not from a leaked import path.
 
     Args:
         snapshot: Snapshot to check.
         checkout: Checkout that should have produced it.
-        expect_connectors: True once the connectors app should be migrated.
 
     Raises:
-        UpgradeCheckError: If the engage package is from elsewhere or the migration state is wrong.
+        UpgradeCheckError: If the engage package is from elsewhere.
     """
     package_root = (checkout / "service" / "src").resolve()
     try:
@@ -246,18 +285,31 @@ def _require_checkout(snapshot: Snapshot, checkout: Path, *, expect_connectors: 
         raise UpgradeCheckError(
             f"engage imported from {snapshot.engage_file}, not from {package_root}"
         ) from exc
-    if expect_connectors and snapshot.connectors_migrations == 0:
-        raise UpgradeCheckError("working tree has no applied connectors migrations")
-    if not expect_connectors and snapshot.connectors_migrations != 0:
-        raise UpgradeCheckError("baseline already has connectors migrations; wrong baseline")
 
 
-def run_upgrade_check(database_url: str, baseline_sha: str) -> tuple[Snapshot, Snapshot]:
+def require_not_older(before: Snapshot, after: Snapshot) -> None:
+    """Confirm the working tree is not older than the baseline, which would test nothing.
+
+    Args:
+        before: Snapshot taken by the baseline.
+        after: Snapshot taken by the working tree.
+
+    Raises:
+        UpgradeCheckError: If the working tree has fewer of the applied migrations.
+    """
+    if after.migrations < before.migrations:
+        raise UpgradeCheckError(
+            f"this checkout has {after.migrations} of the applied migrations and the baseline has "
+            f"{before.migrations}; the baseline is newer than this checkout"
+        )
+
+
+def run_upgrade_check(database_url: str, baseline_ref: str) -> tuple[Snapshot, Snapshot]:
     """Migrate, seed and upgrade one database, then return the counts from both sides.
 
     Args:
         database_url: PostgreSQL URL of an empty database.
-        baseline_sha: Commit to upgrade from.
+        baseline_ref: Commit or tag to upgrade from.
 
     Returns:
         The baseline snapshot and the working-tree snapshot.
@@ -269,7 +321,7 @@ def run_upgrade_check(database_url: str, baseline_sha: str) -> tuple[Snapshot, S
     with tempfile.TemporaryDirectory(prefix="engage-upgrade-") as scratch:
         baseline = Path(scratch) / "baseline"
         baseline.mkdir()
-        _extract_baseline(baseline_sha, baseline)
+        _extract_baseline(baseline_ref, baseline)
 
         tables = _marked_json(baseline, env, TABLES_CODE)
         if tables:
@@ -280,12 +332,13 @@ def run_upgrade_check(database_url: str, baseline_sha: str) -> tuple[Snapshot, S
         _manage(baseline, env, "migrate", "--noinput")
         _manage(baseline, env, "engage_seed_demo", "--flush")
         before = _snapshot(baseline, env)
-        _require_checkout(before, baseline, expect_connectors=False)
+        _require_checkout(before, baseline)
 
         _manage(REPO_ROOT, env, "migrate", "--noinput")
         _manage(REPO_ROOT, env, "migrate", "--check")
         after = _snapshot(REPO_ROOT, env)
-        _require_checkout(after, REPO_ROOT, expect_connectors=True)
+        _require_checkout(after, REPO_ROOT)
+        require_not_older(before, after)
     return before, after
 
 
@@ -306,21 +359,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--baseline",
-        default=BASELINE_SHA,
-        help="Commit to upgrade from (default: %(default)s).",
+        help="Commit or tag to upgrade from (default: the newest release tag before this commit).",
     )
     args = parser.parse_args(argv)
     if not args.database_url:
         parser.error("set --database-url or DATABASE_URL")
 
     try:
-        before, after = run_upgrade_check(args.database_url, args.baseline)
+        baseline = args.baseline or find_previous_release()
+        print(f"Upgrading from {baseline}.", flush=True)
+        before, after = run_upgrade_check(args.database_url, baseline)
     except UpgradeCheckError as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
         return 1
 
-    for name in sorted(before.counts):
-        print(f"{name:>14}: {before.counts[name]} -> {after.counts.get(name)}")
+    for name, count in sorted(before.counts.items()):
+        if count:
+            print(f"{name:>40}: {count} -> {after.counts.get(name)}")
     changes = find_count_changes(before.counts, after.counts)
     if changes:
         print("FAILED: seeded rows changed during the upgrade:", file=sys.stderr)

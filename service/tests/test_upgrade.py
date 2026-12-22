@@ -1,12 +1,13 @@
-"""Model defaults the upgrade relies on, and the upgrade checker's count comparison.
+"""Model defaults the upgrade relies on, and the upgrade checker's own logic.
 
-The end-to-end upgrade from the pre-Stage 6 baseline runs in service/scripts/verify_upgrade.py,
+The end-to-end upgrade from the previous release runs in service/scripts/verify_upgrade.py,
 because pytest always builds a fresh test database and cannot see upgraded data.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +33,37 @@ def _load_upgrade_script() -> ModuleType:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _git(repo: Path, *args: str) -> None:
+    """Run a git command in a temporary repository, without the developer's identity or signing.
+
+    Args:
+        repo: Repository to run in.
+        args: Arguments passed to git.
+    """
+    config = ("user.name=Test", "user.email=test@example.test", "commit.gpgsign=false")
+    options = [part for item in (*config, "tag.gpgsign=false") for part in ("-c", item)]
+    subprocess.run(["git", "-C", str(repo), *options, *args], check=True, capture_output=True)
+
+
+def _repo_with_commits(repo: Path, *commits: tuple[str, ...]) -> Path:
+    """Create a repository with one empty commit per argument, each with its tags.
+
+    Args:
+        repo: Directory to create.
+        commits: The tags of each commit, oldest first.
+
+    Returns:
+        The repository path.
+    """
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    for tags in commits:
+        _git(repo, "commit", "--quiet", "--allow-empty", "-m", "change")
+        for tag in tags:
+            _git(repo, "tag", "-a", tag, "-m", tag)
+    return repo
 
 
 @pytest.mark.django_db
@@ -114,3 +146,52 @@ def test_upgrade_count_comparison_reports_loss_and_gain() -> None:
     assert upgrade.find_count_changes(before, {"users": 3, "memberships": 5}) == [
         "events: 2 before, None after"
     ]
+    assert upgrade.find_count_changes(before, {**before, "new_table": 4}) == []
+
+
+@pytest.mark.parametrize(
+    ("commits", "expected"),
+    [
+        ((("v0.1.0",), ("v0.2.0",), ()), "v0.2.0"),
+        ((("v0.1.0",), ("v0.2.0",)), "v0.1.0"),
+        ((("v0.1.0",), ("v0.2.0-rc.1",), ("v0.2.0-rc.2",)), "v0.1.0"),
+        ((("v0.1.0",), ("v0.2.0-rc.1", "v0.2.0")), "v0.1.0"),
+    ],
+    ids=["after a release", "on a release", "on a pre-release", "release and pre-release"],
+)
+def test_upgrade_baseline_is_the_release_before_this_commit(
+    tmp_path: Path, commits: tuple[tuple[str, ...], ...], expected: str
+) -> None:
+    """A release is never compared with itself, and a pre-release is never the baseline."""
+    repo = _repo_with_commits(tmp_path / "repo", *commits)
+
+    assert _load_upgrade_script().find_previous_release(repo) == expected
+
+
+@pytest.mark.parametrize("shallow", [False, True], ids=["no tags", "shallow clone of a release"])
+def test_upgrade_without_an_earlier_release_says_what_to_do(tmp_path: Path, shallow: bool) -> None:
+    """A clone without the previous tag stops with the ways to get one."""
+    upgrade = _load_upgrade_script()
+    if shallow:
+        source = _repo_with_commits(tmp_path / "source", ("v0.1.0",), ("v0.2.0",))
+        _git(tmp_path, "clone", "--quiet", "--depth=1", f"file://{source}", "repo")
+    else:
+        _repo_with_commits(tmp_path / "repo", (), ())
+
+    with pytest.raises(upgrade.UpgradeCheckError) as caught:
+        upgrade.find_previous_release(tmp_path / "repo")
+
+    for hint in ("git fetch --tags", "--unshallow", "fetch-depth: 0", "--baseline"):
+        assert hint in str(caught.value)
+
+
+def test_upgrade_refuses_a_baseline_newer_than_the_checkout() -> None:
+    """A checkout without some of the baseline's migrations is refused; an equal one passes."""
+    upgrade = _load_upgrade_script()
+    older, baseline = (
+        upgrade.Snapshot(engage_file="", counts={}, migrations=count) for count in (4, 5)
+    )
+
+    upgrade.require_not_older(baseline, baseline)
+    with pytest.raises(upgrade.UpgradeCheckError, match="newer than this checkout"):
+        upgrade.require_not_older(baseline, older)
