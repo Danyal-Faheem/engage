@@ -919,6 +919,18 @@ def test_compose_exposes_operator_security_and_runtime_env_vars() -> None:
         assert env_vars["ENGAGE_CACHE_URL"] == "${ENGAGE_CACHE_URL:-}"
 
 
+def test_compose_passes_the_club_and_event_policies_to_the_web_service() -> None:
+    """Each policy must reach the web service with the same default as the settings module."""
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "compose.yml").read_text("utf-8"))
+
+    env_vars = compose["services"]["engage"]["environment"]
+    assert env_vars["ENGAGE_OFFICER_APPOINTMENTS"] == "${ENGAGE_OFFICER_APPOINTMENTS:-staff}"
+    assert env_vars["ENGAGE_CLUB_APPLICATIONS"] == "${ENGAGE_CLUB_APPLICATIONS:-open}"
+    assert env_vars["ENGAGE_EVENT_APPROVAL"] == "${ENGAGE_EVENT_APPROVAL:-none}"
+
+
 def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> None:
     """Compose must refuse to start without ENGAGE_SECRETS_KEY, not run with an empty key.
 
