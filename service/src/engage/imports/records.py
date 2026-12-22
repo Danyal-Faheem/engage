@@ -38,11 +38,13 @@ class Outcome:
         action: The action to store on the row.
         target: The record the row created or matched.
         notes: Entries for ``ImportRow.errors`` that do not stop the row.
+        forget: Whether to empty the row, because Engage must not keep what the file says.
     """
 
     action: ImportRow.Action
     target: Model | None = None
     notes: list[dict[str, str]] = field(default_factory=list)
+    forget: bool = False
 
     @property
     def target_ref(self) -> str:

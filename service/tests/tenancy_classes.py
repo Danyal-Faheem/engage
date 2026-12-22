@@ -143,6 +143,8 @@ TENANCY: dict[str, Tenancy] = {
         "root", personal_data=True, install_unique=("imported_person_source_uniq",)
     ),
     "imports.ImportedSeat": Tenancy("chain", "membership.organization", personal_data=True),
+    # The hash covers the platform or the login provider, so two institutions never share one.
+    "imports.ErasedImportKey": Tenancy("root", personal_data=True, opaque_unique=("key_hash",)),
     "events.Event": Tenancy("chain", "organization", personal_data=False),
     "events.EventSeries": Tenancy("chain", "organization", personal_data=False),
     "events.EventReview": Tenancy("chain", "event.organization", personal_data=False),

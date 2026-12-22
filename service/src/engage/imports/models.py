@@ -317,3 +317,17 @@ class ImportedSeat(models.Model):
     def __str__(self) -> str:
         """Return the seat's outcome."""
         return f"Imported seat on membership {self.membership_id} ({self.outcome})"
+
+
+class ErasedImportKey(models.Model):
+    """A sign-in identity whose account was erased, so that an import does not make it again.
+
+    Only a keyed hash is stored. It is kept without an end date, for this purpose only.
+    """
+
+    key_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        """Return the row id, never the hash."""
+        return f"Erased identity {self.pk}"

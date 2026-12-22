@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
+from engage.identity.services import create_imported_account, resolve_provider_user
+from engage.imports.erased import ErasedPersonError, keep_out, lti_key, provider_key
+from engage.imports.jobs import run_apply
 from engage.imports.models import (
+    ErasedImportKey,
     ImportBatch,
     ImportedPerson,
     ImportedRecord,
@@ -19,9 +27,11 @@ from engage.imports.models import (
     ImportKind,
     ImportRow,
 )
+from engage.imports.services import apply_batch
 from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import create_organization
+from imports_support import apply, check, run
 
 
 @pytest.fixture
@@ -167,3 +177,195 @@ def test_an_erased_contact_address_cannot_come_back_from_an_import(staff: User) 
     # Null, not empty: an empty value would equal the club's own and look unchanged by officers.
     assert record.imported_values == {"name": "Contact Club", "contact_email": None}
     assert waiting.values == {"source_id": "c-1", "contact_email": None}
+
+
+# People who were erased
+
+
+ROW = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
+SARA = Profile(external_user_id="sub-1", username="sara", email="sara@example.edu", name="Sara K")
+
+
+@pytest.fixture
+def registration(db: None) -> LTIRegistration:
+    """An LTI platform that sends people by its own identifiers."""
+    return _registration("first")
+
+
+def _registration(client_id: str, **extra: Any) -> LTIRegistration:
+    """Register the campus LMS, which can be done more than once."""
+    return LTIRegistration.objects.create(
+        issuer="https://moodle.example.edu",
+        client_id=client_id,
+        auth_login_url="https://moodle.example.edu/auth",
+        auth_token_url="https://moodle.example.edu/token",
+        platform_jwks_url="https://moodle.example.edu/certs",
+        **extra,
+    )
+
+
+def _refused(batch: ImportBatch) -> bool:
+    """Check that the only row is refused without a reason, and that nothing of it is kept."""
+    row = batch.rows.get()
+    assert (row.values, row.source_id, row.person_source_id) == ({}, "", "")
+    assert [(entry["code"], entry["message"]) for entry in row.errors] == [
+        ("refused", "This person can't be imported.")
+    ]
+    return row.action == ImportRow.Action.ERROR
+
+
+@pytest.mark.parametrize("was_imported", [True, False])
+@pytest.mark.parametrize("sign_in", ["login_provider", "lti_registration"])
+def test_an_erased_person_does_not_come_back_with_the_next_file(
+    staff: User,
+    provider: LoginProvider,
+    registration: LTIRegistration,
+    sign_in: str,
+    was_imported: bool,
+) -> None:
+    binding = {sign_in: provider if sign_in == "login_provider" else registration}
+    if was_imported:
+        run(staff, "people", ROW, **binding)
+    elif sign_in == "login_provider":
+        resolve_provider_user(provider, SARA)
+    else:
+        LTIIdentity.objects.create(
+            registration=registration, subject="sub-1", user=User.objects.create_user()
+        )
+    erase_user(User.objects.exclude(pk=staff.pk).get())
+
+    batch = run(staff, "people", ROW, {**ROW, "source_id": "p-2", "subject": "sub-2"}, **binding)
+
+    assert (batch.counts["error"], batch.counts["create"]) == (1, 1)
+    batch.rows.filter(row_number=3).delete()
+    assert _refused(batch)
+    assert list(ImportedPerson.objects.values_list("subject", flat=True)) == ["sub-2"]
+    assert User.objects.filter(deleted_at=None).exclude(pk=staff.pk).count() == 1
+
+
+def test_an_erased_person_can_sign_in_again_and_later_files_work_for_them(
+    staff: User, provider: LoginProvider
+) -> None:
+    erase_user(resolve_provider_user(provider, SARA))
+
+    back = resolve_provider_user(provider, SARA)
+    batch = run(staff, "people", ROW, login_provider=provider)
+
+    assert batch.counts["unchanged"] == 1
+    assert ImportedPerson.objects.get().subject == "sub-1"
+    back.refresh_from_db()
+    assert (back.display_name, back.unclaimed_since) == ("Sara K", None)
+    assert len(export_user_data(back)["imported_data"]["erased_before"]) == 1
+    assert export_user_data(staff)["imported_data"]["erased_before"] == []
+
+    erase_user(back)
+    assert _refused(run(staff, "people", ROW, login_provider=provider))
+
+
+def test_an_erasure_between_the_check_and_the_import_is_respected(
+    staff: User, provider: LoginProvider
+) -> None:
+    """The list is read again for each row, not only when the file is checked."""
+    batch = check(staff, "people", ROW, login_provider=provider)
+    assert batch.counts["create"] == 1
+    keep_out([provider_key(provider.pk, "sub-1")])
+
+    apply(staff, batch)
+
+    assert _refused(batch)
+    assert not ProviderAccount.objects.exists()
+    assert User.objects.get() == staff
+
+
+def test_the_list_holds_a_keyed_hash_that_is_different_for_each_sign_in(
+    staff: User, provider: LoginProvider, registration: LTIRegistration, settings: Any
+) -> None:
+    other = LoginProvider.objects.create(kind="saml", name="Other")
+    keys = [
+        provider_key(provider.pk, "sub-1"),
+        provider_key(other.pk, "sub-1"),
+        lti_key(registration.issuer, "sub-1"),
+        lti_key(registration.issuer, "sub-2"),
+    ]
+    settings.SECRET_KEY = "another-secret"
+    keys.append(provider_key(provider.pk, "sub-1"))
+
+    assert len({*keys}) == 5
+    assert all(len(key) == 64 for key in keys)
+    assert lti_key("https://Moodle.example.edu/", "sub-1") == lti_key(registration.issuer, "sub-1")
+
+
+def test_an_erasure_that_nobody_asked_for_leaves_no_key(
+    staff: User, provider: LoginProvider
+) -> None:
+    run(staff, "people", ROW, login_provider=provider)
+
+    erase_user(ProviderAccount.objects.get().user, block_reimport=False)
+
+    assert not ErasedImportKey.objects.exists()
+    assert run(staff, "people", ROW, login_provider=provider).counts["create"] == 1
+
+
+_race_guarantee = pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="needs two connections at the same time, so PostgreSQL only",
+)
+
+
+@_race_guarantee
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("delay", [0.0, 0.003, 0.006, 0.01, 0.015, 0.02, 0.03])
+@pytest.mark.parametrize("starts_first", ["import", "erasure"])
+def test_an_import_racing_an_erasure_of_the_same_person_never_brings_them_back(
+    staff: User,
+    provider: LoginProvider,
+    race: Callable[..., list[BaseException | None]],
+    delay: float,
+    starts_first: str,
+) -> None:
+    user = resolve_provider_user(provider, SARA)
+    batch = apply_batch(staff, check(staff, "people", ROW, login_provider=provider))
+    payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
+
+    def erase() -> None:
+        time.sleep(delay if starts_first == "import" else 0)
+        erase_user(user, requested_by=staff)
+
+    def run_import() -> None:
+        time.sleep(delay if starts_first == "erasure" else 0)
+        run_apply(payload)
+
+    assert race(run_import, erase) == [None, None]
+
+    assert not ProviderAccount.objects.exists()
+    assert not ImportedPerson.objects.exists()
+    assert not batch.rows.exclude(values={}).exists()
+    assert not User.objects.filter(display_name="KHAN S").exists()
+
+
+@_race_guarantee
+@pytest.mark.django_db(transaction=True)
+def test_an_import_waits_for_an_erasure_that_is_still_running_before_it_reads_the_list(
+    provider: LoginProvider,
+    race: Callable[..., list[BaseException | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The import looked for the account before the person had one, so it has nobody to wait for."""
+    user = resolve_provider_user(provider, SARA)
+    monkeypatch.setattr("engage.identity.services._locked_owner", lambda identities: None)
+    erased = threading.Event()
+
+    @transaction.atomic
+    def erase() -> None:
+        erase_user(user)
+        erased.set()
+        time.sleep(0.3)
+
+    def import_them() -> None:
+        assert erased.wait(5)
+        create_imported_account(display_name="KHAN S", subject="sub-1", provider=provider)
+
+    _, refused = race(erase, import_them)
+
+    assert isinstance(refused, ErasedPersonError)
+    assert User.objects.get().deleted_at is not None

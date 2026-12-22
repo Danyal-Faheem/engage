@@ -24,6 +24,7 @@ from engage.events.models import RecordSource
 from engage.events.services import join_registrations, lock_shared_events
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
+from engage.imports.erased import ErasedPersonError, kept_out, lti_key, provider_key
 from engage.lti.models import (
     AgsScoreJob,
     LaunchGrant,
@@ -149,6 +150,7 @@ def create_imported_account(
         The account, locked when it existed, and whether it was created. It can be closed.
 
     Raises:
+        ErasedPersonError: If the person was erased and has not signed in since.
         ValueError: If neither a login provider nor an LTI platform is given.
     """
     identity: ProviderAccount | LTIIdentity
@@ -156,9 +158,11 @@ def create_imported_account(
     if provider is not None:
         identity = ProviderAccount(provider=provider, external_user_id=subject)
         identities = ProviderAccount.objects.filter(provider=provider, external_user_id=subject)
+        key = provider_key(provider.pk, subject)
     elif registration is not None:
         identity = LTIIdentity(registration=registration, subject=subject)
         identities = LTIIdentity.objects.filter(registration=registration, subject=subject)
+        key = lti_key(registration.issuer, subject)
     else:
         raise ValueError("An imported account needs a login provider or an LTI platform.")
     user = _locked_owner(identities)
@@ -170,6 +174,10 @@ def create_imported_account(
                 )
                 identity.user = user
                 identity.save()
+                # Only now: an erasure that is still running holds the old identity, and the save
+                # above waits for it. Before that, its key could not be seen.
+                if kept_out([key]):
+                    raise ErasedPersonError
                 return user, True
         except IntegrityError:
             # The person signed in, or another import added them, since the first look.

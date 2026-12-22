@@ -34,6 +34,7 @@ from engage.lti.models import LTIIdentity
 from engage.organizations.models import Membership, OfficerPosition, Organization, Term
 from engage.organizations.services import import_membership
 
+from .erased import ErasedPersonError, kept_out, lti_key, provider_key
 from .models import ImportBatch, ImportedPerson, ImportedSeat, ImportKind, ImportRow
 from .records import Outcome, RowCheck, imported_target, record_targets, records_of, refusal
 from .rows import error, errors_from
@@ -154,6 +155,24 @@ def _closed_outcome() -> Outcome:
     )
 
 
+def _erased_outcome() -> Outcome:
+    """Return the outcome for a person who was erased. It gives no reason."""
+    note = error("", "refused", "This person can't be imported.")
+    return Outcome(ImportRow.Action.ERROR, notes=[note], forget=True)
+
+
+def _erased_subjects(batch: ImportBatch, subjects: Iterable[str]) -> set[str]:
+    """Return which of these people were erased, by the identifier that their sign-in sends."""
+    if batch.lti_registration is not None:
+        issuer = batch.lti_registration.issuer
+        keys = {lti_key(issuer, subject): subject for subject in subjects}
+    elif batch.login_provider_id is not None:
+        keys = {provider_key(batch.login_provider_id, subject): subject for subject in subjects}
+    else:
+        return set()
+    return {keys[key] for key in kept_out(keys)}
+
+
 def _shared_subject() -> ValidationError:
     """Return the error for a sign-in ID that two people of one source have."""
     return refusal("subject", "repeated", "Another person of this source has this sign-in ID.")
@@ -184,6 +203,9 @@ def check_people(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
     accounts = _identities(
         batch.login_provider_id, batch.lti_registration_id, (row["subject"] for row in rows)
     )
+    erased = _erased_subjects(
+        batch, (row["subject"] for row in rows if row["subject"] not in accounts)
+    )
     addresses = set(
         User.objects.annotate(address=Lower("email"))
         .filter(address__in={row["email_hint"].lower() for row in rows if "email_hint" in row})
@@ -193,6 +215,8 @@ def check_people(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
     def check(values: Mapping[str, Any]) -> Outcome:
         """Decide what one row does."""
         source_id, subject = values["source_id"], values["subject"]
+        if subject in erased:
+            return _erased_outcome()
         person = known.get(source_id)
         _require_usable_subject(batch, subject, no_addresses=no_addresses)
         _require_same_identity(batch, person, subject)
@@ -240,12 +264,15 @@ def apply_person(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> 
     }
     if people.filter(**binding).exclude(source_id=source_id).exists():
         raise _shared_subject()
-    user, is_new = create_imported_account(
-        display_name=values["display_name"],
-        subject=subject,
-        provider=batch.login_provider,
-        registration=batch.lti_registration,
-    )
+    try:
+        user, is_new = create_imported_account(
+            display_name=values["display_name"],
+            subject=subject,
+            provider=batch.login_provider,
+            registration=batch.lti_registration,
+        )
+    except ErasedPersonError:
+        return _erased_outcome()
     if not user.is_active:
         return _closed_outcome()
     if is_new:

@@ -232,6 +232,9 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
     row.action = outcome.action
     row.errors = outcome.notes
     row.target_ref = outcome.target_ref
+    if outcome.forget:
+        row.values = {}
+        row.source_id = row.person_source_id = ""
 
 
 def _counts(batch: ImportBatch) -> dict[str, int]:
@@ -371,7 +374,10 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
                 outcome = replace(outcome, notes=row.errors)
             _store_outcome(row, outcome)
             row.applied_at = timezone.now()
-        ImportRow.objects.bulk_update(rows, ["action", "errors", "target_ref", "applied_at"])
+        changed = ["action", "errors", "target_ref", "applied_at"]
+        if any(outcome.forget for outcome in outcomes):
+            changed += ["values", "source_id", "person_source_id"]
+        ImportRow.objects.bulk_update(rows, changed)
     return True
 
 

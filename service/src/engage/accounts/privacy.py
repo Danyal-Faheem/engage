@@ -38,7 +38,9 @@ from engage.events.services import _promote_waitlist
 from engage.feedback.models import EventFeedback
 from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
+from engage.imports.erased import keep_out, lti_key, provider_key
 from engage.imports.models import (
+    ErasedImportKey,
     ImportBatch,
     ImportedPerson,
     ImportedRecord,
@@ -255,6 +257,11 @@ INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
     "imports.ImportRow": ("imported_data.rows", "deleted"),
     "imports.ImportedPerson": ("imported_data.people", "deleted"),
     "imports.ImportedSeat": ("imported_data.officer_seats", "deleted"),
+    # Written by the erasure itself. The hash says nothing to anyone without the server's secret.
+    "imports.ErasedImportKey": (
+        "imported_data.erased_before",
+        "keyed_hash_kept_to_refuse_later_imports",
+    ),
 }
 
 # Every email address column, and what erasure does with a value equal to the person's address.
@@ -328,6 +335,16 @@ def _imported_people_for(user: User) -> QuerySet[ImportedPerson]:
     ):
         query |= Q(lti_registration_id=registration_id, subject=subject)
     return ImportedPerson.objects.filter(query)
+
+
+def _erased_import_keys_for(user: User) -> list[str]:
+    """Return the keys that the user's sign-in identities have on the list of erased people."""
+    accounts = ProviderAccount.objects.filter(user=user)
+    identities = LTIIdentity.objects.filter(user=user)
+    return [
+        *(provider_key(*pair) for pair in accounts.values_list("provider", "external_user_id")),
+        *(lti_key(*pair) for pair in identities.values_list("registration__issuer", "subject")),
+    ]
 
 
 def _import_rows_for(user: User) -> QuerySet[ImportRow]:
@@ -913,6 +930,13 @@ def export_user_data(user: User) -> dict[str, Any]:
             .select_related("membership__organization")
             .order_by("id")
         ],
+        # Only someone who signed in again after an erasure has any.
+        "erased_before": [
+            _iso(key.created_at)
+            for key in ErasedImportKey.objects.filter(
+                key_hash__in=_erased_import_keys_for(user)
+            ).order_by("created_at")
+        ],
     }
 
     acted_references = {
@@ -1444,6 +1468,7 @@ def _tombstone_locked_user(
     requested_by: User | None,
     reason: str,
     now: datetime,
+    block_reimport: bool = True,
 ) -> ErasureRequest:
     """Tombstone a live account whose User row and erasure scope the caller has locked.
 
@@ -1456,6 +1481,7 @@ def _tombstone_locked_user(
         requested_by: Acting User initiating the erasure, or None for CLI.
         reason: Short reason string, already trimmed, stored on the ErasureRequest and AuditEvent.
         now: Erasure timestamp shared with the scope lock.
+        block_reimport: Whether later import files must leave the person out.
 
     Returns:
         Completed ErasureRequest instance.
@@ -1536,6 +1562,8 @@ def _tombstone_locked_user(
     ImportedSeat.objects.filter(membership__user=locked).delete()
     if locked.email:
         _forget_imported_contact(locked.email)
+    if block_reimport:
+        keep_out(_erased_import_keys_for(locked))
     LTIIdentity.objects.filter(user=locked).delete()
     ProviderAccount.objects.filter(user=locked).delete()
     CalendarFeedToken.objects.filter(user=locked).delete()
@@ -1602,6 +1630,7 @@ def erase_user(
     *,
     requested_by: User | None = None,
     reason: str = "",
+    block_reimport: bool = True,
 ) -> ErasureRequest:
     """Anonymize a user into an inactive tombstone and remove linked auth/transient PII.
 
@@ -1619,7 +1648,8 @@ def erase_user(
     ``"Former member"``. No email is queued to the user. A club contact address or application
     advisor equal to the user's email address is cleared.
     External identities (``ProviderAccount``, ``LTIIdentity``) are deleted so any future SSO or
-    LTI login creates a fresh account instead of reviving the tombstone.
+    LTI login creates a fresh account instead of reviving the tombstone. A keyed hash of each one
+    stays, so a later import file cannot bring the person back.
 
     An account that is already erased returns its completed ErasureRequest and changes nothing.
 
@@ -1627,6 +1657,8 @@ def erase_user(
         user: Target User instance to erase.
         requested_by: Acting User initiating the erasure, or None for CLI.
         reason: Short reason string stored on the ErasureRequest and AuditEvent.
+        block_reimport: Whether later import files must leave the person out. False when nobody
+            asked for the erasure.
 
     Returns:
         Completed ErasureRequest instance.
@@ -1642,7 +1674,11 @@ def erase_user(
             now = timezone.now()
             _lock_erasure_scope(locked, now=now)
             erasure_req = _tombstone_locked_user(
-                locked, requested_by=requested_by, reason=clean_reason, now=now
+                locked,
+                requested_by=requested_by,
+                reason=clean_reason,
+                now=now,
+                block_reimport=block_reimport,
             )
 
     # Existing sessions of the erased user stop authenticating without a table scan: is_active is
