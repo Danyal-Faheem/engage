@@ -90,7 +90,7 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
 | `ENGAGE_MOODLE_STAFF_ROLES` | Comma-list | `editingteacher,teacher` | Moodle role shortnames that count as staff in a roster. |
 | `ENGAGE_MOODLE_LEARNER_ROLES` | Comma-list | `student` | Moodle role shortnames that count as learners in a roster. |
-| `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path | certifi bundle | CA bundle file or directory for HTTPS calls to LMS servers, used by connectors and Dynamic Registration. `REQUESTS_CA_BUNDLE` is read first. |
+| `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path | certifi bundle | CA bundle file or directory for HTTPS calls to LMS servers. `REQUESTS_CA_BUNDLE` is read first. Set it for the web service and the worker. It covers the Open edX, Moodle and Canvas connectors, sign-in, the key check of an LTI launch, Dynamic Registration and every request to a platform registered that way. It does **not** cover LTI grades and rosters of a platform registered by hand (such as the registration the Tutor plugin creates), Open edX sign-in when the login provider has an internal base URL, the network checks of `engage_doctor`, or email. |
 
 ## Audit, Observability & Rate Limiting
 
