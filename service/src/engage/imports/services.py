@@ -458,8 +458,7 @@ def cancel_locked(batch: ImportBatch, *, actor: User | None) -> None:
         actor: Who cancelled it, or None for the system.
     """
     batch.status = _Status.CANCELLED
-    if actor is None:
-        batch.error_message = _TIMED_OUT
+    batch.error_message = _TIMED_OUT if actor is None else ""
     batch.finished_at = timezone.now()
     batch.save(update_fields=["status", "error_message", "finished_at"])
     ImportUpload.objects.filter(pk=batch.pk).delete()

@@ -385,6 +385,8 @@ def test_an_import_that_fails_half_way_says_how_much_it_wrote(
         event = AuditEvent.objects.get(action="import.cancelled")
         assert event.changes == {"kind": "clubs", "source": "old", "written": 1}
         assert (batch.status, batch.counts["written"]) == ("cancelled", 1)
+        # The message asked staff to apply it again, and that is not possible any more.
+        assert batch.error_message == ""
         return
     if then == "check again":
         batch = advance(set_mapping(staff, batch, batch.mapping))
