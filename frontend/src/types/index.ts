@@ -270,6 +270,8 @@ export interface PublicMember {
   officer_title?: string;
   /** Last day of the officer's seat, or null when the seat has no end. Date only (YYYY-MM-DD). */
   term_ends_on?: string | null;
+  /** False while nobody has used an imported account. Only the club's managers receive this. */
+  has_signed_in?: boolean;
   created_at: string;
   state?: MembershipState;
   user?: UserMe;

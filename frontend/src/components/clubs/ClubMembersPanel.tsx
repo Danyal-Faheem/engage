@@ -76,8 +76,11 @@ export const ClubMembersPanel: React.FC<ClubMembersPanelProps> = ({
                   key={member.id}
                   className="flex min-h-(--row-height) flex-wrap items-center justify-between gap-x-3 border-b border-border py-1"
                 >
-                  <span className="min-w-0 flex-1 basis-32 truncate text-body text-text">
-                    {name}
+                  <span className="min-w-0 flex-1 basis-32">
+                    <span className="block truncate text-body text-text">{name}</span>
+                    {member.has_signed_in === false && (
+                      <span className="block text-small text-muted">Not signed in yet</span>
+                    )}
                   </span>
                   {view === "active" ? (
                     <div className="flex items-center gap-2">
