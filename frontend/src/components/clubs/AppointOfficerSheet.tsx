@@ -432,8 +432,8 @@ const MemberLines: React.FC<{ member: PublicMember }> = ({ member }) => {
   const details = [email === name ? null : email, seat].filter(Boolean).join(" · ");
   return (
     <span className="min-w-0">
-      <span className="block truncate text-body text-text">{name}</span>
-      {details && <span className="block truncate text-small text-muted">{details}</span>}
+      <span className="block break-words text-body text-text">{name}</span>
+      {details && <span className="block break-words text-small text-muted">{details}</span>}
     </span>
   );
 };
