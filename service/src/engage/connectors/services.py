@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import logging
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import islice
@@ -1918,9 +1918,8 @@ def link_lti_external_users_for(
     """Link LTI-keyed ExternalUser rows (e.g. LTI_NRPS) after LTI identity attachment.
 
     Runs outside the identity adoption transaction so Membership <-> ExternalUser locks
-    never invert. The learner's memberships in the courses that already list them are rebuilt
-    after commit, as link_external_users_for does. Enqueues a LAUNCH SyncJob for
-    ``pending.context`` when due.
+    never invert. The courses that already list the learner are then refreshed (see
+    _refresh_linked_courses). Enqueues a LAUNCH SyncJob for ``pending.context`` when due.
 
     Args:
         pending: PendingLaunch whose registration, subject, and optional context apply.
@@ -1942,16 +1941,14 @@ def link_lti_external_users_for(
             ).filter(user_filter)
         )
         updated_count = ExternalUser.objects.filter(pk__in=pks).update(user=user) if pks else 0
-        if pks:
-            for course_id in (
-                Course.objects.filter(
-                    tracked=True, synced_at__isnull=False, enrollments__external_user__in=pks
-                )
-                .order_by()
-                .values_list("pk", flat=True)
-                .distinct()
-            ):
-                transaction.on_commit(partial(_reconcile_linked_course, course_id))
+    _refresh_linked_courses(
+        Course.objects.filter(
+            tracked=True, enrollments__external_user__in=pks, enrollments__is_active=True
+        )
+        .select_related("connector")
+        .distinct(),
+        newly_linked=True,
+    )
 
     if pending.context_id is not None and pending.context is not None:
         note_launch(pending.context, user=user)
@@ -1963,11 +1960,8 @@ def link_external_users_for(account: ProviderAccount) -> int:
     """Link ExternalUser records to an authenticated User account.
 
     Updates ExternalUser rows for the given provider and external user ID to
-    point to account.user. If any linked tracked courses have a sync due,
-    enqueues a launch-reason sync job. On a first link the learner has no memberships yet, so they
-    are also rebuilt from the mirrored enrolments after commit, whether or not a sync is due. The
-    learner then has the same access as a member who linked before the last sync, until the next
-    sync corrects it.
+    point to account.user, and refreshes the tracked courses that list the learner (see
+    _refresh_linked_courses).
 
     Args:
         account: The ProviderAccount instance that was authenticated.
@@ -1988,22 +1982,69 @@ def link_external_users_for(account: ProviderAccount) -> int:
         external_user_id=account.external_user_id,
     ).update(user=account.user)
 
-    now = timezone.now()
-    tracked_courses = (
+    _refresh_linked_courses(
         Course.objects.filter(
             tracked=True,
             enrollments__external_user__connector__login_provider=account.provider,
             enrollments__external_user__external_user_id=account.external_user_id,
         )
         .select_related("connector")
-        .distinct()
+        .distinct(),
+        newly_linked=first_link,
     )
 
-    jobs_to_create: list[SyncJob] = []
-    relink_course_ids: list[uuid.UUID] = []
+    return updated_count
+
+
+def _roster_is_current(
+    synced_at: datetime.datetime | None,
+    sync_interval: datetime.timedelta,
+    now: datetime.datetime,
+) -> bool:
+    """Tell whether a course's mirrored roster is recent enough to rely on.
+
+    A running worker syncs every tracked course once per interval. A course that missed two has no
+    worker (ENGAGE_SYNC_ENABLED off, or stopped) or a sync that keeps failing. Its roster may list
+    people who left long ago, and its queued job is not about to run.
+
+    Args:
+        synced_at: When the course was last synced, or None for never.
+        sync_interval: The connector's sync interval.
+        now: Reference timestamp.
+
+    Returns:
+        True when the last sync is at most two intervals old.
+    """
+    return synced_at is not None and now - synced_at <= 2 * sync_interval
+
+
+def _refresh_linked_courses(courses: Iterable[Course], *, newly_linked: bool) -> None:
+    """Bring the courses that list a learner up to date after the learner signed in.
+
+    A newly linked learner has no memberships yet. They are rebuilt from the mirrored enrolments
+    after commit, so the learner has the same access as a member who linked before the last sync.
+    A roster that is not current is never used for this (see _roster_is_current).
+
+    A launch sync is queued for each course whose last sync is over five minutes old, which soon
+    corrects a rebuilt membership, and for each newly linked course that was not rebuilt. Inside
+    the five minutes the rebuild replaces a full LMS fetch. Every term start would otherwise queue
+    one per course for each first sign-in.
+
+    Args:
+        courses: Tracked courses that list the learner, with their connector loaded.
+        newly_linked: Whether this sign-in linked the learner to a roster row.
+    """
+    now = timezone.now()
     debounce_threshold = now - datetime.timedelta(minutes=5)
-    for course in tracked_courses:
-        if course.synced_at is None or course.synced_at <= debounce_threshold:
+    jobs_to_create: list[SyncJob] = []
+    for course in courses:
+        rebuild = newly_linked and _roster_is_current(
+            course.synced_at, course.connector.sync_interval, now
+        )
+        if rebuild:
+            transaction.on_commit(partial(_reconcile_linked_course, course.pk))
+        sync_due = course.synced_at is None or course.synced_at <= debounce_threshold
+        if sync_due or (newly_linked and not rebuild):
             jobs_to_create.append(
                 SyncJob(
                     connector=course.connector,
@@ -2013,10 +2054,6 @@ def link_external_users_for(account: ProviderAccount) -> int:
                     not_before=now,
                 )
             )
-        if first_link and course.synced_at is not None:
-            # Inside the debounce window this replaces a full LMS fetch. Every term start would
-            # otherwise queue one per course for each first sign-in.
-            relink_course_ids.append(course.pk)
 
     if jobs_to_create:
         try:
@@ -2024,11 +2061,6 @@ def link_external_users_for(account: ProviderAccount) -> int:
                 SyncJob.objects.bulk_create(jobs_to_create, ignore_conflicts=True)
         except IntegrityError:
             pass
-
-    for course_id in relink_course_ids:
-        transaction.on_commit(partial(_reconcile_linked_course, course_id))
-
-    return updated_count
 
 
 def _reconcile_linked_course(course_id: uuid.UUID) -> None:
@@ -2481,10 +2513,7 @@ def course_access_for(
         # A sync that started after the launch has read the roster this launch needs. Later syncs,
         # queued by other people's launches, do not start the wait again.
         tried = last_tried_at is not None and last_tried_at >= launched_at[context_id]
-        # A running worker syncs every tracked course once per interval. A course that missed two
-        # has no worker (ENGAGE_SYNC_ENABLED off, or stopped), so its queued job will not run.
-        worker_seen = synced_at is not None and now - synced_at <= 2 * sync_interval
-        waiting = sync_coming and worker_seen and not tried
+        waiting = sync_coming and not tried and _roster_is_current(synced_at, sync_interval, now)
         access[context_id] = "waiting" if waiting else "unavailable"
     return access
 

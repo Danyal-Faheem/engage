@@ -23,10 +23,16 @@ from engage.connectors.adapters import Capability, RemoteCourse, RemoteEnrollmen
 from engage.connectors.models import Connector, Course, Enrollment, ExternalUser, SyncJob
 from engage.connectors.services import claim_next_job, reconcile_spaces, sync_course
 from engage.events.models import Event
+from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.adapters.base import Profile
-from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
-from engage.identity.models import LoginProvider
-from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration, PendingLaunch
+from engage.identity.models import LoginProvider, ProviderAccount
+from engage.lti.models import (
+    LTIContext,
+    LTIDeployment,
+    LTIIdentity,
+    LTIRegistration,
+    PendingLaunch,
+)
 from engage.lti.services import CORRELATION_COOKIE, ROLE_PREFIX, _digest
 from engage.organizations.models import Membership, Organization
 from test_connectors_sync import FakeConnectorAdapter
@@ -151,13 +157,14 @@ def campus(monkeypatch: pytest.MonkeyPatch) -> Campus:
     )
 
 
-def _launch(client: Client, campus: Campus, target: str) -> str:
+def _launch(client: Client, campus: Campus, target: str, *, subject: str = LTI_SUBJECT) -> str:
     """Launch the course from the LMS as the student and sign in with the LMS account.
 
     Args:
         client: The student's browser.
         campus: The course under test.
         target: The ``engage_target`` the LMS link carries, or an empty string for the course home.
+        subject: The LTI subject the LMS sends. Moodle sends its own user id.
 
     Returns:
         The path the launch ends on.
@@ -169,7 +176,7 @@ def _launch(client: Client, campus: Campus, target: str) -> str:
         registration=campus.registration,
         deployment=campus.deployment,
         context=campus.context,
-        subject=LTI_SUBJECT,
+        subject=subject,
         lms_user_id=STUDENT,
         resource_link_id="res-1",
         recognized_roles=[f"{ROLE_PREFIX}Learner"],
@@ -181,12 +188,14 @@ def _launch(client: Client, campus: Campus, target: str) -> str:
     if location.startswith("/"):
         return location  # The browser is signed in already, so there is no provider round trip.
     state = parse_qs(urlsplit(location).query)["state"][0]
-    callback = reverse(
-        "identity:callback", kwargs={"provider_id": campus.registration.login_provider_id}
-    )
+    provider = campus.registration.login_provider
+    assert provider is not None
+    callback = reverse("identity:callback", kwargs={"provider_id": provider.pk})
     profile = Profile(external_user_id=STUDENT_ID, username=STUDENT, email=None, name="Yusuf")
-    with patch.object(OpenEdxOAuthAdapter, "exchange", return_value=profile):
-        landing: str = client.get(callback, {"code": "code", "state": state})["Location"]
+    with patch.object(type(get_login_adapter(provider)), "exchange", return_value=profile):
+        response = client.get(callback, {"code": "code", "state": state})
+    assert response.status_code == 302
+    landing: str = response["Location"]
     return landing
 
 
@@ -203,14 +212,30 @@ def _event_status(client: Client, campus: Campus, event_id: object) -> int:
     return client.get(url).status_code
 
 
-def _mirror(campus: Campus, external_user_id: str, *, user: User | None = None) -> None:
-    """Put a learner on the roster as the last sync left it, before any Engage sign-in."""
-    learner = ExternalUser.objects.create(
-        connector=campus.connector, external_user_id=external_user_id, user=user
+def _mirror(
+    course: Course,
+    external_user_id: str,
+    *,
+    user: User | None = None,
+    role: str = Enrollment.Role.LEARNER,
+) -> None:
+    """Put a person on the roster as the last sync left it, before any Engage sign-in."""
+    person = ExternalUser.objects.create(
+        connector=course.connector, external_user_id=external_user_id, user=user
     )
-    Enrollment.objects.create(
-        course=campus.course, external_user=learner, role=Enrollment.Role.LEARNER
-    )
+    Enrollment.objects.create(course=course, external_user=person, role=role)
+
+
+def _set_synced(course: Course, ago: datetime.timedelta) -> None:
+    """Date the course's last sync."""
+    Course.objects.filter(pk=course.pk).update(synced_at=timezone.now() - ago)
+
+
+def _is_member(course: Course, user: User) -> bool:
+    """Tell whether the user is an active member of the course's space."""
+    return Membership.objects.filter(
+        organization_id=course.space_id, user=user, state=Membership.State.ACTIVE
+    ).exists()
 
 
 def _use_nrps(campus: Campus) -> None:
@@ -306,7 +331,7 @@ def test_a_student_already_in_the_mirror_does_not_wait_when_a_sync_is_due(
     client: Client, campus: Campus
 ) -> None:
     """The first sign-in rebuilds the memberships at once, and the due sync still runs."""
-    _mirror(campus, STUDENT_ID)
+    _mirror(campus.course, STUDENT_ID)
 
     landing = _launch(client, campus, f"event:{campus.event.pk}")
 
@@ -320,7 +345,7 @@ def test_a_student_already_in_the_mirror_does_not_wait_when_a_sync_is_due(
 def test_a_student_mirrored_by_lti_subject_does_not_wait(client: Client, campus: Campus) -> None:
     """A roster keyed by the LTI subject opens at once for a student with a provider account."""
     _use_nrps(campus)
-    _mirror(campus, LTI_SUBJECT)
+    _mirror(campus.course, LTI_SUBJECT)
 
     _launch(client, campus, f"event:{campus.event.pk}")
 
@@ -451,7 +476,7 @@ def test_nothing_to_wait_for(client: Client, campus: Campus, case: str) -> None:
         # Added by hand: the roster does not list this member.
         Membership.objects.create(organization=space, user=student, state=Membership.State.ACTIVE)
     elif case == "left":
-        _mirror(campus, STUDENT_ID, user=student)
+        _mirror(campus.course, STUDENT_ID, user=student)
         Membership.objects.create(organization=space, user=student, state=Membership.State.LEFT)
     elif case == "disabled":
         Connector.objects.filter(pk=campus.connector.pk).update(enabled=False)
@@ -459,3 +484,79 @@ def test_nothing_to_wait_for(client: Client, campus: Campus, case: str) -> None:
         Organization.objects.filter(pk=space.pk).update(status=Organization.Status.ARCHIVED)
 
     assert _course_access(client) is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("role", [Enrollment.Role.LEARNER, Enrollment.Role.TEACHING_STAFF])
+def test_an_old_mirror_gives_no_access_at_the_first_sign_in(
+    client: Client, campus: Campus, role: str
+) -> None:
+    """A roster that missed two syncs may list people who left, so only a sync lets them in."""
+    _mirror(campus.course, STUDENT_ID, role=role)
+    _set_synced(campus.course, datetime.timedelta(days=60))
+    campus.lms.enrol("9000")
+
+    landing = _launch(client, campus, f"event:{campus.event.pk}")
+
+    student = ProviderAccount.objects.get(external_user_id=STUDENT_ID).user
+    assert landing == f"/c/{campus.context.pk}/events/{campus.event.pk}"
+    assert not Membership.objects.filter(user=student).exists()
+    assert _event_status(client, campus, campus.event.pk) == 404
+    assert SyncJob.objects.filter(course=campus.course, status=SyncJob.Status.QUEUED).exists()
+    # Two missed syncs mean that no worker is running, so the page does not promise a wait.
+    assert _course_access(client) == "unavailable"
+
+    _run_worker()
+
+    assert not Membership.objects.filter(user=student).exists()
+    assert _course_access(client) == "unavailable"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_old_mirror_gives_no_access_through_the_lti_subject(
+    client: Client, campus: Campus
+) -> None:
+    """The age limit also holds for a roster keyed by the LTI subject."""
+    _use_nrps(campus)
+    _mirror(campus.course, LTI_SUBJECT)
+    _set_synced(campus.course, datetime.timedelta(days=60))
+
+    _launch(client, campus, f"event:{campus.event.pk}")
+
+    student = ProviderAccount.objects.get(external_user_id=STUDENT_ID).user
+    assert not Membership.objects.filter(user=student).exists()
+    assert SyncJob.objects.filter(course=campus.course, status=SyncJob.Status.QUEUED).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_every_course_opened_through_the_lti_subject_is_synced_soon(
+    client: Client, campus: Campus
+) -> None:
+    """A launch also opens the student's other courses, and a sync corrects each within minutes."""
+    _use_nrps(campus)
+    other = Course.objects.create(
+        connector=campus.connector,
+        external_id="course-v1:Campus+CS202+2026_T1",
+        title="Data structures",
+        tracked=True,
+        lti_context=LTIContext.objects.create(
+            deployment=campus.deployment,
+            context_id="course-v1:Campus+CS202+2026_T1",
+            nrps_memberships_url="https://lms.example.edu/nrps/2",
+        ),
+        synced_at=timezone.now() - datetime.timedelta(hours=5),
+    )
+    reconcile_spaces(other)
+    other.refresh_from_db()
+    _mirror(other, LTI_SUBJECT)
+    campus.lms.enrol("9000")
+
+    _launch(client, campus, "")
+
+    student = LTIIdentity.objects.get(subject=LTI_SUBJECT).user
+    assert _is_member(other, student)
+    assert SyncJob.objects.filter(course=other, status=SyncJob.Status.QUEUED).exists()
+
+    _run_worker()
+
+    assert not _is_member(other, student)
