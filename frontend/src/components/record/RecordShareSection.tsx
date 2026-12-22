@@ -54,6 +54,7 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
   const revoke = useRevokeRecordShare();
   const { copied, copyFailed, copy } = useCopyFeedback();
   const [expiresInDays, setExpiresInDays] = useState<RecordShareExpiry>(30);
+  const [includeUnlisted, setIncludeUnlisted] = useState(false);
   const [newLink, setNewLink] = useState<NewLink | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<RecordShare | null>(null);
 
@@ -62,14 +63,17 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
 
   const onCreate = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    create.mutate(expiresInDays, {
-      onSuccess: (link) =>
-        setNewLink({
-          id: link.id,
-          url: shareUrlFor(link.path, window.location.origin),
-          expiresOn: link.expires_on,
-        }),
-    });
+    create.mutate(
+      { expires_in_days: expiresInDays, include_unlisted: includeUnlisted },
+      {
+        onSuccess: (link) =>
+          setNewLink({
+            id: link.id,
+            url: shareUrlFor(link.path, window.location.origin),
+            expiresOn: link.expires_on,
+          }),
+      },
+    );
   };
 
   const closeRevoke = () => {
@@ -98,8 +102,8 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
           Share your record
         </h2>
         <p className="text-body text-muted">
-          Make a link that shows your record to anyone who has it. They do not need to sign in. You
-          can have up to {MAX_LIVE_SHARE_LINKS} live links at once.
+          Make a link that anyone can open without signing in. You choose whether it shows your
+          whole record. You can have up to {MAX_LIVE_SHARE_LINKS} live links at once.
         </p>
       </div>
 
@@ -113,7 +117,8 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
         <div className="space-y-3 rounded-card border border-border bg-surface p-4">
           <p className="text-body font-semibold text-text">Your new link</p>
           <p className="text-small text-muted">
-            Copy it now. For your privacy it is not shown again after you leave this page.
+            Copy it now. For your privacy it is not shown again after you leave this page. Open it
+            to check what it shows before you send it.
           </p>
           <p className="select-all break-all rounded-control border border-border bg-surface-subtle p-2.5 font-mono text-small text-text">
             {newLink.url}
@@ -132,6 +137,15 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
                 </>
               )}
             </Button>
+            <a
+              href={newLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center text-link hover:underline"
+            >
+              Open link
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
             <span className="text-small text-muted">{shareExpiryLabel(newLink.expiresOn)}</span>
           </div>
           {copyFailed && (
@@ -170,6 +184,26 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
             </select>
           )}
         </FormField>
+        <label className="flex min-h-11 cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            checked={includeUnlisted}
+            onChange={(event) => setIncludeUnlisted(event.target.checked)}
+            aria-labelledby="record-share-unlisted-label"
+            aria-describedby="record-share-unlisted-hint"
+            disabled={create.isPending || atLimit}
+            className="mt-1 size-4 shrink-0 accent-primary"
+          />
+          <span className="min-w-0 space-y-0.5">
+            <span id="record-share-unlisted-label" className="block text-body text-text">
+              Include unlisted clubs and members-only events
+            </span>
+            <span id="record-share-unlisted-hint" className="block text-small text-muted">
+              Only members can see an unlisted club. While this is off, the link leaves out those
+              clubs, your roles, events and badges from them, and every members-only event.
+            </span>
+          </span>
+        </label>
         {atLimit && (
           <p className="text-small text-muted">
             You have {MAX_LIVE_SHARE_LINKS} live links. Turn one off to make another.
@@ -204,6 +238,10 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
                 <div className="space-y-0.5">
                   <p className="text-body text-text">{shareExpiryLabel(share.expires_on)}</p>
                   <p className="text-small text-muted">Made {formatRecordDay(share.created_on)}</p>
+                  <p className="text-small text-muted">
+                    {share.include_unlisted ? "Includes" : "Leaves out"} unlisted clubs and
+                    members-only events
+                  </p>
                 </div>
                 <Button variant="tertiary" onClick={() => setRevokeTarget(share)}>
                   Revoke link

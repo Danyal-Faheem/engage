@@ -70,8 +70,8 @@ import type {
   PushStatus,
   Recommendation,
   RecordShare,
+  RecordShareCreate,
   RecordShareCreated,
-  RecordShareExpiry,
   Registration,
   RegistrationStatus,
   Term,
@@ -1292,10 +1292,10 @@ export const api = {
       return request<RecordShare[]>("/api/v1/me/record/shares/");
     },
     /** Creates a share link. The response carries its token once, in `path`. */
-    createShare: async (expiresInDays: RecordShareExpiry): Promise<RecordShareCreated> => {
+    createShare: async (body: RecordShareCreate): Promise<RecordShareCreated> => {
       return request<RecordShareCreated>("/api/v1/me/record/shares/", {
         method: "POST",
-        body: JSON.stringify({ expires_in_days: expiresInDays }),
+        body: JSON.stringify(body),
       });
     },
     /** Turns a share link off. Turning off a link that is already off is harmless. */

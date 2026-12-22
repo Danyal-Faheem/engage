@@ -1704,6 +1704,9 @@ class RecordShareSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True)
     created_on = serializers.DateField(read_only=True)
     expires_on = serializers.DateField(read_only=True)
+    include_unlisted = serializers.BooleanField(
+        read_only=True, help_text="Whether the link shows unlisted clubs and members-only events."
+    )
 
 
 class RecordShareCreatedSerializer(RecordShareSerializer):
@@ -1716,6 +1719,9 @@ class RecordShareCreateSerializer(serializers.Serializer):
     """Request body for a new record link."""
 
     expires_in_days = serializers.ChoiceField(choices=list(RECORD_SHARE_EXPIRY_DAYS))
+    include_unlisted = serializers.BooleanField(
+        default=False, help_text="Whether the link shows unlisted clubs and members-only events."
+    )
 
 
 class RecommendationSerializer(serializers.Serializer):

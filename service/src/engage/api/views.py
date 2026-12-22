@@ -780,7 +780,8 @@ class MyRecordSharesView(APIView):
         """Create a link. Its token appears in the response once and is never stored raw.
 
         Args:
-            request: The incoming HTTP request, with ``expires_in_days``.
+            request: The incoming HTTP request, with ``expires_in_days`` and, optionally,
+                ``include_unlisted``.
 
         Returns:
             Response with the new link's id, its dates and its path, ``/record/<token>``.
@@ -789,13 +790,16 @@ class MyRecordSharesView(APIView):
         body.is_valid(raise_exception=True)
         user = cast(User, request.user)
         raw_token, share = create_record_share(
-            user, expires_in_days=body.validated_data["expires_in_days"]
+            user,
+            expires_in_days=body.validated_data["expires_in_days"],
+            include_unlisted=body.validated_data["include_unlisted"],
         )
         created = RecordShareCreatedSerializer(
             {
                 "id": share.pk,
                 "created_on": share.created_on,
                 "expires_on": share.expires_on,
+                "include_unlisted": share.include_unlisted,
                 "path": f"/record/{raw_token}",
             }
         ).data
@@ -856,6 +860,9 @@ class PublicRecordView(APIView):
     def get(self, request: Request, token: str) -> Response:
         """Return the shared record. Unknown, expired, revoked and closed links all get one 404.
 
+        Club visibility and event audience are read now, not when the link was made. The answer
+        never says that something was left out.
+
         Args:
             request: The incoming HTTP request.
             token: The raw token from the link.
@@ -867,7 +874,9 @@ class PublicRecordView(APIView):
         if share is None:
             response = Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         else:
-            record_data = build_involvement_record(share.user)
+            record_data = build_involvement_record(
+                share.user, include_unlisted=share.include_unlisted
+            )
             body = PublicInvolvementRecordSerializer(
                 {
                     "display_name": record_data["display_name"],

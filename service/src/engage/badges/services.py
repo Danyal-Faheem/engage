@@ -609,17 +609,25 @@ def active_awards_for(user: User) -> QuerySet[BadgeAward]:
     )
 
 
-def badge_record_items(user: User) -> list[BadgeRecordItem]:
+def badge_record_items(user: User, *, include_unlisted: bool = True) -> list[BadgeRecordItem]:
     """Return a student's live awards in the shape the involvement record shows.
 
     Args:
         user: The student whose record is built.
+        include_unlisted: Whether to keep badges issued by a club that is unlisted now.
 
     Returns:
-        One item per live award, oldest first. A campus-wide badge is issued by the campus name.
+        One item per live award, oldest first. A campus-wide badge is issued by the campus name,
+        and it is always kept.
     """
+    awards = active_awards_for(user)
+    if not include_unlisted:
+        awards = awards.filter(
+            Q(badge__issuer__isnull=True)
+            | Q(badge__issuer__visibility=Organization.Visibility.LISTED)
+        )
     items: list[BadgeRecordItem] = []
-    for award in active_awards_for(user):
+    for award in awards:
         badge = award.badge
         image: MediaAsset | None = badge.image
         issuer_name = badge.issuer.name if badge.issuer is not None else settings.ENGAGE_BRAND_NAME

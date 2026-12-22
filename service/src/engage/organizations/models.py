@@ -585,6 +585,9 @@ class RecordShare(models.Model):
         related_name="record_shares",
     )
     token_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    # Off unless the student asks for it: the link then leaves out unlisted clubs and members-only
+    # events. See services.build_involvement_record.
+    include_unlisted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     revoked_at = models.DateTimeField(null=True, blank=True)
