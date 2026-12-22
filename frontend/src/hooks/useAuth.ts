@@ -2,7 +2,7 @@
  * Authentication and current session identity hook.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../lib/api";
 import { isEmbeddedInIframe } from "../lib/auth";
 import { forgetThisDevice } from "../lib/push";
@@ -31,30 +31,65 @@ export async function fetchSession(): Promise<UserMe | null> {
 }
 
 /**
+ * What the session check says. Only a 401 or 403 means `signed-out`. `unreachable` covers every
+ * other failure, and a check that is paused before its first answer.
+ */
+export type SessionStatus = "loading" | "signed-in" | "signed-out" | "unreachable";
+
+/** Query for the signed-in user, shared by every {@link useAuth} caller. */
+export const sessionQuery = queryOptions<UserMe | null>({
+  queryKey: ["auth", "me"],
+  queryFn: fetchSession,
+  staleTime: 1000 * 60 * 5,
+  // Only a network failure or a 5xx is worth another try. The default delays are 1s, then 2s.
+  retry: (failures, error) => failures < 2 && !(error instanceof ApiError && error.status < 500),
+  // The default mode pauses an offline query, and then "Try again" would do nothing.
+  networkMode: "always",
+  refetchOnReconnect: true,
+  // The header mounts with the unreachable screen. It must not start the failed check again.
+  retryOnMount: false,
+});
+
+/**
+ * Reads the session status from the session query. A failed refetch keeps the cached answer, so a
+ * signed-in page stays open. A repeat check with nothing cached stays `unreachable`, because the
+ * query itself goes back to pending and would otherwise look like a first load.
+ *
+ * @param query - The state of {@link sessionQuery}.
+ * @returns Whether the person is signed in, signed out, still being checked, or unknown.
+ */
+export function sessionStatus(
+  query: Pick<UseQueryResult<UserMe | null>, "data" | "isFetched" | "isPaused">,
+): SessionStatus {
+  if (query.data) return "signed-in";
+  if (query.data === null) return "signed-out";
+  return query.isFetched || query.isPaused ? "unreachable" : "loading";
+}
+
+/**
  * Hook to retrieve currently authenticated user profile and active launch contexts.
  *
- * @returns User profile, launch contexts, embed status, and loading/error states.
+ * @returns User profile, launch contexts, embed status and session status. `isLoading` and
+ *   `isError` follow `status`: a failed refetch with a cached user is not an error.
  */
 export function useAuth() {
-  const query = useQuery<UserMe | null>({
-    queryKey: ["auth", "me"],
-    queryFn: fetchSession,
-    staleTime: 1000 * 60 * 5,
-    retry: false,
-  });
+  const query = useQuery(sessionQuery);
+  const status = sessionStatus(query);
 
   const contexts: UserContext[] = query.data?.contexts ?? [];
   const activeContextId = query.data?.context_id ?? null;
   const activeContextTitle = query.data?.context_title ?? null;
 
   return {
+    status,
     user: query.data ?? null,
     contexts,
     activeContextId,
     activeContextTitle,
     isEmbedded: isEmbeddedInIframe(),
-    isLoading: query.isLoading,
-    isError: query.isError,
+    isLoading: status === "loading",
+    isFetching: query.isFetching,
+    isError: status === "unreachable",
     error: query.error,
     refetch: query.refetch,
   };

@@ -24,6 +24,7 @@ import { AccessibilityPage } from "./components/common/AccessibilityPage";
 import { DemoBanner } from "./components/common/DemoBanner";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotFoundPage } from "./components/common/NotFoundPage";
+import { UnreachablePage } from "./components/common/UnreachablePage";
 import { DeepLinkPicker, FramedDeepLinkPicker } from "./components/deeplink/DeepLinkPicker";
 import { EventDetailView } from "./components/events/EventDetailView";
 import { EventPoster } from "./components/events/EventPoster";
@@ -70,17 +71,18 @@ function LegacyOrgRedirect() {
  * Main application shell layout with sticky Header, responsive container,
  * and active LTI course context detection from URL. Every product route renders inside it,
  * so the auth gate here sends anonymous visitors to /login with the requested path as `next`.
+ * A session check that got no answer keeps the shell and the URL, and offers another try.
  */
 function AppShell() {
   const location = useLocation();
-  const { user, isLoading } = useAuth();
+  const { status } = useAuth();
   const match = location.pathname.match(/^\/c\/([^/]+)/);
   const contextId = match?.[1] ? decodeURIComponent(match[1]) : null;
 
-  if (isLoading) {
+  if (status === "loading") {
     return <div aria-busy="true" className="min-h-screen bg-surface-subtle" />;
   }
-  if (!user) {
+  if (status === "signed-out") {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
@@ -90,7 +92,7 @@ function AppShell() {
       <div className="min-h-screen bg-surface-subtle text-text flex flex-col antialiased">
         <Header />
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-16">
-          <Outlet />
+          {status === "unreachable" ? <UnreachablePage /> : <Outlet />}
         </main>
         <footer className="print:hidden border-t border-border bg-surface py-4">
           <div className="mx-auto flex max-w-7xl items-center justify-end px-4 text-small text-muted sm:px-6 lg:px-8">

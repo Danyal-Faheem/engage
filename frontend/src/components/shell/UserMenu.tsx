@@ -44,11 +44,12 @@ function getInitials(name?: string | null, email?: string | null): string {
  * Account menu: a trigger showing the user's name, and a dropdown with name, email, role and a
  * "Log out" item (CSRF-protected session logout).
  *
- * @returns The menu, a skeleton while the session loads, or a Sign in link when signed out.
+ * @returns The menu, a skeleton while the session loads, a Sign in link when signed out, or
+ *   nothing when the session check got no answer.
  */
 export const UserMenu: React.FC = () => {
   const queryClient = useQueryClient();
-  const { user, isLoading } = useAuth();
+  const { status, user, isLoading } = useAuth();
   const menu = useMenu();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
@@ -69,6 +70,10 @@ export const UserMenu: React.FC = () => {
 
   if (isLoading) {
     return <div className="h-8 w-8 rounded-full bg-border animate-pulse" />;
+  }
+
+  if (status === "unreachable") {
+    return null;
   }
 
   if (!user) {

@@ -17,7 +17,9 @@ import { Header } from "../shell/Header";
  * @returns The accessibility statement page.
  */
 export const AccessibilityPage: React.FC = () => {
-  const { user, isLoading } = useAuth();
+  const { status, user, isLoading } = useAuth();
+  // No answer is not "signed out", so that state offers no sign-in links.
+  const isUnreachable = status === "unreachable";
   const brand = useBrand();
 
   const content = (
@@ -126,7 +128,7 @@ export const AccessibilityPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-surface-subtle text-text flex flex-col antialiased">
-      {isLoading ? (
+      {isLoading || isUnreachable ? (
         <header className="w-full border-b border-border bg-surface">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
             <Link
@@ -164,10 +166,10 @@ export const AccessibilityPage: React.FC = () => {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 text-small text-muted sm:px-6 lg:px-8">
           <span>{brand.name}</span>
           <Link
-            to={user ? "/" : "/login"}
+            to={user || isUnreachable ? "/" : "/login"}
             className="inline-flex min-h-11 items-center text-link underline-offset-4 hover:underline"
           >
-            {user ? "Back to directory" : "Back to sign in"}
+            {user || isUnreachable ? "Back to directory" : "Back to sign in"}
           </Link>
         </div>
       </footer>
