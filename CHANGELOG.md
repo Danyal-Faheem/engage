@@ -6,15 +6,17 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 ## [0.3.1] - 2026-12-22
 
-This release contains security updates only. No feature or behaviour changes.
+This release contains security updates only. There are no feature changes.
 
 ### Upgrade notes
 
 - **No new migrations.**
 - **PostgreSQL 16.16.** `compose.yml`, `compose.demo.yml` and the Tutor plugin now use `postgres:16.16-bookworm` instead of `postgres:16.4-bookworm`. It reads the existing data directory, so no dump and restore is needed. Back up the database first, as for every upgrade.
-- If you set `ENGAGE_POSTGRES_IMAGE` in Tutor yourself, change it yourself. Your value overrides the new default.
+- **Tutor:** upgrade the plugin, run `tutor config save`, then `tutor local launch`. Without `config save`, `tutor local start` and `restart` keep using the old images. If you build Engage from source, run `tutor images build engage` before the launch.
+- **If you set an image yourself,** your value overrides the new default, so change it: `ENGAGE_POSTGRES_IMAGE` and `ENGAGE_DOCKER_IMAGE` in Tutor, `ENGAGE_IMAGE` in Compose. For PostgreSQL use `postgres:16.16-bookworm`. The plain tags `postgres:16.16` and `postgres:16` are now built on a newer Debian that sorts text differently, which can damage the indexes of an existing database. If your data already ran on another Debian version, run `REINDEX DATABASE` and then `ALTER DATABASE ... REFRESH COLLATION VERSION` for each database.
 - If you run your own PostgreSQL 16 server, update it to 16.16.
-- **Standalone installs must upgrade certifi separately.** `pip install ./service` upgrades Django and Pillow, but keeps the certifi that is already installed, because only Engage's dependencies require it. In the virtual environment, run `pip install --upgrade certifi`.
+- **Standalone installs: update the operating system too.** Email over TLS uses the certificate authorities of the operating system, not certifi. Install its updates for `ca-certificates`, OpenSSL and Python.
+- **Some certificate authorities are no longer trusted.** certifi removed Buypass Class 2 and Class 3, Certigna Root CA, QuoVadis Root CA 1 G3 and 3 G3, and three emSign roots. If your LMS or identity provider uses a certificate from one of them, Engage can no longer connect to it. Replace that certificate, or point `REQUESTS_CA_BUNDLE` to a bundle that contains the authority.
 - Installing the Tutor plugin keeps the certifi and oauthlib versions already in Tutor's Python environment. Upgrade them there with `pip install --upgrade certifi oauthlib`.
 - The Moodle plugin changes only its version number.
 
@@ -22,7 +24,8 @@ This release contains security updates only. No feature or behaviour changes.
 
 - Pillow 13.0.0, from 11.3.0. Pillow decodes every image that people upload to Engage.
 - Django 5.2.20, from 5.2.18.
-- certifi 2026.11.20, from 2026.7.22.
+- certifi 2026.11.20, from 2026.7.22. It removes a certificate authority whose keys were compromised (CVE-2026-144304). Engage now requires a fixed version, so `pip` upgrades it as well.
+- The container image uses Python 3.11.18, from 3.11.11, on a current Debian 12. This brings OpenSSL fixes, and removes the same certificate authority from the image, where email over TLS still trusted it.
 - PostgreSQL 16.16, from 16.4, in Compose and the Tutor plugin.
 - oauthlib 4.0.1, from 4.0.0. Only the Tutor plugin's environment installs it.
 - Development and build tools, which the container image does not include: pytest 9.2.0, Vite 6.4.6 and semver 6.3.2.
