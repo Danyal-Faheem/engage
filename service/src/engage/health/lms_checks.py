@@ -8,7 +8,6 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from urllib.parse import urlsplit
 
 import urllib3
 from cryptography import x509
@@ -546,24 +545,6 @@ def check_sign_in(network: bool) -> Iterator[CheckResult]:
         )
 
 
-def _lms_host(url: str) -> str:
-    """Return the public host name in an LMS address, for the page.
-
-    Args:
-        url: The address that the LMS publishes for itself.
-
-    Returns:
-        The host name without a port or credentials, or "an LMS" for an IP address or a name that
-        only the internal network knows.
-    """
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:
-        host = ""
-    # The last label of an IPv4 address is a number, and an IPv6 address has no dot.
-    return host if "." in host and not host.rpartition(".")[2].isdigit() else "an LMS"
-
-
 def check_lti_registrations(network: bool) -> Iterator[CheckResult]:
     """Probe the key set address of each enabled LTI registration.
 
@@ -584,7 +565,8 @@ def check_lti_registrations(network: bool) -> Iterator[CheckResult]:
         yield _probe(
             jwks_url,
             Subject(
-                f"The LTI key set of {_lms_host(registration.issuer)}",
+                # Its issuer can be an address of the internal network, so the page leaves it out.
+                f"The key set of LTI registration '{registration.client_id}'",
                 f"LTIRegistration '{registration}' JWKS endpoint",
             ),
             EgressPolicy(allow_private=True, allow_http=True)
@@ -611,7 +593,7 @@ def _check_nrps_connector(connector: Connector) -> CheckResult:
         return fail(f"{name}: {problem}", command=f"{label}: {problem}")
     if not registration.enabled:
         return warn(
-            f"{name}: the LTI registration of {_lms_host(registration.issuer)} is disabled.",
+            f"{name}: its LTI registration is disabled.",
             command=f"{label}: LTI registration '{registration}' is disabled.",
         )
     if not (isinstance(registration.auth_token_url, str) and registration.auth_token_url.strip()):

@@ -20,7 +20,6 @@ from engage.accounts.models import User
 from engage.connectors.models import Connector, Course, SyncJob
 from engage.events.models import Event
 from engage.health import services
-from engage.health.lms_checks import _lms_host
 from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.health.results import CheckResult
 from engage.health.services import Check, all_checks, local_check_rows
@@ -446,7 +445,7 @@ def test_a_connection_check_runs_in_the_worker(
     assert [(row["check"], row["level"], row["message"]) for row in shown["results"]] == [
         ("sign_in", "ok", "The LMS of login provider 'LMS' can be reached."),
         ("sign_in", "ok", "The OIDC discovery address of login provider 'OIDC' can be reached."),
-        ("lti_registrations", "ok", "The LTI key set of lms.example.edu can be reached."),
+        ("lti_registrations", "ok", "The key set of LTI registration 'engage' can be reached."),
         # The signing key of this install cannot be read, and the LMS answers without a token.
         (
             "connectors",
@@ -620,7 +619,7 @@ def test_no_finding_of_an_adapter_is_repeated(
 def test_no_text_of_a_row_reaches_a_connection_check(
     install: list[models.Model], lms: LocalServer, staff: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As for the page itself, and here also the LMS's own public host name is shown."""
+    """As for the page itself, and here also the client ID that names an LTI registration."""
 
     def resolve(host: str, *args: Any, **kwargs: Any) -> Any:
         if host == "127.0.0.1":
@@ -652,24 +651,8 @@ def test_no_text_of_a_row_reaches_a_connection_check(
     assert shown == {
         ("LoginProvider", "name"),
         ("Connector", "name"),
-        ("LTIRegistration", "issuer"),
+        ("LTIRegistration", "client_id"),
     }
-
-
-@pytest.mark.parametrize(
-    ("issuer", "shown"),
-    [
-        ("https://user:pass@lms.example.edu:8443/path", "lms.example.edu"),
-        ("http://lms:8000", "an LMS"),
-        ("http://10.1.2.3", "an LMS"),
-        ("http://[fd00::1]", "an LMS"),
-        ("http://[broken", "an LMS"),
-        ("", "an LMS"),
-    ],
-)
-def test_an_lms_is_named_by_its_public_host_name_only(issuer: str, shown: str) -> None:
-    """An address on the internal network stays out of the browser."""
-    assert _lms_host(issuer) == shown
 
 
 # --- Manual items ---
