@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
+import itertools
+import json
 import socket
 from collections.abc import Callable
 from datetime import timedelta
@@ -11,13 +14,18 @@ from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
+from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.connectors.adapters import get_adapter as get_connector_adapter
+from engage.connectors.adapters.openedx import OpenEdxConnectorAdapter
+from engage.connectors.models import Connector
 from engage.events.models import Event
 from engage.health.lms_checks import (
+    check_connectors,
     check_failed_grades,
     check_lti_registrations,
     check_sign_in,
@@ -34,7 +42,7 @@ from engage.lti.models import (
 )
 from engage.organizations.models import Organization
 from engage.secret_store import encrypt
-from local_server import LocalServer, StubResponse
+from local_server import LocalServer, RecordedRequest, StubResponse
 
 pytestmark = pytest.mark.django_db
 
@@ -308,3 +316,56 @@ def test_failed_grades_are_counted_by_error_code_without_naming_a_student() -> N
     assert "docs/install/open-edx-tutor.md" in result.page
     for private in ("Student", "one.", "SECRET", "Chess"):
         assert private not in result.page
+
+
+# --- Connectors ---
+
+
+def _connector(url: str, kind: str = "openedx") -> Connector:
+    """Create an enabled connector whose LMS answers at ``url``."""
+    return Connector.objects.create(
+        kind=kind,
+        name="Campus LMS",
+        base_url="https://lms.example.edu",
+        internal_base_url=url,
+        client_id="engage",
+        client_secret_env="TEST_HEALTH_SECRET",
+    )
+
+
+@pytest.mark.parametrize("retry", [True, False], ids=["command", "page"])
+def test_a_connector_is_tested_with_the_secret_that_is_stored_now(
+    retry: bool, monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., LocalServer]
+) -> None:
+    """A token from before a wrong secret was typed in must not make the connector look fine."""
+    cache.clear()
+    good = "Basic " + base64.b64encode(b"engage:good").decode()
+    server = local_server()
+    issued = itertools.count(1)
+
+    def respond(request: RecordedRequest) -> StubResponse:
+        if not request.path.startswith("/oauth2/access_token"):
+            return StubResponse(200, body=b'{"results": []}')
+        if request.headers["authorization"] != good:
+            return StubResponse(401, body=b"{}")
+        kind = "JWT" if b"token_type=jwt" in request.body else "Bearer"
+        token = {"access_token": f"t{next(issued)}", "expires_in": 36000, "token_type": kind}
+        return StubResponse(200, body=json.dumps(token).encode())
+
+    server.responder = respond
+    connector = _connector(f"http://127.0.0.1:{server.port}")
+    monkeypatch.setenv("TEST_HEALTH_SECRET", "good")
+    # A roster sync that runs now has these tokens in the shared cache.
+    sync = get_connector_adapter(connector)
+    assert isinstance(sync, OpenEdxConnectorAdapter)
+    used = [sync.client.get_access_token(kind, sync.get_token) for kind in ("bearer", "jwt")]
+
+    assert _probe_of(check_connectors(network=True, retry=retry)).level == "ok"
+
+    monkeypatch.setenv("TEST_HEALTH_SECRET", "wrong")
+    result = _probe_of(check_connectors(network=True, retry=retry))
+    assert result.level == "warn"
+    assert "does not accept its credentials" in result.page
+    # The sync goes on with its own tokens.
+    kept = [sync.client.get_access_token(kind, sync.get_token) for kind in ("bearer", "jwt")]
+    assert kept == used

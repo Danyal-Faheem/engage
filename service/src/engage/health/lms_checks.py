@@ -653,7 +653,7 @@ def _check_connector_route(connector: Connector) -> Iterator[CheckResult]:
 
 
 def _probe_connector(connector: Connector, *, retry: bool) -> Iterator[CheckResult]:
-    """Ask the LMS whether it accepts the connector's credentials.
+    """Ask the LMS whether it accepts the credentials that the connector has now.
 
     Args:
         connector: The connector whose own check runs.
@@ -665,9 +665,11 @@ def _probe_connector(connector: Connector, *, retry: bool) -> Iterator[CheckResu
         adapter = get_adapter(connector)
         # An LTI NRPS connector has no client, because its check sends nothing.
         client = getattr(adapter, "client", None)
-        if client is not None and not retry:
-            client.max_attempts = 1
-            client.timeout = QUICK_TIMEOUT
+        if client is not None:
+            client.own_tokens = {}
+            if not retry:
+                client.max_attempts = 1
+                client.timeout = QUICK_TIMEOUT
         findings = adapter.check()
     except Exception as exc:
         yield warn(

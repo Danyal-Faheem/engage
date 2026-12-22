@@ -362,6 +362,9 @@ class ConnectorHttpClient:
         self.connector = connector
         self.allowlist = tuple(allowlist)
         self.token_fetcher = token_fetcher
+        # A test of the credentials sets this to {}. It then gets new tokens and keeps them here,
+        # so that it neither passes with an old token nor drops the one that a sync uses.
+        self.own_tokens: dict[str, str] | None = None
         self.token_type_for: Callable[[str], str] = token_type_for or (
             lambda _path: TOKEN_TYPE_BEARER
         )
@@ -531,6 +534,10 @@ class ConnectorHttpClient:
         """
         if token_type not in TOKEN_SCHEME_PREFIX:
             raise ValueError(f"Unknown token type: {token_type!r}")
+        if self.own_tokens is not None:
+            if token_type not in self.own_tokens:
+                self.own_tokens[token_type] = fetch_token_func(token_type)[0]
+            return self.own_tokens[token_type]
         cache_key = self._token_cache_key(token_type)
         cached = cache.get(cache_key)
         if cached is not None and isinstance(cached, str):
@@ -547,6 +554,9 @@ class ConnectorHttpClient:
         Args:
             token_type: "bearer" or "jwt".
         """
+        if self.own_tokens is not None:
+            self.own_tokens.pop(token_type, None)
+            return
         cache.delete(self._token_cache_key(token_type))
 
     def _parse_retry_after(self, retry_after: str | None) -> float | None:
