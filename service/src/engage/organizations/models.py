@@ -233,6 +233,7 @@ class Membership(models.Model):
 
         MANUAL = "manual", "Manual"
         SYNC = "sync", "Sync"
+        IMPORTED = "imported", "Imported"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(

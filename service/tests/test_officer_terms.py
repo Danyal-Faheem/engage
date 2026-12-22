@@ -114,6 +114,23 @@ def test_a_seat_without_its_own_end_follows_its_term(staff: User, club: Organiza
 
 
 @pytest.mark.django_db
+def test_an_imported_seat_that_ends_leaves_the_membership_marked_imported(
+    staff: User, club: Organization
+) -> None:
+    today = timezone.localdate()
+    officer = _officer(staff, club, "d4-imported@example.edu")
+    membership = _seat(
+        officer, club, ends_on=today - timedelta(days=1), origin=Membership.Origin.IMPORTED
+    )
+
+    assert end_expired_officer_terms(today=today) == 1
+
+    membership.refresh_from_db()
+    assert membership.role == Membership.Role.MEMBER
+    assert membership.origin == Membership.Origin.IMPORTED
+
+
+@pytest.mark.django_db
 def test_a_seat_with_no_end_and_no_term_is_left_alone(staff: User, club: Organization) -> None:
     officer = _officer(staff, club, "d4-open@example.edu")
 

@@ -15,6 +15,13 @@ from django.utils import timezone
 from .recurrence import parse_rule, summarise, to_local
 
 
+class RecordSource(models.TextChoices):
+    """Where an event or a check-in was recorded."""
+
+    ENGAGE = "engage", "Engage"
+    IMPORTED = "imported", "Imported"
+
+
 class Event(models.Model):
     """Campus event hosted by an organization."""
 
@@ -70,6 +77,10 @@ class Event(models.Model):
         blank=True,
     )
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT)
+    # An imported event is history from another system. Reports and feedback leave it out.
+    source = models.CharField(
+        max_length=16, choices=RecordSource.choices, default=RecordSource.ENGAGE, db_index=True
+    )
     audience = models.CharField(max_length=16, choices=Audience.choices, default=Audience.CAMPUS)
     starts_at = models.DateTimeField()
     ends_at = models.DateTimeField()
@@ -414,6 +425,10 @@ class Attendance(models.Model):
         Registration,
         on_delete=models.PROTECT,
         related_name="attendance",
+    )
+    # An imported check-in was not verified by Engage. Badges and LMS grades leave it out.
+    source = models.CharField(
+        max_length=16, choices=RecordSource.choices, default=RecordSource.ENGAGE
     )
     checked_in_at = models.DateTimeField(null=True, blank=True)
     checked_in_by = models.ForeignKey(

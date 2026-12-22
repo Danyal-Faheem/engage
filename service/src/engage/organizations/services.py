@@ -1697,7 +1697,7 @@ def _demote_locked(
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
-    if actor is None:
+    if actor is None and locked.origin == Membership.Origin.SYNC:
         locked.origin = Membership.Origin.MANUAL
     locked.save()
     changes: dict[str, Any] = {
