@@ -22,7 +22,7 @@ make format
 # Run Mypy strict type checking
 make typecheck
 
-# Run frontend Biome lint and format check, TypeScript check, unit tests and production build
+# Run frontend Biome lint and format check, TypeScript check, Vitest tests and production build
 make frontend-qa
 
 # Run the Playwright end-to-end suite in Chromium, Firefox and WebKit. First run only:
@@ -39,6 +39,10 @@ make frontend-e2e E2E_ARGS="--project=chromium"
 # Run complete full-stack QA verification
 make qa
 ```
+
+Frontend tests sit next to the code they cover: logic in `*.test.ts` (Node), and component behaviour in
+`*.test.tsx` (jsdom), rendered with `renderWithProviders` from `frontend/src/test/render.tsx`. Whole
+flows, and anything that needs real layout or dragging, go in `frontend/e2e/` (Playwright).
 
 ## Fake LMS and fake Canvas for manual testing
 
