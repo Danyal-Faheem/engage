@@ -891,7 +891,8 @@ export interface paths {
      * @description Read the signed-in student's feedback on an event, or send or change it.
      *
      *     Only a student who checked in can send feedback, and only for 14 days after the event
-     *     ends. Feedback is not open to API tokens.
+     *     ends. They can do so even if the event is no longer open to them. For anyone else, an
+     *     event they cannot see is not found. Feedback is not open to API tokens.
      *
      *     Args:
      *         request: The incoming HTTP request; the PUT body is ``rating`` and ``comment``.
@@ -906,7 +907,8 @@ export interface paths {
      * @description Read the signed-in student's feedback on an event, or send or change it.
      *
      *     Only a student who checked in can send feedback, and only for 14 days after the event
-     *     ends. Feedback is not open to API tokens.
+     *     ends. They can do so even if the event is no longer open to them. For anyone else, an
+     *     event they cannot see is not found. Feedback is not open to API tokens.
      *
      *     Args:
      *         request: The incoming HTTP request; the PUT body is ``rating`` and ``comment``.

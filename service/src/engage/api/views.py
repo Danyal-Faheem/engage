@@ -129,7 +129,12 @@ from engage.events.services import (
     with_viewer_state,
     withdraw_event,
 )
-from engage.feedback.services import feedback_status, feedback_summary, save_feedback
+from engage.feedback.services import (
+    attended_events,
+    feedback_status,
+    feedback_summary,
+    save_feedback,
+)
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
@@ -4080,7 +4085,8 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         """Read the signed-in student's feedback on an event, or send or change it.
 
         Only a student who checked in can send feedback, and only for 14 days after the event
-        ends. Feedback is not open to API tokens.
+        ends. They can do so even if the event is no longer open to them. For anyone else, an
+        event they cannot see is not found. Feedback is not open to API tokens.
 
         Args:
             request: The incoming HTTP request; the PUT body is ``rating`` and ``comment``.
@@ -4091,7 +4097,10 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             comment.
         """
         user = cast(User, request.user)
-        event = self.get_object()
+        try:
+            event = self.get_object()
+        except Http404:
+            event = get_object_or_404(attended_events(user), pk=pk)
         if request.method == "PUT":
             _limit_action(request, self, "feedback")
             serializer = EventFeedbackWriteSerializer(data=request.data)

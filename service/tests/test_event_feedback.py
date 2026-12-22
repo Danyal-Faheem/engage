@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -773,6 +774,86 @@ def test_api_refuses_feedback_from_a_student_who_did_not_check_in(
     assert response.status_code == 400
     assert WINDOW_REFUSAL in json.dumps(response.json())
     assert not EventFeedback.objects.exists()
+
+
+@pytest.mark.django_db
+def test_api_everyone_who_attended_can_rate_an_event_hidden_from_them_later(
+    staff: User, club: Organization, president: User
+) -> None:
+    event = _ended_event(staff, club, "Hidden from the crowd")
+    members = _peers(2, prefix="fb-member")
+    removed_members = _peers(3, prefix="fb-removed")
+    for person in [*members, *removed_members]:
+        create_membership_for_staff(staff, club, person)
+        _attend(staff, event, person)
+    api = APIClient()
+    officer = auth_header_for_user(president)
+
+    narrowed = api.patch(
+        f"/api/v1/events/{event.pk}/", {"audience": "member"}, format="json", **officer
+    )
+    removed = [
+        api.post(
+            f"/api/v1/organizations/{club.slug}/remove-member/",
+            {"user_id": str(person.pk)},
+            format="json",
+            **officer,
+        ).status_code
+        for person in removed_members
+    ]
+    assert narrowed.status_code == 200
+    assert removed == [200, 200, 200]
+
+    for person in [*members, *removed_members]:
+        headers = auth_header_for_user(person)
+        assert api.get(_feedback_url(event), **headers).json()["can_give"] is True
+        sent = api.put(_feedback_url(event), {"rating": 4, "comment": ""}, format="json", **headers)
+        assert sent.status_code == 200
+    # The feedback endpoint opens nothing else about the event to the people it was hidden from.
+    hidden_from = auth_header_for_user(removed_members[0])
+    assert api.get(f"/api/v1/events/{event.pk}/", **hidden_from).status_code == 404
+    assert api.get(_summary_url(event), **hidden_from).status_code == 404
+
+    assert feedback_summary(president, event)["response_count"] == 5
+
+
+@pytest.mark.django_db
+def test_api_a_hidden_event_answers_only_people_who_attended_or_answered(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _ended_event(staff, club, "Members only")
+    Event.objects.filter(pk=event.pk).update(audience=Event.Audience.MEMBER)
+    stranger, registered, voided_early, voided_late, answered = _peers(5, prefix="fb-hidden")
+    Registration.objects.create(event=event, user=registered)
+    for person, voided_at in (
+        (voided_early, event.ends_at - timedelta(minutes=1)),
+        (voided_late, event.ends_at + timedelta(minutes=1)),
+        (answered, event.ends_at - timedelta(minutes=1)),
+        (learner, None),
+    ):
+        _attend(staff, event, person)
+        Attendance.objects.filter(registration__user=person).update(voided_at=voided_at)
+    # They answered before an officer moved the end past the void of their check-in.
+    EventFeedback.objects.create(event=event, user=answered, rating=2)
+    api = APIClient()
+
+    def ask(person: User, event_id: object) -> list[tuple[int, bytes]]:
+        url = f"/api/v1/events/{event_id}/feedback/"
+        headers = auth_header_for_user(person)
+        read = api.get(url, **headers)
+        sent = api.put(url, {"rating": 4, "comment": ""}, format="json", **headers)
+        return [(read.status_code, read.content), (sent.status_code, sent.content)]
+
+    # The answer is the same as for an event that does not exist, so it confirms nothing.
+    for person in (stranger, registered, voided_early):
+        answers = ask(person, event.pk)
+        assert [code for code, _body in answers] == [404, 404]
+        assert answers == ask(person, uuid4())
+    for person in (voided_late, answered, learner):
+        assert [code for code, _body in ask(person, event.pk)] == [200, 200]
+    # An archived club's events are closed to everyone, as before.
+    Organization.objects.filter(pk=club.pk).update(status=Organization.Status.ARCHIVED)
+    assert [code for code, _body in ask(learner, event.pk)] == [404, 404]
 
 
 @pytest.mark.django_db

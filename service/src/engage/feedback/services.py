@@ -99,6 +99,22 @@ def _rateable_events(user: User) -> QuerySet[Event]:
     )
 
 
+def attended_events(user: User) -> QuerySet[Event]:
+    """Return the events a person may read and send their own feedback on, hidden or not.
+
+    The audience and the member list do not matter here. Officers can change both after the event,
+    and the people who attended it can still rate it. Events of an archived club stay closed to
+    everyone.
+
+    Args:
+        user: The signed-in student.
+
+    Returns:
+        QuerySet of the events of active clubs that the person attended.
+    """
+    return _rateable_events(user).filter(organization__status=Organization.Status.ACTIVE)
+
+
 def _officer_user_ids(event: Event) -> QuerySet[Any]:
     """List the users who run an event as officers: of the host club or an active co-host club.
 
@@ -154,7 +170,7 @@ def feedback_status(user: User, event: Event) -> FeedbackStatus:
 
     Args:
         user: The signed-in student.
-        event: The event, which the caller has already checked is visible to the student.
+        event: The event, which the caller has already checked the student may ask about.
 
     Returns:
         The FeedbackStatus for the student.
