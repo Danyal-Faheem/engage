@@ -139,7 +139,7 @@ To repair it:
 
 1. Set both fields on every Engage component of the course, as above, and publish. Do this first: a component that is still blank can clear the passport again.
 2. Run init again, which resets the URL on the passport: `tutor local do init --limit=engage` (or `tutor dev do init --limit=engage`).
-3. Send the failed grades again. Engage does not do this by itself. In the event's roster (**View Full Roster**), select **Void** and then **Restore** for each person whose grade is missing. Open edX can show a grade of 0 until the second step is sent.
+3. Send the failed grades again. Engage does not do this by itself. In the event's roster (**View Full Roster**), select **Void** and then **Restore** for each person whose grade is missing. Select **Restore** right away: while a check-in is void, Open edX can show a grade of 0, and Engage can remove a badge that the check-in earned and award it again later.
 
 ## Roster Sync
 
