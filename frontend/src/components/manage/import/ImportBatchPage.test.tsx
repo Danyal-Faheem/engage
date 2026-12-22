@@ -311,6 +311,14 @@ describe("a failed import", () => {
     expect(screen.getByText(/^2 rows were imported before that/)).toBeVisible();
   });
 
+  it("says that Engage cancelled an import which nobody finished", async () => {
+    const reason = "Nobody finished this import in time, so Engage cancelled it.";
+    open({ status: "cancelled", counts: { create: 4, written: 0 }, error_message: reason });
+
+    expect(await screen.findByText("Nothing was imported from this file")).toBeVisible();
+    expect(screen.getByText(`${reason} The uploaded file was deleted.`)).toBeVisible();
+  });
+
   it("cannot go on once its rows were deleted", async () => {
     open({ status: "failed", headers: [], mapping: {}, error_message: "The import stopped." });
 

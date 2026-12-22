@@ -35,9 +35,7 @@ type Messages = Partial<Record<Field, string>>;
 /** Which field of the form a name in the server's answer belongs to. */
 const SERVER_FIELDS: Record<string, Field> = {
   kind: "kind",
-  login_provider: "sign_in",
   login_provider_id: "sign_in",
-  lti_registration: "sign_in",
   lti_registration_id: "sign_in",
   source_label: "source_label",
   source_key: "source_key",

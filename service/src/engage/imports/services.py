@@ -45,6 +45,7 @@ _JOBS: dict[str, str] = {
     _Status.APPLYING: IMPORT_APPLY_JOB,
 }
 _DATA_GONE = "The data of this import was deleted. Upload the file again."
+_TIMED_OUT = "Nobody finished this import in time, so Engage cancelled it."
 
 
 class UploadedContent(Protocol):
@@ -156,15 +157,15 @@ def create_batch(
     if kind not in KINDS:
         raise ValidationError({"kind": "This kind of file cannot be imported."})
     for field, source in (
-        ("login_provider", login_provider),
-        ("lti_registration", lti_registration),
+        ("login_provider_id", login_provider),
+        ("lti_registration_id", lti_registration),
     ):
         if problem := closed_sign_in(source):
             raise ValidationError({field: problem})
     if identifies_by_address(login_provider):
         raise ValidationError(
             {
-                "login_provider": (
+                "login_provider_id": (
                     "This sign-in identifies people by email address, which can be given to "
                     "someone else later. Give it a subject attribute with a permanent ID first."
                 )
@@ -450,8 +451,10 @@ def cancel_locked(batch: ImportBatch, *, actor: User | None) -> None:
         actor: Who cancelled it, or None for the system.
     """
     batch.status = _Status.CANCELLED
+    if actor is None:
+        batch.error_message = _TIMED_OUT
     batch.finished_at = timezone.now()
-    batch.save(update_fields=["status", "finished_at"])
+    batch.save(update_fields=["status", "error_message", "finished_at"])
     ImportUpload.objects.filter(pk=batch.pk).delete()
     changes: dict[str, Any] = {
         "kind": batch.kind,

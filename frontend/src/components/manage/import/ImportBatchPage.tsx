@@ -495,7 +495,7 @@ const StageBody: React.FC<StageBodyProps> = ({
           >
             {isHalfway
               ? `${writtenText(batch.counts)} The other rows were not imported.`
-              : "It was cancelled, or it waited so long that Engage cancelled it. The uploaded file was deleted."}
+              : `${batch.error_message || "It was cancelled."} The uploaded file was deleted.`}
           </Alert>
           <UploadLink label="Upload a file" />
           {isHalfway && (hasRows ? <ImportRowList batch={batch} isPartial /> : rowsDeleted)}

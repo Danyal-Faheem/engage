@@ -283,7 +283,7 @@ def test_a_sign_in_that_is_turned_off_stops_a_people_file_at_every_step(
     turn(False)
     with pytest.raises(ValidationError, match="turned off") as refused:
         check(staff, "people", SARA, **{sign_in: source})
-    assert list(refused.value.message_dict) == [sign_in]
+    assert list(refused.value.message_dict) == [f"{sign_in}_id"]
     assert not ImportBatch.objects.exists()
 
     turn(True)
@@ -323,7 +323,7 @@ def test_a_sign_in_that_identifies_people_by_address_is_refused(
     with pytest.raises(ValidationError) as refused:
         check(staff, "people", SARA, login_provider=provider)
 
-    assert list(refused.value.message_dict) == ["login_provider"]
+    assert list(refused.value.message_dict) == ["login_provider_id"]
     assert not ImportBatch.objects.exists()
 
 

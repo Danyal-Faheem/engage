@@ -117,6 +117,7 @@ def test_a_file_waits_seven_days_for_staff(staff: User, status: str) -> None:
     assert ImportUpload.objects.exists() == (status == "applying")
     cancelled = AuditEvent.objects.filter(action="import.cancelled", actor=None)
     assert cancelled.exists() == (not kept)
+    assert ("Engage cancelled it" in batch.error_message) == (not kept)
     # The rows are kept for staff to read, and wait for their own date.
     assert batch.headers == ([] if status == "reading" else ["source_id", "name"])
 

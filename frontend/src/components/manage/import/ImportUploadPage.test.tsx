@@ -89,7 +89,7 @@ describe("ImportUploadPage", () => {
   it("asks for a sign-in only for people, and puts a refusal of it next to it", async () => {
     vi.mocked(api.imports.create).mockRejectedValueOnce(
       new ApiError(400, undefined, {
-        login_provider: ["This sign-in identifies people by email address."],
+        login_provider_id: ["This sign-in identifies people by email address."],
       }),
     );
     open();
