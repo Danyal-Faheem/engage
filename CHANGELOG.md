@@ -4,6 +4,29 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+This release contains security updates only. No feature or behaviour changes.
+
+### Upgrade notes
+
+- **No new migrations.**
+- **PostgreSQL 16.16.** `compose.yml`, `compose.demo.yml` and the Tutor plugin now use `postgres:16.16-bookworm` instead of `postgres:16.4-bookworm`. It reads the existing data directory, so no dump and restore is needed. Back up the database first, as for every upgrade.
+- If you set `ENGAGE_POSTGRES_IMAGE` in Tutor yourself, change it yourself. Your value overrides the new default.
+- If you run your own PostgreSQL 16 server, update it to 16.16.
+- **Standalone installs must upgrade certifi separately.** `pip install ./service` upgrades Django and Pillow, but keeps the certifi that is already installed, because only Engage's dependencies require it. In the virtual environment, run `pip install --upgrade certifi`.
+- Installing the Tutor plugin keeps the certifi and oauthlib versions already in Tutor's Python environment. Upgrade them there with `pip install --upgrade certifi oauthlib`.
+- The Moodle plugin changes only its version number.
+
+### Security
+
+- Pillow 13.0.0, from 11.3.0. Pillow decodes every image that people upload to Engage.
+- Django 5.2.20, from 5.2.18.
+- certifi 2026.11.20, from 2026.7.22.
+- PostgreSQL 16.16, from 16.4, in Compose and the Tutor plugin.
+- oauthlib 4.0.1, from 4.0.0. Only the Tutor plugin's environment installs it.
+- Development and build tools, which the container image does not include: pytest 9.2.0, Vite 6.4.6 and semver 6.3.2.
+
 ## [0.3.0] - 2026-12-02
 
 ### Upgrade notes
