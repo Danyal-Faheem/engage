@@ -75,7 +75,8 @@ export function connectionState(health: SetupHealth): ConnectionState {
   const run = health.latest_network_run;
   if (!run) return "never";
   if (run.state === "finished") return "finished";
-  const age = Date.parse(health.generated_at) - Date.parse(run.created_at);
+  // A run far in the future is from before a correction of the server's clock.
+  const age = Math.abs(Date.parse(health.generated_at) - Date.parse(run.created_at));
   return age >= CHECK_PATIENCE_MS ? "stuck" : "checking";
 }
 

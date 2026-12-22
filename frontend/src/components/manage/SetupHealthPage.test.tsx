@@ -236,6 +236,18 @@ describe("SetupHealthPage", () => {
     expect(requests).toHaveLength(sent);
   });
 
+  it("lets staff start again after a run from before a clock correction", async () => {
+    health.latest_network_run = run({
+      state: "waiting",
+      created_at: "2026-10-06T10:30:00Z",
+      finished_at: null,
+    });
+
+    renderWithProviders(<SetupHealthPage />);
+
+    expect(await screen.findByRole("button", { name: "Check connections" })).toBeEnabled();
+  });
+
   it("stops asking when the server fails during a connection check", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     health.latest_network_run = run({ state: "waiting", finished_at: null });
