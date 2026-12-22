@@ -18,6 +18,7 @@ from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 
 from engage.accounts.models import User
+from engage.admin_log import NamelessLogAdminMixin
 from engage.audit.services import record
 from engage.connectors.models import Connector
 from engage.http_guard import origin_of
@@ -640,7 +641,7 @@ class LaunchGrantAdmin(admin.ModelAdmin):
 
 
 @admin.register(PendingLaunch)
-class PendingLaunchAdmin(admin.ModelAdmin):
+class PendingLaunchAdmin(NamelessLogAdminMixin):
     """Admin configuration for PendingLaunch."""
 
     list_display = (

@@ -12,6 +12,7 @@ from django.db.models import QuerySet
 from django.http import HttpRequest
 
 from engage.accounts.models import User
+from engage.admin_log import NamelessLogAdminMixin
 from engage.audit.services import record
 from engage.identity.saml import build_sp_urls
 from engage.lti.services import PublicUrlNotConfiguredError
@@ -394,7 +395,7 @@ class LoginProviderAdmin(admin.ModelAdmin):
 
 
 @admin.register(ProviderAccount)
-class ProviderAccountAdmin(admin.ModelAdmin):
+class ProviderAccountAdmin(NamelessLogAdminMixin):
     """Admin configuration for ProviderAccount."""
 
     list_display = (

@@ -10,6 +10,7 @@ from django.http import HttpRequest
 
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
+from engage.admin_log import NamelessLogAdminMixin
 
 from .models import (
     Announcement,
@@ -190,7 +191,7 @@ class OrganizationAdmin(ServiceErrorAdminMixin):
 
 
 @admin.register(Membership)
-class MembershipAdmin(ServiceErrorAdminMixin):
+class MembershipAdmin(NamelessLogAdminMixin, ServiceErrorAdminMixin):
     """Admin interface for Membership models."""
 
     list_display = ("organization", "user", "role", "state", "origin", "officer_title")
@@ -417,7 +418,7 @@ class TermAdmin(admin.ModelAdmin):
 
 
 @admin.register(Follow)
-class FollowAdmin(admin.ModelAdmin):
+class FollowAdmin(NamelessLogAdminMixin):
     """Read-only view of club follows, for support. Students follow and unfollow in the app."""
 
     list_display = ("organization", "user", "created_at")

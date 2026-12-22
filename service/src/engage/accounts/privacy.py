@@ -150,6 +150,8 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("accounts.User", "user_permissions"): "cleared",
     ("accounts.ErasureRequest", "user"): "kept_tombstone_audit_trail",
     ("accounts.ErasureRequest", "requested_by"): "kept_anonymized_actor",
+    # Entries about a person name the record by type and id (see engage.admin_log), so nothing in
+    # them has to change.
     ("admin.LogEntry", "user"): "kept_anonymized_staff_admin_log",
     ("identity.ProviderAccount", "user"): "deleted",
     ("lti.RegistrationInvite", "created_by"): "kept_anonymized_actor",

@@ -9,12 +9,14 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.db.models import QuerySet
 from django.http import HttpRequest
 
+from engage.admin_log import NamelessLogAdminMixin
+
 from .models import ErasureRequest, User
 from .privacy import erase_user
 
 
 @admin.register(User)
-class UserAdmin(DjangoUserAdmin):
+class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
     """Admin representation for custom User model."""
 
     ordering = ("email",)

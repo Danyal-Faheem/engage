@@ -10,6 +10,7 @@ from django.http import HttpRequest
 
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
+from engage.admin_log import NamelessLogAdminMixin
 from engage.organizations.models import Organization
 
 from .models import (
@@ -203,7 +204,7 @@ class RegistrationAdminForm(forms.ModelForm):
 
 
 @admin.register(Registration)
-class RegistrationAdmin(ServiceErrorAdminMixin):
+class RegistrationAdmin(NamelessLogAdminMixin, ServiceErrorAdminMixin):
     """Admin interface for managing event attendee registrations."""
 
     form = RegistrationAdminForm
@@ -267,7 +268,7 @@ class RegistrationAdmin(ServiceErrorAdminMixin):
 
 
 @admin.register(Attendance)
-class AttendanceAdmin(admin.ModelAdmin):
+class AttendanceAdmin(NamelessLogAdminMixin):
     """Admin interface for managing attendance records."""
 
     list_display = ("registration", "checked_in_at", "voided_at")
@@ -400,7 +401,7 @@ class EventSeriesAdmin(admin.ModelAdmin):
 
 
 @admin.register(EventInterest)
-class EventInterestAdmin(admin.ModelAdmin):
+class EventInterestAdmin(NamelessLogAdminMixin):
     """Read-only view of "Interested" bookmarks, for support. Students change them in the app."""
 
     list_display = ("event", "user", "created_at")
@@ -477,7 +478,7 @@ class EventQuestionAdmin(admin.ModelAdmin):
 
 
 @admin.register(RegistrationAnswer)
-class RegistrationAnswerAdmin(admin.ModelAdmin):
+class RegistrationAnswerAdmin(NamelessLogAdminMixin):
     """Read-only view of attendee answers, for support. Answers are personal data."""
 
     list_display = ("question", "registration", "created_at")
