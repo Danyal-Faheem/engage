@@ -5,7 +5,7 @@
  */
 
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   type ImportStep,
@@ -285,6 +285,18 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
         title={`Import ${KIND_INFO[batch.kind].label.toLowerCase()}?`}
       >
         <div className="space-y-5">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-body">
+            {[
+              ["System", batch.source_label],
+              ["File", batch.original_filename],
+              ...(batch.sign_in_name ? [["Sign-in", batch.sign_in_name]] : []),
+            ].map(([term, value]) => (
+              <Fragment key={term}>
+                <dt className="text-muted">{term}</dt>
+                <dd className="break-words font-semibold text-text">{value}</dd>
+              </Fragment>
+            ))}
+          </dl>
           <div className="space-y-2 text-body text-text">
             {applyConsequences(batch).map((line) => (
               <p key={line}>{line}</p>

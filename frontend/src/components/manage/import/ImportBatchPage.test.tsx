@@ -245,6 +245,21 @@ describe("the steps of an import", () => {
     expect(screen.queryByRole("button", { name: "Cancel import" })).toBeNull();
   });
 
+  it("names the system, the file and the sign-in before it creates accounts", async () => {
+    open({ kind: "people", sign_in_name: "Campus login", original_filename: "people.csv" });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
+
+    const terms = within(screen.getByRole("dialog", { name: "Import people?" })).getAllByRole(
+      "term",
+    );
+    expect(terms.map((term) => [term.textContent, term.nextElementSibling?.textContent])).toEqual([
+      ["System", "CampusGroups"],
+      ["File", "people.csv"],
+      ["Sign-in", "Campus login"],
+    ]);
+  });
+
   it("fails at once without a connection, and applies nothing when it is back", async () => {
     open({});
     await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
