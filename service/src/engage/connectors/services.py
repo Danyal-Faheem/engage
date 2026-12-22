@@ -1918,7 +1918,9 @@ def link_lti_external_users_for(
     """Link LTI-keyed ExternalUser rows (e.g. LTI_NRPS) after LTI identity attachment.
 
     Runs outside the identity adoption transaction so Membership <-> ExternalUser locks
-    never invert. Enqueues a LAUNCH SyncJob for ``pending.context`` when due.
+    never invert. The learner's memberships in the courses that already list them are rebuilt
+    after commit, as link_external_users_for does. Enqueues a LAUNCH SyncJob for
+    ``pending.context`` when due.
 
     Args:
         pending: PendingLaunch whose registration, subject, and optional context apply.
@@ -1940,6 +1942,16 @@ def link_lti_external_users_for(
             ).filter(user_filter)
         )
         updated_count = ExternalUser.objects.filter(pk__in=pks).update(user=user) if pks else 0
+        if pks:
+            for course_id in (
+                Course.objects.filter(
+                    tracked=True, synced_at__isnull=False, enrollments__external_user__in=pks
+                )
+                .order_by()
+                .values_list("pk", flat=True)
+                .distinct()
+            ):
+                transaction.on_commit(partial(_reconcile_linked_course, course_id))
 
     if pending.context_id is not None and pending.context is not None:
         note_launch(pending.context, user=user)
@@ -1952,11 +1964,10 @@ def link_external_users_for(account: ProviderAccount) -> int:
 
     Updates ExternalUser rows for the given provider and external user ID to
     point to account.user. If any linked tracked courses have a sync due,
-    enqueues a launch-reason sync job. A first link also counts as due even inside the
-    debounce window: memberships are derived only by a sync, so the learner has none until
-    one runs. Inside the debounce window a first link queues no sync: the course was synced
-    recently, so its enrolments are already mirrored, and the learner's memberships are rebuilt
-    from them after commit instead.
+    enqueues a launch-reason sync job. On a first link the learner has no memberships yet, so they
+    are also rebuilt from the mirrored enrolments after commit, whether or not a sync is due. The
+    learner then has the same access as a member who linked before the last sync, until the next
+    sync corrects it.
 
     Args:
         account: The ProviderAccount instance that was authenticated.
@@ -2002,9 +2013,9 @@ def link_external_users_for(account: ProviderAccount) -> int:
                     not_before=now,
                 )
             )
-        elif first_link:
-            # A full LMS fetch is not needed here. Every term start would otherwise queue one per
-            # course for each first sign-in.
+        if first_link and course.synced_at is not None:
+            # Inside the debounce window this replaces a full LMS fetch. Every term start would
+            # otherwise queue one per course for each first sign-in.
             relink_course_ids.append(course.pk)
 
     if jobs_to_create:

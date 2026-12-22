@@ -301,6 +301,33 @@ def test_a_malformed_target_is_never_waited_for(
     assert _launch(client, campus, target) == f"/c/{campus.context.pk}/404"
 
 
+@pytest.mark.django_db(transaction=True)
+def test_a_student_already_in_the_mirror_does_not_wait_when_a_sync_is_due(
+    client: Client, campus: Campus
+) -> None:
+    """The first sign-in rebuilds the memberships at once, and the due sync still runs."""
+    _mirror(campus, STUDENT_ID)
+
+    landing = _launch(client, campus, f"event:{campus.event.pk}")
+
+    assert landing == f"/c/{campus.context.pk}/events/{campus.event.pk}"
+    assert _event_status(client, campus, campus.event.pk) == 200
+    assert _course_access(client) is None
+    assert SyncJob.objects.filter(course=campus.course, status=SyncJob.Status.QUEUED).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_student_mirrored_by_lti_subject_does_not_wait(client: Client, campus: Campus) -> None:
+    """A roster keyed by the LTI subject opens the course at the first sign-in too."""
+    _use_nrps(campus)
+    _mirror(campus, LTI_SUBJECT)
+
+    _launch(client, campus, f"event:{campus.event.pk}")
+
+    assert _event_status(client, campus, campus.event.pk) == 200
+    assert _course_access(client) is None
+
+
 @pytest.mark.parametrize("kind", [Connector.Kind.LTI_NRPS, Connector.Kind.MOODLE])
 def test_a_student_without_a_login_provider_waits_and_gets_in(
     client: Client, campus: Campus, kind: str
