@@ -54,7 +54,9 @@ def is_adoptable_lti_orphan(identity: LTIIdentity, *, user: User | None = None) 
     )
 
 
-def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
+def resolve_provider_user(
+    provider: LoginProvider, profile: Profile, *, join_follows: bool = False
+) -> User:
     """Resolve or create an Engage User from an external OAuth2 profile.
 
     Accounts are looked up only by (provider, external_user_id). Usernames and emails never
@@ -66,6 +68,8 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
     Args:
         provider: The LoginProvider that authenticated the user.
         profile: Normalized Profile data returned by the adapter.
+        join_follows: True when the caller is about to join an LTI-only account to this one with
+            attach_lti_identity (see link_external_users_for).
 
     Returns:
         The resolved active User instance.
@@ -86,7 +90,7 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
             account.username = profile.username
         account.last_login_at = timezone.now()
         account.save(update_fields=["username", "last_login_at"])
-        link_external_users_for(account)
+        link_external_users_for(account, join_follows=join_follows)
         return user
 
     # Create new user; do not steal or link email if already taken by another account
@@ -109,7 +113,7 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
                 username=profile.username,
                 last_login_at=timezone.now(),
             )
-            link_external_users_for(account)
+            link_external_users_for(account, join_follows=join_follows)
             return user
     except IntegrityError as exc:
         # Concurrent create occurred; re-fetch existing account
@@ -121,7 +125,7 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
         if existing_account:
             if not existing_account.user.is_active:
                 raise InactiveUserError("User account is inactive.") from exc
-            link_external_users_for(existing_account)
+            link_external_users_for(existing_account, join_follows=join_follows)
             return existing_account.user
         with transaction.atomic():
             user = User.objects.create_user(email=None, display_name=display_name)
@@ -132,7 +136,7 @@ def resolve_provider_user(provider: LoginProvider, profile: Profile) -> User:
                 username=profile.username,
                 last_login_at=timezone.now(),
             )
-            link_external_users_for(account)
+            link_external_users_for(account, join_follows=join_follows)
             return user
 
 

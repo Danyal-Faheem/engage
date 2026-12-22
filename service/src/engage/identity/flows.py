@@ -547,8 +547,18 @@ def complete_provider_login(
                 title="Account Linking Conflict",
             )
 
+    existing_lti: LTIIdentity | None = None
+    if pending_launch is not None:
+        existing_lti = (
+            LTIIdentity.objects.select_related("user")
+            .filter(registration=pending_launch.registration, subject=pending_launch.subject)
+            .first()
+        )
+    # Such an account has no provider account, so it is never the one that signs in here.
+    join_follows = existing_lti is not None and is_adoptable_lti_orphan(existing_lti)
+
     try:
-        user = resolve_provider_user(provider, sanitized_profile)
+        user = resolve_provider_user(provider, sanitized_profile, join_follows=join_follows)
     except InactiveUserError:
         record_login_failure(provider.kind)
         return render_identity_error(
@@ -561,17 +571,7 @@ def complete_provider_login(
 
     if pending_launch is not None:
         if subject_check == "confirm_required":
-            existing_lti = (
-                LTIIdentity.objects.select_related("user")
-                .filter(
-                    registration=pending_launch.registration,
-                    subject=pending_launch.subject,
-                )
-                .first()
-            )
-            if existing_lti is None or (
-                existing_lti.user_id != user.id and is_adoptable_lti_orphan(existing_lti)
-            ):
+            if existing_lti is None or join_follows:
                 confirm_token = secrets.token_urlsafe(32)
                 safe_next = next_path if is_safe_same_origin_path(next_path) else "/"
                 request.session[PENDING_LTI_LINK_SESSION_KEY] = {

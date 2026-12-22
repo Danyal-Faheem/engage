@@ -19,6 +19,7 @@ import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
 import type { CampusEvent, EventCategory } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
+import { CourseAccess } from "../common/CourseAccess";
 import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
@@ -161,6 +162,7 @@ export const EventsFeed: React.FC = () => {
   return (
     <div className="space-y-6">
       <h1 className="text-title text-text">Events</h1>
+      <CourseAccess />
 
       {nextUp && activeTab !== "mine" && (
         <NextUpStrip

@@ -13,6 +13,7 @@ import { useEvents } from "../../hooks/useEvents";
 import { formatEventSchedule } from "../../lib/eventTime";
 import type { CourseSpaceLink } from "../../types";
 import { Badge } from "../common/Badge";
+import { CourseAccess } from "../common/CourseAccess";
 import { Skeleton } from "../common/Skeleton";
 import { ClubDirectory } from "./ClubDirectory";
 
@@ -91,7 +92,8 @@ export const CourseSpaceHero: React.FC<CourseSpaceHeroProps> = ({ space }) => {
 
 /**
  * Course context landing page: the linked course space first, then the clubs for this context
- * and the peer recommendations, or just the directory when no space is linked.
+ * and the peer recommendations, or just the directory when no space is linked. A student who is
+ * not in the course yet sees why the space is missing.
  *
  * @returns Context home element.
  */
@@ -102,7 +104,7 @@ export const CourseContextHome: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      {space && <CourseSpaceHero space={space} />}
+      {space ? <CourseSpaceHero space={space} /> : <CourseAccess />}
       <ClubDirectory />
     </div>
   );

@@ -126,6 +126,15 @@ class UserContextSerializer(serializers.Serializer):
     label = serializers.CharField(read_only=True)  # type: ignore[assignment]
     elevated_until = serializers.DateTimeField(read_only=True, allow_null=True)
     course_space = CourseSpaceLinkSerializer(read_only=True, allow_null=True)
+    course_access = serializers.ChoiceField(
+        choices=("waiting", "unavailable"),
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Why the course's own pages are closed to the user: waiting for the roster sync, or "
+            "not added by it. Null when the user is in the course or there is nothing to wait for."
+        ),
+    )
     return_url = serializers.CharField(read_only=True, allow_null=True)
 
 

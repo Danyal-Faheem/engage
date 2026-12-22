@@ -3575,6 +3575,12 @@ export interface components {
      * @enum {string}
      */
     ContentReportTargetTypeEnum: "announcement" | "event" | "organization";
+    /**
+     * @description * `waiting` - waiting
+     *     * `unavailable` - unavailable
+     * @enum {string}
+     */
+    CourseAccessEnum: "waiting" | "unavailable";
     /** @description Serializer for course event attendance summary metrics. */
     CourseAttendanceSummary: {
       /** Format: uuid */
@@ -5387,6 +5393,15 @@ export interface components {
       /** Format: date-time */
       readonly elevated_until: string | null;
       readonly course_space: components["schemas"]["CourseSpaceLink"] | null;
+      /**
+       * @description Why the course's own pages are closed to the user: waiting for the roster sync, or not added by it. Null when the user is in the course or there is nothing to wait for.
+       *
+       *     * `waiting` - waiting
+       *     * `unavailable` - unavailable
+       */
+      readonly course_access:
+        | (components["schemas"]["CourseAccessEnum"] | components["schemas"]["NullEnum"])
+        | null;
       readonly return_url: string | null;
     };
     /** @description Serializer for current authenticated user profile. */
