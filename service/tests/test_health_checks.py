@@ -150,11 +150,27 @@ def test_a_sign_in_through_a_proxy_is_not_called_unreachable(
     provider = _provider(kind="moodle", base_url="https://127.0.0.1")
 
     result = _probe_of(check_sign_in(network=True))
-    assert (result.level, "through the proxy" in result.page) == ("info", True)
+    assert (result.level, "through a proxy" in result.page) == ("info", True)
 
     provider.kind = "openedx"  # its sign-in is guarded, so it ignores the proxy too
     provider.save()
     assert _probe_of(check_sign_in(network=True)).level == "warn"
+
+
+def test_a_key_set_behind_a_proxy_is_not_called_unreachable(
+    settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launch reads a key set that staff typed through the proxy, and any other one directly."""
+    settings.DEBUG = False
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.edu:3128")
+    registration = _registration("https://127.0.0.1/jwks")
+
+    result = _probe_of(check_lti_registrations(network=True))
+    assert (result.level, "through a proxy" in result.page) == ("info", True)
+
+    registration.source = LTIRegistration.Source.DYNAMIC
+    registration.save()
+    assert _probe_of(check_lti_registrations(network=True)).level == "warn"
 
 
 @pytest.mark.parametrize("kind", ["openedx", "moodle", "moodle_core", "canvas"])

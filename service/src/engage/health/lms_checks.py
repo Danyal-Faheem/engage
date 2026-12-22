@@ -79,8 +79,8 @@ class Subject:
     """What a finding is about, as the page and the command line name it.
 
     Attributes:
-        page: Name for the browser.
-        command: Name for the command line, which can hold a primary key or a client ID.
+        page: Name for the browser, without an address.
+        command: Name for the command line, which can hold a primary key or an address.
     """
 
     page: str
@@ -146,7 +146,7 @@ def _no_answer_reason(error: GuardError, policy: EgressPolicy) -> tuple[str, str
 
 
 def _probe(
-    url: str, subject: Subject, policy: EgressPolicy, *, is_jwks: bool = False
+    url: str, subject: Subject, policy: EgressPolicy | None, *, is_jwks: bool = False
 ) -> CheckResult:
     """Probe an external HTTP(S) endpoint with a short timeout.
 
@@ -158,12 +158,23 @@ def _probe(
         url: Target URL to probe. It comes from a row that staff saved, never from a request.
         subject: The endpoint's name.
         policy: Which addresses and schemes the request may use. It must match what the real
-            requests to this endpoint may use.
+            requests to this endpoint may use. None when those run without the guard, so they
+            reach any address and use the proxy of the server. The guard still keeps the probe
+            away from link-local addresses, such as cloud metadata.
         is_jwks: Whether this probe is for a JWKS endpoint requiring HTTP 200.
 
     Returns:
         The finding. The page text never holds the URL.
     """
+    if policy is None:
+        if select_proxy(url, get_environ_proxies(url)):
+            reason = (
+                "is not tested, because Engage reaches it through a proxy and this check does not."
+            )
+            return info(
+                f"{subject.page} {reason}", command=f"{subject.command} {reason}", network=True
+            )
+        policy = EgressPolicy(allow_private=True, allow_http=True)
     try:
         code = _request_status(url, policy)
     except GuardError as error:
@@ -496,27 +507,17 @@ def _check_login_provider(provider: LoginProvider, *, network: bool) -> Iterator
         provider.client_secret_encrypted,
     )
     probe_url = provider.internal_base_url or provider.base_url
-    if not (network and probe_url):
-        return
-    if not guarded and select_proxy(probe_url, get_environ_proxies(probe_url)):
-        yield info(
-            f"Login provider '{provider.name}': sign-in reaches the LMS through the proxy of this "
-            "server, which this check does not use. Sign in once to test it.",
-            network=True,
+    if network and probe_url:
+        yield _probe(
+            probe_url,
+            Subject(
+                f"The LMS of login provider '{provider.name}'",
+                f"LoginProvider '{provider.name}' endpoint",
+            ),
+            egress_policy_for(probe_url, internal_base_url=provider.internal_base_url)
+            if guarded
+            else None,
         )
-        return
-    yield _probe(
-        probe_url,
-        Subject(
-            f"The LMS of login provider '{provider.name}'",
-            f"LoginProvider '{provider.name}' endpoint",
-        ),
-        # Without the guard, sign-in reaches any address. The guard still keeps this probe away
-        # from link-local ones, such as cloud metadata.
-        egress_policy_for(probe_url, internal_base_url=provider.internal_base_url)
-        if guarded
-        else EgressPolicy(allow_private=True, allow_http=True),
-    )
 
 
 def sign_in_is_configured() -> bool:
@@ -569,9 +570,7 @@ def check_lti_registrations(network: bool) -> Iterator[CheckResult]:
                 f"The key set of LTI registration '{registration.client_id}'",
                 f"LTIRegistration '{registration}' JWKS endpoint",
             ),
-            EgressPolicy(allow_private=True, allow_http=True)
-            if typed_by_staff
-            else egress_policy_for(jwks_url),
+            None if typed_by_staff else egress_policy_for(jwks_url),
             is_jwks=True,
         )
 
