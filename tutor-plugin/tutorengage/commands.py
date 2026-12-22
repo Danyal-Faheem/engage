@@ -21,6 +21,12 @@ from tutor.commands.local import LocalContext
 if TYPE_CHECKING:
     from tutor.commands.compose import ComposeTaskRunner
 
+# Where Open edX fetches Engage's public keys: the service address, because the LMS container
+# cannot reach the public one. Init sets it on the LTI passport and the demo import on the LTI
+# block. The two must be equal, or Open edX moves the block to a new passport and client ID, so
+# this is a constant and not a Tutor setting.
+TOOL_KEYSET_URL = "http://engage:8000/lti/jwks/"
+
 
 def _as_bool(value: object) -> bool:
     """Coerce a Tutor config or environment value to a boolean.
@@ -209,6 +215,7 @@ def import_demo_course(context: Context, environment: Literal["dev", "local"]) -
     fmt.echo_info("Extracting and importing demo course into modulestore...")
     safe_passport_id = shlex.quote(passport_id)
     safe_base_url = shlex.quote(base_url)
+    safe_keyset_url = shlex.quote(TOOL_KEYSET_URL)
 
     import_script = f"""
 set -e
@@ -217,7 +224,10 @@ trap 'rm -rf "$IMPORT_DIR"' EXIT
 mkdir -p "$IMPORT_DIR/course_dir"
 tar -xzf - -C "$IMPORT_DIR/course_dir"
 ./manage.py cms import "$IMPORT_DIR" course_dir
-ENGAGE_PASSPORT_ID={safe_passport_id} ENGAGE_BASE_URL={safe_base_url} ./manage.py cms shell -c '
+export ENGAGE_PASSPORT_ID={safe_passport_id}
+export ENGAGE_BASE_URL={safe_base_url}
+export ENGAGE_KEYSET_URL={safe_keyset_url}
+./manage.py cms shell -c '
 import os
 from datetime import datetime, timezone
 from opaque_keys.edx.locator import CourseLocator
@@ -226,6 +236,7 @@ from django.contrib.auth import get_user_model
 
 passport_id = os.environ["ENGAGE_PASSPORT_ID"]
 base_url = os.environ["ENGAGE_BASE_URL"]
+keyset_url = os.environ["ENGAGE_KEYSET_URL"]
 
 store = modulestore()
 course_key = CourseLocator(org="Engage", course="ENG101", run="Demo")
@@ -249,6 +260,10 @@ for block in store.get_items(course_key, qualifiers={{"category": "lti_consumer"
     block.lti_1p3_passport_id = passport_id
     block.lti_1p3_launch_url = base_url + "/lti/launch/"
     block.lti_1p3_oidc_url = base_url + "/lti/login/"
+    # Deep Linking reads the keyset from the block. A blank one can also clear it on the passport,
+    # and then grades fail.
+    block.lti_1p3_tool_key_mode = "keyset_url"
+    block.lti_1p3_tool_keyset_url = keyset_url
     store.update_item(block, user_id)
     store.publish(block.location, user_id)
 '

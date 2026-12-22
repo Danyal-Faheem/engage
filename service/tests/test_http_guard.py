@@ -575,6 +575,22 @@ def test_dead_ipv6_addresses_leave_time_for_ipv4(monkeypatch: pytest.MonkeyPatch
     assert dialled == [V6[0], V4[0]]
 
 
+def test_gzip_answer_in_several_members_is_read_once(local_server: Callable[..., Any]) -> None:
+    """A member as long as the read size once made urllib3 repeat data until memory ran out.
+
+    LMS answers are read this way. Two members are enough to see it, and too few to use much memory
+    if it ever comes back.
+    """
+    members = [letter * http_guard.STREAM_CHUNK_SIZE for letter in (b"a", b"b")]
+    server = local_server()
+    server.responder = lambda _req: StubResponse(
+        200, b"".join(gzip.compress(member) for member in members), {"Content-Encoding": "gzip"}
+    )
+    with requests.get(f"http://127.0.0.1:{server.port}/", stream=True, timeout=5) as response:
+        body = read_capped_body(response.iter_content(http_guard.STREAM_CHUNK_SIZE), 1 << 20)
+    assert body == b"".join(members)
+
+
 def test_gzip_body_in_several_members_is_decoded_once(
     monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
 ) -> None:

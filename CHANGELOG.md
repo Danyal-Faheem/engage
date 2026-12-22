@@ -12,12 +12,12 @@ This release contains security updates only. There are no feature changes.
 
 - **No new migrations.**
 - **PostgreSQL 16.16.** `compose.yml`, `compose.demo.yml` and the Tutor plugin now use `postgres:16.16-bookworm` instead of `postgres:16.4-bookworm`. It reads the existing data directory, so no dump and restore is needed. Back up the database first, as for every upgrade.
-- **Tutor:** upgrade the plugin, run `tutor config save`, then `tutor local launch`. Without `config save`, `tutor local start` and `restart` keep using the old images. If you build Engage from source, run `tutor images build engage` before the launch.
+- **Tutor:** follow the [Tutor upgrade procedure](docs/operations.md#standard-upgrade-procedure-tutor), which has the commands in order. It keeps Engage stopped while init runs, so do not use `tutor local launch`, which starts the new version first. Without `tutor config save`, `tutor local start` and `restart` keep using the old images. If you build Engage from source, build the image with `tutor images build engage` before you stop Engage.
 - **If you set an image yourself,** your value overrides the new default, so change it: `ENGAGE_POSTGRES_IMAGE` and `ENGAGE_DOCKER_IMAGE` in Tutor, `ENGAGE_IMAGE` in Compose. For PostgreSQL use `postgres:16.16-bookworm`. The plain tags `postgres:16.16` and `postgres:16` are now built on a newer Debian that sorts text differently, which can damage the indexes of an existing database. If your data already ran on another Debian version, run `REINDEX DATABASE` and then `ALTER DATABASE ... REFRESH COLLATION VERSION` for each database.
 - If you run your own PostgreSQL 16 server, update it to 16.16.
 - **Standalone installs: update the operating system too.** Email over TLS uses the certificate authorities of the operating system, not certifi. Install its updates for `ca-certificates`, OpenSSL and Python.
-- **Some certificate authorities are no longer trusted.** certifi removed Buypass Class 2 and Class 3, Certigna Root CA, QuoVadis Root CA 1 G3 and 3 G3, and three emSign roots. If your LMS or identity provider uses a certificate from one of them, Engage can no longer connect to it. Replace that certificate, or point `REQUESTS_CA_BUNDLE` to a bundle that contains the authority.
-- Installing the Tutor plugin keeps the certifi and oauthlib versions already in Tutor's Python environment. Upgrade them there with `pip install --upgrade certifi oauthlib`.
+- **Some certificate authorities are no longer trusted.** certifi removed Buypass Class 2 and Class 3, Certigna Root CA, QuoVadis Root CA 1 G3 and 3 G3, and three emSign roots. If your LMS or identity provider uses a certificate from one of them, Engage can no longer connect to it. Replace that certificate. Setting `REQUESTS_CA_BUNDLE` to a bundle that contains the authority is not a full substitute: it does not cover LTI grades and rosters of a platform registered by hand, such as the registration the Tutor plugin creates, or Open edX sign-in through an internal base URL. [Configuration](docs/configuration.md) lists what it covers.
+- Installing the Tutor plugin keeps the certifi, oauthlib and urllib3 versions already in Tutor's Python environment. Upgrade them there with `pip install --upgrade certifi oauthlib urllib3`.
 - The Moodle plugin changes only its version number.
 
 ### Security
@@ -25,6 +25,7 @@ This release contains security updates only. There are no feature changes.
 - Pillow 13.0.0, from 11.3.0. Pillow decodes every image that people upload to Engage.
 - Django 5.2.20, from 5.2.18.
 - certifi 2026.11.20, from 2026.7.22. It removes a certificate authority whose keys were compromised (CVE-2026-144304). Engage now requires a fixed version, so `pip` upgrades it as well.
+- urllib3 2.8.1, from 2.8.0. A very small compressed answer from an LMS or a login provider could use up the server's memory (CVE-2026-141413). The release fixes three more problems, CVE-2026-141412, CVE-2026-141414 and CVE-2026-141415. Engage now requires a fixed version, so `pip` upgrades it as well.
 - The container image uses Python 3.11.18, from 3.11.11, on a current Debian 12. This brings OpenSSL fixes, and removes the same certificate authority from the image, where email over TLS still trusted it.
 - PostgreSQL 16.16, from 16.4, in Compose and the Tutor plugin.
 - oauthlib 4.0.1, from 4.0.0. Only the Tutor plugin's environment installs it.

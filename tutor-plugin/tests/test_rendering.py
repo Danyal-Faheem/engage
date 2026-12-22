@@ -565,6 +565,7 @@ def test_lms_init_task_renders_connector_configuration(tutor_config):
     import re
 
     import tutorengage.plugin
+    from tutorengage.commands import TOOL_KEYSET_URL
 
     _, env, config = tutor_config
     lms_task = tutorengage.plugin.LMS_INIT_PATH.read_text(encoding="utf-8")
@@ -592,8 +593,11 @@ def test_lms_init_task_renders_connector_configuration(tutor_config):
     dot_app_call = 'call_command(\n        "create_dot_application",\n        "Engage connector"'
     assert dot_app_call in rendered
 
-    # The keyset URL is the internal service and is reset on every init, not only when empty.
-    assert 'tool_keyset_url = "http://engage:8000/lti/jwks/"' in rendered
+    # The keyset URL is the internal service and is reset on every init, not only when empty. It
+    # comes from the constant that the demo import uses, because a block with another URL is moved
+    # to a new passport.
+    assert TOOL_KEYSET_URL == "http://engage:8000/lti/jwks/"
+    assert f'tool_keyset_url = "{TOOL_KEYSET_URL}"' in rendered
     assert "if passport.lti_1p3_tool_keyset_url != tool_keyset_url:" in rendered
     assert "if not passport.lti_1p3_tool_keyset_url:" not in rendered
 

@@ -12,7 +12,7 @@ import pytest
 from click.testing import CliRunner
 from tutor.exceptions import TutorError
 
-from tutorengage.commands import engage_command, template_demo_course_archive
+from tutorengage.commands import TOOL_KEYSET_URL, engage_command, template_demo_course_archive
 
 
 def test_engage_command_structure():
@@ -495,6 +495,81 @@ def test_import_demo_course_opens_past_start_date_and_publishes_course_root(monk
     publish = cms_script.index("store.publish(course.location, user_id)")
     # The start date must be set and saved before the course root is published.
     assert start < update < publish
+
+
+def test_import_demo_course_sets_the_tool_keyset_before_saving_the_block(monkeypatch):
+    import os
+    import subprocess
+    import sys
+    import types
+
+    from tutor.commands.context import Context
+
+    mock_runner = MagicMock()
+    mock_runner.is_running.return_value = True
+    mock_runner.docker_compose.return_value = 0
+    monkeypatch.setattr(
+        "tutorengage.commands.tutor_config.load",
+        lambda root: {
+            "ENGAGE_LTI_PASSPORT_ID": "test-passport-id",
+            "ENGAGE_HOST": "engage.example.com",
+            "ENABLE_HTTPS": True,
+        },
+    )
+    monkeypatch.setattr(
+        "tutorengage.commands.LocalContext.job_runner",
+        lambda self, config: mock_runner,
+    )
+    result = CliRunner().invoke(
+        engage_command,
+        ["import-demo-course", "--env", "local"],
+        obj=Context("/tmp"),
+    )
+    assert result.exit_code == 0
+    cms_script = mock_runner.docker_compose.call_args_list[0].args[-1]
+    subprocess.run(["sh", "-n", "-c", cms_script], check=True)
+
+    # Run the Python that the CMS shell gets, with the environment the script exports.
+    saved: list[tuple[str, dict[str, object]]] = []
+    block = types.SimpleNamespace(location="lti-block")
+    course = types.SimpleNamespace(location="course-root")
+
+    class Store:
+        def get_course(self, key: object) -> object:
+            return course
+
+        def get_items(self, key: object, qualifiers: dict[str, str]) -> list[object]:
+            assert qualifiers == {"category": "lti_consumer"}
+            return [block]
+
+        def update_item(self, item: types.SimpleNamespace, user_id: int) -> None:
+            saved.append((item.location, dict(vars(item))))
+
+        def publish(self, location: str, user_id: int) -> None:
+            saved.append((f"publish {location}", {}))
+
+    user_model = MagicMock()
+    stubs = {
+        "opaque_keys.edx.locator": types.SimpleNamespace(CourseLocator=MagicMock()),
+        "xmodule.modulestore.django": types.SimpleNamespace(modulestore=Store),
+        "django.contrib.auth": types.SimpleNamespace(get_user_model=lambda: user_model),
+    }
+    for name, module in stubs.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    for line in cms_script.splitlines():
+        if line.startswith("export "):
+            name, _, value = line.removeprefix("export ").partition("=")
+            monkeypatch.setitem(os.environ, name, value)
+    code = cms_script.split("cms shell -c '", 1)[1].rsplit("'", 1)[0]
+    exec(compile(code, "<cms shell>", "exec"), {"__name__": "__main__"})
+
+    assert [step for step, _ in saved][-2:] == ["lti-block", "publish lti-block"]
+    fields = saved[-2][1]
+    # The names and the mode value are those of the lti_consumer block in Open edX.
+    assert fields["lti_1p3_tool_key_mode"] == "keyset_url"
+    assert fields["lti_1p3_tool_keyset_url"] == TOOL_KEYSET_URL
+    assert fields["lti_1p3_passport_id"] == "test-passport-id"
+    assert fields["lti_1p3_launch_url"] == "https://engage.example.com/lti/launch/"
 
 
 def test_import_demo_course_dynamic_lms_host(monkeypatch):
