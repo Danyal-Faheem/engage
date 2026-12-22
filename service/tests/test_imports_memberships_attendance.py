@@ -281,6 +281,19 @@ def test_only_staff_import_and_only_into_clubs(staff: User, campus: Organization
         import_attendance(person(), Event.objects.get(), {person().pk: None})
 
 
+def test_a_row_about_the_same_two_things_again_is_an_error_of_the_whole_row(
+    staff: User, campus: Organization
+) -> None:
+    """Neither ID is wrong by itself, and there is no column with an ID of the row."""
+    members = check(staff, "memberships", MEMBER, OFFICER, {**MEMBER, "person_source_id": "p-2"})
+    came = check(staff, "attendance", CAME, {**CAME, "person_source_id": "p-2"}, CAME)
+
+    assert [outcome(members, number)[0] for number in (2, 3, 4)] == ["create", "error", "create"]
+    assert outcome(members, 3) == ("error", [("", "repeated")])
+    assert outcome(came, 4) == ("error", [("", "repeated")])
+    assert came.rows.get(row_number=4).errors[0]["message"] == "Row 2 has the same IDs."
+
+
 # Officers
 
 

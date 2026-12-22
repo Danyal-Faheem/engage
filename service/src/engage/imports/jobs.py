@@ -206,7 +206,12 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
         if not errors:
             first = seen.setdefault((source_id, person), number)
             if first != number:
-                errors.append(error("source_id", "repeated", f"Row {first} has the same ID."))
+                # A membership or an attendance is known by two IDs, so the whole row is repeated.
+                errors.append(
+                    error("", "repeated", f"Row {first} has the same IDs.")
+                    if batch.kind in (ImportKind.MEMBERSHIPS, ImportKind.ATTENDANCE)
+                    else error("source_id", "repeated", f"Row {first} has the same ID.")
+                )
         rows.append(
             ImportRow(
                 batch=batch,
