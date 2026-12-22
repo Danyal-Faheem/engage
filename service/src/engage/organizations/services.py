@@ -22,6 +22,7 @@ from django.db.models import (
     Count,
     Exists,
     OuterRef,
+    Prefetch,
     Q,
     QuerySet,
     Value,
@@ -1692,7 +1693,7 @@ _POSITION_STAFF_FIELDS = frozenset({"title", "sort", "is_primary_contact"})
 def list_officer_positions(
     organization: Organization, *, viewer: User
 ) -> QuerySet[OfficerPosition]:
-    """Return a club's officer positions in display order, flagging the viewer's own seats.
+    """Return a club's officer positions in display order, with who holds each one.
 
     Args:
         organization: The club.
@@ -1702,7 +1703,9 @@ def list_officer_positions(
 
     Returns:
         QuerySet of positions ordered by sort order, then title, each annotated with
-        ``held_by_me`` and ``can_appoint``.
+        ``held_by_me`` and ``can_appoint``. ``holders`` lists the active officer memberships seated
+        in the position. More than one officer can hold a position, and a seat past its last day
+        stays listed until it is ended, so nobody with officer access is hidden.
     """
     held = Membership.objects.filter(
         position=OuterRef("pk"),
@@ -1715,9 +1718,19 @@ def list_officer_positions(
         When(is_primary_contact=True, then=Value(_is_staff(viewer))),
         default=Value(can_appoint_officers(viewer, organization)),
     )
+    holders = Prefetch(
+        "officer_memberships",
+        queryset=Membership.objects.filter(
+            role=Membership.Role.OFFICER, state=Membership.State.ACTIVE
+        )
+        .select_related("user", "term")
+        .order_by("user__display_name", "id"),
+        to_attr="holders",
+    )
     return (
         OfficerPosition.objects.filter(organization=organization)
         .annotate(held_by_me=Exists(held), can_appoint=can_appoint)
+        .prefetch_related(holders)
         .order_by("sort", "title", "id")
     )
 

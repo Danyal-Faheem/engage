@@ -13,6 +13,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
+from engage.api.serializers import OfficerPositionSerializer
 from engage.audit.models import AuditEvent
 from engage.organizations.models import Membership, OfficerPosition, Organization, Term
 from engage.organizations.services import (
@@ -23,6 +24,7 @@ from engage.organizations.services import (
     create_officer_position,
     create_organization,
     delete_officer_position,
+    list_officer_positions,
     remove_member,
     remove_officer_role,
     update_officer_position,
@@ -524,3 +526,93 @@ def test_positions_flag_only_the_seat_the_viewer_holds(
         **auth_header_for_user(officer),
     ).json()
     assert renamed["held_by_me"] is True
+
+
+@pytest.mark.django_db
+def test_managers_see_every_holder_of_a_position_and_when_each_seat_ends(
+    api: APIClient,
+    staff: User,
+    club: Organization,
+    officer: User,
+    member: User,
+    president: OfficerPosition,
+    running_term: Term,
+) -> None:
+    today = timezone.localdate()
+    User.objects.filter(pk=officer.pk).update(display_name="Ana Ruiz")
+    User.objects.filter(pk=member.pk).update(display_name="Sam Lee")
+    ana = Membership.objects.get(organization=club, user=officer)
+    sam = Membership.objects.get(organization=club, user=member)
+    appoint_officer(staff, ana, position=president, term=running_term)
+    # A seat whose last day has passed still gives officer access until it is ended, so it shows.
+    appoint_officer(staff, sam, position=president)
+    Membership.objects.filter(pk=sam.pk).update(ends_on=today - timedelta(days=1))
+    create_officer_position(staff, club, title="Treasurer", sort=2)
+
+    rows = api.get(_positions_url(club), **auth_header_for_user(officer)).json()
+
+    assert {row["title"]: row["holders"] for row in rows} == {
+        "President": [
+            {
+                "membership_id": str(ana.pk),
+                "display_name": "Ana Ruiz",
+                "term_id": str(running_term.pk),
+                "ends_on": running_term.ends_on.isoformat(),
+            },
+            {
+                "membership_id": str(sam.pk),
+                "display_name": "Sam Lee",
+                "term_id": None,
+                "ends_on": (today - timedelta(days=1)).isoformat(),
+            },
+        ],
+        "Treasurer": [],
+    }
+
+
+@pytest.mark.django_db
+def test_a_holder_without_a_name_is_shown_by_email(
+    api: APIClient, staff: User, club: Organization, officer: User, president: OfficerPosition
+) -> None:
+    _hold(officer, club, president)
+
+    def shown() -> str:
+        rows = api.get(_positions_url(club), **auth_header_for_user(staff)).json()
+        return str(rows[0]["holders"][0]["display_name"])
+
+    assert shown() == "d3-officer@example.edu"
+    User.objects.filter(pk=officer.pk).update(email=None)
+    assert shown() == ""
+
+
+@pytest.mark.django_db
+def test_listing_positions_takes_the_same_queries_for_any_number_of_holders(
+    settings: Any,
+    staff: User,
+    club: Organization,
+    officer: User,
+    running_term: Term,
+    django_assert_num_queries: Any,
+) -> None:
+    settings.ENGAGE_OFFICER_APPOINTMENTS = "primary_contact"
+
+    def seat(count: int) -> None:
+        for _ in range(count):
+            n = Membership.objects.filter(organization=club).count()
+            user = User.objects.create_user(email=f"d3-holder-{n}@example.edu")
+            position = create_officer_position(staff, club, title=f"Seat {n}")
+            appoint_officer(
+                staff,
+                create_membership_for_staff(staff, club, user),
+                position=position,
+                term=running_term,
+            )
+
+    for count in (1, 5):
+        seat(count)
+        # The viewer's own right to appoint, the positions, and their holders.
+        with django_assert_num_queries(3):
+            rows = OfficerPositionSerializer(
+                list_officer_positions(club, viewer=officer), many=True
+            ).data
+        assert all(row["holders"] for row in rows)

@@ -2203,14 +2203,52 @@ class OfficerAppointSerializer(serializers.Serializer[dict[str, Any]]):
     ends_on = serializers.DateField(required=False, allow_null=True, default=None)
 
 
+class OfficerPositionHolderSerializer(serializers.ModelSerializer):
+    """An officer seated in a position, for the club's managers only."""
+
+    membership_id = serializers.UUIDField(source="id", read_only=True)
+    display_name = serializers.SerializerMethodField()
+    ends_on = serializers.DateField(
+        source="term_ends_on",
+        read_only=True,
+        allow_null=True,
+        help_text="Last day of the seat: its own end date, else the term's last day.",
+    )
+
+    class Meta:
+        model = Membership
+        fields = ("membership_id", "display_name", "term_id", "ends_on")
+        read_only_fields = fields
+
+    def get_display_name(self, obj: Membership) -> str:
+        """Return the holder's name, or their email address when the account has no name.
+
+        Managers already see member email addresses in the roster.
+
+        Args:
+            obj: The officer's membership, with its user loaded.
+
+        Returns:
+            The name to show: "Former member" for an erased account, and an empty string for an
+            account with neither a name nor an email address.
+        """
+        if obj.user.deleted_at is not None:
+            return "Former member"
+        return obj.user.display_name or obj.user.email or ""
+
+
 class OfficerPositionSerializer(serializers.ModelSerializer):
-    """Read shape of an officer position, with its handover notes."""
+    """Read shape of an officer position, with its handover notes and the officers who hold it.
+
+    For the club's managers only. The position comes from ``list_officer_positions``.
+    """
 
     held_by_me = serializers.SerializerMethodField()
     can_appoint = serializers.BooleanField(
         read_only=True,
         help_text="Whether the viewer may appoint to this position and end the seats in it.",
     )
+    holders = OfficerPositionHolderSerializer(many=True, read_only=True)
 
     class Meta:
         model = OfficerPosition
@@ -2222,6 +2260,7 @@ class OfficerPositionSerializer(serializers.ModelSerializer):
             "handover_notes",
             "held_by_me",
             "can_appoint",
+            "holders",
         )
         read_only_fields = fields
 

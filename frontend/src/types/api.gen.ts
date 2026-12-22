@@ -4296,7 +4296,11 @@ export interface components {
     };
     /** @enum {unknown} */
     NullEnum: null;
-    /** @description Read shape of an officer position, with its handover notes. */
+    /**
+     * @description Read shape of an officer position, with its handover notes and the officers who hold it.
+     *
+     *     For the club's managers only. The position comes from ``list_officer_positions``.
+     */
     OfficerPosition: {
       /** Format: uuid */
       readonly id: string;
@@ -4316,6 +4320,32 @@ export interface components {
       readonly held_by_me: boolean;
       /** @description Whether the viewer may appoint to this position and end the seats in it. */
       readonly can_appoint: boolean;
+      readonly holders: components["schemas"]["OfficerPositionHolder"][];
+    };
+    /** @description An officer seated in a position, for the club's managers only. */
+    OfficerPositionHolder: {
+      /** Format: uuid */
+      readonly membership_id: string;
+      /**
+       * @description Return the holder's name, or their email address when the account has no name.
+       *
+       *     Managers already see member email addresses in the roster.
+       *
+       *     Args:
+       *         obj: The officer's membership, with its user loaded.
+       *
+       *     Returns:
+       *         The name to show: "Former member" for an erased account, and an empty string for an
+       *         account with neither a name nor an email address.
+       */
+      readonly display_name: string;
+      /** Format: uuid */
+      readonly term_id: string | null;
+      /**
+       * Format: date
+       * @description Last day of the seat: its own end date, else the term's last day.
+       */
+      readonly ends_on: string | null;
     };
     /** @description Input for adding an officer position. */
     OfficerPositionWrite: {

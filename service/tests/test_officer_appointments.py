@@ -87,7 +87,7 @@ def _headers(cast: Cast, actor: str) -> dict[str, str]:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("mode", "actor", "changes", "reads_positions"),
+    ("mode", "actor", "changes", "sees_holders"),
     [
         ("staff", "staff", True, True),
         ("staff", "contact", False, True),
@@ -105,8 +105,8 @@ def _headers(cast: Cast, actor: str) -> dict[str, str]:
         ("primary_contact", "token", False, False),
     ],
 )
-def test_who_may_appoint_end_and_read_positions(
-    settings: Any, cast: Cast, mode: str, actor: str, changes: bool, reads_positions: bool
+def test_who_may_appoint_end_and_see_holders(
+    settings: Any, cast: Cast, mode: str, actor: str, changes: bool, sees_holders: bool
 ) -> None:
     settings.ENGAGE_OFFICER_APPOINTMENTS = mode
     candidate, seated = cast.join("candidate"), cast.join("seated")
@@ -134,10 +134,12 @@ def test_who_may_appoint_end_and_read_positions(
     assert (ended.status_code == 200) if changes else (ended.status_code in refused)
     assert cast.seat(candidate).is_officer is changes
     assert cast.seat(seated).is_officer is not changes
-    if reads_positions:
-        assert positions.status_code == 200
+    if sees_holders:
+        holders = {row["title"]: row["holders"] for row in positions.json()}
+        assert [holder["display_name"] for holder in holders["President"]] == ["Contact"]
     else:
         assert positions.status_code in refused
+        assert "Contact" not in positions.content.decode()
 
 
 @pytest.mark.django_db
