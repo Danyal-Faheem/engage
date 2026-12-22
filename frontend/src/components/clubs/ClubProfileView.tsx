@@ -65,6 +65,7 @@ export const ClubProfileView: React.FC = () => {
   );
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
+  const [nominee, setNominee] = useState<PublicMember | null>(null);
 
   const { data: organization, isLoading, isError } = useOrganization(slug, contextId);
 
@@ -181,6 +182,8 @@ export const ClubProfileView: React.FC = () => {
   // Following is for students who are not members. A course space has no follow.
   const canFollow = !isCourseSpace && !isMember && isOpenClub;
   const isFollowing = Boolean(organization.is_following);
+  // A course space takes its members and their roles from enrolment, so it has no seats to fill.
+  const canAppoint = Boolean(organization.can_appoint_officers) && !isCourseSpace;
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
@@ -350,8 +353,18 @@ export const ClubProfileView: React.FC = () => {
               isLoadingRemoved={isLoadingRemoved}
               updatingId={updateMemberStatusMutation.isPending ? updatingMemberId : null}
               onUpdate={handleUpdateMember}
+              onMakeOfficer={canAppoint ? setNominee : undefined}
             />
-            {canManage && <OfficerPositionsPanel organization={organization} isStaff={isStaff} />}
+            {canManage && (
+              <OfficerPositionsPanel
+                organization={organization}
+                isStaff={isStaff}
+                canAppoint={canAppoint}
+                officers={officers}
+                nominee={nominee}
+                onNomineeDone={() => setNominee(null)}
+              />
+            )}
             {canManage && <ClubActivityPanel key={organization.id} orgId={organization.id} />}
           </div>
         )}

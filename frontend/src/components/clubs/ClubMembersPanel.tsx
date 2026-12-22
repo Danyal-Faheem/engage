@@ -21,11 +21,13 @@ export interface ClubMembersPanelProps {
   /** Id of the member being changed, to show a spinner on their button only. */
   updatingId: string | null;
   onUpdate: (member: PublicMember, action: "remove" | "restore") => void;
+  /** Starts an officer appointment for a member. Leave out when the viewer may not appoint. */
+  onMakeOfficer?: (member: PublicMember) => void;
 }
 
 /**
- * Roster of regular members with Remove, and a Removed view with Restore. Officers are listed
- * separately on the Overview tab.
+ * Roster of regular members with Make officer and Remove, and a Removed view with Restore. Officers
+ * are listed separately, on the Overview tab and with the officer positions.
  *
  * @param props - The two member lists and the change handler.
  * @returns The Members tab panel content.
@@ -36,6 +38,7 @@ export const ClubMembersPanel: React.FC<ClubMembersPanelProps> = ({
   isLoadingRemoved,
   updatingId,
   onUpdate,
+  onMakeOfficer,
 }) => {
   const [view, setView] = useState<"active" | "removed">("active");
   const people = view === "active" ? active : (removed ?? []);
@@ -71,20 +74,34 @@ export const ClubMembersPanel: React.FC<ClubMembersPanelProps> = ({
               return (
                 <li
                   key={member.id}
-                  className="flex min-h-(--row-height) items-center justify-between gap-3 border-b border-border py-1"
+                  className="flex min-h-(--row-height) flex-wrap items-center justify-between gap-x-3 border-b border-border py-1"
                 >
-                  <span className="min-w-0 truncate text-body text-text">{name}</span>
+                  <span className="min-w-0 flex-1 basis-32 truncate text-body text-text">
+                    {name}
+                  </span>
                   {view === "active" ? (
-                    <Button
-                      size="sm"
-                      variant="tertiary"
-                      isLoading={isUpdating}
-                      onClick={() => onUpdate(member, "remove")}
-                      aria-label={`Remove ${name}`}
-                    >
-                      <UserMinus className="size-4" aria-hidden="true" />
-                      <span>Remove</span>
-                    </Button>
+                    <div className="flex items-center">
+                      {onMakeOfficer && (
+                        <Button
+                          size="sm"
+                          variant="tertiary"
+                          onClick={() => onMakeOfficer(member)}
+                          aria-label={`Make officer: ${name}`}
+                        >
+                          Make officer
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="tertiary"
+                        isLoading={isUpdating}
+                        onClick={() => onUpdate(member, "remove")}
+                        aria-label={`Remove ${name}`}
+                      >
+                        <UserMinus className="size-4" aria-hidden="true" />
+                        <span>Remove</span>
+                      </Button>
+                    </div>
                   ) : (
                     <Button
                       size="sm"

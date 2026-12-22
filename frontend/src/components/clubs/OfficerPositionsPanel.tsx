@@ -1,11 +1,12 @@
 /**
- * Officer positions on the Members tab. Campus staff add, rename, mark the primary contact and
- * delete positions. Officers read every position and edit the handover notes of the seat they hold.
+ * Officer positions on the Members tab, with who holds each one. Campus staff add, rename, mark the
+ * primary contact and delete positions. Officers read every position and edit the handover notes of
+ * the seat they hold. Whoever may appoint officers fills vacant positions and ends seats here.
  */
 
 import { Trash2 } from "lucide-react";
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   useCreateOfficerPosition,
   useDeleteOfficerPosition,
@@ -14,7 +15,8 @@ import {
 } from "../../hooks/useOfficerPositions";
 import { requestErrorMessage } from "../../lib/api";
 import { canEditHandoverNotes } from "../../lib/officerPositions";
-import type { OfficerPosition, Organization } from "../../types";
+import { formatDay } from "../../lib/reportRanges";
+import type { OfficerPosition, Organization, PublicMember } from "../../types";
 import { Alert } from "../common/Alert";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -22,6 +24,9 @@ import { EmptyState } from "../common/EmptyState";
 import { controlClassName, FormField } from "../common/FormField";
 import { Input } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
+import { AppointOfficerSheet } from "./AppointOfficerSheet";
+import { EndOfficerSeatModal, type OfficerSeat } from "./EndOfficerSeatModal";
+import { getMemberName } from "./memberName";
 
 /** Longest title a position may have. Matches the API. */
 const TITLE_MAX_LENGTH = 120;
@@ -34,17 +39,30 @@ export interface OfficerPositionsPanelProps {
   organization: Organization;
   /** Whether the viewer is campus staff. Staff manage positions; officers only read them. */
   isStaff: boolean;
+  /** Whether the viewer may appoint officers and end seats here. */
+  canAppoint: boolean;
+  /** The club's active officers, to list those who hold no position. */
+  officers: PublicMember[];
+  /** A member picked for a seat elsewhere on the page, which opens the appoint sheet. */
+  nominee: PublicMember | null;
+  /** Called when the sheet that `nominee` opened closes. */
+  onNomineeDone: () => void;
 }
 
 /**
- * Lists a club's officer positions with their handover notes, and the controls each viewer has.
+ * Lists a club's officer positions with their holders and handover notes, and the controls each
+ * viewer has.
  *
- * @param props - The club and whether the viewer is campus staff.
+ * @param props - The club, its officers, and what the viewer may do.
  * @returns The officer positions section, rendered in the Members tab.
  */
 export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
   organization,
   isStaff,
+  canAppoint,
+  officers,
+  nominee,
+  onNomineeDone,
 }) => {
   const orgId = organization.id;
   const { data: positions, isLoading, isError } = useOfficerPositions(orgId);
@@ -62,6 +80,20 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
   const [notesError, setNotesError] = useState<{ id: string; message: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [vacancy, setVacancy] = useState<OfficerPosition | null>(null);
+  const [endingSeat, setEndingSeat] = useState<OfficerSeat | null>(null);
+  const [seatNotice, setSeatNotice] = useState<{ text: string } | null>(null);
+  const seatNoticeRef = useRef<HTMLDivElement>(null);
+
+  // The button that opened the dialog goes away with the change, so focus moves to the result.
+  useEffect(() => {
+    if (seatNotice) seatNoticeRef.current?.focus();
+  }, [seatNotice]);
+
+  const seatedIds = new Set(
+    positions?.flatMap((position) => position.holders.map((holder) => holder.membership_id)),
+  );
+  const officersWithoutPosition = officers.filter((officer) => !seatedIds.has(officer.id));
 
   const submitNewPosition = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -158,6 +190,18 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
       </h2>
       <p className="mt-1 max-w-prose text-small text-muted">{introCopy}</p>
 
+      {organization.needs_primary_contact && (
+        <Alert className="mt-3">
+          Only staff can appoint officers until the primary contact seat is filled.
+        </Alert>
+      )}
+
+      {seatNotice && (
+        <div ref={seatNoticeRef} tabIndex={-1} className="mt-3 rounded-card">
+          <Alert variant="success">{seatNotice.text}</Alert>
+        </div>
+      )}
+
       {actionError && (
         <Alert variant="danger" className="mt-3">
           {actionError}
@@ -194,6 +238,39 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
                       {position.is_primary_contact && <Badge>Primary contact</Badge>}
                       {position.held_by_me && <Badge>Your seat</Badge>}
                     </div>
+
+                    {position.holders.length > 0 ? (
+                      position.holders.map((holder) => (
+                        <SeatLine
+                          key={holder.membership_id}
+                          text={`Held by ${holder.display_name || "a member with no name"}${untilDay(holder.ends_on)}`}
+                        >
+                          {canAppoint && position.can_appoint && (
+                            <EndSeatButton
+                              seat={{
+                                membershipId: holder.membership_id,
+                                name: holder.display_name,
+                                title: position.title,
+                              }}
+                              onEnd={setEndingSeat}
+                            />
+                          )}
+                        </SeatLine>
+                      ))
+                    ) : (
+                      <SeatLine text="Vacant">
+                        {canAppoint && position.can_appoint && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setVacancy(position)}
+                            aria-label={`Appoint to ${position.title}`}
+                          >
+                            Appoint
+                          </Button>
+                        )}
+                      </SeatLine>
+                    )}
 
                     {isStaff && !isEditing && !confirming && (
                       <div className="mt-2 flex flex-wrap gap-2">
@@ -375,6 +452,35 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
             />
           )}
 
+          {canAppoint && officersWithoutPosition.length > 0 && (
+            <div className="mt-4">
+              <h3 id="officers-without-position-heading" className="text-subheading text-text">
+                Officers without a position
+              </h3>
+              <ul
+                aria-labelledby="officers-without-position-heading"
+                className="mt-1 border-t border-border"
+              >
+                {officersWithoutPosition.map((officer) => {
+                  const name = getMemberName(officer);
+                  const title = officer.officer_title ?? "";
+                  return (
+                    <li key={officer.id} className="border-b border-border py-1">
+                      <SeatLine
+                        text={`${[name, title].filter(Boolean).join(", ")}${untilDay(officer.term_ends_on)}`}
+                      >
+                        <EndSeatButton
+                          seat={{ membershipId: officer.id, name, title }}
+                          onEnd={setEndingSeat}
+                        />
+                      </SeatLine>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
           {isStaff && (
             <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={submitNewPosition}>
               <FormField
@@ -407,6 +513,70 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
           )}
         </>
       )}
+
+      {canAppoint && (
+        <>
+          <AppointOfficerSheet
+            organization={organization}
+            positions={positions ?? []}
+            target={vacancy ? { position: vacancy } : nominee ? { member: nominee } : null}
+            onClose={() => {
+              setVacancy(null);
+              onNomineeDone();
+            }}
+            onAppointed={(text) => setSeatNotice({ text })}
+          />
+          <EndOfficerSeatModal
+            orgId={orgId}
+            seat={endingSeat}
+            onClose={() => setEndingSeat(null)}
+            onEnded={(text) => setSeatNotice({ text })}
+          />
+        </>
+      )}
     </section>
   );
 };
+
+/**
+ * Says until when a seat runs, to follow the officer's name.
+ *
+ * @param day - The seat's last day as YYYY-MM-DD, or null or undefined for a seat with no end.
+ * @returns For example " until 31 May 2027", or an empty string.
+ */
+function untilDay(day: string | null | undefined): string {
+  return day ? ` until ${formatDay(day)}` : "";
+}
+
+/**
+ * One line about a seat, with its control at the end of the line.
+ *
+ * @param props - The text, and the control if the viewer has one.
+ * @returns The line.
+ */
+const SeatLine: React.FC<{ text: string; children?: React.ReactNode }> = ({ text, children }) => (
+  <div className="mt-1 flex items-center justify-between gap-3">
+    <p className="min-w-0 break-words text-body text-text">{text}</p>
+    {children && <div className="shrink-0">{children}</div>}
+  </div>
+);
+
+/**
+ * Button that asks to end a seat. Its accessible name says whose seat, since a club has several.
+ *
+ * @param props - The seat, and the handler that opens the confirmation.
+ * @returns The button.
+ */
+const EndSeatButton: React.FC<{ seat: OfficerSeat; onEnd: (seat: OfficerSeat) => void }> = ({
+  seat,
+  onEnd,
+}) => (
+  <Button
+    size="sm"
+    variant="tertiary"
+    onClick={() => onEnd(seat)}
+    aria-label={`End seat of ${seat.name || "a member with no name"}${seat.title ? `, ${seat.title}` : ""}`}
+  >
+    End seat
+  </Button>
+);
