@@ -395,6 +395,21 @@ def test_a_failing_sync_is_not_waited_for(client: Client, campus: Campus) -> Non
     assert _course_access(client) == "unavailable"
 
 
+def test_a_failed_sync_ends_the_wait_also_when_another_launch_queued_the_next(
+    client: Client, campus: Campus
+) -> None:
+    """A failed job that a newer launch superseded is marked skipped, and it still ran."""
+    campus.lms.break_down()
+    _launch(client, campus, f"event:{campus.event.pk}")
+    job = claim_next_job("worker-test")
+    assert job is not None
+    _queue_job(campus, not_before=timezone.now())
+
+    assert sync_course(job).status == "skipped"
+
+    assert _course_access(client) == "unavailable"
+
+
 def test_a_stopped_worker_is_not_waited_for(client: Client, campus: Campus) -> None:
     """A job that nothing picked up for two minutes ends the wait."""
     _launch(client, campus, f"event:{campus.event.pk}")

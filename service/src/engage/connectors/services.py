@@ -2439,8 +2439,11 @@ def course_access_for(
         ),
         connector__kind__in=_LTI_SUBJECT_KINDS,
     )
+    # A failed job that a newer launch superseded is SKIPPED. Every job a worker skips was claimed
+    # by one, and it keeps that claimed_at.
     ended = jobs.filter(
-        status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED), claimed_at__isnull=False
+        status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED, SyncJob.Status.SKIPPED),
+        claimed_at__isnull=False,
     )
     courses = (
         Course.objects.filter(
