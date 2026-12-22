@@ -908,6 +908,31 @@ def test_an_account_that_was_opened_again_in_the_admin_stays_apart_when_it_is_cl
     assert export_user_data(user)["joined_accounts"] == []
 
 
+def test_erasing_only_the_older_account_names_the_one_that_is_left(
+    campus: Campus, admin_client: Client
+) -> None:
+    pairs = []
+    for subject in ("11", "12"):
+        launched, user = campus.launch_only_account(subject), campus.sign_in(subject)
+        attach_lti_identity(campus.launch(subject), user)
+        pairs.append((launched, user))
+    out = io.StringIO()
+
+    call_command("engage_erase_user", user_id=str(pairs[0][0].pk), yes=True, stdout=out)
+    answer = admin_client.post(
+        reverse("admin:accounts_user_changelist"),
+        {"action": "erase_selected_users", "_selected_action": [str(pairs[1][0].pk)]},
+        follow=True,
+    )
+
+    assert f"as account {pairs[0][1].pk}, which is not erased" in out.getvalue()
+    assert f"as account {pairs[1][1].pk}, which is not erased" in answer.content.decode()
+    # The other way round covers both, so there is nothing to say.
+    out = io.StringIO()
+    call_command("engage_erase_user", user_id=str(pairs[0][1].pk), yes=True, stdout=out)
+    assert "not erased" not in out.getvalue()
+
+
 def test_an_account_that_staff_opened_again_is_not_part_of_the_other_one(campus: Campus) -> None:
     launched = _active_launch_only_account(campus)
     user = campus.sign_in()

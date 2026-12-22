@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
@@ -1791,6 +1792,21 @@ def erase_own_account(user: User) -> ErasureRequest:
 
     user.refresh_from_db()
     return erasure_req
+
+
+def accounts_still_joined(erased: Iterable[UUID]) -> list[UUID]:
+    """Find the accounts that erased ones were joined to and that are not erased.
+
+    An erasure of the account that a person uses covers the older ones, but not the other way round.
+
+    Args:
+        erased: Primary keys of accounts that were erased.
+
+    Returns:
+        Primary keys of the other accounts of the same people.
+    """
+    others = User.objects.filter(joined_accounts__in=list(erased), deleted_at__isnull=True)
+    return list(others.order_by("pk").values_list("pk", flat=True).distinct())
 
 
 def purge_joined_accounts(*, dry_run: bool = False) -> int:

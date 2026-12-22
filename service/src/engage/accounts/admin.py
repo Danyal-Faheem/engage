@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, cast
+from uuid import UUID
 
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
@@ -13,7 +14,7 @@ from django.http import HttpRequest
 from engage.admin_log import NamelessLogAdminMixin
 
 from .models import ErasureRequest, User
-from .privacy import erase_user
+from .privacy import accounts_still_joined, erase_user
 
 
 @admin.register(User)
@@ -77,7 +78,7 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
     def erase_selected_users(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
         """Anonymize selected non-superuser accounts into tombstones."""
         actor = cast(User, request.user)
-        erased_count = 0
+        erased: list[UUID] = []
         skipped_self = 0
         skipped_superuser = 0
         skipped_erased = 0
@@ -93,13 +94,20 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
                 skipped_erased += 1
                 continue
             erase_user(target, requested_by=actor, reason="admin_action")
-            erased_count += 1
+            erased.append(target.pk)
 
-        if erased_count:
+        if erased:
             self.message_user(
                 request,
-                f"Erased and anonymized {erased_count} user account(s).",
+                f"Erased and anonymized {len(erased)} user account(s).",
                 level=messages.SUCCESS,
+            )
+        for other in accounts_still_joined(erased):
+            self.message_user(
+                request,
+                f"An erased account belonged to the same person as account {other}, which is not "
+                "erased. If the person asked to be erased, erase that one too.",
+                level=messages.WARNING,
             )
         if skipped_erased:
             self.message_user(
