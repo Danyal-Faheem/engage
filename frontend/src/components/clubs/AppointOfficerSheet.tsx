@@ -370,6 +370,7 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
               <Input
                 {...a11y}
                 type="date"
+                className="scheme-light-dark"
                 min={today}
                 value={endsOn}
                 onChange={(event) => change({ endsOn: event.target.value })}
