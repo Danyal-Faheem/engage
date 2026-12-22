@@ -15,6 +15,7 @@ The connector mirrors courses, enrolments and course groups (cohorts and teams) 
 ## Components
 
 - **Connector:** one row per LMS, managed in the Django admin under Connectors. It holds the public and internal base URLs, the OAuth client ID, the *name* of the environment variable that holds the client secret, the login provider used to link accounts, an optional LTI registration, and the sync switches.
+- **Network rules:** requests go only to public addresses, unless the connector has an internal URL. See [LMS Addresses](../operations.md#lms-addresses) when the LMS is on a private network.
 - **Mirror models:** `Course`, `CourseGroup`, `ExternalUser`, `Enrollment`, `CourseGroupMembership` and `Program` (a staff-defined set of courses with its own space). Courses and external users cannot be added or deleted by hand in the admin.
 - **Sync jobs:** `SyncJob` is a database queue. A course has at most one queued job, and a course is never synced by two workers at once.
 - **Worker:** `engage_worker --loop` polls all durable queues (course sync jobs, LTI AGS score passbacks, background jobs, and outbound emails) in fair round-robin order and triggers `engage_purge_expired` hourly. Both Docker Compose (`compose.yml` / `compose.dev.yml`) and Tutor (`tutor dev` / `tutor local`) run it as the `engage-worker` service (`engage_sync --loop` remains supported as an alias). Standalone installs should run `engage_worker --loop` themselves (see [Course data operations](../operations.md#course-data-operations)).

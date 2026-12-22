@@ -88,11 +88,12 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
 | `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
 | `ENGAGE_PUBLIC_BASE_URL` | String | empty (`http://testserver` under `DJANGO_DEBUG=1`) | Public base URL of this install, used to build the launch URL in Deep Linking responses and every URL sent during Dynamic Registration. Set it to the public HTTPS address of Engage. It must be an origin: no path, query, fragment or credentials, or the process refuses to start. Outside `DJANGO_DEBUG`, an empty value is a clean 503 for Deep Linking and a `not_configured` error for registration, and `engage_doctor` fails. |
-| `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration contact `http://` and loopback or private hosts, for a moodle-docker stack. Refused at startup unless `DJANGO_DEBUG=1`. |
+| `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` | Boolean | `0` | Development only. Lets Dynamic Registration, connectors, LMS sign-in, LTI services and webhooks contact loopback and private hosts, for a moodle-docker stack. Plain `http://` needs only `DJANGO_DEBUG=1`. Refused at startup unless `DJANGO_DEBUG=1`. In production, set the connector's internal URL instead (see [LMS Addresses](operations.md#lms-addresses)). |
 | `ENGAGE_DEMO_CONNECTOR_SECRET` | String | none | Development only. Client secret of the Open edX connector that `engage_seed_demo` creates, which names this variable as its secret source. To sync the seeded course from the fake LMS (`ENGAGE_TEST_FAKE_LMS=1`), set it to `fake-connector-secret`. |
 | `ENGAGE_MOODLE_STAFF_ROLES` | Comma-list | `editingteacher,teacher` | Moodle role shortnames that count as staff in a roster. |
 | `ENGAGE_MOODLE_LEARNER_ROLES` | Comma-list | `student` | Moodle role shortnames that count as learners in a roster. |
 | `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path | certifi bundle | CA bundle file or directory for HTTPS calls to LMS servers, used by connectors and Dynamic Registration. `REQUESTS_CA_BUNDLE` is read first. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | URL, list | none | Not used by connectors, Dynamic Registration or webhooks, which connect directly. `engage_doctor` warns when a proxy covers a connector's LMS address and `NO_PROXY` does not exclude it. |
 
 ## Audit, Observability & Rate Limiting
 

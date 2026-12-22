@@ -103,7 +103,7 @@ These are the endpoints the adapter calls (`OPENEDX_ALLOWLIST` and the adapter m
 | Teams | `GET /api/team/v0/teams/?course_id=...` and `GET /api/team/v0/team_membership/?team_id=...` | `iter_groups` |
 | Account IDs | `GET /api/user/v1/accounts?username=...`, in batches of 50 | `resolve_user_ids` |
 
-The HTTP client (`service/src/engage/connectors/http.py`) refuses any request whose method and path are not on the allowlist, does not follow redirects, and sends the bearer token only to the connector's own origin.
+The HTTP client (`service/src/engage/connectors/http.py`) refuses any request whose method and path are not on the allowlist, does not follow redirects, and sends the bearer token only to the connector's own origin. It refuses a private address unless staff set an internal URL on the connector.
 
 Why this credential, and the risk in plain terms:
 

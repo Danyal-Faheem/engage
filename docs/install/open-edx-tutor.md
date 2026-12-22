@@ -113,6 +113,8 @@ The demo course's LTI block shares the learner's username, so demo learners are 
 
 Engage syncs course rosters every six hours by default (the connector's sync interval). To sync one course now, run `tutor dev exec engage python service/manage.py engage_sync --course <course-uuid>` (or `tutor local exec` on a local install). The course UUID is in the URL of the course's page under **Connectors > Courses** in the Engage admin.
 
+Engage reads the rosters over Tutor's own network, at `http://lms:8000`. Each init run sets this internal URL on the connector, so a private or `http://` LMS address needs no extra setting. Other installs: see [LMS Addresses](../operations.md#lms-addresses).
+
 ## Live Source Mounting (Development)
 
 For developers actively modifying Engage source code while running Tutor, configure source directory mounting:
