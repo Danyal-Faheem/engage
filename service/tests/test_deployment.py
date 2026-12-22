@@ -936,6 +936,54 @@ def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> N
         ), service_name
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_ALL_SETTINGS_PROBE = """
+import json
+import engage.project.settings as s
+names = [name for name in dir(s) if name.isupper() and not name.startswith("_")]
+print(json.dumps({name: repr(getattr(s, name)) for name in names}))
+"""
+
+
+def test_an_empty_compose_setting_means_the_default() -> None:
+    """Compose passes a setting that .env leaves out as an empty string, not as an unset one."""
+    names = set(re.findall(r"\$\{(\w+):-", (_REPO_ROOT / "compose.yml").read_text("utf-8")))
+
+    unset = _run_with_settings(_ALL_SETTINGS_PROBE, dict.fromkeys(names))
+    empty = _run_with_settings(_ALL_SETTINGS_PROBE, dict.fromkeys(names, ""))
+
+    assert unset.returncode == 0, unset.stderr
+    assert empty.returncode == 0, empty.stderr
+    assert json.loads(empty.stdout) == json.loads(unset.stdout)
+
+
+def test_an_empty_s3_region_is_left_to_boto3() -> None:
+    """boto3 builds an invalid endpoint from an empty region, so an empty value becomes None."""
+    result = _read_setting(
+        "AWS_S3_REGION_NAME", {"ENGAGE_MEDIA_BACKEND": "s3", "AWS_S3_REGION_NAME": ""}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ENGAGE_AUDIT_RETENTION_DAYS",
+        "ENGAGE_EVENT_ANSWER_RETENTION_DAYS",
+        "ENGAGE_SYNC_RETENTION_DAYS",
+    ],
+)
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_retention_below_one_day_is_refused(name: str, value: str) -> None:
+    """Zero or less would make the purge delete every row, so the service does not start."""
+    result = _read_setting(name, {name: value})
+
+    assert result.returncode != 0
+    assert f"{name} must be an integer >= 1" in result.stderr
+
+
 def test_demo_database_admin_url_stays_with_the_setup_steps() -> None:
     """The demo's database admin URL must not reach Engage or its worker.
 

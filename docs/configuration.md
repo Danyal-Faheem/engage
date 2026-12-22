@@ -76,14 +76,14 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | `AWS_ACCESS_KEY_ID` | String | `""` | AWS IAM access key ID (when `STATIC_STORAGE_BACKEND=s3`). Read by boto3 from the environment; Engage settings do not read it. |
 | `AWS_SECRET_ACCESS_KEY` | String | `""` | AWS IAM secret access key. Read by boto3 from the environment; Engage settings do not read it. |
 | `AWS_STORAGE_BUCKET_NAME`| String | `""` | Target AWS S3 bucket name. |
-| `AWS_S3_REGION_NAME` | String | `""` | AWS region name (e.g. `us-east-1`). |
+| `AWS_S3_REGION_NAME` | String | `""` | AWS region name (e.g. `us-east-1`). Empty leaves the choice to boto3. |
 | `AWS_S3_ENDPOINT_URL` | String | `""` | Custom S3 endpoint URL for S3-compatible object stores (MinIO, Cloudflare R2, Ceph). |
 
 ## Course Data & Recommendations
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `ENGAGE_SYNC_RETENTION_DAYS` | Integer | `30` | Days kept after an enrolment ends, a sync job finishes, an unlinked roster user is last seen, or an archived course is last updated, before `engage_purge_expired` deletes the row. |
+| `ENGAGE_SYNC_RETENTION_DAYS` | Integer | `30` | Days kept after an enrolment ends, a sync job finishes, an unlinked roster user is last seen, or an archived course is last updated, before `engage_purge_expired` deletes the row. At least `1`; a lower value stops the app from starting. |
 | `ENGAGE_SYNC_MAX_ENROLLMENTS` | Integer | `50000` | Largest roster one course sync reads. A larger course fails with `too_large` and is not fetched in full. |
 | `ENGAGE_RECOMMENDATION_MIN_PEERS` | Integer | `3` | Fewest peers a club needs before it is recommended. |
 | `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` | Integer | `180` | Days after a course's end date before its course and group spaces are archived. |
@@ -98,8 +98,8 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `ENGAGE_AUDIT_RETENTION_DAYS` | Integer | `730` | Days to keep append-only `AuditEvent` records before `engage_purge_expired` purges them. |
-| `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` | Integer | `90` | Days after an event ends before `engage_purge_expired` deletes its RSVP answers. |
+| `ENGAGE_AUDIT_RETENTION_DAYS` | Integer | `730` | Days to keep append-only `AuditEvent` records before `engage_purge_expired` purges them. At least `1`; a lower value stops the app from starting. |
+| `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` | Integer | `90` | Days after an event ends before `engage_purge_expired` deletes its RSVP answers. At least `1`; a lower value stops the app from starting. |
 | `ENGAGE_EVENT_APPROVAL` | String | `none` | Which events an officer publishes go to staff review first. `none`: publish goes live at once. `campus_audience`: campus events wait for review; members-only events do not. `all`: every officer-published event waits. Staff publishing always skips review. Changing the value affects publishes made after the change, not events already waiting. |
 | `ENGAGE_LOG_FORMAT` | String | `text` | Console log format: `text` or `json` (structured single-line JSON with `request_id` and sensitive-data scrubbing). |
 | `ENGAGE_LOG_LEVEL` | String | `INFO` | Root and application log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |

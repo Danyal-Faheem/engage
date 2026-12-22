@@ -25,12 +25,13 @@ def _env(name: str, default: str = "") -> str:
 
     Args:
         name: Environment variable name.
-        default: Default string value if not set.
+        default: Value used when the variable is unset or empty. Compose passes a setting that the
+            operator left out as an empty string.
 
     Returns:
         The trimmed environment variable string value.
     """
-    return os.environ.get(name, default).strip()
+    return os.environ.get(name, "").strip() or default
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -359,7 +360,7 @@ MEDIA_ROOT = str(ENGAGE_MEDIA_ROOT)
 MEDIA_URL = "/media/"
 if STATIC_STORAGE_BACKEND == "s3" or ENGAGE_MEDIA_BACKEND == "s3":
     AWS_STORAGE_BUCKET_NAME = _env("AWS_STORAGE_BUCKET_NAME")
-    AWS_S3_REGION_NAME = _env("AWS_S3_REGION_NAME")
+    AWS_S3_REGION_NAME = _env("AWS_S3_REGION_NAME") or None  # boto3 refuses an empty region
     AWS_S3_ENDPOINT_URL = _env("AWS_S3_ENDPOINT_URL") or None
 if STATIC_STORAGE_BACKEND == "s3":
     staticfiles_backend = "storages.backends.s3.S3Storage"
@@ -605,10 +606,14 @@ ENGAGE_BRAND_PRIMARY_COLOR: str = _BRAND["primary"]
 ENGAGE_BRAND_LOGO_URL: str = _BRAND["logo_url"]
 ENGAGE_BRAND_NAME: str = _BRAND["name"] or DEFAULT_NAME
 ENGAGE_SPACE_ARCHIVE_AFTER_DAYS = int(_env("ENGAGE_SPACE_ARCHIVE_AFTER_DAYS", "180"))
-ENGAGE_SYNC_RETENTION_DAYS: int = int(os.environ.get("ENGAGE_SYNC_RETENTION_DAYS", "30"))
-ENGAGE_AUDIT_RETENTION_DAYS: int = int(_env("ENGAGE_AUDIT_RETENTION_DAYS", "730"))
+# Retention below one day is refused: engage_purge_expired would delete every row at once, or, for a
+# negative value, the answers of events that are still to come.
+ENGAGE_SYNC_RETENTION_DAYS: int = _validated_positive_int("ENGAGE_SYNC_RETENTION_DAYS", 30)
+ENGAGE_AUDIT_RETENTION_DAYS: int = _validated_positive_int("ENGAGE_AUDIT_RETENTION_DAYS", 730)
 # Days after an event ends before its RSVP answers are purged by engage_purge_expired.
-ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = int(_env("ENGAGE_EVENT_ANSWER_RETENTION_DAYS", "90"))
+ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = _validated_positive_int(
+    "ENGAGE_EVENT_ANSWER_RETENTION_DAYS", 90
+)
 # Which officer-published events wait for a staff review before they go live. Staff publishing
 # always skips review. ``campus_audience`` reviews campus events only; ``all`` reviews every event.
 ENGAGE_EVENT_APPROVAL: str = _env("ENGAGE_EVENT_APPROVAL", "none").lower()
