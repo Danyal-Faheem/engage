@@ -491,8 +491,9 @@ def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list
 
     Every answer must be public. A host with one public and one internal address is refused, not
     filtered, because a caller that picks an address later could be steered to the internal one.
-    A link-local answer is refused whatever the caller allows: no LMS has such an address, and
-    cloud servers hand out credentials there.
+    A link-local address is never returned, whatever the caller allows: no LMS has one, and cloud
+    servers hand out credentials there. With allow_private it is left out when the host also has
+    another address, because the connection goes to a returned address and nowhere else.
 
     Args:
         host: Host name or IP literal from parse_target.
@@ -501,11 +502,13 @@ def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list
             ``egress_policy_for`` or a DEBUG check.
 
     Returns:
-        The vetted addresses, in resolver order, de-duplicated and capped.
+        The vetted addresses, de-duplicated and capped. They are in resolver order, except that
+        the second one is of the other address family if the host has one. A server without
+        working IPv6 then still reaches a host that lists many IPv6 addresses.
 
     Raises:
         GuardError: With REASON_UNRESOLVABLE if the host does not resolve, or REASON_HOST_REFUSED
-            if any address is not allowed.
+            if any address is not allowed, or none is left.
     """
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -520,10 +523,17 @@ def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list
             addresses.append(address)
     if not addresses:
         raise GuardError(REASON_UNRESOLVABLE)
-    if any(_is_link_local(address) for address in addresses):
+    if allow_private:
+        addresses = [address for address in addresses if not _is_link_local(address)]
+    elif not all(is_public_address(address) for address in addresses):
         raise GuardError(REASON_HOST_REFUSED)
-    if not allow_private and not all(is_public_address(address) for address in addresses):
+    if not addresses:
         raise GuardError(REASON_HOST_REFUSED)
+    is_ipv6 = ":" in addresses[0]
+    other_family = next((address for address in addresses if (":" in address) != is_ipv6), None)
+    if other_family is not None:
+        addresses.remove(other_family)
+        addresses.insert(1, other_family)
     return addresses[:MAX_PINNED_ADDRESSES]
 
 
@@ -772,9 +782,10 @@ def guarded_request(
         allow_private: Accept loopback and private addresses. Take it from
             ``egress_policy_for`` or a DEBUG check.
         timeout: (connect, read) timeouts in seconds.
-        total_deadline: Overall deadline in seconds for connecting, sending and reading, counted
-            from the call. Defaults to ``TOTAL_DEADLINE_SECONDS`` when ``None``. It is enforced by
-            shutting the connection down, so a receiver that drips bytes cannot hold the call.
+        total_deadline: Overall deadline in seconds for connecting, sending and reading. Defaults
+            to ``TOTAL_DEADLINE_SECONDS`` when ``None``. It is enforced by shutting the connection
+            down, so a receiver that drips bytes cannot hold the call. The DNS lookup comes first
+            and is not included. Only the system resolver limits how long that takes.
         decode_content: Decompress a body that the server compressed although it was asked not to,
             instead of refusing it. max_bytes then counts the decompressed bytes.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import socket
 import ssl
 import threading
@@ -15,6 +16,8 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
+import urllib3
+from urllib3.exceptions import ConnectTimeoutError
 
 from engage import http_guard
 from engage.http_guard import (
@@ -507,11 +510,69 @@ def test_link_local_addresses_are_refused_even_when_private_ones_are_allowed(
     monkeypatch: pytest.MonkeyPatch, address: str
 ) -> None:
     """Cloud metadata services live there, so an internal URL never reaches them."""
-    for answer in ([address], ["10.0.0.5", address]):
-        _resolves_to(monkeypatch, *answer)
-        with pytest.raises(GuardError) as error:
-            resolve_pinned(HOST, 80, allow_private=True)
-        assert error.value.reason == http_guard.REASON_HOST_REFUSED
+    _resolves_to(monkeypatch, address)
+    with pytest.raises(GuardError) as error:
+        resolve_pinned(HOST, 80, allow_private=True)
+    assert error.value.reason == http_guard.REASON_HOST_REFUSED
+
+    # Beside a good address it is left out. The connection is pinned, so nothing can pick it later.
+    _resolves_to(monkeypatch, address, "10.0.0.5", address)
+    assert resolve_pinned(HOST, 80, allow_private=True) == ["10.0.0.5"]
+
+    # A host that has to be public is still refused as a whole.
+    _resolves_to(monkeypatch, PUBLIC_V4, address)
+    with pytest.raises(GuardError) as error:
+        resolve_pinned(HOST, 80)
+    assert error.value.reason == http_guard.REASON_HOST_REFUSED
+
+
+V6 = ["2606:4700::1", "2606:4700::2", "2606:4700::3"]
+V4 = ["8.8.8.8", "8.8.4.4", "1.1.1.1"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "pinned"),
+    [
+        ([*V6, V4[0]], [V6[0], V4[0], V6[1]]),
+        ([*V4, V6[0]], [V4[0], V6[0], V4[1]]),
+        ([V6[0], *V4], [V6[0], V4[0], V4[1]]),
+        ([V6[0], V4[0]], [V6[0], V4[0]]),
+        (V6, V6),
+    ],
+)
+def test_the_second_attempt_goes_to_the_other_address_family(
+    monkeypatch: pytest.MonkeyPatch, answer: list[str], pinned: list[str]
+) -> None:
+    """A server without working IPv6 still reaches a host that lists many IPv6 addresses."""
+    _resolves_to(monkeypatch, *answer)
+    assert resolve_pinned(HOST, 443) == pinned
+
+
+def test_every_address_is_vetted_and_not_only_the_ones_that_are_tried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An internal address behind the cap refuses the host too."""
+    _resolves_to(monkeypatch, *V4, *V6, "10.0.0.5")
+    with pytest.raises(GuardError) as error:
+        resolve_pinned(HOST, 443)
+    assert error.value.reason == http_guard.REASON_HOST_REFUSED
+
+
+def test_dead_ipv6_addresses_leave_time_for_ipv4(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One connect timeout may pass before the other family is tried, and no more."""
+    _resolves_to(monkeypatch, *V6, V4[0])
+    dialled: list[str] = []
+
+    def pool(_target: Any, address: str, *_args: Any) -> mock.Mock:
+        dialled.append(address)
+        if ":" in address:
+            return mock.Mock(urlopen=mock.Mock(side_effect=ConnectTimeoutError(None, "timed out")))
+        answer = urllib3.HTTPResponse(io.BytesIO(b"{}"), status=200, preload_content=False)
+        return mock.Mock(urlopen=mock.Mock(return_value=answer))
+
+    monkeypatch.setattr(http_guard, "_connection_pool", pool)
+    assert guarded_request("POST", f"https://{HOST}/scores", max_bytes=99).body == b"{}"
+    assert dialled == [V6[0], V4[0]]
 
 
 def test_gzip_body_in_several_members_is_decoded_once(

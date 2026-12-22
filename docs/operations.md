@@ -100,7 +100,8 @@ Roster requests of the Open edX, Moodle and Canvas connectors follow these rules
 | *Base URL*, when no internal base URL is set | Refused | Open edX only, with a warning from `engage_doctor`: the client secret travels unencrypted. |
 
 - **LMS on a private address:** set *Internal base URL*, even when the LMS has a public name. It can be the same as the base URL. To see what the name resolves to, run `getent hosts lms.example.edu` where the worker runs. Tutor sets `http://lms:8000` itself.
-- **Link-local addresses** (`169.254.x.x`, `fe80::`) are always refused, also in the internal base URL. Cloud servers hand out credentials there.
+- **Link-local addresses** (`169.254.x.x`, `fe80::`) are never contacted, also under the internal base URL. Cloud servers hand out credentials there. If the internal host name also has another address, Engage uses that one.
+- **Several addresses:** at most three are tried. The second one is of the other kind (IPv4 or IPv6) if the name has both.
 - **What the form accepts:** the *Internal base URL* may have a one-word host such as `http://lms:8000`. The *Base URL* needs a host name with a dot, `localhost` or an IP address. Do not put a user name or password in either URL, or a dot at the end of the host name.
 - **Redirects are refused.** Enter the final address of the LMS.
 - **Proxies are ignored.** Connectors connect directly, also when `HTTPS_PROXY` is set. An LMS that is reachable only through a proxy cannot be synced. When direct access works, add the LMS host to `NO_PROXY` to clear the doctor's warning.
