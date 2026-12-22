@@ -68,7 +68,7 @@ A club that is in Engage already, but was not imported, is not matched by its na
 | `joined_on` | | `2024-09-01`. The day of the import when empty. |
 | `left_on` | | For someone who left. They are not in the member list. Needs `joined_on`, because the involvement record shows when they joined. |
 
-An officer seat waits for approval by campus staff. Someone who left gets no seat.
+An officer seat waits for approval by campus staff. Someone who left gets no seat. A later file with another title, position or term does not change the seat: its row is skipped, and you change the seat in Engage.
 
 ### Past events
 

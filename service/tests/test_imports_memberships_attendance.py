@@ -24,7 +24,7 @@ from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports import people
 from engage.imports.jobs import run_apply
 from engage.imports.models import ImportBatch, ImportedPerson, ImportedSeat
-from engage.imports.services import apply_batch
+from engage.imports.services import apply_batch, decide_seats
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB
 from engage.jobs.models import Job
@@ -307,6 +307,37 @@ def test_an_unknown_position_or_term_is_an_error(staff: User, campus: Organizati
     assert outcome(batch, 2) == ("error", [("position", "unknown")])
     assert outcome(batch, 3) == ("error", [("term", "unknown")])
     assert not Membership.objects.exists()
+
+
+@pytest.mark.parametrize("stage", ["waiting", "declined", "appointed"])
+@pytest.mark.parametrize(
+    ("change", "action"),
+    [
+        ({}, "unchanged"),
+        ({"officer_title": "", "term": ""}, "unchanged"),
+        ({"officer_title": "", "position": "TREASURER"}, "unchanged"),
+        ({"officer_title": "President"}, "skip"),
+        ({"officer_title": "", "position": "President"}, "skip"),
+        ({"term": "Next"}, "skip"),
+        ({"term": "Never heard of"}, "skip"),
+    ],
+)
+def test_an_officer_with_another_seat_than_the_file_says_is_reported(
+    staff: User, campus: Organization, stage: str, change: dict[str, str], action: str
+) -> None:
+    today = timezone.localdate()
+    for name in ("Now", "Next"):
+        Term.objects.create(name=name, starts_on=today, ends_on=today + timedelta(days=90))
+    row = {**OFFICER, "term": "Now"}
+    run(staff, "memberships", row)
+    if stage != "waiting":
+        assert decide_seats(staff, [ImportedSeat.objects.get().pk], approve=stage == "appointed")
+    before = list(Membership.objects.values()), list(ImportedSeat.objects.values())
+
+    batch = run(staff, "memberships", {**row, "position": "", **change})
+
+    assert outcome(batch) == (action, [("role", "kept")] if action == "skip" else [])
+    assert (list(Membership.objects.values()), list(ImportedSeat.objects.values())) == before
 
 
 def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> None:
