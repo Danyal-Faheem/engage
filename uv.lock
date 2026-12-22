@@ -457,6 +457,7 @@ version = "0.3.1"
 source = { editable = "service" }
 dependencies = [
     { name = "authlib" },
+    { name = "certifi" },
     { name = "cryptography" },
     { name = "django" },
     { name = "django-filter" },
@@ -480,6 +481,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "authlib", specifier = ">=1.6.9,<2" },
+    { name = "certifi", specifier = ">=2026.10.18" },
     { name = "cryptography", specifier = ">=45" },
     { name = "django", specifier = ">=5.2.20,<5.3" },
     { name = "django-filter", specifier = ">=24.3,<25" },
