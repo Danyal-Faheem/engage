@@ -24,6 +24,7 @@ from pathlib import Path
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.urls import re_path
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -309,7 +310,7 @@ def _course_payload() -> dict[str, str]:
     Returns:
         The course in the Courses API shape.
     """
-    now = datetime.now(UTC)
+    now = timezone.now()
     return {
         "id": COURSE_ID,
         "name": COURSE_NAME,

@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import tempfile
+from datetime import UTC, timedelta
 from functools import wraps
 from html import escape
 from pathlib import Path
@@ -26,6 +27,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
 
@@ -82,11 +84,13 @@ USER_PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 
+# Dates are days from today, so the courses never pass the sync's archive window. A course without
+# its own dates uses its term's. _dated turns them into timestamps when a course is requested.
 _TERM_FALL_2026: dict[str, Any] = {
     "id": 1,
     "name": "Fall 2026",
-    "start_at": "2026-08-25T00:00:00Z",
-    "end_at": "2026-12-20T00:00:00Z",
+    "start_at": -37,
+    "end_at": 125,
 }
 
 COURSES: tuple[dict[str, Any], ...] = (
@@ -95,8 +99,8 @@ COURSES: tuple[dict[str, Any], ...] = (
         "name": "Canvas Foundations",
         "course_code": "CANV-101",
         "workflow_state": "available",
-        "start_at": "2026-09-01T00:00:00Z",
-        "end_at": "2026-12-15T00:00:00Z",
+        "start_at": -30,
+        "end_at": 120,
         "term": _TERM_FALL_2026,
         "total_students": 2,
     },
@@ -115,8 +119,8 @@ COURSES: tuple[dict[str, Any], ...] = (
         "name": "Archived Canvas Sandbox",
         "course_code": "CANV-999",
         "workflow_state": "deleted",
-        "start_at": "2025-01-10T00:00:00Z",
-        "end_at": "2025-05-10T00:00:00Z",
+        "start_at": -600,
+        "end_at": -480,
         "term": _TERM_FALL_2026,
         "total_students": 0,
     },
@@ -681,6 +685,22 @@ def _paginated_response(
     return response
 
 
+def _dated(row: dict[str, Any]) -> dict[str, str | None]:
+    """Return a course's or term's dates as Canvas timestamps, counted from today.
+
+    Args:
+        row: Course or term fixture, whose dates are days from today or None.
+
+    Returns:
+        The ``start_at`` and ``end_at`` values, at midnight UTC.
+    """
+    today = timezone.now().astimezone(UTC).date()
+    return {
+        key: None if row[key] is None else f"{today + timedelta(days=row[key])}T00:00:00Z"
+        for key in ("start_at", "end_at")
+    }
+
+
 def _serialize_course(course: dict[str, Any], includes: set[str]) -> dict[str, Any]:
     """Serialize a Canvas course dictionary respecting ``include[]`` parameters.
 
@@ -696,11 +716,10 @@ def _serialize_course(course: dict[str, Any], includes: set[str]) -> dict[str, A
         "name": course["name"],
         "course_code": course["course_code"],
         "workflow_state": course["workflow_state"],
-        "start_at": course["start_at"],
-        "end_at": course["end_at"],
+        **_dated(course),
     }
     if "term" in includes:
-        payload["term"] = course["term"]
+        payload["term"] = course["term"] | _dated(course["term"])
     if "total_students" in includes:
         payload["total_students"] = course["total_students"]
     return payload

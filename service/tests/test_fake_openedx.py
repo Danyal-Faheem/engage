@@ -445,7 +445,7 @@ def test_course_metadata_and_catalogue_match_the_adapter_shape() -> None:
     )
     start = datetime.fromisoformat(course["start"])
     end = datetime.fromisoformat(course["end"])
-    assert start < datetime.now(start.tzinfo) < end
+    assert start < timezone.now() < end
 
     catalogue = _call(client, "GET", CATALOGUE_PATH, HTTP_AUTHORIZATION=BEARER).json()
     assert [row["id"] for row in catalogue["results"]] == [COURSE_ID]
