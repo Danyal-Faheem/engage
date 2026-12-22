@@ -363,8 +363,14 @@ def _decide_seat(actor: User, seat_id: int, *, approve: bool) -> str | None:
         .filter(pk=seat_id, outcome=_Outcome.PENDING)
         .first()
     )
-    # Two accounts can have been joined since the first read, and the seat moved with them.
-    if membership is None or seat is None or seat.membership_id != membership.pk:
+    # Two accounts can have been joined since the first read. The membership or the seat has moved
+    # then, and the account locked here is the wrong one. The seat waits for the next decision.
+    if (
+        membership is None
+        or membership.user_id != member.pk
+        or seat is None
+        or seat.membership_id != membership.pk
+    ):
         return None
     seat.outcome = _Outcome.DECLINED
     if approve:

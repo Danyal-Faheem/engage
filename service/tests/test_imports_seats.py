@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.db import connection
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -220,6 +221,27 @@ def test_a_seat_disappears_with_an_erased_person(staff: User, club: Organization
 
     assert decide_seats(staff, [seat.pk], approve=True) == 0
     assert not Membership.objects.filter(role="officer").exists()
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_a_seat_waits_while_its_membership_moves_to_another_account(
+    staff: User, club: Organization, monkeypatch: pytest.MonkeyPatch, approve: bool
+) -> None:
+    """A join can end between the first read and the lock, and then the old account is locked."""
+    seat = _seat(staff)
+    account = User.objects.create_user(display_name="Sara Khan")
+    locked = QuerySet.select_for_update
+
+    def move_first(rows: QuerySet[Any], *args: Any, **kwargs: Any) -> QuerySet[Any]:
+        if rows.model is Organization:
+            Membership.objects.update(user=account)
+        return locked(rows, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", move_first)
+
+    assert decide_seats(staff, [seat.pk], approve=approve) == 0
+    assert _decided(seat) == ("pending", "")
+    assert Membership.objects.get().role == "member"
 
 
 def test_only_campus_staff_decide(staff: User, club: Organization) -> None:
