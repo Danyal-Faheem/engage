@@ -56,7 +56,7 @@ export function importStage(
 }
 
 /** The stage in words. The documentation of imports explains each one. */
-export const STAGE_LABELS: Record<ImportStage, string> = {
+const STAGE_LABELS: Record<ImportStage, string> = {
   reading: "Reading the file",
   mapping: "Waiting for the columns",
   checking: "Checking the rows",
@@ -69,6 +69,38 @@ export const STAGE_LABELS: Record<ImportStage, string> = {
   expired: "Stopped while importing",
   cancelled: "Cancelled",
 };
+
+/** The tone of a finished import, for its colour and icon. */
+export type ResultTone = "success" | "warning" | "danger";
+
+/**
+ * Says how well a finished import went.
+ *
+ * @param counts - Rows by result.
+ * @returns A success only when no row has an error, and `danger` when errors left nothing to write.
+ */
+export function resultTone(counts: ImportBatch["counts"]): ResultTone {
+  if (!counts.error) return "success";
+  return counts.written ? "warning" : "danger";
+}
+
+/** What a finished import is called. */
+const RESULT_LABELS: Record<ResultTone, string> = {
+  success: STAGE_LABELS.applied,
+  warning: "Imported with errors",
+  danger: "Nothing imported",
+};
+
+/**
+ * Names where an import stands.
+ *
+ * @param batch - The import.
+ * @returns For example "Ready to import", or "Imported with errors" once it is done.
+ */
+export function stageLabel(batch: ImportBatch): string {
+  const stage = importStage(batch);
+  return stage === "applied" ? RESULT_LABELS[resultTone(batch.counts)] : STAGE_LABELS[stage];
+}
 
 /**
  * Whether a background job works on an import, so its page has to ask again.

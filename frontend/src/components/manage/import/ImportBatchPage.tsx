@@ -24,6 +24,7 @@ import {
   importStage,
   isImportRunning,
   KIND_INFO,
+  resultTone,
   writtenText,
 } from "../../../lib/imports";
 import { pluralize } from "../../../lib/utils";
@@ -200,7 +201,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
         )}
         <div ref={statusRef} tabIndex={-1} role="status" className="w-fit rounded-control pt-1">
           <span className="sr-only">Status: </span>
-          <ImportStatus stage={stage} className="text-body font-semibold" />
+          <ImportStatus batch={batch} className="text-body font-semibold" />
         </div>
       </header>
 
@@ -479,13 +480,19 @@ const StageBody: React.FC<StageBodyProps> = ({
       );
     }
 
-    case "applied":
+    case "applied": {
+      const tone = resultTone(batch.counts);
+      const result = countsText(batch.counts, true) || "Nothing to import";
       return (
         <>
-          <Alert variant="success" title={countsText(batch.counts, true) || "Nothing to import"}>
+          <Alert
+            variant={tone}
+            title={tone === "danger" ? `Nothing was imported: ${result}` : result}
+          >
             {errors > 0
-              ? `Correct the ${pluralize(errors, "row")} with an error in your file and upload it again. The other rows then say "No change".`
+              ? `Correct the ${pluralize(errors, "row")} with an error in your file and upload it again.`
               : "Go on with the next file, or check the result in the clubs."}
+            {tone === "warning" && ' The other rows then say "No change".'}
           </Alert>
           <div className="flex flex-wrap items-start gap-2">
             <UploadLink label="Upload the next file" variant="outline" />
@@ -495,6 +502,7 @@ const StageBody: React.FC<StageBodyProps> = ({
           {hasRows ? <ImportRowList batch={batch} /> : rowsDeleted}
         </>
       );
+    }
 
     case "read_failed":
       return (

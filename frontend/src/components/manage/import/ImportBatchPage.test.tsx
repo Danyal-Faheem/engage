@@ -22,6 +22,13 @@ const AFTER_STEP: Record<string, Partial<ImportBatch>> = {
   cancel: { status: "cancelled", error_message: "" },
 };
 
+/** An import that is done, with one error. */
+const APPLIED: Partial<ImportBatch> = {
+  status: "applied",
+  counts: { create: 2, error: 1, written: 2 },
+  applied_at: "2026-10-05T11:00:00Z",
+};
+
 function stubApi(): void {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const { pathname, search } = new URL(url, "http://engage.test");
@@ -192,7 +199,7 @@ describe("the steps of an import", () => {
     expect(polls()).toBe(failed);
 
     refusal = null;
-    batch = makeBatch({ status: "applied", applied_at: "2026-10-05T11:00:00Z" });
+    batch = makeBatch(APPLIED);
     await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
     expect(await screen.findByText("2 created, 1 error")).toBeVisible();
     expect(screen.queryByText("This page could not update")).toBeNull();
@@ -261,6 +268,17 @@ describe("the steps of an import", () => {
     expect(dialog).not.toHaveTextContent("Nothing");
   });
 
+  it("calls out errors in the result, also in the status", async () => {
+    const counts = { create: 0, unchanged: 0, error: 20000, written: 0 };
+    open({ status: "applied", counts });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Nothing was imported: 20,000 errors",
+    );
+    expect(screen.getByText("Nothing imported")).toBeVisible();
+    expect(screen.queryByText("Imported")).toBeNull();
+  });
+
   it("offers no import when every row has an error", async () => {
     open({ counts: { create: 0, error: 3 } });
 
@@ -281,7 +299,7 @@ describe("the steps of an import", () => {
   });
 
   it("says that the rows were deleted when an old import is opened", async () => {
-    open({ status: "applied", headers: [], mapping: {} });
+    open({ ...APPLIED, headers: [], mapping: {} });
 
     expect(await screen.findByText("2 created, 1 error")).toBeVisible();
     expect(screen.getByText(/The rows of this import were deleted/)).toBeVisible();
@@ -307,7 +325,7 @@ describe("a colleague who was faster", () => {
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(await screen.findByText(/^This import has already started/)).toBeVisible();
 
-    batch = { ...batch, status: "applied", applied_at: "2026-10-05T11:00:00Z" };
+    batch = { ...batch, ...APPLIED };
     await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
     expect(await screen.findByText("2 created, 1 error")).toBeVisible();
     expect(screen.queryByText(/^This import has already started/)).toBeNull();

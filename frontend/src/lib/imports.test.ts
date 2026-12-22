@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeBatch } from "../test/imports";
 import {
   applyConsequences,
   cancelledHalfway,
@@ -8,8 +9,10 @@ import {
   importStage,
   missingFields,
   repeatedColumns,
+  resultTone,
   rowTitle,
   rowValueText,
+  stageLabel,
   writtenText,
 } from "./imports";
 
@@ -62,6 +65,18 @@ describe("counts in words", () => {
     expect(hasRowsToApply({ create: 0, error: 3 })).toBe(false);
     expect(hasRowsToApply({ unchanged: 1, error: 3 })).toBe(true);
     expect(hasRowsToApply({})).toBe(false);
+  });
+});
+
+describe("the result of an import", () => {
+  it.each([
+    [{ create: 2, written: 2, error: 0 }, "success", "Imported"],
+    [{ unchanged: 5, written: 0 }, "success", "Imported"],
+    [{ create: 2, written: 2, error: 1 }, "warning", "Imported with errors"],
+    [{ unchanged: 1, written: 0, error: 20000 }, "danger", "Nothing imported"],
+  ] as const)("%j is a %s, called %s", (counts, tone, label) => {
+    expect(resultTone(counts)).toBe(tone);
+    expect(stageLabel({ ...makeBatch({ status: "applied" }), counts })).toBe(label);
   });
 });
 

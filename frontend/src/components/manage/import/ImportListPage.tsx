@@ -132,7 +132,7 @@ const BatchRow: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
           timeStyle: "short",
         }),
       ]}
-      status={<ImportStatus stage={stage} />}
+      status={<ImportStatus batch={batch} />}
       footer={counts && <p className="text-small text-muted">{counts}</p>}
     />
   );

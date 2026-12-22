@@ -25,6 +25,8 @@ The page of an import updates by itself. You can leave it and come back.
 | Ready to import | Nothing is imported yet. | Review the rows, then **Apply import**, **Change the columns** or cancel. |
 | Importing | The rows are being written. | Wait. It cannot be cancelled now. |
 | Imported | It is done. | Approve the officers, and upload the next file. |
+| Imported with errors | It is done, but the rows with an error were left out. | Correct them in your file and upload it again. |
+| Nothing imported | Errors left nothing to write. | Correct your file and upload it again. |
 | File not read | The file has a problem, or Engage had one. Nothing was imported. | Upload a corrected file, or **Try again**. |
 | Rows not checked | The check stopped. Nothing was imported, and your columns are kept. | **Check the rows** again. |
 | Stopped while importing | Some rows can be imported already. They stay. | **Import the rest**, or cancel. |
