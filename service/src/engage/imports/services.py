@@ -16,6 +16,7 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -28,8 +29,8 @@ from engage.organizations.services import appoint_officer
 
 from .files import MAX_UPLOAD_BYTES, ImportFileError, sniff_format
 from .kinds import KINDS
-from .models import ImportBatch, ImportedSeat, ImportUpload
-from .people import closed_sign_in, identifies_by_address
+from .models import ImportBatch, ImportedSeat, ImportRow, ImportUpload
+from .people import SEAT_WAITS, closed_sign_in, identifies_by_address
 from .rows import import_fields
 
 IMPORT_PARSE_JOB = "imports.parse"
@@ -38,6 +39,8 @@ IMPORT_APPLY_JOB = "imports.apply"
 
 _Status = ImportBatch.Status
 _Outcome = ImportedSeat.Outcome
+# The results of a row that writes something.
+WRITES = (ImportRow.Action.CREATE, ImportRow.Action.UPDATE)
 # The job that moves a batch on from each working status.
 _JOBS: dict[str, str] = {
     _Status.READING: IMPORT_PARSE_JOB,
@@ -333,6 +336,32 @@ def apply_batch(actor: User, batch: ImportBatch, *, validated_at: datetime | Non
         raise ValidationError(problem)
     locked.applied_by = actor
     return queue_step(locked, _Status.APPLYING)
+
+
+def rows_with_remarks(rows: QuerySet[ImportRow]) -> QuerySet[ImportRow]:
+    """Return the rows that create or update something and have a remark that staff should read.
+
+    Every new officer has the remark that the seat waits, so that one alone does not count.
+
+    Args:
+        rows: The rows to choose from.
+
+    Returns:
+        The rows that ``counts.remarks`` of their batch counts.
+    """
+    return rows.filter(action__in=WRITES).exclude(errors=[]).exclude(errors__0__code=SEAT_WAITS)
+
+
+def waiting_rows(rows: QuerySet[ImportRow]) -> QuerySet[ImportRow]:
+    """Return the rows that an import has still to do.
+
+    Args:
+        rows: The rows to choose from.
+
+    Returns:
+        The rows that are not errors and not applied yet.
+    """
+    return rows.filter(applied_at__isnull=True).exclude(action=ImportRow.Action.ERROR)
 
 
 def import_sources() -> list[dict[str, str]]:

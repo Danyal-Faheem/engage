@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
@@ -20,7 +21,7 @@ from engage.imports.rows import import_fields
 from engage.jobs.services import run_pending_jobs
 from engage.lti.models import LTIRegistration
 from engage.organizations.models import Membership, Organization
-from imports_support import check, run
+from imports_support import apply, check, run
 
 BASE = "/api/v1/imports/"
 CLUBS = b"source_id,Club name,Notes\nc-1,Chess,Old\nc-2,Go,\n"
@@ -289,6 +290,52 @@ def test_rows_come_in_pages_of_fifty_and_by_result(staff: User, api: APIClient) 
     assert errors["results"][0]["errors"] == [
         {"field": "source_id", "code": "repeated", "message": "Row 2 has the same ID."}
     ]
+
+
+def test_staff_can_count_and_list_the_rows_that_need_a_look(
+    staff: User, api: APIClient, provider: LoginProvider
+) -> None:
+    """A second account for somebody is one row in thousands, and it is not an error."""
+    User.objects.create_user(email="sara@example.edu", display_name="Sara Khan")
+    run(staff, "clubs", {"source_id": "c-1", "name": "Chess"})
+    batch = check(
+        staff,
+        "people",
+        PEOPLE,
+        {"source_id": "p-2", "subject": "sub-2", "display_name": "Tom"},
+        {**PEOPLE, "source_id": "p-3", "subject": "sub-3", "email_hint": "sara@example.edu"},
+        {"source_id": "p-4", "subject": "", "display_name": "Nobody"},
+        login_provider=provider,
+    )
+    rows = f"{BASE}{batch.pk}/rows/"
+
+    def listed(query: str) -> list[int]:
+        """Return the numbers of the rows that a filter lists."""
+        return [row["row_number"] for row in api.get(f"{rows}?{query}").json()["results"]]
+
+    assert api.get(f"{BASE}{batch.pk}/").json()["counts"]["remarks"] == 1
+    assert (listed("remarks=true"), listed("waiting=true")) == ([4], [2, 3, 4])
+    assert (listed("remarks=false"), listed("")) == ([2, 3, 4, 5], [2, 3, 4, 5])
+    assert listed("remarks=true&action=update") == []
+    batch.rows.filter(row_number=2).update(applied_at=timezone.now())
+    assert listed("waiting=true") == [3, 4]
+
+    assert apply(staff, batch).counts["remarks"] == 1
+    assert (listed("remarks=true"), listed("waiting=true")) == ([4], [])
+
+    # A seat that waits is news about every officer. A seat that is not given is not.
+    officer = {"club_source_id": "c-1", "role": "officer"}
+    left = {"joined_on": "2023-09-01", "left_on": "2024-05-01"}
+    officers = run(
+        staff,
+        "memberships",
+        {**officer, "person_source_id": "p-2"},
+        {**officer, "person_source_id": "p-3", **left},
+    )
+    assert (officers.counts["create"], officers.counts["remarks"]) == (2, 1)
+    # No row is written the second time, so there is nothing to look at.
+    changed = {**officer, "person_source_id": "p-2", "officer_title": "Chair"}
+    assert run(staff, "memberships", changed).counts["remarks"] == 0
 
 
 def test_the_error_file_is_safe_to_open_in_a_spreadsheet(staff: User, api: APIClient) -> None:

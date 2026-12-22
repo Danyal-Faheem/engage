@@ -4519,7 +4519,8 @@ export interface components {
      *     field, also in the suggestion for the next file of the same system. ``counts`` says what is
      *     expected once the rows are checked, and what happened once they are applied.
      *     ``counts.written`` is how many rows the import has created or updated so far, also when it
-     *     failed or was cancelled after that. Before the first check ``counts`` is empty.
+     *     failed or was cancelled after that. ``counts.remarks`` is how many rows that create or update
+     *     something have a remark that staff should read. Before the first check ``counts`` is empty.
      */
     ImportBatch: {
       /** Format: uuid */
@@ -7740,6 +7741,10 @@ export interface operations {
         action?: "create" | "error" | "skip" | "unchanged" | "update";
         /** @description A page number within the paginated result set. */
         page?: number;
+        /** @description Only the rows that ``counts.remarks`` counts. */
+        remarks?: boolean;
+        /** @description Only rows that are not errors and not applied yet. */
+        waiting?: boolean;
       };
       header?: never;
       path: {

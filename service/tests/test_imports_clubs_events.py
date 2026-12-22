@@ -145,6 +145,7 @@ def test_the_same_file_again_changes_nothing(staff: User) -> None:
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "remarks": 0,
         "written": 0,
     }
     assert list(Organization.objects.order_by("pk").values()) == before

@@ -47,6 +47,8 @@ _SEAT = (
     "This person has another officer title or term in Engage, and the file does not change it. "
     "Change it in Engage if the file is right."
 )
+# The code of the remark about every new officer. It is never beside another one.
+SEAT_WAITS = "seat_waits"
 # A check-in further from its event than this is probably a wrong date.
 _CLOSE_TO_EVENT = timedelta(days=1)
 
@@ -456,7 +458,7 @@ def _new_member_outcome(values: Mapping[str, Any]) -> Outcome:
             if "left_on" in values
             else error(
                 "role",
-                "seat_waits",
+                SEAT_WAITS,
                 "This person joins as a member. The officer role waits for staff to approve it.",
             )
         )

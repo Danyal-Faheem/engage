@@ -72,8 +72,9 @@ class ImportBatch(models.Model):
     headers = models.JSONField(default=list, blank=True)
     # Column name to field. The field is empty for a column that staff left out.
     mapping = models.JSONField(default=dict, blank=True)
-    # Rows by action, the officer seats among them, and ``written``: how many rows the import has
-    # created or updated so far. That stays when it fails or is cancelled.
+    # Rows by action, and among them the officer seats and the rows with a remark. ``written`` is
+    # how many rows the import has created or updated so far. That stays when it fails or is
+    # cancelled.
     counts = models.JSONField(default=dict, blank=True)
     # Written for staff. It never repeats a value from the file.
     error_message = models.CharField(max_length=500, blank=True)

@@ -111,6 +111,7 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "remarks": 0,
         "written": 0,
     }
     assert not Organization.objects.exists()
@@ -590,6 +591,7 @@ def test_a_row_that_cannot_be_written_does_not_stop_the_others(
         "skip": 0,
         "error": 1,
         "officer_pending": 0,
+        "remarks": 0,
         "written": 2,
     }
     failed = batch.rows.get(action="error")
@@ -648,6 +650,7 @@ def test_two_apply_jobs_at_once_create_each_club_once(
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "remarks": 0,
         "written": 40,
     }
     assert Organization.objects.count() == 40

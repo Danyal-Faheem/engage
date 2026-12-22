@@ -163,7 +163,9 @@ from engage.imports.services import (
     import_sources,
     is_import_staff,
     read_again,
+    rows_with_remarks,
     set_mapping,
+    waiting_rows,
 )
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
@@ -5686,7 +5688,21 @@ class ImportBatchViewSet(
                 location=OpenApiParameter.QUERY,
                 required=False,
                 description="Only rows with this result.",
-            )
+            ),
+            OpenApiParameter(
+                name="remarks",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only the rows that ``counts.remarks`` counts.",
+            ),
+            OpenApiParameter(
+                name="waiting",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only rows that are not errors and not applied yet.",
+            ),
         ],
         responses=ImportRowSerializer(many=True),
     )
@@ -5705,6 +5721,10 @@ class ImportBatchViewSet(
         wanted = request.query_params.get("action")
         if wanted:
             rows = rows.filter(action=wanted)
+        if _flag_param(request.query_params, "remarks"):
+            rows = rows_with_remarks(rows)
+        if _flag_param(request.query_params, "waiting"):
+            rows = waiting_rows(rows)
         page = self.paginate_queryset(rows)
         return self.get_paginated_response(ImportRowSerializer(page, many=True).data)
 

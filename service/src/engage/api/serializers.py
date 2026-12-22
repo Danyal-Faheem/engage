@@ -2942,7 +2942,8 @@ class ImportBatchSerializer(serializers.ModelSerializer):
     field, also in the suggestion for the next file of the same system. ``counts`` says what is
     expected once the rows are checked, and what happened once they are applied.
     ``counts.written`` is how many rows the import has created or updated so far, also when it
-    failed or was cancelled after that. Before the first check ``counts`` is empty.
+    failed or was cancelled after that. ``counts.remarks`` is how many rows that create or update
+    something have a remark that staff should read. Before the first check ``counts`` is empty.
     """
 
     mapping = serializers.DictField(child=serializers.CharField(), read_only=True)

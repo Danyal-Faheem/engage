@@ -393,7 +393,7 @@ def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> 
     )
 
     assert outcome(batch) == ("create", [("role", "no_seat")])
-    assert seen(batch) == {"create": 1}
+    assert seen(batch) == {"create": 1, "remarks": 1}
     assert Membership.objects.get().state == "left"
     assert not ImportedSeat.objects.exists()
 
