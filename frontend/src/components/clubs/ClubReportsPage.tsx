@@ -126,6 +126,7 @@ export const ClubReportsPage: React.FC = () => {
   const canView = Boolean(user?.is_staff || org?.is_officer || org?.can_manage);
   const report = useOrganizationReport(canView ? org?.id : null, range);
   const data = report.data;
+  const peopleNow = data?.series.at(-1)?.active_members ?? null;
 
   if (organization.isLoading) {
     return <Skeleton className="mx-auto my-6 h-96 w-full max-w-[960px] rounded-card" />;
@@ -224,7 +225,12 @@ export const ClubReportsPage: React.FC = () => {
             <StatTile label="No-show rate" value={formatRate(data.totals.no_show_rate)} />
             <StatTile
               label={words.now}
-              value={formatCount(data.series.at(-1)?.active_members ?? null)}
+              value={formatCount(peopleNow)}
+              note={
+                peopleNow !== null && data.data_through
+                  ? `Counted to ${formatDay(data.data_through)}`
+                  : undefined
+              }
             />
           </dl>
 

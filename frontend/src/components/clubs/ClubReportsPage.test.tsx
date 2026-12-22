@@ -126,6 +126,23 @@ describe("ClubReportsPage", () => {
     expect(document.body).not.toHaveTextContent(/learners|club/i);
   });
 
+  it("dates the count of people, because today's joiners are not in it yet", async () => {
+    stubApi(SPACE);
+    openReport(SPACE);
+
+    expect(await screen.findByText("Counted to 5 Oct 2026")).toBeInTheDocument();
+  });
+
+  it("gives the count of people no date while the last day has no figures", async () => {
+    const day = REPORT.series[0] as OrganizationReport["series"][number];
+    const waiting = { ...day, start: "2026-10-06", available: false, active_members: null };
+    stubApi(SPACE, { end: "2026-10-06", days_missing: 1, series: [day, waiting] });
+    openReport(SPACE);
+
+    expect(await screen.findByText("1 day in this range have no figures yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/Counted to/)).not.toBeInTheDocument();
+  });
+
   it("explains who can see a course space's report to someone who cannot", async () => {
     stubApi({ ...SPACE, can_manage: false });
     openReport(SPACE);
