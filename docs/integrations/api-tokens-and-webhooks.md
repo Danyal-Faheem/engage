@@ -53,6 +53,8 @@ Payload:
 
 Event deliveries carry `id`, `organization_id`, `title`, `status`, `audience`, `starts_at` and `ends_at`. Registration, attendance and membership deliveries carry ids and status fields only, and never a name or an email. Look up a person through the signed-in API if you need their details.
 
+**`user_id` identifies a member.** It is the same in every delivery about that person, and Engage's club roster API returns it next to the person's name. A receiver can therefore build up a record of the public clubs someone joins and the campus events they sign up for and attend. Treat registration, attendance and membership deliveries as personal data, and add only endpoints for systems that campus staff have approved to hold it. Erasing an account in Engage sends no webhook, so a receiver has to delete its own copy.
+
 Not announced in v1: waitlist promotions and seat offers, bulk publishing or cancelling of repeating-event dates, registrations cancelled as a side effect of an event's cancellation or an account erasure (the `event.cancelled` delivery covers the event), memberships created by a bulk space sync, and memberships that account erasure ends (set to "left", or an officer seat cleared).
 
 ## Verifying a signature
