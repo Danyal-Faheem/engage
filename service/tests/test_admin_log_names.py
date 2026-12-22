@@ -200,6 +200,10 @@ def test_the_migration_clears_old_entries_and_leaves_other_records_alone(
         old_entry("lti", "pendinglaunch", gone, "Pending launch for LMS (77)", DELETION).pk: (
             f"pending launch {gone}"
         ),
+        # This text used to hold the rating that the student gave.
+        old_entry("feedback", "eventfeedback", gone, "Feedback 1 for event 77", DELETION).pk: (
+            f"event feedback {gone}"
+        ),
         # A club that carries the same name is not about the person.
         old_entry("organizations", "organization", gone, f"{NAME} Fan Club", CHANGE).pk: (
             f"{NAME} Fan Club"

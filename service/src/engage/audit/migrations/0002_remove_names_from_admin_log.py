@@ -2,8 +2,8 @@
 
 The admin log copies the text of each record that staff add, change or delete. For some models that
 text holds a person's name, email, LMS username or LMS subject, and erasing the account left it in
-the log. New entries name these records by type and id. This migration gives the old entries the
-same text.
+the log. For event feedback it held the rating. New entries name these records by type and id. This
+migration gives the old entries the same text.
 
 Every entry for these models is rewritten, for live people too, so a later erasure leaves nothing
 behind. Only the type and id that each entry already has are used. That also covers records that
@@ -28,6 +28,7 @@ MODELS = (
     ("events", "attendance", "attendance"),
     ("events", "eventinterest", "event interest"),
     ("events", "registrationanswer", "registration answer"),
+    ("feedback", "eventfeedback", "event feedback"),
     ("identity", "provideraccount", "provider account"),
     ("lti", "pendinglaunch", "pending launch"),
 )

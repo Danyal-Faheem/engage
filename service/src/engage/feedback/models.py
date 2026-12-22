@@ -51,5 +51,5 @@ class EventFeedback(models.Model):
         ]
 
     def __str__(self) -> str:
-        """Return the event and rating without the person or the comment."""
-        return f"Feedback {self.rating} for event {self.event_id}"
+        """Return the event only, without the person, the rating or the comment."""
+        return f"Feedback for event {self.event_id}"

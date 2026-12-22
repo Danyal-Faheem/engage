@@ -5,11 +5,13 @@ from __future__ import annotations
 from django.contrib import admin
 from django.http import HttpRequest
 
+from engage.admin_log import NamelessLogAdminMixin
+
 from .models import EventFeedback
 
 
 @admin.register(EventFeedback)
-class EventFeedbackAdmin(admin.ModelAdmin):
+class EventFeedbackAdmin(NamelessLogAdminMixin):
     """Read-only admin view of feedback rows, with delete allowed to remove abusive comments."""
 
     list_display = ("event", "rating", "created_at")
