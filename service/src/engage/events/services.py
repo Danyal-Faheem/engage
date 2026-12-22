@@ -1082,6 +1082,58 @@ def create_event(
     return event
 
 
+def lock_shared_events(user: User, joined: User) -> list[Event]:
+    """Lock the events that two accounts are both registered for, before any club row.
+
+    Args:
+        user: The account that stays when the two are joined.
+        joined: The launch-only account that goes.
+
+    Returns:
+        The locked events, in primary key order.
+    """
+    return list(
+        Event.objects.select_for_update()
+        .filter(
+            pk__in=Registration.objects.filter(user=user).values("event_id"),
+        )
+        .filter(pk__in=Registration.objects.filter(user=joined).values("event_id"))
+        .order_by("pk")
+    )
+
+
+def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> None:
+    """Give every registration of a launch-only account to the account it is joined to.
+
+    An import can register both accounts for one past event. The registration of the account that
+    stays is kept, and it takes the attendance of the other one when it has none.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+        shared: The locked events both accounts are registered for. All of them are imported.
+    """
+    registrations = {
+        (registration.user_id, registration.event_id): registration
+        for registration in Registration.objects.select_for_update(of=("self",))
+        .select_related("attendance")
+        .filter(event__in=shared, user__in=(user, joined))
+        .order_by("pk")
+    }
+    for event in shared:
+        own = registrations[user.pk, event.pk]
+        other = registrations[joined.pk, event.pk]
+        attendance = getattr(other, "attendance", None)
+        if attendance is not None and hasattr(own, "attendance"):
+            attendance.delete()
+        elif attendance is not None:
+            attendance.registration = own
+            attendance.save(update_fields=["registration", "updated_at"])
+        # An attendance protects its registration, so this comes after it.
+        other.delete()
+    Registration.objects.filter(user=joined).update(user=user)
+
+
 @transaction.atomic
 def import_past_event(
     actor: User, organization: Organization, event: Event | None, fields: Mapping[str, Any]

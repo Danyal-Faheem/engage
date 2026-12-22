@@ -1,0 +1,753 @@
+"""Tests for joining a launch-only account to the account that signed in, when both have history."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from django.db import connection
+from django.db.models import QuerySet
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.accounts.privacy import erase_user
+from engage.audit.models import AuditEvent
+from engage.connectors.models import Connector, Course, ExternalUser, SyncJob
+from engage.connectors.services import sync_course
+from engage.events.models import Attendance, Event, RecordSource, Registration
+from engage.identity.adapters.base import Profile
+from engage.identity.models import LoginProvider
+from engage.identity.services import (
+    IdentityConflictError,
+    attach_lti_identity,
+    resolve_provider_user,
+)
+from engage.imports.models import ImportedSeat
+from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, PendingLaunch
+from engage.organizations.models import Membership, OfficerTermRecord, Organization
+from engage.organizations.services import (
+    _merge_club_memberships,
+    _merge_space_memberships,
+    appoint_officer,
+    leave_membership,
+    remove_member,
+)
+from moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
+
+ISSUER = "https://moodle.example.edu"
+SUBJECT = "4"
+
+State = Membership.State
+Origin = Membership.Origin
+Role = Membership.Role
+
+pytestmark = pytest.mark.django_db
+needs_row_locks = pytest.mark.skipif(connection.vendor != "postgresql", reason="needs row locks")
+
+
+@dataclass
+class Campus:
+    """A Moodle course, its sign-in provider and its LTI registration."""
+
+    registration: LTIRegistration
+    provider: LoginProvider
+    connector: Connector
+    course: Course
+    site: FakeMoodle
+    staff: User
+
+    def launch(self, subject: str = SUBJECT) -> PendingLaunch:
+        return PendingLaunch.objects.create(
+            token_hash=uuid.uuid4().hex,
+            correlation_hash=uuid.uuid4().hex,
+            registration=self.registration,
+            deployment=self.registration.deployments.get(),
+            subject=subject,
+            resource_link_id="link",
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+
+    def launch_only_account(self, subject: str = SUBJECT, **fields: Any) -> User:
+        user = User.objects.create_user(display_name="Launched", **fields)
+        LTIIdentity.objects.create(registration=self.registration, subject=subject, user=user)
+        return user
+
+    def sign_in(self, subject: str = SUBJECT) -> User:
+        return resolve_provider_user(
+            self.provider,
+            Profile(
+                external_user_id=subject,
+                username=f"user{subject}",
+                email=f"user{subject}@example.edu",
+                name=f"User {subject}",
+            ),
+        )
+
+    def sync(self) -> None:
+        job = SyncJob.objects.create(
+            connector=self.connector,
+            course=self.course,
+            reason=SyncJob.Reason.MANUAL,
+            status=SyncJob.Status.RUNNING,
+            claimed_at=timezone.now(),
+        )
+        result = sync_course(job)
+        assert result.status == "succeeded", result
+        self.course.refresh_from_db()
+
+    def space(self) -> Organization:
+        self.course.refresh_from_db()
+        assert self.course.space is not None
+        return self.course.space
+
+
+@pytest.fixture
+def campus(monkeypatch: pytest.MonkeyPatch) -> Campus:
+    monkeypatch.setenv("TEST_MOODLE_WS_TOKEN", TOKEN)
+    registration = LTIRegistration.objects.create(
+        issuer=ISSUER,
+        client_id="lti",
+        auth_login_url=f"{ISSUER}/mod/lti/auth.php",
+        auth_token_url=f"{ISSUER}/mod/lti/token.php",
+        platform_jwks_url=f"{ISSUER}/mod/lti/certs.php",
+    )
+    LTIDeployment.objects.create(registration=registration, deployment_id="1")
+    provider = LoginProvider.objects.create(
+        kind="moodle",
+        name="Moodle",
+        base_url=ISSUER,
+        client_id="c",
+        client_secret_env="TEST_MOODLE_SECRET",
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.MOODLE,
+        name="Moodle",
+        registration=registration,
+        login_provider=provider,
+        base_url=ISSUER,
+        client_secret_env="TEST_MOODLE_WS_TOKEN",
+    )
+    site = FakeMoodle()
+    site.rosters["2"] = [teacher(3), student(4)]
+    monkeypatch.setattr(
+        "engage.connectors.services.get_adapter", lambda conn: make_adapter(connector, site)
+    )
+    return Campus(
+        registration=registration,
+        provider=provider,
+        connector=connector,
+        course=Course.objects.create(connector=connector, external_id="2", tracked=True),
+        site=site,
+        staff=User.objects.create_user(email="staff@example.edu", is_staff=True),
+    )
+
+
+def _club(name: str = "Chess", **fields: Any) -> Organization:
+    return Organization.objects.create(slug=name.lower(), name=name, **fields)
+
+
+def _member(user: User, club: Organization, origin: str = Origin.MANUAL, **fields: Any) -> Any:
+    values: dict[str, Any] = {"state": State.ACTIVE, "decision_at": timezone.now()}
+    return Membership.objects.create(
+        user=user, organization=club, origin=origin, **{**values, **fields}
+    )
+
+
+def _past_event(club: Organization, source: str = RecordSource.IMPORTED) -> Event:
+    now = timezone.now()
+    return Event.objects.create(
+        organization=club,
+        title="Film night",
+        creator=User.objects.get(is_staff=True),
+        status=Event.Status.PUBLISHED,
+        starts_at=now - timedelta(days=9, hours=2),
+        ends_at=now - timedelta(days=9),
+        source=source,
+    )
+
+
+# --- What two rows become -------------------------------------------------------------------------
+
+
+def _row(description: str) -> Membership:
+    """Read ``"imported active officer"`` as an unsaved membership."""
+    origin, state, *rest = description.split()
+    return Membership(
+        origin=origin,
+        state=state,
+        role=Role.OFFICER if "officer" in rest else Role.MEMBER,
+        removed_by_id=uuid.uuid4() if "by-officer" in rest else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "expected"),
+    [
+        # A file never removes anyone, so a person did, whichever row says so.
+        ("manual active", "imported removed", ("other", "removed", None)),
+        ("imported removed", "manual active", ("own", "removed", None)),
+        ("imported active officer", "manual removed", ("other", "removed", None)),
+        # Someone left or was turned down, and a file still lists them as a member.
+        ("manual left", "imported active", ("own", "left", None)),
+        ("imported active", "manual declined", ("other", "declined", None)),
+        # Staff approved the imported officer, so the club has them.
+        ("manual left", "imported active officer", ("other", "active", "other")),
+        # An imported "left" says nothing about today.
+        ("manual active", "imported left", ("own", "active", None)),
+        ("imported left", "manual active", ("other", "active", None)),
+        ("imported left", "manual pending", ("own", "left", None)),
+        ("imported left", "imported active", ("other", "active", None)),
+        # Both are members. A seat on either row is kept, and the own one wins.
+        ("imported active", "imported active", ("own", "active", None)),
+        ("manual active", "imported active officer", ("own", "active", "other")),
+        ("imported active officer", "imported active officer", ("own", "active", "own")),
+        # No import explains it, so they may be two people.
+        ("manual active", "manual active", None),
+        ("manual left", "manual removed", None),
+    ],
+)
+def test_what_two_club_memberships_become(own: str, other: str, expected: Any) -> None:
+    rows = {"own": _row(own), "other": _row(other), None: None}
+    result = _merge_club_memberships(rows["own"], rows["other"])
+    if expected is None:
+        assert result is None
+        return
+    assert result is not None
+    source, state, seat = expected
+    assert result.source is rows[source]
+    assert (result.state, result.seat) == (state, rows[seat])
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "left", "expected"),
+    [
+        # 1. Nobody has decided about one of the rows yet, or somebody said no.
+        ("manual pending", "sync active", "", None),
+        ("sync active", "manual declined", "", None),
+        # 2. A person removed the member. A sync writes the same state, and that is no decision.
+        ("sync active", "manual removed", "", ("other", "removed", None)),
+        ("sync active", "sync removed by-officer", "", ("other", "removed", None)),
+        ("manual removed", "manual active officer", "", ("own", "removed", None)),
+        ("sync active", "sync removed", "", ("own", "active", None)),
+        # A restored row still names who removed it.
+        ("sync active by-officer", "sync removed", "", ("own", "active", None)),
+        # 3. The person left, also when a sync has turned that into a removal.
+        ("sync active", "sync left", "", ("other", "left", None)),
+        ("sync active", "sync removed", "other", ("other", "left", None)),
+        ("sync removed", "manual active officer", "own", ("own", "left", None)),
+        # 4. Staff decided that this person is in the space, with this role.
+        ("sync active officer", "manual active", "", ("other", "active", None)),
+        ("sync active", "manual active officer", "", ("other", "active", "other")),
+        # 5. The roster decides, and the launch-only account's role is not taken over.
+        ("sync active officer", "sync active", "", ("own", "active", "own")),
+        ("sync active", "sync active officer", "", ("own", "active", None)),
+        ("sync removed", "sync active officer", "", ("other", "active", None)),
+        # 6. Neither is on the roster. The next sync may bring the member back.
+        ("sync removed", "sync removed", "", ("own", "removed", None)),
+    ],
+)
+def test_what_two_course_space_memberships_become(
+    own: str, other: str, left: str, expected: Any
+) -> None:
+    rows = {"own": _row(own), "other": _row(other), None: None}
+    result = _merge_space_memberships(
+        rows["own"], rows["other"], left_by_choice={rows[left].pk} if left else set()
+    )
+    if expected is None:
+        assert result is None
+        return
+    assert result is not None
+    source, state, seat = expected
+    assert result.source is rows[source]
+    assert (result.state, result.seat) == (state, rows[seat])
+
+
+# --- Clubs and imported events --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "joins"),
+    [
+        (Origin.MANUAL, Origin.IMPORTED, True),
+        (Origin.IMPORTED, Origin.MANUAL, True),
+        (Origin.IMPORTED, Origin.IMPORTED, True),
+        (Origin.MANUAL, Origin.MANUAL, False),
+    ],
+)
+def test_accounts_that_share_a_club_join_only_when_an_import_explains_it(
+    campus: Campus, own: str, other: str, joins: bool
+) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club, second = _club(), _club("Film")
+    kept = _member(user, club, own)
+    lost = _member(launched, club, other)
+    _member(launched, second)
+
+    if not joins:
+        with pytest.raises(IdentityConflictError, match="Conflicting organization memberships"):
+            attach_lti_identity(campus.launch(), user)
+        launched.refresh_from_db()
+        assert launched.is_active
+        assert Membership.objects.filter(user=launched).count() == 2
+        assert LTIIdentity.objects.get().user == launched
+        return
+
+    attach_lti_identity(campus.launch(), user)
+
+    assert set(Membership.objects.values_list("user_id", "organization_id")) == {
+        (user.pk, club.pk),
+        (user.pk, second.pk),
+    }
+    assert Membership.objects.get(organization=club).pk == kept.pk
+    launched.refresh_from_db()
+    assert not launched.is_active
+    event = AuditEvent.objects.get(action="membership.merged")
+    assert event.organization_id == club.pk
+    assert event.changes["membership_id"] == str(kept.pk)
+    assert event.changes["merged_membership_id"] == str(lost.pk)
+    assert user.display_name not in str(event.changes)
+
+
+def test_an_imported_person_who_signs_in_and_then_launches_keeps_one_account(
+    campus: Campus,
+) -> None:
+    """The way an import made this common: imported by LMS id, then signed in, joined, launched."""
+    club = _club()
+    imported = campus.launch_only_account(unclaimed_since=timezone.now())
+    _member(imported, club, Origin.IMPORTED)
+    event = _past_event(club)
+    attendance = Attendance.objects.create(
+        registration=Registration.objects.create(event=event, user=imported),
+        source=RecordSource.IMPORTED,
+        checked_in_at=event.starts_at,
+    )
+    user = campus.sign_in()
+    _member(user, club)
+
+    assert attach_lti_identity(campus.launch(), user) == user
+    assert attach_lti_identity(campus.launch(), user) == user
+
+    assert Membership.objects.get().user == user
+    attendance.refresh_from_db()
+    assert attendance.registration.user == user
+    imported.refresh_from_db()
+    assert (imported.is_active, imported.unclaimed_since) == (False, None)
+
+
+def test_a_removed_member_stays_removed_with_who_removed_them(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    _member(user, club, Origin.IMPORTED)
+    row = _member(launched, club)
+    remove_member(campus.staff, row)
+    row.refresh_from_db()
+
+    attach_lti_identity(campus.launch(), user)
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.state, kept.origin) == (user, State.REMOVED, Origin.MANUAL)
+    assert (kept.removed_by, kept.removed_at) == (campus.staff, row.removed_at)
+    assert kept.updated_at == row.updated_at
+
+
+def test_a_seat_moves_to_the_row_that_stays(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    row = _member(launched, club, Origin.IMPORTED)
+    appoint_officer(campus.staff, row, title="Treasurer")
+    _member(user, club)
+
+    attach_lti_identity(campus.launch(), user)
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.role, kept.officer_title) == (user, Role.OFFICER, "Treasurer")
+    assert kept.starts_on == timezone.localdate()
+    assert kept.origin == Origin.MANUAL
+    # The seat did not end, so nothing is added to the officer history.
+    assert not OfficerTermRecord.objects.exists()
+
+
+def test_a_seat_that_ends_with_the_join_is_kept_in_the_history(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    row = _member(launched, club, Origin.IMPORTED)
+    appoint_officer(campus.staff, row, title="Treasurer")
+    remove_member(campus.staff, _member(user, club))
+
+    attach_lti_identity(campus.launch(), user)
+
+    kept = Membership.objects.get()
+    assert (kept.state, kept.role, kept.officer_title) == (State.REMOVED, Role.MEMBER, "")
+    past = OfficerTermRecord.objects.get()
+    assert (past.user, past.title) == (user, "Treasurer")
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "kept"),
+    [
+        (None, "pending", "other"),
+        ("pending", None, "own"),
+        ("pending", "pending", "own"),
+        ("declined", "pending", "other"),
+        ("pending", "declined", "own"),
+        ("appointed", "declined", "own"),
+    ],
+)
+def test_a_seat_that_waits_for_staff_survives_the_join(
+    campus: Campus, own: str | None, other: str | None, kept: str
+) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    rows = {
+        "own": _member(user, club, Origin.IMPORTED),
+        "other": _member(launched, club, Origin.IMPORTED),
+    }
+    for name, outcome in (("own", own), ("other", other)):
+        if outcome is not None:
+            ImportedSeat.objects.create(membership=rows[name], officer_title=name, outcome=outcome)
+
+    attach_lti_identity(campus.launch(), user)
+
+    seat = ImportedSeat.objects.get()
+    assert (seat.officer_title, seat.membership_id) == (kept, rows["own"].pk)
+
+
+@pytest.mark.parametrize("own_attended", [False, True])
+def test_an_imported_attendance_moves_unless_there_is_one(
+    campus: Campus, own_attended: bool
+) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    event = _past_event(_club())
+    own = Registration.objects.create(event=event, user=user)
+    other = Registration.objects.create(event=event, user=launched)
+    moved = Attendance.objects.create(
+        registration=other, source=RecordSource.IMPORTED, checked_in_at=event.starts_at
+    )
+    if own_attended:
+        moved_away = moved
+        moved = Attendance.objects.create(
+            registration=own, source=RecordSource.IMPORTED, checked_in_at=event.starts_at
+        )
+        assert moved_away.pk != moved.pk
+
+    attach_lti_identity(campus.launch(), user)
+
+    assert Registration.objects.get().pk == own.pk
+    assert Attendance.objects.get().pk == moved.pk
+    assert Attendance.objects.get().registration_id == own.pk
+
+
+def test_accounts_that_share_an_event_from_engage_are_refused(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    _member(user, club, Origin.IMPORTED)
+    _member(launched, club, Origin.IMPORTED)
+    for event in (_past_event(club), _past_event(club, RecordSource.ENGAGE)):
+        for account in (user, launched):
+            Registration.objects.create(event=event, user=account)
+
+    with pytest.raises(IdentityConflictError, match="Conflicting event registrations"):
+        attach_lti_identity(campus.launch(), user)
+
+    launched.refresh_from_db()
+    assert launched.is_active
+    assert Membership.objects.count() == 2
+    assert Registration.objects.count() == 4
+
+
+# --- Course spaces --------------------------------------------------------------------------------
+
+
+def _launched_then_signed_in(campus: Campus) -> tuple[User, User]:
+    """Launch first, sync, sign in at Engage directly, sync again. Today's later launches fail."""
+    launched = campus.launch_only_account()
+    campus.sync()
+    assert Membership.objects.get(user=launched).state == State.ACTIVE
+    user = campus.sign_in()
+    campus.sync()
+    assert Membership.objects.get(user=launched).state == State.REMOVED
+    assert Membership.objects.get(user=user).state == State.ACTIVE
+    SyncJob.objects.all().delete()
+    return launched, user
+
+
+def test_launch_sign_in_sync_and_launch_again_ends_in_one_account(campus: Campus) -> None:
+    launched, user = _launched_then_signed_in(campus)
+
+    attach_lti_identity(campus.launch(), user)
+
+    row = Membership.objects.get(organization=campus.space())
+    assert (row.user, row.state, row.role, row.origin) == (
+        user,
+        State.ACTIVE,
+        Role.MEMBER,
+        Origin.SYNC,
+    )
+    launched.refresh_from_db()
+    assert not launched.is_active
+    queued = SyncJob.objects.filter(status=SyncJob.Status.QUEUED)
+    assert set(queued.values_list("course", "reason")) == {
+        (campus.course.pk, SyncJob.Reason.LAUNCH)
+    }
+    # The next sync agrees with the result.
+    campus.sync()
+    assert Membership.objects.get(organization=campus.space()).state == State.ACTIVE
+
+
+def test_a_removal_by_staff_survives_the_join_and_the_next_sync(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    campus.sync()
+    remove_member(campus.staff, Membership.objects.get(user=launched))
+    user = campus.sign_in()
+    campus.sync()
+    assert Membership.objects.get(user=user).state == State.ACTIVE
+
+    attach_lti_identity(campus.launch(), user)
+    campus.sync()
+
+    row = Membership.objects.get(organization=campus.space())
+    assert (row.user, row.state, row.origin) == (user, State.REMOVED, Origin.MANUAL)
+    assert row.removed_by == campus.staff
+
+
+def test_a_chosen_leave_survives_the_join_and_the_next_sync(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    campus.sync()
+    leave_membership(launched, Membership.objects.get(user=launched))
+    user = campus.sign_in()
+    campus.sync()
+    # The sync has turned the leave into a removal.
+    assert Membership.objects.get(user=launched).state == State.REMOVED
+
+    attach_lti_identity(campus.launch(), user)
+    campus.sync()
+
+    row = Membership.objects.get(organization=campus.space())
+    assert (row.user, row.state) == (user, State.LEFT)
+
+
+def test_a_leave_from_before_a_restore_does_not_count(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    campus.sync()
+    row = Membership.objects.get(user=launched)
+    leave_membership(launched, row)
+    # The learner drops the course and enrols again, so the sync restores the row.
+    campus.site.rosters["2"] = [teacher(3)]
+    campus.sync()
+    campus.site.rosters["2"] = [teacher(3), student(4)]
+    campus.sync()
+    row.refresh_from_db()
+    assert (row.state, row.restored_at is not None) == (State.ACTIVE, True)
+    user = campus.sign_in()
+    campus.sync()
+
+    attach_lti_identity(campus.launch(), user)
+
+    assert Membership.objects.get(organization=campus.space()).state == State.ACTIVE
+
+
+def test_a_seat_that_staff_gave_in_a_course_space_is_copied_whole(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    campus.sync()
+    appoint_officer(campus.staff, Membership.objects.get(user=launched), title="Helper")
+    user = campus.sign_in()
+    campus.sync()
+
+    attach_lti_identity(campus.launch(), user)
+    campus.sync()
+
+    row = Membership.objects.get(organization=campus.space())
+    assert (row.user, row.role, row.officer_title) == (user, Role.OFFICER, "Helper")
+    assert row.origin == Origin.MANUAL
+
+
+def test_teaching_rights_of_the_launch_only_account_are_not_taken_over(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    campus.sync()
+    space = campus.space()
+    Membership.objects.filter(user=user).update(state=State.REMOVED)
+    _member(launched, space, Origin.SYNC, role=Role.OFFICER)
+
+    attach_lti_identity(campus.launch(), user)
+
+    row = Membership.objects.get(organization=space)
+    assert (row.user, row.state, row.role) == (user, State.ACTIVE, Role.MEMBER)
+
+
+@pytest.mark.parametrize("imported", [False, True])
+def test_two_classmates_on_one_browser_are_refused(campus: Campus, imported: bool) -> None:
+    """A signs in, B's launch opens on the same browser, and their LMS lists both."""
+    campus.site.rosters["2"] = [teacher(3), student(4), student(5)]
+    classmate = campus.launch_only_account(
+        "5", unclaimed_since=timezone.now() if imported else None
+    )
+    user = campus.sign_in("4")
+    campus.sync()
+    # An imported person who has never signed in is not linked to the roster yet.
+    linked = ExternalUser.objects.get(external_user_id="5").user
+    assert linked == (None if imported else classmate)
+    club = _club()
+    _member(user, club, Origin.IMPORTED)
+    _member(classmate, club, Origin.IMPORTED)
+    before = set(Membership.objects.values_list("pk", "user_id", "state"))
+
+    with pytest.raises(IdentityConflictError, match="Conflicting organization memberships"):
+        attach_lti_identity(campus.launch("5"), user)
+
+    assert set(Membership.objects.values_list("pk", "user_id", "state")) == before
+    assert ExternalUser.objects.get(external_user_id="5").user == linked
+    classmate.refresh_from_db()
+    assert classmate.is_active
+
+
+def test_a_shared_event_refuses_a_shared_course_space(campus: Campus) -> None:
+    launched, user = _launched_then_signed_in(campus)
+    event = _past_event(_club())
+    for account in (user, launched):
+        Registration.objects.create(event=event, user=account)
+
+    with pytest.raises(IdentityConflictError):
+        attach_lti_identity(campus.launch(), user)
+    assert Registration.objects.count() == 2
+
+
+def test_an_account_erased_in_the_meantime_takes_nothing_over(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    _member(launched, _club())
+    user = campus.sign_in()
+    stale = User.objects.get(pk=user.pk)
+    erase_user(user)
+
+    with pytest.raises(IdentityConflictError, match="Open the link again"):
+        attach_lti_identity(campus.launch(), stale)
+    assert Membership.objects.get().user == launched
+
+
+def test_a_join_locks_rows_in_the_documented_order(
+    campus: Campus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Erasures, syncs, approvals of a registration and club writes use the same order."""
+    launched = campus.launch_only_account()
+    campus.sync()
+    user = campus.sign_in()
+    club = _club()
+    _member(user, club)
+    _member(launched, club, Origin.IMPORTED)
+    event = _past_event(club)
+    for account in (user, launched):
+        Registration.objects.create(event=event, user=account)
+    locked: list[str] = []
+    select_for_update = QuerySet.select_for_update
+
+    def record(self: QuerySet[Any], *args: Any, **kwargs: Any) -> QuerySet[Any]:
+        locked.append(self.model.__name__)
+        return select_for_update(self, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", record)
+    attach_lti_identity(campus.launch(), user)
+
+    assert list(dict.fromkeys(locked)) == [
+        "User",
+        "Connector",
+        "LTIIdentity",
+        "Event",
+        "Organization",
+        "Membership",
+        "ImportedSeat",
+        "Registration",
+        "ExternalUser",
+    ]
+
+
+# --- At the same time -----------------------------------------------------------------------------
+
+
+def _later(delay: float, call: Callable[[], object]) -> Callable[[], object]:
+    def run() -> None:
+        time.sleep(delay)
+        call()
+
+    return run
+
+
+@pytest.mark.django_db(transaction=True)
+@needs_row_locks
+@pytest.mark.parametrize("delay", [0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.06])
+def test_a_sync_that_overlaps_a_join_undoes_nothing(
+    campus: Campus, race: Any, delay: float
+) -> None:
+    """The learner left the space with one account. No timing may bring them back."""
+    launched = campus.launch_only_account()
+    campus.sync()
+    leave_membership(launched, Membership.objects.get(user=launched))
+    user = campus.sign_in()
+    # The roster row is linked to nobody yet, so the sync links it while the join runs.
+    ExternalUser.objects.filter(external_user_id=SUBJECT).update(user=None)
+    launch = campus.launch()
+
+    outcomes = race(campus.sync, _later(delay, lambda: attach_lti_identity(launch, user)))
+
+    assert outcomes == [None, None]
+    campus.sync()
+    row = Membership.objects.get(organization=campus.space())
+    assert (row.user, row.state) == (user, State.LEFT)
+    assert ExternalUser.objects.get(external_user_id=SUBJECT).user == user
+
+
+@pytest.mark.django_db(transaction=True)
+@needs_row_locks
+@pytest.mark.parametrize("delay", [0, 0.005, 0.01, 0.02])
+@pytest.mark.parametrize("erased", ["user", "launched"])
+def test_a_join_racing_an_erasure_ends_in_one_of_the_two_orders(
+    campus: Campus, race: Any, delay: float, erased: str
+) -> None:
+    accounts = {"launched": campus.launch_only_account(), "user": campus.sign_in()}
+    launched, user = accounts["launched"], accounts["user"]
+    club = _club(contact_email=user.email)
+    _member(launched, club, Origin.IMPORTED)
+    _member(user, club)
+    launch = campus.launch()
+
+    joined, erasure = race(
+        lambda: attach_lti_identity(launch, user),
+        _later(delay, lambda: erase_user(accounts[erased])),
+    )
+
+    assert erasure is None
+    assert joined is None or isinstance(joined, IdentityConflictError)
+    accounts[erased].refresh_from_db()
+    assert accounts[erased].deleted_at is not None
+    assert not Membership.objects.filter(user=accounts[erased], state=State.ACTIVE).exists()
+    assert not LTIIdentity.objects.filter(user=accounts[erased]).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@needs_row_locks
+def test_two_joins_at_once_merge_once(campus: Campus, race: Any) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    _member(launched, club, Origin.IMPORTED)
+    _member(user, club)
+    launches = [campus.launch() for _ in range(4)]
+
+    outcomes = race(
+        *[lambda launch=launch: attach_lti_identity(launch, user) for launch in launches]
+    )
+
+    assert outcomes == [None] * 4
+    assert Membership.objects.get().user == user
+    assert AuditEvent.objects.filter(action="membership.merged").count() == 1

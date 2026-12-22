@@ -33,10 +33,12 @@ from django.utils.text import slugify
 
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
+from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.badges.services import BadgeRecordItem, badge_record_items
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
 from engage.events.models import Attendance, Event
+from engage.imports.models import ImportedSeat
 from engage.integrations.models import WebhookEventType
 from engage.integrations.services import emit_webhook_event
 from engage.jobs.services import enqueue
@@ -1016,6 +1018,272 @@ def reconcile_space_memberships(
         )
 
     return changes
+
+
+class MembershipConflictError(Exception):
+    """Raised when two accounts that are being joined have memberships that cannot be merged."""
+
+
+@dataclass(frozen=True)
+class _MergedMembership:
+    """What becomes of two memberships in one organization when their accounts are joined."""
+
+    # The row that decides: its state, origin and dates are kept.
+    source: Membership
+    state: str
+    # The row whose officer seat is kept. None makes the person an ordinary member.
+    seat: Membership | None
+
+
+def _merge_club_memberships(own: Membership, other: Membership) -> _MergedMembership | None:
+    """Decide what two memberships in one club become.
+
+    Only an import explains why both accounts are in the club, so one of the rows must be
+    imported. The origin cannot say which row is the real one, because someone who leaves and
+    joins again keeps it. So what a person did wins, and a file never removes anybody.
+
+    Args:
+        own: The row of the account that stays.
+        other: The row of the account that goes.
+
+    Returns:
+        The result, or None when the accounts must not be joined.
+    """
+    imported = Membership.Origin.IMPORTED
+    if imported not in (own.origin, other.origin):
+        return None
+    for row in (own, other):
+        if row.state == Membership.State.REMOVED:
+            return _MergedMembership(row, row.state, None)
+    for row, rival in ((own, other), (other, own)):
+        if (
+            row.origin != imported
+            and row.state in (Membership.State.LEFT, Membership.State.DECLINED)
+            and rival.origin == imported
+            and rival.is_active
+            and not rival.is_officer
+        ):
+            return _MergedMembership(row, row.state, None)
+    for row in (own, other):
+        if row.is_active:
+            seat = next((seated for seated in (own, other) if seated.is_officer), None)
+            return _MergedMembership(row, row.state, seat)
+    return _MergedMembership(own, own.state, None)
+
+
+def _merge_space_memberships(
+    own: Membership, other: Membership, *, left_by_choice: set[uuid.UUID]
+) -> _MergedMembership | None:
+    """Decide what two memberships in one course space become. The first rule that fits wins.
+
+    A roster sync moves the roster row from the launch-only account to the account that signs in,
+    and leaves a removed row behind. A sync also turns a chosen leave into a removal. So the state
+    alone does not say what a person decided.
+
+    Args:
+        own: The row of the account that stays.
+        other: The row of the account that goes.
+        left_by_choice: Primary keys of the rows whose person left and was not restored since.
+
+    Returns:
+        The result, or None when the accounts must not be joined.
+    """
+    rows = (own, other)
+    state = Membership.State
+    if any(row.state in (state.PENDING, state.DECLINED) for row in rows):
+        return None
+    for row in rows:
+        by_a_person = row.origin == Membership.Origin.MANUAL or row.removed_by_id is not None
+        if row.state == state.REMOVED and by_a_person:
+            return _MergedMembership(row, state.REMOVED, None)
+    for row in rows:
+        if row.state == state.LEFT or row.pk in left_by_choice:
+            return _MergedMembership(row, state.LEFT, None)
+    for row in rows:
+        if row.is_active and row.origin == Membership.Origin.MANUAL:
+            return _MergedMembership(row, state.ACTIVE, row if row.is_officer else None)
+    for row in rows:
+        if row.is_active:
+            # The roster says who teaches. The launch-only account's role is not taken over.
+            return _MergedMembership(row, state.ACTIVE, own if own.is_officer else None)
+    return _MergedMembership(own, state.REMOVED, None)
+
+
+def _left_by_choice(rows: Iterable[Membership]) -> set[uuid.UUID]:
+    """Return the memberships whose person left and has not been restored since.
+
+    Args:
+        rows: The memberships to check.
+
+    Returns:
+        Their primary keys, whatever state a sync has put the rows in afterwards.
+    """
+    left: set[uuid.UUID] = set()
+    for row in rows:
+        leaves = AuditEvent.objects.filter(
+            action="membership.left",
+            object_type="organizations.membership",
+            object_id=str(row.pk),
+        )
+        if row.restored_at is not None:
+            leaves = leaves.filter(at__gt=row.restored_at)
+        if leaves.exists():
+            left.add(row.pk)
+    return left
+
+
+# Copied together, so that a row never says it was imported with the dates of another one.
+_MEMBERSHIP_SOURCE_FIELDS = (
+    "origin",
+    "decision_by_id",
+    "decision_at",
+    "removed_by_id",
+    "removed_at",
+    "restored_by_id",
+    "restored_at",
+    "created_at",
+)
+_MEMBERSHIP_SEAT_FIELDS = (
+    "role",
+    "officer_title",
+    "position_id",
+    "term_id",
+    "starts_on",
+    "ends_on",
+    "role_changed_by_id",
+    "role_changed_at",
+)
+
+
+def _apply_membership_merge(own: Membership, other: Membership, result: _MergedMembership) -> None:
+    """Write the result to the row that stays and delete the other one.
+
+    Args:
+        own: The locked row of the account that stays.
+        other: The locked row of the account that goes.
+        result: What the two rows become.
+    """
+    old_state = own.state
+    # A seat that ends here goes on the record of the account that stays.
+    if own.is_officer and result.seat is not own:
+        clear_officer_seat(own)
+    if other.is_officer and result.seat is not other:
+        other.user = own.user
+        clear_officer_seat(other)
+    if result.source is other:
+        for field in _MEMBERSHIP_SOURCE_FIELDS:
+            setattr(own, field, getattr(other, field))
+    if result.seat is None:
+        own.role = Membership.Role.MEMBER
+    elif result.seat is other:
+        for field in _MEMBERSHIP_SEAT_FIELDS:
+            setattr(own, field, getattr(other, field))
+    own.state = result.state
+
+    # A seat from a file that waits for staff must not be lost with the row it belongs to.
+    seats = {
+        seat.membership_id: seat
+        for seat in ImportedSeat.objects.select_for_update().filter(membership__in=(own, other))
+    }
+    mine, theirs = seats.get(own.pk), seats.get(other.pk)
+    pending = ImportedSeat.Outcome.PENDING
+    if theirs is not None:
+        if mine is not None and mine.outcome != pending and theirs.outcome == pending:
+            mine.delete()
+            mine = None
+        if mine is None:
+            theirs.membership = own
+            theirs.save(update_fields=["membership"])
+
+    other_id = other.pk
+    other.delete()
+    own.save()
+    if own.state != Membership.State.ACTIVE:
+        # Badges read the last change of such a row as the day the person left.
+        Membership.objects.filter(pk=own.pk).update(updated_at=result.source.updated_at)
+    record(
+        "membership.merged",
+        own,
+        actor=own.user,
+        organization=own.organization,
+        changes={
+            "user_id": own.user_id,
+            "membership_id": own.pk,
+            "merged_membership_id": other_id,
+            "state": [old_state, own.state],
+            "role": own.role,
+        },
+    )
+
+
+def join_memberships(
+    user: User, joined: User, *, roster_rows_differ: bool, share_an_event: bool
+) -> list[uuid.UUID]:
+    """Give every membership of a launch-only account to the account it is joined to.
+
+    The caller holds both User rows, the connectors of the launch and the events that both accounts
+    are registered for. Every organization of the joined account is locked, not only the shared
+    ones, because a sync of another connector can add the other account to one of them without a
+    User lock. Nothing is written before every pair has been checked.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+        roster_rows_differ: Whether one connector lists the two accounts as two people. Then they
+            share no organization by accident, and are never joined.
+        share_an_event: Whether both accounts are registered for one event. In a course space that
+            also means two people.
+
+    Returns:
+        Primary keys of the organizations in which two memberships became one.
+
+    Raises:
+        MembershipConflictError: If both accounts have a membership in one organization and the two
+            cannot be merged.
+    """
+    organizations = {
+        organization.pk: organization
+        for organization in Organization.objects.select_for_update()
+        .filter(
+            pk__in=list(
+                Membership.objects.filter(user=joined).values_list("organization_id", flat=True)
+            )
+        )
+        .order_by("pk")
+    }
+    rows: dict[uuid.UUID, dict[uuid.UUID, Membership]] = {user.pk: {}, joined.pk: {}}
+    for row in (
+        Membership.objects.select_for_update(of=("self",))
+        .select_related("organization", "user", "term")
+        .filter(user__in=(user, joined), organization__in=list(organizations))
+        .order_by("pk")
+    ):
+        rows[row.user_id][row.organization_id] = row
+    pairs = [
+        (rows[user.pk][pk], rows[joined.pk][pk])
+        for pk in organizations
+        if pk in rows[user.pk] and pk in rows[joined.pk]
+    ]
+    if pairs and roster_rows_differ:
+        raise MembershipConflictError
+    results: list[_MergedMembership] = []
+    for own, other in pairs:
+        if own.organization.kind == Organization.Kind.CLUB:
+            result = _merge_club_memberships(own, other)
+        elif share_an_event:
+            result = None
+        else:
+            result = _merge_space_memberships(
+                own, other, left_by_choice=_left_by_choice((own, other))
+            )
+        if result is None:
+            raise MembershipConflictError
+        results.append(result)
+
+    for (own, other), result in zip(pairs, results, strict=True):
+        _apply_membership_merge(own, other, result)
+    Membership.objects.filter(user=joined, organization__in=list(organizations)).update(user=user)
+    return [own.organization_id for own, _other in pairs]
 
 
 def _membership_for_update(organization: Organization, user: User) -> Membership | None:

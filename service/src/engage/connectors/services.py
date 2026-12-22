@@ -1907,6 +1907,83 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         )
 
 
+def roster_rows_differ(user: User, joined: User, pending: PendingLaunch) -> bool:
+    """Tell whether one connector lists two accounts as two different people.
+
+    Two classmates who share a browser look like one person who signs in and launches. Their LMS
+    knows better: it lists each of them on a roster row of their own.
+
+    Args:
+        user: The account that signed in.
+        joined: The launch-only account that owns the launch's identity.
+        pending: The launch. An imported account is not linked before its first sign-in, so the
+            row that its subject names counts as well.
+
+    Returns:
+        True when a connector has a row for each of the two.
+    """
+    named_by_launch = models.Q(
+        user__isnull=True,
+        external_user_id=pending.subject,
+        connector__registration_id=pending.registration_id,
+        connector__kind__in=_LTI_SUBJECT_KINDS,
+    )
+    theirs = ExternalUser.objects.filter(models.Q(user=joined) | named_by_launch)
+    return ExternalUser.objects.filter(
+        user=user, connector_id__in=theirs.values("connector_id")
+    ).exists()
+
+
+def lock_rosters(registration_id: uuid.UUID) -> None:
+    """Hold back the syncs of the connectors on one LTI registration.
+
+    A sync that ran while two accounts are joined could link the old account to its roster row
+    again. That would give it its place back, and turn a chosen leave of the account that stays
+    into a removal. Take this lock before the LTI identity, as an approval of a registration does,
+    and before any club row, as a sync does.
+
+    Args:
+        registration_id: Primary key of the registration.
+    """
+    list(
+        Connector.objects.select_for_update(no_key=True)
+        .filter(registration_id=registration_id)
+        .order_by("pk")
+        .values("pk")
+    )
+
+
+def move_roster_links(user: User, joined: User) -> None:
+    """Point the roster rows of a launch-only account at the account it is joined to.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+    """
+    pks = _lock_rows_in_sync_order(ExternalUser.objects.filter(user=joined))
+    ExternalUser.objects.filter(pk__in=pks).update(user=user)
+
+
+def queue_space_syncs(organization_ids: Collection[uuid.UUID]) -> None:
+    """Queue a launch sync for the tracked courses behind some spaces.
+
+    Args:
+        organization_ids: Primary keys of course and group spaces. Clubs among them are ignored.
+    """
+    if not organization_ids:
+        return
+    for course_id in (
+        Course.objects.filter(
+            models.Q(space__in=organization_ids) | models.Q(groups__space__in=organization_ids),
+            tracked=True,
+        )
+        .values_list("pk", flat=True)
+        .distinct()
+        .order_by("pk")
+    ):
+        _queue_launch_sync(course_id)
+
+
 def link_lti_external_users_for(
     pending: PendingLaunch,
     user: User,
