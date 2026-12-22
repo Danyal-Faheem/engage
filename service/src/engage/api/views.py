@@ -5790,6 +5790,7 @@ class ImportBatchViewSet(
                     "lti_registrations": LTIRegistration.objects.filter(enabled=True).order_by(
                         "issuer", "client_id"
                     ),
+                    "campus_time_zone": settings.TIME_ZONE,
                 }
             ).data
         )

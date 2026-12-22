@@ -3141,3 +3141,6 @@ class ImportChoicesSerializer(serializers.Serializer[dict[str, Any]]):
     sources = ImportSourceSerializer(many=True, read_only=True)
     login_providers = ImportSignInSerializer(many=True, read_only=True)
     lti_registrations = ImportSignInSerializer(many=True, read_only=True)
+    campus_time_zone = serializers.CharField(
+        read_only=True, help_text="The zone of a time that has neither an offset nor a zone."
+    )

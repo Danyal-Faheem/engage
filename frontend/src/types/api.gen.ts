@@ -4589,6 +4589,8 @@ export interface components {
       readonly sources: components["schemas"]["ImportSource"][];
       readonly login_providers: components["schemas"]["ImportSignIn"][];
       readonly lti_registrations: components["schemas"]["ImportSignIn"][];
+      /** @description The zone of a time that has neither an offset nor a zone. */
+      readonly campus_time_zone: string;
     };
     /** @description A field that a column can be set to. */
     ImportColumn: {

@@ -23,6 +23,7 @@ export const IMPORT_CHOICES: ImportChoices = {
   sources: [{ source_key: "campusgroups", source_label: "CampusGroups" }],
   login_providers: [{ id: "provider-1", name: "Campus login" }],
   lti_registrations: [{ id: "platform-1", name: "Campus LMS" }],
+  campus_time_zone: "America/New_York",
 };
 
 /**

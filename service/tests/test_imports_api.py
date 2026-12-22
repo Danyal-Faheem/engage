@@ -327,8 +327,9 @@ def test_a_template_has_the_columns_of_its_kind_and_no_rows(api: APIClient, kind
 
 
 def test_staff_can_choose_from_what_there_is(
-    staff: User, api: APIClient, provider: LoginProvider
+    staff: User, api: APIClient, provider: LoginProvider, settings: Any
 ) -> None:
+    settings.TIME_ZONE = "Asia/Dubai"
     LoginProvider.objects.create(kind="saml", name="Switched off", enabled=False)
     run(staff, "clubs", {"source_id": "c-1", "name": "Chess"}, source="old")
     ImportBatch.objects.update(source_label="First name")
@@ -347,6 +348,7 @@ def test_staff_can_choose_from_what_there_is(
         {"id": str(provider.pk), "name": "Campus login (Open edX)"}
     ]
     assert choices["lti_registrations"] == []
+    assert choices["campus_time_zone"] == "Asia/Dubai"
 
 
 # People
