@@ -110,9 +110,13 @@ export function useCreateImport() {
   });
 }
 
-/** A step that staff start on an import. `mapping` saves the columns and checks the rows. */
+/**
+ * A step that staff start on an import. `mapping` saves the columns and checks the rows. `apply`
+ * says which check of the rows staff reviewed.
+ */
 export type ImportStep =
-  | { action: "apply" | "reread" | "cancel" }
+  | { action: "reread" | "cancel" }
+  | { action: "apply"; validatedAt: string | null }
   | { action: "mapping"; mapping: Record<string, string> };
 
 /**
@@ -124,10 +128,11 @@ export type ImportStep =
 export function useImportStep(id: string) {
   const queryClient = useQueryClient();
   return useMutation<ImportBatch, Error, ImportStep>({
-    mutationFn: (step) =>
-      step.action === "mapping"
-        ? api.imports.setMapping(id, step.mapping)
-        : api.imports.act(id, step.action),
+    mutationFn: (step) => {
+      if (step.action === "mapping") return api.imports.setMapping(id, step.mapping);
+      if (step.action === "apply") return api.imports.apply(id, step.validatedAt);
+      return api.imports.act(id, step.action);
+    },
     onSuccess: (batch) => queryClient.setQueryData([...IMPORTS_KEY, "detail", id], batch),
     // Also after a refusal: a colleague may have gone on with it, and the page then shows that.
     onSettled: () => queryClient.invalidateQueries({ queryKey: IMPORTS_KEY }),

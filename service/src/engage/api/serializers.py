@@ -3032,6 +3032,14 @@ class ImportMappingSerializer(serializers.Serializer[dict[str, Any]]):
     )
 
 
+class ImportApplySerializer(serializers.Serializer[dict[str, Any]]):
+    """Which check of the rows is applied."""
+
+    validated_at = serializers.DateTimeField(
+        help_text="The value of the import that was reviewed. A later check is refused."
+    )
+
+
 class ImportRowNoteSerializer(serializers.Serializer[dict[str, str]]):
     """One problem or remark about a row. An empty ``field`` means the whole row."""
 

@@ -211,6 +211,9 @@ describe("the steps of an import", () => {
 
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(writes()).toEqual(["POST batch-1/apply/"]);
+    expect(requests.find(({ method }) => method === "POST")?.body).toEqual({
+      validated_at: batch.validated_at,
+    });
     expect(screen.queryByRole("button", { name: "Cancel import" })).toBeNull();
   });
 

@@ -129,7 +129,7 @@ def test_a_file_goes_from_upload_to_applied(api: APIClient) -> None:
     one = f"{BASE}{batch['id']}/"
     assert (batch["status"], batch["original_filename"]) == ("reading", "Clubs.csv")
     assert batch["created_by_name"] == "Campus Staff"
-    assert api.post(f"{one}apply/").status_code == 400
+    assert api.post(f"{one}apply/").json() == {"validated_at": ["This field is required."]}
 
     run_pending_jobs()
     batch = api.get(one).json()
@@ -158,13 +158,40 @@ def test_a_file_goes_from_upload_to_applied(api: APIClient) -> None:
         "applied_at": None,
     }
 
-    applying = api.post(f"{one}apply/")
+    applying = api.post(f"{one}apply/", {"validated_at": batch["validated_at"]}, format="json")
     assert (applying.status_code, applying.json()["status"]) == (202, "applying")
     assert api.post(f"{one}cancel/").status_code == 400
     run_pending_jobs()
     assert api.get(one).json()["status"] == "applied"
     assert Organization.objects.count() == 2
     assert [batch["id"] for batch in api.get(BASE).json()["results"]] == [batch["id"]]
+
+
+def test_only_the_check_that_staff_reviewed_can_be_applied(staff: User, api: APIClient) -> None:
+    """A colleague can choose other columns while the review is open in another window."""
+    batch = check(staff, "clubs", {"source_id": "c-1", "name": "Chess", "about": "Knights"})
+    one = f"{BASE}{batch.pk}/"
+    reviewed = {"validated_at": api.get(one).json()["validated_at"]}
+    refusal = {"validated_at": ["This import was checked again. Review it first."]}
+    other_columns = {"source_id": "source_id", "about": "name"}
+    api.put(f"{one}mapping/", {"mapping": other_columns}, format="json")
+
+    checking = api.post(f"{one}apply/", reviewed, format="json")
+    run_pending_jobs()
+    checked_again = api.post(f"{one}apply/", reviewed, format="json")
+
+    for response in (checking, checked_again):
+        assert (response.status_code, response.json()) == (400, refusal)
+    now = api.get(one).json()
+    assert now["status"] == "validated"
+    assert not Organization.objects.exists()
+
+    # An import that stopped goes on only with the same check too.
+    ImportBatch.objects.update(status="failed")
+    assert api.post(f"{one}apply/", reviewed, format="json").json() == refusal
+    started = api.post(f"{one}apply/", {"validated_at": now["validated_at"]}, format="json")
+    assert started.status_code == 202
+    assert api.post(f"{one}apply/", reviewed, format="json").json() == refusal
 
 
 def test_an_import_can_be_cancelled_and_a_broken_file_read_again(api: APIClient) -> None:

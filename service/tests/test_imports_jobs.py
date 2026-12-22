@@ -21,7 +21,6 @@ from engage.audit.models import AuditEvent
 from engage.imports import jobs, records, services
 from engage.imports.models import ImportBatch, ImportRow, ImportUpload
 from engage.imports.services import (
-    apply_batch,
     cancel_batch,
     create_batch,
     read_again,
@@ -32,6 +31,7 @@ from engage.jobs.services import run_pending_jobs
 from engage.jobs.worker import drain_all_queues
 from engage.notifications.services import queue_email
 from engage.organizations.models import Organization
+from imports_support import start_apply
 
 CLUBS = "source_id,name,about\nc-1,Chess,Old\nc-2,Go,New\nc-3,Bridge,Newest\n"
 
@@ -116,7 +116,7 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
     assert not Organization.objects.exists()
     assert ImportUpload.objects.filter(pk=batch.pk).exists()
 
-    batch = advance(apply_batch(staff, batch))
+    batch = advance(start_apply(staff, batch))
     assert batch.status == "applied"
     assert batch.applied_at == batch.finished_at is not None
     assert Organization.objects.get(name="Chess").description == "Old"
@@ -204,7 +204,7 @@ def test_the_file_never_goes_into_media_storage(
 
     monkeypatch.setattr("django.core.files.storage.base.Storage.save", refuse)
 
-    assert advance(apply_batch(staff, validated(staff))).status == "applied"
+    assert advance(start_apply(staff, validated(staff))).status == "applied"
 
 
 @pytest.mark.parametrize("account", [{"is_staff": False}, {"is_staff": True, "is_active": False}])
@@ -216,7 +216,7 @@ def test_only_open_staff_accounts_can_run_an_import(staff: User, account: dict[s
         lambda: upload(actor),
         lambda: read_again(actor, batch),
         lambda: set_mapping(actor, batch, batch.mapping),
-        lambda: apply_batch(actor, batch),
+        lambda: start_apply(actor, batch),
         lambda: cancel_batch(actor, batch),
     ):
         with pytest.raises(PermissionDenied):
@@ -234,7 +234,7 @@ def test_a_job_stops_when_the_person_who_started_it_is_no_longer_staff(
     if step == "check":
         set_mapping(staff, batch, batch.mapping)
     else:
-        apply_batch(staff, batch)
+        start_apply(staff, batch)
     User.objects.filter(pk=staff.pk).update(is_staff=False)
 
     batch = advance(batch)
@@ -291,7 +291,7 @@ def test_a_file_that_cannot_be_read_fails_at_once_and_can_be_read_again(staff: U
             "read_sheet",
             lambda staff, batch: set_mapping(staff, batch, batch.mapping),
         ),
-        ("apply", jobs, "_rows_to_apply", apply_batch),
+        ("apply", jobs, "_rows_to_apply", start_apply),
     ],
 )
 def test_a_step_that_crashes_ends_as_failed_and_can_be_started_again(
@@ -309,7 +309,7 @@ def test_a_step_that_crashes_ends_as_failed_and_can_be_started_again(
         batch = advance(upload(staff))
         batch = set_mapping(staff, batch, batch.mapping)
         if step == "apply":
-            batch = apply_batch(staff, advance(batch))
+            batch = start_apply(staff, advance(batch))
     working = batch.status
 
     fail_every_job(monkeypatch, module, name)
@@ -357,7 +357,7 @@ def test_cancelling_deletes_the_file_and_stops_the_queued_job(staff: User) -> No
     with pytest.raises(ValidationError):
         set_mapping(staff, batch, {})
     with pytest.raises(ValidationError):
-        apply_batch(staff, batch)
+        start_apply(staff, batch)
 
 
 @pytest.mark.parametrize("then", ["cancel", "resume", "check again"])
@@ -367,7 +367,7 @@ def test_an_import_that_fails_half_way_says_how_much_it_wrote(
     Organization.objects.create(name="Go", slug="go")
     batch = validated(staff)
     assert (batch.counts["create"], batch.counts["error"]) == (2, 1)
-    batch = apply_batch(staff, batch)
+    batch = start_apply(staff, batch)
     real = records.import_organization
 
     def lose_the_database(actor: User, club: Any, fields: Any) -> Organization:
@@ -391,19 +391,19 @@ def test_an_import_that_fails_half_way_says_how_much_it_wrote(
         # The club that is there already is not written twice, and it still came from this import.
         assert (batch.counts["create"], batch.counts["unchanged"]) == (1, 1)
         assert batch.counts["written"] == 1
-    batch = advance(apply_batch(staff, batch))
+    batch = advance(start_apply(staff, batch))
     assert (batch.status, batch.counts["written"]) == ("applied", 2)
     assert Organization.objects.count() == 3
 
 
 def test_an_import_that_started_cannot_be_cancelled_or_applied_twice(staff: User) -> None:
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
 
     for _ in range(2):
         with pytest.raises(ValidationError, match="already started"):
             cancel_batch(staff, batch)
-        with pytest.raises(ValidationError, match="Check the rows"):
-            apply_batch(staff, batch)
+        with pytest.raises(ValidationError, match="checked again"):
+            start_apply(staff, batch)
         with pytest.raises(ValidationError, match="cannot be changed"):
             set_mapping(staff, batch, batch.mapping)
         batch = advance(batch)
@@ -441,7 +441,7 @@ def test_a_check_that_was_overtaken_writes_nothing(
 
 
 def test_a_job_with_an_old_attempt_number_applies_nothing(staff: User) -> None:
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
 
     jobs.run_apply({"batch_id": str(batch.pk), "attempt": batch.attempt - 1})
 
@@ -454,7 +454,7 @@ def test_a_job_that_was_taken_over_leaves_the_rows_that_are_done(
     staff: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The one that takes over has the same attempt number, so that number does not stop it."""
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
     payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
     real = jobs._apply_rows
     calls: list[list[int]] = []
@@ -479,7 +479,7 @@ def test_a_job_that_was_taken_over_leaves_the_rows_that_are_done(
 def test_a_long_import_continues_in_the_next_job(
     staff: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
     clock = chain([0.0, 0.0, 61.0], repeat(100.0))
     monkeypatch.setattr(jobs, "time", SimpleNamespace(monotonic=lambda: next(clock)))
 
@@ -499,7 +499,7 @@ def test_a_long_import_continues_in_the_next_job(
 def test_a_waiting_email_is_sent_between_two_pieces_of_a_long_import(
     staff: User, monkeypatch: pytest.MonkeyPatch, mailoutbox: list[Any]
 ) -> None:
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
     assert Job.objects.get(status=Job.Status.QUEUED).not_before <= timezone.now()
     queue_email(recipient="student@example.edu", subject="Your event is tomorrow", body="See you.")
     clock = chain([0.0, 0.0, 61.0], repeat(100.0))
@@ -518,7 +518,7 @@ def test_a_waiting_email_is_sent_between_two_pieces_of_a_long_import(
 def test_a_lost_connection_makes_the_job_try_again_and_never_marks_the_row(
     staff: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
     real = records.import_organization
     names: list[str] = []
 
@@ -546,7 +546,7 @@ def test_a_lost_connection_makes_the_job_try_again_and_never_marks_the_row(
 def test_a_row_that_cannot_be_written_does_not_stop_the_others(
     staff: User, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    batch = apply_batch(staff, validated(staff))
+    batch = start_apply(staff, validated(staff))
     real = records.import_organization
 
     def fail_one(actor: User, club: Any, fields: Any) -> Organization:
@@ -588,7 +588,7 @@ def test_nothing_from_a_row_is_kept_outside_the_working_data(
         "zq-3,Zqname one,\n"
     )
     with caplog.at_level(logging.DEBUG):
-        batch = advance(apply_batch(staff, validated(staff, text)))
+        batch = advance(start_apply(staff, validated(staff, text)))
 
     assert batch.counts["error"] == 2
     kept = [
@@ -610,7 +610,7 @@ def test_two_apply_jobs_at_once_create_each_club_once(
     """This is what happens when a slow job is taken over while it still works."""
     staff = User.objects.create_user(email="race@example.edu", is_staff=True)
     text = "source_id,name\n" + "".join(f"c-{n},Club {n}\n" for n in range(40))
-    batch = apply_batch(staff, validated(staff, text))
+    batch = start_apply(staff, validated(staff, text))
     payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
 
     outcomes = race(lambda: jobs.run_apply(payload), lambda: jobs.run_apply(payload))
@@ -639,7 +639,7 @@ def test_apply_and_cancel_at_once_have_one_winner(
     staff = User.objects.create_user(email="race@example.edu", is_staff=True)
     batch = validated(staff)
 
-    outcomes = race(lambda: apply_batch(staff, batch), lambda: cancel_batch(staff, batch))
+    outcomes = race(lambda: start_apply(staff, batch), lambda: cancel_batch(staff, batch))
 
     assert sorted(type(outcome).__name__ for outcome in outcomes) == ["NoneType", "ValidationError"]
     batch.refresh_from_db()
@@ -655,7 +655,7 @@ def test_pressing_apply_twice_queues_one_job(
     staff = User.objects.create_user(email="race@example.edu", is_staff=True)
     batch = validated(staff)
 
-    outcomes = race(lambda: apply_batch(staff, batch), lambda: apply_batch(staff, batch))
+    outcomes = race(lambda: start_apply(staff, batch), lambda: start_apply(staff, batch))
 
     assert sorted(type(outcome).__name__ for outcome in outcomes) == ["NoneType", "ValidationError"]
     assert Job.objects.filter(kind=services.IMPORT_APPLY_JOB).count() == 1

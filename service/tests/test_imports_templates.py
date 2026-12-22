@@ -16,11 +16,11 @@ from engage.identity.services import resolve_provider_user
 from engage.imports.kinds import KINDS
 from engage.imports.models import ImportBatch
 from engage.imports.rows import import_fields
-from engage.imports.services import apply_batch, create_batch, set_mapping
+from engage.imports.services import create_batch, set_mapping
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.jobs.services import run_pending_jobs
 from engage.organizations.models import Membership, Organization
-from imports_support import NOTHING, sent
+from imports_support import NOTHING, sent, start_apply
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "docs" / "import" / "templates"
 
@@ -51,7 +51,7 @@ def _run(staff: User, kind: str, provider: LoginProvider) -> dict[str, int]:
     batch.refresh_from_db()
     set_mapping(staff, batch, batch.mapping)
     run_pending_jobs()
-    apply_batch(staff, ImportBatch.objects.get(pk=batch.pk))
+    start_apply(staff, ImportBatch.objects.get(pk=batch.pk))
     run_pending_jobs()
     batch.refresh_from_db()
     assert (batch.status, batch.error_message) == ("applied", "")

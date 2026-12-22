@@ -192,7 +192,7 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
           canReread={!(step.error instanceof ApiError && step.error.status === 400)}
           onReread={() => run({ action: "reread" })}
           onApply={() => setDialog("apply")}
-          onContinue={() => run({ action: "apply" })}
+          onContinue={() => run({ action: "apply", validatedAt: batch.validated_at })}
           onChangeColumns={() => {
             step.reset();
             setIsChangingColumns(true);
@@ -216,7 +216,10 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
             <Button variant="outline" onClick={() => setDialog(null)}>
               Back
             </Button>
-            <Button isLoading={step.isPending} onClick={() => run({ action: "apply" })}>
+            <Button
+              isLoading={step.isPending}
+              onClick={() => run({ action: "apply", validatedAt: batch.validated_at })}
+            >
               Apply import
             </Button>
           </div>

@@ -322,6 +322,7 @@ from .serializers import (
     EventSeriesWriteSerializer,
     EventWriteSerializer,
     FollowStateSerializer,
+    ImportApplySerializer,
     ImportBatchCreateSerializer,
     ImportBatchSerializer,
     ImportChoicesSerializer,
@@ -5707,19 +5708,28 @@ class ImportBatchViewSet(
         page = self.paginate_queryset(rows)
         return self.get_paginated_response(ImportRowSerializer(page, many=True).data)
 
-    @extend_schema(request=None, responses={status.HTTP_202_ACCEPTED: ImportBatchSerializer})
+    @extend_schema(
+        request=ImportApplySerializer,
+        responses={status.HTTP_202_ACCEPTED: ImportBatchSerializer},
+    )
     @action(detail=True, methods=["post"])
     def apply(self, request: Request, pk: str | None = None) -> Response:
         """Import the checked rows, or the rest of them after a failure, in a background job.
 
         Args:
-            request: The incoming HTTP request.
+            request: The incoming HTTP request; the body carries ``validated_at``.
             pk: The import.
 
         Returns:
             Response containing the import, with status 202.
         """
-        batch = apply_batch(cast(User, request.user), self.get_object())
+        serializer = ImportApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch = apply_batch(
+            cast(User, request.user),
+            self.get_object(),
+            validated_at=serializer.validated_data["validated_at"],
+        )
         return self._respond(batch, status.HTTP_202_ACCEPTED)
 
     @extend_schema(request=None, responses=ImportBatchSerializer)

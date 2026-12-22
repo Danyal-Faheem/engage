@@ -1481,7 +1481,7 @@ export interface paths {
      * @description Import the checked rows, or the rest of them after a failure, in a background job.
      *
      *     Args:
-     *         request: The incoming HTTP request.
+     *         request: The incoming HTTP request; the body carries ``validated_at``.
      *         pk: The import.
      *
      *     Returns:
@@ -4504,6 +4504,14 @@ export interface components {
      * @enum {string}
      */
     GranularityEnum: "day" | "week";
+    /** @description Which check of the rows is applied. */
+    ImportApply: {
+      /**
+       * Format: date-time
+       * @description The value of the import that was reviewed. A later check is refused.
+       */
+      validated_at: string;
+    };
     /**
      * @description An import: its file, where it stands, and how many rows had which result.
      *
@@ -7634,7 +7642,13 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ImportApply"];
+        "application/x-www-form-urlencoded": components["schemas"]["ImportApply"];
+        "multipart/form-data": components["schemas"]["ImportApply"];
+      };
+    };
     responses: {
       202: {
         headers: {

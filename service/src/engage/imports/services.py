@@ -45,6 +45,7 @@ _JOBS: dict[str, str] = {
     _Status.APPLYING: IMPORT_APPLY_JOB,
 }
 _DATA_GONE = "The data of this import was deleted. Upload the file again."
+_CHECKED_AGAIN = "This import was checked again. Review it first."
 _TIMED_OUT = "Nobody finished this import in time, so Engage cancelled it."
 
 
@@ -293,25 +294,31 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
 
 
 @transaction.atomic
-def apply_batch(actor: User, batch: ImportBatch) -> ImportBatch:
+def apply_batch(actor: User, batch: ImportBatch, *, validated_at: datetime | None) -> ImportBatch:
     """Queue the import of the checked rows, or of the rest after a failed import.
 
     Args:
         actor: Campus staff member. The records are created in their name.
         batch: A validated batch, or one that failed while it was applied.
+        validated_at: When the check ended that the actor reviewed. A colleague can have chosen
+            other columns since, and nobody has looked at those rows.
 
     Returns:
         The batch, now ``applying``.
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the rows were not checked or were deleted, or the sign-in of a file of
-            people is turned off.
+        ValidationError: If the actor reviewed another check, the rows were not checked or were
+            deleted, or the sign-in of a file of people is turned off.
     """
     _require_staff(actor)
     locked = locked_batch(batch.pk)
-    if locked.status not in (_Status.VALIDATED, _Status.FAILED) or locked.validated_at is None:
-        raise ValidationError("Check the rows of this import before you apply it.")
+    if (
+        locked.status not in (_Status.VALIDATED, _Status.FAILED)
+        or locked.validated_at is None
+        or locked.validated_at != validated_at
+    ):
+        raise ValidationError({"validated_at": _CHECKED_AGAIN})
     if not locked.headers:
         raise ValidationError(_DATA_GONE)
     if problem := closed_sign_in(locked.login_provider or locked.lti_registration):

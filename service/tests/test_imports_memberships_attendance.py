@@ -31,7 +31,7 @@ from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports import people
 from engage.imports.jobs import run_apply
 from engage.imports.models import ImportBatch, ImportedPerson, ImportedSeat
-from engage.imports.services import apply_batch, decide_seats
+from engage.imports.services import decide_seats
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB
 from engage.jobs.models import Job
@@ -50,7 +50,7 @@ from engage.organizations.services import (
     request_membership,
 )
 from engage.reports.services import _campus_day_counts
-from imports_support import NOTHING, apply, check, check_file, outcome, run, sent
+from imports_support import NOTHING, apply, check, check_file, outcome, run, sent, start_apply
 
 SARA = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
 TOM = {"source_id": "p-2", "subject": "sub-2", "display_name": "Tom Lee"}
@@ -752,7 +752,7 @@ _race_guarantee = pytest.mark.skipif(
 
 def _applying(staff: User, batch: ImportBatch) -> dict[str, Any]:
     """Press "Apply" and return what the job is given."""
-    apply_batch(staff, batch)
+    start_apply(staff, batch)
     batch.refresh_from_db()
     return {"batch_id": str(batch.pk), "attempt": batch.attempt}
 
