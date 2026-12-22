@@ -3483,8 +3483,11 @@ def add_application_founder(
         actor=actor,
         changes={"user_id": candidate.pk, "display_name": candidate.display_name},
     )
+    # The text leaves out who added them. It is stored for someone else, so erasing the submitter
+    # would not remove it, and the application page lists the founders by name as they are now.
     text = (
-        f"{actor.display_name} named you a founder of {locked.proposed_name}. Confirm it in Engage."
+        f"You were named a founder of {locked.proposed_name}. "
+        "Open the application in Engage to see its founders and confirm."
     )
     subject = f"Confirm you're a founder of {_founder_notice_name(locked.proposed_name)}"
     notify(

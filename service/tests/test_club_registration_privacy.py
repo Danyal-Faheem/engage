@@ -9,6 +9,8 @@ import pytest
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
 from engage.audit.models import AuditEvent
+from engage.jobs.models import Job
+from engage.notifications.models import Notification, OutboundEmail
 from engage.organizations.models import ApplicationFounder, OrganizationApplication
 from engage.organizations.services import (
     add_application_founder,
@@ -137,3 +139,28 @@ def test_erasure_declines_applications_awaiting_staff_and_frees_their_names(
     other = User.objects.create_user(email="d2p-other@example.edu")
     again = create_club_application(other, name="Waiting Club", slug="waiting-club", purpose="Yes.")
     assert again.status == OrganizationApplication.Status.DRAFT
+
+
+@pytest.mark.django_db
+def test_a_founder_notice_never_stores_who_sent_it(student: User, friend: User) -> None:
+    """The inbox item and the email belong to the reader, so they outlive the sender's account."""
+    application = create_club_application(student, name="Pottery", slug="pottery")
+
+    add_application_founder(student, application, email=friend.email or "")
+
+    notice = Notification.objects.get(user=friend)
+    email = OutboundEmail.objects.get(user=friend)
+    assert "You were named a founder of Pottery." in notice.body
+    assert email.text == notice.body
+    stored = [
+        *Notification.objects.values_list("title", "body", "url"),
+        *OutboundEmail.objects.values_list("subject", "text", "html"),
+        *Job.objects.values_list("kind", "payload"),
+    ]
+    assert "Pat Student" not in str(stored)
+    assert str(student.pk) not in str(stored)
+
+    # The reader keeps the notice when the sender's account is erased.
+    erase_user(student, reason="gdpr_test")
+    assert Notification.objects.filter(pk=notice.pk).exists()
+    assert OutboundEmail.objects.filter(pk=email.pk).exists()
