@@ -17,6 +17,8 @@ from django.apps import apps as global_apps
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.db.models import QuerySet
+from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 
 from engage.accounts.models import ErasureRequest, User
@@ -884,6 +886,28 @@ def test_an_erasure_covers_the_accounts_that_were_joined_into_this_one(
     assert set(requests) == {(user.pk, asked_by), (launched.pk, asked_by)}
 
 
+def test_an_account_that_was_opened_again_in_the_admin_stays_apart_when_it_is_closed_later(
+    campus: Campus, admin_client: Client
+) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    attach_lti_identity(campus.launch(), user)
+    page = reverse("admin:accounts_user_change", args=[launched.pk])
+    form = {"display_name": "Zoe Launched", "email": ""}
+
+    # A change to an account that stays closed keeps the link.
+    assert admin_client.post(page, form).status_code == 302
+    launched.refresh_from_db()
+    assert launched.joined_into == user
+
+    for fields in ({**form, "is_active": "on"}, form):
+        assert admin_client.post(page, fields).status_code == 302
+    launched.refresh_from_db()
+
+    assert (launched.is_active, launched.joined_into) == (False, None)
+    assert export_user_data(user)["joined_accounts"] == []
+
+
 def test_an_account_that_staff_opened_again_is_not_part_of_the_other_one(campus: Campus) -> None:
     launched = _active_launch_only_account(campus)
     user = campus.sign_in()
@@ -925,13 +949,17 @@ def test_the_purge_erases_what_was_joined_into_an_account_that_was_erased_before
 
 def test_the_migration_links_the_accounts_that_were_joined_before(campus: Campus) -> None:
     links: dict[str, tuple[User, User]] = {}
-    for subject in ("11", "12", "13"):
+    for subject in ("11", "12", "13", "16", "17", "18"):
         launched, user = campus.launch_only_account(subject), campus.sign_in(subject)
         attach_lti_identity(campus.launch(subject), user)
         links[subject] = (launched, user)
     User.objects.update(joined_into=None)
     User.objects.filter(pk=links["12"][0].pk).update(is_active=True)
     erase_user(links["13"][0])
+    # Staff opened these again for someone, and closed them later for another reason.
+    User.objects.filter(pk=links["16"][0].pk).update(email="someone@example.edu")
+    User.objects.filter(pk=links["17"][0].pk).update(is_staff=True)
+    LTIIdentity.objects.filter(subject="18").update(user=links["18"][0])
     # The other account can be erased already. Then the purge needs the link.
     erase_user(links["11"][1])
     # A first launch links an identity too, and takes no other account over.

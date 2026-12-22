@@ -206,7 +206,8 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Two accounts that became one:** someone who first came through an LTI launch and later signs in through a login provider can have two accounts. Engage then joins them: memberships, registrations and course data move to the account they sign in to, and the older one is closed. `User.joined_into` says which account it was joined to. What does not move stays there under the person's name, such as posts, feedback, follows and past officer roles.
   - The export has the older account under `joined_accounts`, with the same sections.
   - An erasure erases both, however it was started.
-  - An account that staff opened again after it was joined is not erased or exported with the other one. Erase it separately.
+  - An account that staff open again in Django admin is a separate account from then on, also when they close it later. It is not erased or exported with the other one. Erase it separately.
+  - When the accounts of two different people were joined, for example on a shared computer, open the older account again after you unlink the LTI identity. Until then, the other person's export has that account's data, and their erasure erases it.
   - Accounts that were joined before v0.4.0 are linked by the upgrade, from the audit log. When the audit entry was already deleted (Section 5), Engage does not know that the two belong together. Such an account is closed, with a name, without an email address and without a sign-in. Look for the person's name in Django admin and erase it separately.
 - **Tombstone behavior (`erase_user`):**
   - Anonymizes `User` in place: `email=None`, `display_name="Former member"`, `is_active=False`, `is_staff=False`, `is_superuser=False`, `share_course_signals=False`, `deleted_at=<timestamp>`, unusable password, and cleared groups/permissions.

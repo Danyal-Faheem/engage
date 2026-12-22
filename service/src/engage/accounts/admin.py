@@ -7,6 +7,7 @@ from typing import Any, cast
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.db.models import QuerySet
+from django.forms import ModelForm
 from django.http import HttpRequest
 
 from engage.admin_log import NamelessLogAdminMixin
@@ -53,6 +54,14 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
             },
         ),
     )
+
+    def save_model(
+        self, request: HttpRequest, obj: User, form: ModelForm[User], change: bool
+    ) -> None:
+        """Save the account. An open one does not belong to the account it was joined to."""
+        if obj.is_active:
+            obj.joined_into = None
+        super().save_model(request, obj, form, change)
 
     def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
         """Disallow raw user deletion so accounts are always tombstoned safely."""

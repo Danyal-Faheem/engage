@@ -18,8 +18,9 @@ ACCOUNTS_PER_UPDATE = 500
 def fill_joined_into(apps: Any, schema_editor: Any) -> None:
     """Set the link from the audit entries of the joins. Rerunning changes nothing.
 
-    An account that is open again or was erased is not linked. The reverse is a no-op, because
-    reversing the migration before this one removes the column.
+    An account that is open again or was erased is not linked. Neither is one with an address, staff
+    rights or a sign-in: a join leaves none of these, so staff opened it again for someone. The
+    reverse is a no-op, because reversing the migration before this one removes the column.
 
     Args:
         apps: The migration state registry, with the historical models.
@@ -43,6 +44,10 @@ def fill_joined_into(apps: Any, schema_editor: Any) -> None:
                 is_active=False,
                 deleted_at__isnull=True,
                 joined_into__isnull=True,
+                email__isnull=True,
+                is_staff=False,
+                provider_accounts__isnull=True,
+                lti_identities__isnull=True,
             )
         )
         wanted = {joined_into[account.pk] for account in accounts}
@@ -59,6 +64,8 @@ class Migration(migrations.Migration):
     dependencies = [
         ("accounts", "0006_user_joined_into"),
         ("audit", "0001_initial"),
+        ("identity", "0002_relations"),
+        ("lti", "0001_initial"),
     ]
 
     operations = [
