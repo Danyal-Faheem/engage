@@ -2263,7 +2263,7 @@ def test_unchanged_rerun_writes_no_mirror_or_membership_rows(
 def test_already_inactive_enrollment_keeps_its_ended_at(
     connector: Connector, course: Course, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A stale rerun of an inactive enrolment refreshes last_seen_at but keeps ended_at."""
+    """A rerun that still lists an ended enrolment as inactive keeps its ended_at."""
     adapter = FakeConnectorAdapter(course=_remote_course(course), enrollments=_learners("end", 1))
     monkeypatch.setattr("engage.connectors.services.get_adapter", lambda conn: adapter)
     sync_course(_running_job(connector, course))

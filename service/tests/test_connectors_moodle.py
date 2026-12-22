@@ -440,8 +440,17 @@ def test_sync_mirrors_roster_groups_and_refuses_empty_roster(
     site: FakeMoodle,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A Moodle roster syncs end to end; an empty roster afterwards is refused, not applied."""
-    from engage.connectors.models import CourseGroup, CourseGroupMembership, Enrollment
+    """A Moodle roster syncs end to end; an empty roster afterwards is refused, not applied.
+
+    Suspended people are not stored. Suspending someone later ends the enrolment and takes the
+    person out of their groups, although Moodle still lists them in both.
+    """
+    from engage.connectors.models import (
+        CourseGroup,
+        CourseGroupMembership,
+        Enrollment,
+        ExternalUser,
+    )
 
     course = Course.objects.create(connector=connector, external_id="2", tracked=True)
     site.rosters["2"] = fixture("ws_enrolled_users_405.json")
@@ -449,9 +458,23 @@ def test_sync_mirrors_roster_groups_and_refuses_empty_roster(
     result = _run_sync(connector, course, _fresh(connector, site), monkeypatch)
     assert result.status == "succeeded", result
     assert Enrollment.objects.filter(course=course, is_active=True).count() == 3
-    assert Enrollment.objects.filter(course=course, is_active=False).count() == 2
+    assert Enrollment.objects.filter(course=course, is_active=False).count() == 0
+    stored = ExternalUser.objects.order_by("external_user_id")
+    assert list(stored.values_list("external_user_id", flat=True)) == ["3", "4", "5"]
     assert CourseGroup.objects.filter(course=course).count() == 2
-    assert CourseGroupMembership.objects.filter(group__course=course).count() == 4
+    in_groups = CourseGroupMembership.objects.filter(group__course=course).order_by("pk")
+    grouped = set(in_groups.values_list("enrollment__external_user__external_user_id", flat=True))
+    assert grouped == {"4", "5"}
+
+    site.suspended["2"] = {5, 6, 7}
+    result = _run_sync(connector, course, _fresh(connector, site), monkeypatch)
+    assert result.counters["enrollments_deactivated"] == 1
+    assert not Enrollment.objects.get(external_user__external_user_id="5").is_active
+    assert not in_groups.filter(enrollment__external_user__external_user_id="5").exists()
+
+    site.suspended["2"] = {6, 7}
+    result = _run_sync(connector, course, _fresh(connector, site), monkeypatch)
+    assert result.counters["enrollments_reactivated"] == 1
 
     site.rosters["2"] = []
     refused = _run_sync(connector, course, _fresh(connector, site), monkeypatch)

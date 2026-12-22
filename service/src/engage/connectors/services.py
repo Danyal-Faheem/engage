@@ -1224,7 +1224,7 @@ def _trusted_external_user_ids(
 
 
 def _group_memberships_drained(
-    course: Course, raw_groups: list[RemoteGroup], user_id_map: dict[str, str]
+    course: Course, raw_groups: list[RemoteGroup], known_usernames: Collection[str]
 ) -> bool:
     """Return True when a group that has members now resolves to none, in an empty response.
 
@@ -1237,7 +1237,8 @@ def _group_memberships_drained(
     Args:
         course: Course whose mirrored group memberships are compared.
         raw_groups: Groups returned by the upstream snapshot.
-        user_id_map: Username to external user id mapping for this sync.
+        known_usernames: Usernames with an external user id in this sync, and those of people the
+            roster lists as inactive. A group whose members all left the course is not drained.
 
     Returns:
         True when the snapshot would remove every membership of at least one non-empty group.
@@ -1254,7 +1255,7 @@ def _group_memberships_drained(
     resolvable = {
         (rg.kind, rg.external_id)
         for rg in raw_groups
-        if any(m.external_user_id or user_id_map.get(m.username) for m in rg.members)
+        if any(m.external_user_id or m.username in known_usernames for m in rg.members)
     }
     if not resolvable:
         return True
@@ -1306,7 +1307,8 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     1. Fetch: External HTTP requests to retrieve course details, enrollments,
        groups, and unmapped usernames. Guarantees no database transaction is active.
        At most ENGAGE_SYNC_MAX_ENROLLMENTS + 1 enrollments are read, so an oversize roster
-       stops early.
+       stops early. Rows the LMS marks inactive are then dropped: a person who left is treated
+       like one the roster no longer lists.
     2. Shrink guard: Aborts with 'suspicious_empty' if the roster response is empty while the
        course has active enrollments, or if a group that had members resolves to none. It aborts
        with 'suspicious_shrink' if active enrollments drop by more than 50% on a course with
@@ -1423,6 +1425,15 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             error_detail=f"more than {max_enrollments} enrollments",
         )
 
+    # An LMS can go on listing people after they leave (Open edX lists everyone who ever enrolled).
+    # Only active rows count from here on. A person without one has left the roster, which ends the
+    # enrolment below. Nothing else is stored or refreshed for them, so retention can remove them.
+    active_rows = [e for e in raw_enrollments if e.is_active]
+    leavers = {e.member.username for e in raw_enrollments if not e.is_active} - {
+        e.member.username for e in active_rows
+    }
+    everyone_left = bool(raw_enrollments) and not active_rows
+
     if Capability.GROUPS in caps:
         try:
             raw_groups = list(adapter.iter_groups(course.external_id))
@@ -1435,16 +1446,14 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
         raw_groups = []
 
     # Username resolution
-    roster_usernames: set[str] = {e.member.username for e in raw_enrollments if e.member.username}
+    roster_usernames: set[str] = {e.member.username for e in active_rows if e.member.username}
     for g in raw_groups:
         for m in g.members:
-            if m.username:
+            if m.username and m.username not in leavers:
                 roster_usernames.add(m.username)
 
     known_ids = {
-        e.member.username
-        for e in raw_enrollments
-        if e.member.username and e.member.external_user_id
+        e.member.username for e in active_rows if e.member.username and e.member.external_user_id
     }
     # A stored mapping is used only when it is unambiguous and recent. Anything else goes to
     # the accounts endpoint, which is the authority on which account holds a username now.
@@ -1475,45 +1484,45 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     user_id_map: dict[str, str] = {}
     user_id_map.update(trusted)
     user_id_map.update(resolved)
-    for e in raw_enrollments:
+    for e in active_rows:
         if e.member.external_user_id:
             user_id_map[e.member.username] = str(e.member.external_user_id)
 
     unresolved_count = sum(
         1
-        for e in raw_enrollments
+        for e in active_rows
         if e.member.username not in user_id_map and not e.member.external_user_id
     )
 
-    # Normalize snapshot enrollments: map external_user_id -> (username, role, is_active)
-    snapshot_enrollments: dict[str, tuple[str, str, bool]] = {}
-    for e in raw_enrollments:
+    # Normalize snapshot enrollments: map external_user_id -> (username, role)
+    snapshot_enrollments: dict[str, tuple[str, str]] = {}
+    for e in active_rows:
         ext_id = e.member.external_user_id or user_id_map.get(e.member.username)
         if not ext_id:
             continue
         ext_id_str = str(ext_id)
         existing = snapshot_enrollments.get(ext_id_str)
         if existing:
-            prev_user, prev_role, prev_active = existing
+            prev_user, prev_role = existing
             new_role = (
                 "teaching_staff"
                 if (prev_role == "teaching_staff" or e.role == "teaching_staff")
                 else "learner"
             )
-            new_active = prev_active or e.is_active
-            snapshot_enrollments[ext_id_str] = (
-                e.member.username or prev_user,
-                new_role,
-                new_active,
-            )
+            snapshot_enrollments[ext_id_str] = (e.member.username or prev_user, new_role)
         else:
-            snapshot_enrollments[ext_id_str] = (e.member.username, e.role, e.is_active)
+            snapshot_enrollments[ext_id_str] = (e.member.username, e.role)
 
     # 2. Shrink guard phase
-    snapshot_active_count = sum(1 for _, _, is_active in snapshot_enrollments.values() if is_active)
+    snapshot_active_count = len(snapshot_enrollments)
     current_active_count = Enrollment.objects.filter(course=course, is_active=True).count()
 
-    if not allow_shrink and current_active_count > 0 and not snapshot_enrollments:
+    if (
+        not allow_shrink
+        and current_active_count > 0
+        and not snapshot_enrollments
+        and not everyone_left
+    ):
         # An empty roster response is far more often an upstream fault than a real change. Rows
         # that are all inactive still apply, so a learner who withdraws is not refused.
         return _handle_job_failure(
@@ -1526,7 +1535,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
     if (
         Capability.GROUPS in caps
         and not allow_shrink
-        and _group_memberships_drained(course, raw_groups, user_id_map)
+        and _group_memberships_drained(course, raw_groups, user_id_map.keys() | leavers)
     ):
         return _handle_job_failure(
             job,
@@ -1604,28 +1613,20 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                 # An unchanged course keeps updated_at, so archived-course retention can fire.
                 Course.objects.filter(pk=course.pk).update(synced_at=now)
 
-            # ExternalUser: upsert only new or renamed rows, and refresh last_seen_at at most daily
-            all_external_users: dict[str, str] = {}
-            for ext_id, (uname, _, _) in snapshot_enrollments.items():
-                all_external_users[ext_id] = uname
-            for g in raw_groups:
-                for m in g.members:
-                    ext_id = m.external_user_id or user_id_map.get(m.username)
-                    if ext_id:
-                        all_external_users[str(ext_id)] = m.username
-
+            # ExternalUser: upsert only new or renamed rows, and refresh last_seen_at at most daily.
+            # A group member who is not enrolled is left out: groups can also list people who left.
             existing_ext_users = {
                 row["external_user_id"]: row
                 for row in ExternalUser.objects.filter(
                     connector=job.connector,
-                    external_user_id__in=list(all_external_users),
+                    external_user_id__in=list(snapshot_enrollments),
                 ).values("id", "external_user_id", "username", "last_seen_at")
             }
             # shortcut: last_seen_at moves at most once a day, so an unchanged rerun writes nothing;
             # retention deletes after 30 days, so a day of lag is harmless.
             ext_users_to_upsert: list[ExternalUser] = []
-            for ext_id in sorted(all_external_users):
-                uname = all_external_users[ext_id]
+            for ext_id in sorted(snapshot_enrollments):
+                uname, _ = snapshot_enrollments[ext_id]
                 prior = existing_ext_users.get(ext_id)
                 if (
                     prior is not None
@@ -1654,7 +1655,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             ext_user_id_to_pk: dict[str, Any] = dict(
                 ExternalUser.objects.filter(
                     connector=job.connector,
-                    external_user_id__in=list(all_external_users.keys()),
+                    external_user_id__in=list(snapshot_enrollments),
                 ).values_list("external_user_id", "id")
             )
 
@@ -1667,7 +1668,6 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                     "is_active",
                     "first_seen_at",
                     "last_seen_at",
-                    "ended_at",
                 )
             )
             existing_by_ext_id = {
@@ -1680,7 +1680,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             enrollments_reactivated = 0
             enrollments_deactivated = 0
 
-            for ext_id, (_, role, is_active) in snapshot_enrollments.items():
+            for ext_id, (_, role) in snapshot_enrollments.items():
                 ext_user_pk = ext_user_id_to_pk.get(ext_id)
                 if not ext_user_pk:
                     continue
@@ -1692,45 +1692,36 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                             course=course,
                             external_user_id=ext_user_pk,
                             role=role,
-                            is_active=is_active,
+                            is_active=True,
                             first_seen_at=now,
                             last_seen_at=now,
-                            ended_at=None if is_active else now,
+                            ended_at=None,
                         )
                     )
                     continue
 
                 was_active = prior_enrollment["is_active"]
-                if was_active and not is_active:
-                    enrollments_deactivated += 1
-                elif not was_active and is_active:
+                if not was_active:
                     enrollments_reactivated += 1
                 elif prior_enrollment["role"] != role:
                     enrollments_updated += 1
 
-                changed = prior_enrollment["role"] != role or was_active != is_active
+                changed = prior_enrollment["role"] != role or not was_active
                 last_seen = prior_enrollment["last_seen_at"]
                 stale = last_seen is None or last_seen <= stale_before
                 if not changed and not stale:
                     continue
 
-                prior_ended_at = prior_enrollment["ended_at"]
-                if is_active:
-                    ended_at = None
-                elif was_active or prior_ended_at is None:
-                    ended_at = now
-                else:
-                    ended_at = prior_ended_at  # already inactive: keep the original end time
                 enrollments_to_upsert.append(
                     Enrollment(
                         id=prior_enrollment["id"],
                         course=course,
                         external_user_id=ext_user_pk,
                         role=role,
-                        is_active=is_active,
+                        is_active=True,
                         first_seen_at=prior_enrollment["first_seen_at"],
                         last_seen_at=now,
-                        ended_at=ended_at,
+                        ended_at=None,
                     )
                 )
 
@@ -1804,7 +1795,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
                     (g.kind, g.external_id): g.id for g in CourseGroup.objects.filter(course=course)
                 }
                 course_enrollments_map: dict[str, Any] = dict(
-                    Enrollment.objects.filter(course=course).values_list(
+                    Enrollment.objects.filter(course=course, is_active=True).values_list(
                         "external_user__external_user_id", "id"
                     )
                 )
@@ -1850,7 +1841,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             # declares the LTI subject is the user id), scoped to this course's snapshot only
             link_external_users(
                 job.connector,
-                all_external_users,
+                snapshot_enrollments,
                 lti_subject_is_user_id=Capability.LTI_SUBJECT_IS_USER_ID in caps,
             )
 
@@ -1859,11 +1850,7 @@ def sync_course(job: SyncJob, *, allow_shrink: bool = False) -> SyncResult:
             pending_accounts = ExternalUser.objects.filter(
                 connector=job.connector,
                 user__isnull=True,
-                external_user_id__in=[
-                    ext_id
-                    for ext_id, (_, _, is_active) in snapshot_enrollments.items()
-                    if is_active
-                ],
+                external_user_id__in=list(snapshot_enrollments),
             ).count()
 
             # Reconcile spaces. Spaces come back only when the course returns from archive.
