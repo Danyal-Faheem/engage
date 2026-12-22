@@ -156,7 +156,9 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
             className="size-5 shrink-0 text-muted group-open:rotate-180"
             aria-hidden="true"
           />
-          <span className="w-16 shrink-0 text-small text-muted">Row {row.row_number}</span>
+          <span className="min-w-16 shrink-0 whitespace-nowrap text-small text-muted">
+            Row {row.row_number}
+          </span>
           <span className="min-w-0 flex-1 break-words text-body font-semibold text-text">
             {title || "No values"}
           </span>
