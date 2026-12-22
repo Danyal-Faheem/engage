@@ -26,7 +26,7 @@ Settings are read from environment variables. Test-only switches (`ENGAGE_TEST_F
 | `ENGAGE_CACHE_URL` | String | `""` | Optional `redis://` or `rediss://` cache URL. When set, configures Django's `RedisCache` backend (takes precedence over `ENGAGE_CACHE_DIR`). |
 | `ENGAGE_CACHE_DIR` | Path | `""` | Optional directory path for Django's `FileBasedCache` (`MAX_ENTRIES=10000`). Must be an absolute path without `..` segments, not a symlink, owned by the running UID, and restricted to mode `0700` (no group/world permissions). When neither `ENGAGE_CACHE_URL` nor `ENGAGE_CACHE_DIR` is set and `DJANGO_DEBUG=0`, Engage defaults to `DatabaseCache` (`engage_cache`, created by `manage.py createcachetable`); under `DJANGO_DEBUG=1`, it uses `LocMemCache`. |
 | `ENGAGE_BASE_DIR` | Path | Auto-detected | Base directory path for filesystem paths and static assets. |
-| `ENGAGE_MEDIA_BACKEND` | String | `filesystem` | Where uploaded club images are stored: `filesystem` (files under `ENGAGE_MEDIA_ROOT`, served at `/media/` by the app) or `s3` (django-storages, bucket from `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME` and `AWS_S3_ENDPOINT_URL`, objects under `media/`). The `s3` backend is not covered by the automated tests. |
+| `ENGAGE_MEDIA_BACKEND` | String | `filesystem` | Where uploaded club images are stored: `filesystem` (files under `ENGAGE_MEDIA_ROOT`, served at `/media/` by the app) or `s3` (django-storages, bucket from `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME` and `AWS_S3_ENDPOINT_URL`, objects under `media/`). Changing it does not move the images that are already stored. On Compose, set it in a [`compose.override.yml`](#docker-compose-variables). The `s3` backend is not covered by the automated tests. |
 | `ENGAGE_MEDIA_ROOT` | Path | `<ENGAGE_BASE_DIR>/media` | Directory for uploaded images when `ENGAGE_MEDIA_BACKEND=filesystem`. The image sets `/app/media`, and Compose and Tutor mount a volume there. Must be writable by the app user, which is UID 999 in the image (the same UID as before the image pinned it). |
 | `ENGAGE_SPA_DIR` | Path | `""` | Optional path to a pre-built SPA directory (`index.html` + `assets/`) used as a fallback when `frontend/dist` is absent (for example, `/app/spa` inside the Docker image). |
 | `ENGAGE_THEME_PRESET` | String | empty | Optional UI theme preset override (`neutral`, `openedx`, `moodle`, `canvas`). When empty, the preset comes from the enabled connectors when they all share one known kind, and otherwise `neutral`. |
@@ -73,7 +73,7 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `STATIC_STORAGE_BACKEND` | String | `whitenoise` | Storage engine for static files: `whitenoise` (compressed manifest), `s3` (AWS S3 storage), or `reverse_proxy`. |
-| `AWS_ACCESS_KEY_ID` | String | `""` | AWS IAM access key ID (when `STATIC_STORAGE_BACKEND=s3`). Read by boto3 from the environment; Engage settings do not read it. |
+| `AWS_ACCESS_KEY_ID` | String | `""` | AWS IAM access key ID (when `STATIC_STORAGE_BACKEND=s3` or `ENGAGE_MEDIA_BACKEND=s3`). Read by boto3 from the environment; Engage settings do not read it. |
 | `AWS_SECRET_ACCESS_KEY` | String | `""` | AWS IAM secret access key. Read by boto3 from the environment; Engage settings do not read it. |
 | `AWS_STORAGE_BUCKET_NAME`| String | `""` | Target AWS S3 bucket name. |
 | `AWS_S3_REGION_NAME` | String | `""` | AWS region name (e.g. `us-east-1`). Empty leaves the choice to boto3. |
@@ -103,7 +103,7 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | `ENGAGE_EVENT_APPROVAL` | String | `none` | Which events an officer publishes go to staff review first. `none`: publish goes live at once. `campus_audience`: campus events wait for review; members-only events do not. `all`: every officer-published event waits. Staff publishing always skips review. Changing the value affects publishes made after the change, not events already waiting. |
 | `ENGAGE_LOG_FORMAT` | String | `text` | Console log format: `text` or `json` (structured single-line JSON with `request_id` and sensitive-data scrubbing). |
 | `ENGAGE_LOG_LEVEL` | String | `INFO` | Root and application log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
-| `ENGAGE_SENTRY_DSN` | String | `""` | Optional Sentry DSN. Initializes Sentry with `send_default_pii=False` and `before_send` scrubbing of cookies, `Authorization`, `X-CSRFToken`, tokens, and PINs when `sentry-sdk` is installed. Local variables are never sent, because one could hold a decrypted key. Install `sentry-sdk` 2.x (`sentry-sdk<3`): version 3 removed the options Engage passes, so Engage does not start with it. |
+| `ENGAGE_SENTRY_DSN` | String | `""` | Optional Sentry DSN. Initializes Sentry with `send_default_pii=False` and `before_send` scrubbing of cookies, `Authorization`, `X-CSRFToken`, tokens, and PINs when `sentry-sdk` is installed. **The container image does not include `sentry-sdk`**, so Compose and the Tutor plugin do not pass this setting. It works in a standalone install, or in an image that you build with the package. Local variables are never sent, because one could hold a decrypted key. Install `sentry-sdk` 2.x (`sentry-sdk<3`): version 3 removed the options Engage passes, so Engage does not start with it. |
 | `ENGAGE_METRICS_TOKEN` | String | `""` | Static bearer token protecting `GET /metrics` (Prometheus `text/plain; version=0.0.4`). Empty disables `/metrics` (`404`). |
 | `ENGAGE_THROTTLE_USER` | String | `300/min` | Default DRF rate limit for authenticated API users (`UserRateThrottle`). Enabled only when the cache is not `DatabaseCache` (see Rate limiting below). |
 | `ENGAGE_THROTTLE_ANON` | String | `60/min` | Default DRF rate limit for anonymous API callers (`AnonRateThrottle`). Enabled only when the cache is not `DatabaseCache`. |
@@ -142,3 +142,45 @@ Compose reads these from `.env` and uses them to build the service settings. `PO
 | `POSTGRES_ADMIN_PASSWORD` | required | Password for the superuser. |
 | `ENGAGE_DB_USER` | `engage_app` | Runtime role that the web service and worker connect as. |
 | `ENGAGE_DB_PASSWORD` | required | Password for the runtime role. |
+
+A setting from the tables above reaches Engage only when `compose.yml` names it. For those, an empty value means the default.
+
+`compose.yml` does not pass these:
+
+- `ENGAGE_SENTRY_DSN`: the image has no `sentry-sdk`.
+- `STATIC_STORAGE_BACKEND`: the image has the static files built in, and the web service serves them.
+- `ENGAGE_EMAIL_BACKEND`: Compose always sends email by SMTP.
+- `ENGAGE_BASE_DIR`, `ENGAGE_MEDIA_ROOT` and `ENGAGE_SPA_DIR`: the image sets them.
+- `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`: they need a file inside the container.
+- The client secrets that a login provider or connector names in *Client secret env*, because you choose the names.
+- `ENGAGE_MEDIA_BACKEND` and the `AWS_*` values: S3 storage is opt-in, so that AWS keys in your shell never reach the containers by accident.
+
+Add the last three in a `compose.override.yml` next to `compose.yml`. Plain `docker compose` commands read it automatically. All three services need the values, because `engage-init` runs `engage_doctor`, which fails when a named secret is missing:
+
+```yaml
+x-engage-extra: &engage-extra
+  environment:
+    REQUESTS_CA_BUNDLE: /etc/ssl/engage-ca.pem
+    ENGAGE_CONNECTOR_CANVAS_TOKEN: ${ENGAGE_CONNECTOR_CANVAS_TOKEN:?set it in .env}
+  volumes:
+    - ./engage-ca.pem:/etc/ssl/engage-ca.pem:ro
+
+services:
+  engage-init: *engage-extra
+  engage: *engage-extra
+  engage-worker: *engage-extra
+```
+
+The CA file replaces the built-in list of public authorities, so it must hold those as well as your own. On Debian or Ubuntu: `cat /etc/ssl/certs/ca-certificates.crt campus-ca.pem > engage-ca.pem`. The file must be readable by UID 999. Keep the secret itself in `.env`, and run `docker compose up -d` after a change.
+
+To keep uploaded images in S3, add these lines to the same `environment` block. All three services need them, because the purge deletes unused images and runs in `engage-init` and `engage-worker`:
+
+```yaml
+    ENGAGE_MEDIA_BACKEND: s3
+    AWS_STORAGE_BUCKET_NAME: campus-engage-media
+    AWS_S3_REGION_NAME: us-east-1
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?set it in .env}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?set it in .env}
+```
+
+A value exported in the shell that runs `docker compose` wins over `.env`, so unset AWS keys there that belong to something else. For another S3-compatible store, add `AWS_S3_ENDPOINT_URL`.

@@ -945,6 +945,74 @@ print(json.dumps({name: repr(getattr(s, name)) for name in names}))
 """
 
 
+# Settings that .env.example offers and compose.yml does not use, each with the reason.
+_ENV_EXAMPLE_NOT_IN_COMPOSE = {
+    "ENGAGE_EVENT_APPROVAL": "added to Compose together with the officer appointment settings",
+}
+
+
+def test_compose_uses_every_setting_that_env_example_offers() -> None:
+    """A setting in .env that compose.yml does not name is ignored without a word."""
+    example = (_REPO_ROOT / ".env.example").read_text("utf-8")
+    offered = set(re.findall(r"^(?:# ?)?([A-Z][A-Z0-9_]*)=", example, flags=re.MULTILINE))
+    compose = (_REPO_ROOT / "compose.yml").read_text("utf-8")
+    used = set(re.findall(r"\$\{(\w+)", compose))
+
+    assert "ENGAGE_AUDIT_RETENTION_DAYS" in offered
+    assert offered - used - _ENV_EXAMPLE_NOT_IN_COMPOSE.keys() == set()
+
+
+_COMPOSE_ENGAGE_SERVICES = {"engage-init", "engage", "engage-worker"}
+
+
+@pytest.mark.parametrize(
+    ("names", "services"),
+    [
+        # The purge runs in engage-init and engage-worker, and operators run it in engage. A service
+        # without the value would purge with the default, and delete data meant to be kept longer.
+        (
+            (
+                "ENGAGE_AUDIT_RETENTION_DAYS",
+                "ENGAGE_EVENT_ANSWER_RETENTION_DAYS",
+                "ENGAGE_SYNC_RETENTION_DAYS",
+            ),
+            _COMPOSE_ENGAGE_SERVICES,
+        ),
+        (("ENGAGE_LOG_FORMAT", "ENGAGE_LOG_LEVEL"), _COMPOSE_ENGAGE_SERVICES),
+        # Operators run engage_sync in engage.
+        (
+            (
+                "ENGAGE_SPACE_ARCHIVE_AFTER_DAYS",
+                "ENGAGE_SYNC_MAX_ENROLLMENTS",
+                "ENGAGE_MOODLE_STAFF_ROLES",
+                "ENGAGE_MOODLE_LEARNER_ROLES",
+            ),
+            {"engage", "engage-worker"},
+        ),
+        (("ENGAGE_METRICS_TOKEN",), {"engage"}),
+    ],
+)
+def test_compose_passes_a_setting_to_the_services_that_read_it(
+    names: tuple[str, ...], services: set[str]
+) -> None:
+    """Each setting reaches every service that reads it, and secrets reach no other."""
+    yaml = pytest.importorskip("yaml")
+    compose = yaml.safe_load((_REPO_ROOT / "compose.yml").read_text("utf-8"))["services"]
+
+    for name in names:
+        passed = {
+            service: definition["environment"][name]
+            for service, definition in compose.items()
+            if name in definition["environment"]
+        }
+        assert passed == dict.fromkeys(services, f"${{{name}:-}}"), name
+
+
+def test_compose_names_no_aws_variable() -> None:
+    """Compose prefers the shell over .env, so naming one would copy the operator's own AWS keys."""
+    assert "AWS_" not in (_REPO_ROOT / "compose.yml").read_text("utf-8")
+
+
 def test_an_empty_compose_setting_means_the_default() -> None:
     """Compose passes a setting that .env leaves out as an empty string, not as an unset one."""
     names = set(re.findall(r"\$\{(\w+):-", (_REPO_ROOT / "compose.yml").read_text("utf-8")))

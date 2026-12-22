@@ -10,6 +10,23 @@ x-engage-build: &engage-build
   context: .
   dockerfile: service/Dockerfile
 
+# Settings that engage-init, engage and engage-worker all read. An empty value means the default in
+# service/src/engage/project/settings.py. The three retention settings must be the same everywhere:
+# engage_purge_expired runs in engage-init and engage-worker, and operators run it in engage.
+x-engage-shared: &engage-shared
+  ENGAGE_AUDIT_RETENTION_DAYS: ${ENGAGE_AUDIT_RETENTION_DAYS:-}
+  ENGAGE_EVENT_ANSWER_RETENTION_DAYS: ${ENGAGE_EVENT_ANSWER_RETENTION_DAYS:-}
+  ENGAGE_SYNC_RETENTION_DAYS: ${ENGAGE_SYNC_RETENTION_DAYS:-}
+  ENGAGE_LOG_FORMAT: ${ENGAGE_LOG_FORMAT:-}
+  ENGAGE_LOG_LEVEL: ${ENGAGE_LOG_LEVEL:-}
+
+# Course sync settings. engage-worker runs the syncs, and operators run engage_sync in engage.
+x-engage-sync: &engage-sync
+  ENGAGE_SPACE_ARCHIVE_AFTER_DAYS: ${ENGAGE_SPACE_ARCHIVE_AFTER_DAYS:-}
+  ENGAGE_SYNC_MAX_ENROLLMENTS: ${ENGAGE_SYNC_MAX_ENROLLMENTS:-}
+  ENGAGE_MOODLE_STAFF_ROLES: ${ENGAGE_MOODLE_STAFF_ROLES:-}
+  ENGAGE_MOODLE_LEARNER_ROLES: ${ENGAGE_MOODLE_LEARNER_ROLES:-}
+
 services:
   postgres:
     image: postgres:16.16-bookworm
@@ -31,6 +48,7 @@ services:
     build: *engage-build
     restart: "no"
     environment:
+      <<: *engage-shared
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
       DJANGO_DEBUG: "0"
       ENGAGE_TRUST_PROXY: ${ENGAGE_TRUST_PROXY:-1}
@@ -77,6 +95,7 @@ services:
     build: *engage-build
     restart: unless-stopped
     environment:
+      <<: [*engage-shared, *engage-sync]
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
       DJANGO_DEBUG: "0"
       ENGAGE_TRUST_PROXY: ${ENGAGE_TRUST_PROXY:-1}
@@ -105,6 +124,14 @@ services:
       ENGAGE_CLUB_RENEWAL_GRACE_DAYS: ${ENGAGE_CLUB_RENEWAL_GRACE_DAYS:-30}
       GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
       GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-30}
+      ENGAGE_METRICS_TOKEN: ${ENGAGE_METRICS_TOKEN:-}
+      ENGAGE_RECOMMENDATION_MIN_PEERS: ${ENGAGE_RECOMMENDATION_MIN_PEERS:-}
+      ENGAGE_THEME_PRESET: ${ENGAGE_THEME_PRESET:-}
+      ENGAGE_BRAND_NAME: ${ENGAGE_BRAND_NAME:-}
+      ENGAGE_BRAND_PRIMARY_COLOR: ${ENGAGE_BRAND_PRIMARY_COLOR:-}
+      ENGAGE_BRAND_LOGO_URL: ${ENGAGE_BRAND_LOGO_URL:-}
+      LTI_FRAME_ANCESTORS: ${LTI_FRAME_ANCESTORS:-}
+      ENGAGE_LTI_VALIDATOR: ${ENGAGE_LTI_VALIDATOR:-}
       DATABASE_URL: "postgresql://${ENGAGE_DB_USER:-engage_app}:${ENGAGE_DB_PASSWORD:?set ENGAGE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-engage}"
       APP_PUBLIC_HOSTS: ${APP_PUBLIC_HOSTS:-localhost,127.0.0.1}
       ENGAGE_PUBLIC_BASE_URL: ${ENGAGE_PUBLIC_BASE_URL:-}
@@ -140,6 +167,7 @@ services:
     restart: unless-stopped
     stop_signal: SIGTERM
     environment:
+      <<: [*engage-shared, *engage-sync]
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}
       DJANGO_DEBUG: "0"
       ENGAGE_TRUST_PROXY: ${ENGAGE_TRUST_PROXY:-1}
