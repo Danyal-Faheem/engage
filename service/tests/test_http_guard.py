@@ -14,9 +14,11 @@ import pytest
 
 from engage import http_guard
 from engage.http_guard import (
+    EgressPolicy,
     GuardError,
     ResponseTooLarge,
     check_declared_length,
+    egress_policy_for,
     guarded_request,
     is_public_address,
     normalize_site_url,
@@ -183,6 +185,99 @@ def test_url_is_under_site_enforces_origin_and_path_boundary(
 ) -> None:
     """Site containment validates origin, scheme, port and segment boundary without prefix bugs."""
     assert url_is_under_site(url, site_url) is expected
+
+
+# ---------------------------------------------------------------------------------------------
+# Egress policy
+# ---------------------------------------------------------------------------------------------
+
+STRICT = EgressPolicy(allow_private=False, allow_http=False)
+INTERNAL = EgressPolicy(allow_private=True, allow_http=True)
+
+
+@pytest.mark.parametrize(
+    ("url", "internal_base_url"),
+    [
+        ("http://lms:8000/api/courses/v1/courses/?page=2", "http://lms:8000"),
+        ("http://LMS:8000/api", "http://lms:8000/"),
+        ("http://10.0.0.5/api", "http://10.0.0.5"),
+        (
+            "https://school.example.edu/moodle/webservice/rest/server.php",
+            "https://school.example.edu/moodle",
+        ),
+        ("https://lms.example.edu/api", "https://lms.example.edu:443"),
+    ],
+)
+def test_egress_policy_opens_the_internal_site(
+    settings: Any, url: str, internal_base_url: str
+) -> None:
+    """A URL under the configured internal site may be private and plain http."""
+    settings.DEBUG = False
+    assert egress_policy_for(url, internal_base_url=internal_base_url) == INTERNAL
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://lms:8000.evil.example/api",  # look-alike host
+        "http://lms.evil.example:8000/api",
+        "http://lms:80001/api",
+        "http://lms:8001/api",  # another port
+        "http://lms/api",  # default port
+        "https://lms:8000/api",  # another scheme
+        "ftp://lms:8000/api",
+        "http://lms.:8000/api",  # trailing-dot host
+        "http://lms:8000@evil.example/api",  # userinfo
+        "http://user@lms:8000/api",
+        "http://lms:8000\\@evil.example/api",
+        "http://evil.example/http://lms:8000/api",
+        "http://[::ffff:10.0.0.5]:8000/api",  # IPv4-mapped form of an internal address
+        "http://lms:8000/moodle/../admin",
+        "http://lms:8000/moodle/%2e%2e/admin",
+        "http://lms:8000/moodle/%2E./admin",
+        "http://lms:8000/moodle-evil/api",  # sibling of the path prefix
+        "http://lms:8000/other",
+        "//lms:8000/moodle",
+        "/moodle",
+        "",
+    ],
+)
+def test_egress_policy_never_lends_the_internal_rules(settings: Any, url: str) -> None:
+    """A URL that only resembles the internal site keeps the strict rules."""
+    settings.DEBUG = False
+    assert egress_policy_for(url, internal_base_url="http://lms:8000/moodle") == STRICT
+
+
+def test_egress_policy_without_sites_is_strict(settings: Any) -> None:
+    """Without a configured site nothing private or plain http is allowed."""
+    settings.DEBUG = False
+    assert egress_policy_for("http://lms:8000/api") == STRICT
+    assert egress_policy_for("https://lms.example.edu/api") == STRICT
+    assert egress_policy_for("http://lms:8000/api", internal_base_url="http://u:p@lms:8000") == (
+        STRICT
+    )
+
+
+def test_egress_policy_http_site_still_needs_a_public_address(settings: Any) -> None:
+    """A site that staff configured with http:// may use plain http, and nothing more."""
+    settings.DEBUG = False
+    site = "http://lms.example.edu"
+    assert egress_policy_for(f"{site}/api", http_base_url=site) == EgressPolicy(
+        allow_private=False, allow_http=True
+    )
+    assert egress_policy_for("http://lms.example.edu.evil.example/", http_base_url=site) == STRICT
+
+
+@pytest.mark.parametrize("private_hosts", [False, True])
+def test_egress_policy_debug_switches(settings: Any, private_hosts: bool) -> None:
+    """DEBUG allows plain http; private addresses also need ENGAGE_DR_ALLOW_PRIVATE_HOSTS."""
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = private_hosts
+    assert egress_policy_for("http://localhost:8080/api") == EgressPolicy(
+        allow_private=private_hosts, allow_http=True
+    )
+    settings.DEBUG = False
+    assert egress_policy_for("http://localhost:8080/api") == STRICT
 
 
 def test_declared_length_and_streamed_cap() -> None:

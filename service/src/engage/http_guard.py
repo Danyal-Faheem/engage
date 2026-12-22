@@ -1,11 +1,12 @@
 """Shared guards for outbound HTTP: origin comparison, body caps, timeouts, and an SSRF guard.
 
-The Open edX connector client and LTI Dynamic Registration both talk to a remote LMS, and both
+The LMS connector client and LTI Dynamic Registration both talk to a remote LMS, and both
 must bound what a remote server can make Engage read. The pieces they have in common live here so
 there is one implementation of each guard.
 
-``guarded_request`` is for URLs that a remote party chose, such as the ``openid_configuration``
-URL a platform hands to Dynamic Registration. It refuses non-public addresses, resolves the host
+``guarded_request`` is for connector requests and for URLs that a remote party chose, such as the
+``openid_configuration`` URL a platform hands to Dynamic Registration. It refuses non-public
+addresses unless the caller allows them (``egress_policy_for`` decides), resolves the host
 once and connects to that address (so a second DNS answer cannot redirect the connection), never
 follows redirects, and bounds the time and size of the response. It is deliberately not built on
 ``requests``: that library reads proxy settings, ``.netrc`` credentials and CA bundles from the
@@ -28,6 +29,7 @@ from typing import Any
 
 import certifi
 import urllib3
+from django.conf import settings
 from urllib3 import exceptions as urllib3_exceptions
 from urllib3.connection import HTTPConnection, HTTPSConnection
 
@@ -187,6 +189,43 @@ def url_is_under_site(url: str, site_url: str) -> bool:
     return url_path == site_path or url_path.startswith(site_path + "/")
 
 
+@dataclass(frozen=True)
+class EgressPolicy:
+    """Which addresses and schemes one outbound request may use."""
+
+    allow_private: bool
+    allow_http: bool
+
+
+def egress_policy_for(
+    url: str, *, internal_base_url: str = "", http_base_url: str = ""
+) -> EgressPolicy:
+    """Decide which addresses and schemes a request to one URL may use.
+
+    A URL must be https and have a public address, unless staff configured the site it is under.
+    The site is compared by origin and path, so a look-alike host gets the strict rules. Pass
+    the exact URL that will be requested, and pass only sites that staff typed, never one that a
+    remote party sent.
+
+    Args:
+        url: The absolute URL that will be requested.
+        internal_base_url: Site that Engage reaches on its own network. URLs under it may have a
+            private address and may use plain http.
+        http_base_url: Site that may use plain http. Its address must still be public.
+
+    Returns:
+        The policy for this URL. Under DEBUG plain http is always allowed, and private addresses
+        too when ENGAGE_DR_ALLOW_PRIVATE_HOSTS is set.
+    """
+    internal = url_is_under_site(url, internal_base_url)
+    debug = bool(settings.DEBUG)
+    return EgressPolicy(
+        allow_private=internal
+        or (debug and bool(getattr(settings, "ENGAGE_DR_ALLOW_PRIVATE_HOSTS", False))),
+        allow_http=internal or debug or url_is_under_site(url, http_base_url),
+    )
+
+
 def check_declared_length(content_length: str | None, max_bytes: int) -> None:
     """Refuse a response whose Content-Length announces a body over the cap.
 
@@ -306,7 +345,8 @@ def parse_target(url: str, *, allow_http: bool = False) -> Target:
 
     Args:
         url: The URL to vet.
-        allow_http: Whether plain http is acceptable (development only).
+        allow_http: Whether plain http is acceptable. Take it from ``egress_policy_for`` or a
+            DEBUG check.
 
     Returns:
         The parsed target.
@@ -404,7 +444,8 @@ def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list
     Args:
         host: Host name or IP literal from parse_target.
         port: Port, used only to shape the lookup.
-        allow_private: Skip the public-address check (development only).
+        allow_private: Skip the public-address check. Take it from ``egress_policy_for`` or a
+            DEBUG check.
 
     Returns:
         The vetted addresses, in resolver order, de-duplicated and capped.
@@ -658,11 +699,12 @@ def guarded_request(
 ) -> GuardedResponse:
     """Send one HTTP request to a URL a remote party supplied, without trusting it.
 
-    The URL is vetted, the host is resolved exactly once, every resulting address must be public,
-    and the connection goes to a resolved address with the original host name in Host and SNI, so
-    a later DNS answer cannot change where the request lands. Redirects are never followed, the
-    environment (proxies, .netrc) is never consulted, and the body is read in chunks and aborted
-    at max_bytes. A status of 400 or above is returned to the caller, not raised.
+    The URL is vetted, the host is resolved exactly once, every resulting address must be public
+    (unless allow_private), and the connection goes to a resolved address with the original host
+    name in Host and SNI, so a later DNS answer cannot change where the request lands. Redirects
+    are never followed, the environment (proxies, .netrc) is never consulted, and the body is
+    read in chunks and aborted at max_bytes. A status of 400 or above is returned to the caller,
+    not raised.
 
     Args:
         method: HTTP method.
@@ -670,8 +712,9 @@ def guarded_request(
         max_bytes: Maximum response body size.
         headers: Extra request headers. Host is always set from the URL.
         body: Optional request body.
-        allow_http: Accept plain http (development only).
-        allow_private: Accept loopback and private addresses (development only).
+        allow_http: Accept plain http. Take it from ``egress_policy_for`` or a DEBUG check.
+        allow_private: Accept loopback and private addresses. Take it from
+            ``egress_policy_for`` or a DEBUG check.
         timeout: (connect, read) timeouts in seconds.
         total_deadline: Overall deadline in seconds for connecting, sending and reading, counted
             from the call. Defaults to ``TOTAL_DEADLINE_SECONDS`` when ``None``. It is enforced by
