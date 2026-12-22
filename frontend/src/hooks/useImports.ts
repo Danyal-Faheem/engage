@@ -4,6 +4,7 @@
  */
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { api } from "../lib/api";
 import { isImportRunning } from "../lib/imports";
 import type {
@@ -60,13 +61,14 @@ export function useImportBatches(page: number) {
 
 /**
  * Loads one import. While a job works on it, it asks again every few seconds, and less often after
- * a request that failed.
+ * a request that failed. It also asks when somebody comes back to the window, because a colleague
+ * can have gone on with the import.
  *
  * @param id - The import.
  * @returns Query with the import.
  */
 export function useImportBatch(id: string) {
-  return useQuery<ImportBatch>({
+  const query = useQuery<ImportBatch>({
     queryKey: [...IMPORTS_KEY, "detail", id],
     queryFn: () => api.imports.get(id),
     refetchInterval: ({ state }) =>
@@ -74,7 +76,16 @@ export function useImportBatch(id: string) {
         state.data !== undefined && isImportRunning(state.data),
         state.status === "error",
       ),
+    refetchOnWindowFocus: true,
   });
+  const { refetch } = query;
+  useEffect(() => {
+    // The option above only notices a tab that was hidden, not a window beside another one.
+    const ask = () => refetch({ cancelRefetch: false });
+    window.addEventListener("focus", ask);
+    return () => window.removeEventListener("focus", ask);
+  }, [refetch]);
+  return query;
 }
 
 /**

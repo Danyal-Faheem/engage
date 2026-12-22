@@ -1,5 +1,5 @@
 import { onlineManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IMPORT_POLL_MS } from "../../../hooks/useImports";
@@ -196,6 +196,19 @@ describe("the steps of an import", () => {
     await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
     expect(await screen.findByText("2 created, 1 error")).toBeVisible();
     expect(screen.queryByText("This page could not update")).toBeNull();
+  });
+
+  it("asks again when staff come back to the window", async () => {
+    open({});
+    expect(await screen.findByText(/2 to create/)).toBeVisible();
+
+    batch = makeBatch({
+      validated_at: "2026-10-05T14:00:00Z",
+      counts: { ...batch.counts, create: 500 },
+    });
+    fireEvent.focus(window);
+
+    expect(await screen.findByText(/500 to create/)).toBeVisible();
   });
 
   it("shows the errors first, by the column names of the file, and applies after a question", async () => {
