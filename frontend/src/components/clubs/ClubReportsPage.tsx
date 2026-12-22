@@ -156,7 +156,10 @@ export const ClubReportsPage: React.FC = () => {
   return (
     <div data-density="compact" className="mx-auto w-full max-w-[960px] space-y-6 px-4 py-6">
       <nav aria-label="Breadcrumb">
-        <Link to={profilePath} className="text-small font-semibold text-link underline">
+        <Link
+          to={profilePath}
+          className="inline-flex min-h-11 items-center text-small font-semibold text-link underline"
+        >
           Back to {org.name}
         </Link>
       </nav>
