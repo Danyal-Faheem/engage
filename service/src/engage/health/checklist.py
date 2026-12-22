@@ -10,6 +10,7 @@ from typing import Literal, get_args
 
 from django.conf import settings
 from django.db import DatabaseError, transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -89,10 +90,20 @@ def _lms_is_connected() -> bool:
     )
 
 
-def _email_was_sent() -> bool:
-    """Say whether the mail server accepted an email in the last days."""
+def _email_works() -> bool:
+    """Say whether the mail server accepted the newest email of the last days.
+
+    A failed try counts at once, although Engage tries again for some minutes before it gives up.
+    """
+    tried = ("queued", "running", "failed")
+    failed_at = (
+        OutboundEmail.objects.filter(status__in=tried)
+        .exclude(last_error_code="")
+        .aggregate(newest=Max("updated_at"))["newest"]
+    )
+    since = timezone.now() - EMAIL_SENT_WITHIN
     return OutboundEmail.objects.filter(
-        status=OutboundEmail.Status.SENT, sent_at__gte=timezone.now() - EMAIL_SENT_WITHIN
+        status=OutboundEmail.Status.SENT, sent_at__gt=max(since, failed_at or since)
     ).exists()
 
 
@@ -149,9 +160,10 @@ CHECKLIST: tuple[ChecklistItem, ...] = (
     ChecklistItem(
         "email",
         "Email",
-        "Engage sent no email in the last 7 days. Send a test email to see whether it works.",
+        "The newest email failed, or Engage sent none in the last 7 days. Send a test email to "
+        "see whether it works.",
         "configuration.md#email--notifications",
-        _email_was_sent,
+        _email_works,
     ),
     ChecklistItem(
         "push",

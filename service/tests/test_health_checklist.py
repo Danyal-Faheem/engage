@@ -173,6 +173,24 @@ def test_items_that_are_switched_off_or_old_do_not_count() -> None:
         assert _status(key).state == "todo", key
 
 
+@pytest.mark.parametrize("status", ["failed", "queued"], ids=["gave up", "tries again"])
+def test_the_newest_email_decides_whether_email_works(status: str) -> None:
+    """An older email that arrived does not hide that the mail server now refuses them."""
+    now = timezone.now()
+    email = {"to": "a@example.edu", "subject": "Hi", "text": "Hi"}
+    OutboundEmail.objects.create(**email, status="sent", sent_at=now - timedelta(days=1))
+    OutboundEmail.objects.create(**email)  # waits for its first try, so it says nothing
+    assert _status("email").state == "done"
+
+    OutboundEmail.objects.create(**email, status=status, last_error_code="SMTPException")
+    assert _status("email").state == "todo"
+
+    OutboundEmail.objects.create(
+        **email, status="sent", sent_at=timezone.now() + timedelta(seconds=1)
+    )
+    assert _status("email").state == "done"
+
+
 def test_the_worker_is_late_only_when_due_work_waits() -> None:
     """Work that waits for its next try, or for a disabled connector, is not late."""
     now = timezone.now()
