@@ -187,6 +187,24 @@ def test_a_key_set_that_staff_typed_may_be_private_and_one_from_the_platform_may
     assert len(server.requests) == 1
 
 
+def test_the_page_does_not_tell_a_closed_port_from_a_silent_one(settings: Any) -> None:
+    """Otherwise the page could map the ports of a host. The command says which it is."""
+    settings.DEBUG = False
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        pages, commands = set(), set()
+        for port in (silent.getsockname()[1], 1):  # nothing listens on port 1
+            _provider(name="LMS", internal_base_url=f"http://127.0.0.1:{port}")
+            result = _probe_of(check_sign_in(network=True))
+            LoginProvider.objects.all().delete()
+            pages.add(result.page)
+            commands.add(result.command.rpartition(" (")[2])
+
+    assert pages == {"The LMS of login provider 'LMS' cannot be reached: Engage gets no answer."}
+    assert commands == {"TimeoutError).", "ConnectionRefusedError)."}
+
+
 @pytest.mark.parametrize(
     "response",
     [

@@ -138,9 +138,8 @@ def _no_answer_reason(error: GuardError, policy: EgressPolicy) -> tuple[str, str
     cause: BaseException = error
     while cause.__cause__ is not None:
         cause = cause.__cause__
-    if isinstance(cause, TimeoutError):
-        page = "it does not answer in time"
-    elif isinstance(cause, (ssl.SSLError, urllib3.exceptions.SSLError)):
+    # The page does not say whether a port is closed or silent, so it cannot be used to map a host.
+    if isinstance(cause, (ssl.SSLError, urllib3.exceptions.SSLError)):
         page = "the HTTPS connection to it fails, for example because of its certificate"
     else:
         page = "Engage gets no answer"
