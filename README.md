@@ -222,7 +222,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 | `DATABASE_URL` | PostgreSQL URL for the runtime role. Required when `DJANGO_DEBUG=0`. |
 | `APP_PUBLIC_HOSTS` | Host names Engage answers to. |
 | `ENGAGE_PUBLIC_BASE_URL` | Public `https://` address. Launch and registration URLs are built from it. |
-| `ENGAGE_SECRETS_KEY` | Fernet key that encrypts check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and stored connector and sign-in provider secrets. Back it up separately from the database. |
+| `ENGAGE_SECRETS_KEY` | Fernet key that encrypts the LTI signing key, check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and stored connector and sign-in provider secrets. Back it up separately from the database. |
 | `ENGAGE_TRUST_PROXY` | `1` when Engage runs behind a TLS reverse proxy. |
 | `EMAIL_HOST` | SMTP server for outbound email. |
 
@@ -247,7 +247,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 
 ## Security and privacy
 
-- Check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and stored connector and sign-in provider secrets are encrypted with `ENGAGE_SECRETS_KEY`.
+- The LTI signing key, check-in PINs and room-code secrets, calendar feed links, webhook signing secrets, and stored connector and sign-in provider secrets are encrypted with `ENGAGE_SECRETS_KEY`.
 - PIN, feed-token and metrics-token checks use constant-time comparison (`secrets.compare_digest`).
 - API tokens are stored as SHA-256 digests, and record-share links are stored as hashes.
 - The web service connects with a non-superuser database role, which `engage_doctor` checks. The container runs as UID 999.
