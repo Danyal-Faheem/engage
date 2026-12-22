@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from django.db import IntegrityError, connection, transaction
+from django.test import Client
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -154,6 +155,118 @@ def test_a_people_row_that_was_never_applied_is_erased_by_its_sign_in_id(staff: 
     erase_user(person)
 
     assert not ImportRow.objects.exists()
+
+
+# Two people rows with one source id. Alice is s1 and Bob is s2.
+
+
+ALICE = {"source_id": "P1", "subject": "s1", "display_name": "Alice", "email_hint": "a@example.edu"}
+BOB = {"source_id": "P1", "subject": "s2", "display_name": "Bob", "email_hint": "b@example.edu"}
+
+
+def _sign_in(provider: LoginProvider, subject: str) -> User:
+    profile = Profile(external_user_id=subject, username=subject, email=None, name=subject)
+    return resolve_provider_user(provider, profile)
+
+
+def _exported_rows(user: User) -> list[tuple[str, str | None]]:
+    """Return the kind and the sign-in ID of each row in a person's export."""
+    rows = export_user_data(user)["imported_data"]["rows"]
+    return [(row["kind"], row["values"].get("subject")) for row in rows]
+
+
+def _kept_rows() -> list[tuple[str, str | None]]:
+    """Return the kind and the sign-in ID of each row that is stored."""
+    rows = ImportRow.objects.select_related("batch").order_by("batch__created_at", "row_number")
+    return [(row.batch.kind, row.values.get("subject")) for row in rows]
+
+
+@pytest.mark.parametrize("one_file", [True, False])
+def test_people_rows_with_one_source_id_belong_to_the_person_who_signs_in(
+    staff: User, provider: LoginProvider, one_file: bool
+) -> None:
+    """In one file the second row is an error. In two waiting files neither is."""
+    if one_file:
+        check(staff, "people", ALICE, BOB, login_provider=provider)
+    else:
+        for row in (ALICE, BOB):
+            waiting = check(staff, "people", row, login_provider=provider)
+            assert waiting.counts["error"] == 0
+    run(staff, "clubs", {"source_id": "C1", "name": "Chess"})
+    check(staff, "memberships", {"club_source_id": "C1", "person_source_id": "P1"})
+    alice, bob = _sign_in(provider, "s1"), _sign_in(provider, "s2")
+
+    # Nobody can tell whose membership it is, so nobody gets it.
+    assert _exported_rows(alice) == [("people", "s1")]
+    assert _exported_rows(bob) == [("people", "s2")]
+
+    erase_user(bob)
+
+    assert _kept_rows() == [("people", "s1"), ("clubs", None), ("memberships", None)]
+    # Bob's row is gone, so the source id is Alice's alone now.
+    assert _exported_rows(alice) == [("people", "s1"), ("memberships", None)]
+
+
+def test_a_later_row_with_the_source_id_of_a_known_person_takes_nothing_from_them(
+    staff: User, provider: LoginProvider
+) -> None:
+    run(staff, "clubs", {"source_id": "C1", "name": "Chess"})
+    run(staff, "people", ALICE, login_provider=provider)
+    waiting = check(staff, "memberships", {"club_source_id": "C1", "person_source_id": "P1"})
+    refused = check(staff, "people", BOB, login_provider=provider)
+    assert refused.counts["error"] == 1
+    alice, bob = _sign_in(provider, "s1"), _sign_in(provider, "s2")
+
+    assert _exported_rows(bob) == [("people", "s2")]
+    assert _exported_rows(alice) == [("people", "s1"), ("memberships", None)]
+
+    erase_user(bob)
+
+    assert ImportedPerson.objects.get().subject == "s1"
+    apply(staff, waiting)
+    assert Membership.objects.get(origin="imported").user == alice
+
+
+def test_the_erasure_of_a_known_person_leaves_the_row_of_someone_else(
+    staff: User, provider: LoginProvider
+) -> None:
+    run(staff, "people", ALICE, login_provider=provider)
+    check(staff, "people", BOB, login_provider=provider)
+    check(staff, "memberships", {"club_source_id": "C1", "person_source_id": "P1"})
+
+    erase_user(_sign_in(provider, "s1"))
+
+    assert _kept_rows() == [("people", "s2")]
+
+
+def test_a_sign_in_id_of_another_provider_is_another_person(
+    staff: User, provider: LoginProvider
+) -> None:
+    other = LoginProvider.objects.create(kind="saml", name="Other")
+    check(staff, "people", ALICE, login_provider=provider)
+    check(staff, "people", {**BOB, "subject": "s1"}, login_provider=other)
+    check(staff, "attendance", {"event_source_id": "E1", "person_source_id": "P1"})
+
+    alice = _sign_in(provider, "s1")
+    assert len(_exported_rows(alice)) == 1
+    erase_user(alice)
+
+    assert _kept_rows() == [("people", "s1"), ("attendance", None)]
+    assert ImportRow.objects.filter(batch__login_provider=other).exists()
+
+
+def test_a_person_gets_and_deletes_only_their_own_rows_themselves(
+    staff: User, provider: LoginProvider, client: Client
+) -> None:
+    check(staff, "people", ALICE, BOB, login_provider=provider)
+    client.force_login(_sign_in(provider, "s2"))
+
+    exported = client.get("/api/v1/me/export/").json()["imported_data"]["rows"]
+    assert [row["values"]["email_hint"] for row in exported] == ["b@example.edu"]
+    client.post("/api/v1/me/delete/", {"confirmation": "DELETE"}, content_type="application/json")
+
+    assert User.objects.filter(deleted_at__isnull=False).count() == 1
+    assert _kept_rows() == [("people", "s1")]
 
 
 def test_an_erased_contact_address_cannot_come_back_from_an_import(staff: User) -> None:

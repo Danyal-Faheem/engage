@@ -337,7 +337,7 @@ Campus staff can import clubs, people, memberships, officers, past events and at
   - Accounts that were erased before v0.4.0 left no hash, so a file can bring those people back. Take them out of the file first.
   - It is a hash of each sign-in ID that the account had. A file that names the person by another sign-in creates a new account.
   - Another `DJANGO_SECRET_KEY` makes every stored hash useless, and nothing warns about it. If you change the key, take erased people out of your files yourself.
-- **What an erasure cannot reach:** the uploaded file, for up to 7 days when its import is never applied, a row with only the person's ID in the other system when Engage never knew whose ID that was, and backups, which can hold a whole file.
+- **What an erasure cannot reach:** the uploaded file, for up to 7 days when its import is never applied, a row of a membership or attendance file when Engage cannot tell whose it is, and backups, which can hold a whole file. Such a row names the person only by their ID in the other system. Engage cannot tell when no people file gave that ID to anyone, or when two rows give it to different people. The person's data export leaves these rows out too. They have no name and are deleted with the other rows (Section 5).
 
 ## 9. Your obligations as the operator
 

@@ -351,8 +351,9 @@ def _import_rows_for(user: User) -> QuerySet[ImportRow]:
     """Return the review rows about the user, from every kind of import file.
 
     A people file names a person by their sign-in identity and gives them a source id. The other
-    files use only that source id, so it is read first, from the people already imported and from
-    people files that are still waiting.
+    files use only that source id. It is the user's when an import mapped it to them, or when only
+    their own row in a people file has it. Two people rows can have one source id by mistake. Then
+    nobody can tell who a row of the other files is about, and it is left out.
     """
     identities = Q(pk__in=[])
     for provider_id, subject in ProviderAccount.objects.filter(user=user).values_list(
@@ -364,15 +365,29 @@ def _import_rows_for(user: User) -> QuerySet[ImportRow]:
     ):
         identities |= Q(batch__lti_registration_id=registration_id, values__subject=subject)
     people_rows = ImportRow.objects.filter(identities, batch__kind=ImportKind.PEOPLE)
-    query = Q(pk__in=list(people_rows.values_list("pk", flat=True)))
-    source_ids = {
-        *_imported_people_for(user).values_list("source_key", "source_id"),
-        *people_rows.exclude(person_source_id="").values_list(
-            "batch__source_key", "person_source_id"
-        ),
-    }
+    own = list(people_rows.values_list("pk", flat=True))
+    source_ids = set(_imported_people_for(user).values_list("source_key", "source_id"))
+    named = people_rows.exclude(person_source_id="").exclude(action=ImportRow.Action.ERROR)
+    for source_key, source_id in set(
+        named.values_list("batch__source_key", "person_source_id")
+    ).difference(source_ids):
+        claimed = (
+            ImportedPerson.objects.filter(source_key=source_key, source_id=source_id).exists()
+            or ImportRow.objects.filter(
+                batch__kind=ImportKind.PEOPLE,
+                batch__source_key=source_key,
+                person_source_id=source_id,
+            )
+            .exclude(pk__in=own)
+            .exists()
+        )
+        if not claimed:
+            source_ids.add((source_key, source_id))
+    query = Q(pk__in=own)
     for source_key, source_id in source_ids:
-        query |= Q(batch__source_key=source_key, person_source_id=source_id)
+        query |= Q(batch__source_key=source_key, person_source_id=source_id) & ~Q(
+            batch__kind=ImportKind.PEOPLE
+        )
     return ImportRow.objects.filter(query)
 
 
