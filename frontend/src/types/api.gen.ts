@@ -3727,7 +3727,7 @@ export interface components {
       rating: number | null;
       comment: string;
     };
-    /** @description The anonymous feedback summary for managers. Keys are null below the threshold. */
+    /** @description The feedback summary for managers, without names. Keys are null below the threshold. */
     EventFeedbackSummary: {
       response_count: number;
       minimum_shown: number;

@@ -593,7 +593,7 @@ export type EventWrite = Omit<components["schemas"]["EventCreate"], "status">;
 export type EventFeedbackState = components["schemas"]["EventFeedbackState"];
 
 /**
- * The anonymous feedback summary for officers. Average, distribution and comments are null
+ * The feedback summary for officers, without names. Average, distribution and comments are null
  * until enough people have answered.
  */
 export type EventFeedbackSummary = components["schemas"]["EventFeedbackSummary"];

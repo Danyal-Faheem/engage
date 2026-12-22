@@ -30,7 +30,7 @@ display_name,registration_status,checked_in_at,voided
 - **Daily rollups** (`CampusDailyStats` and `OrgDailyStats`) are built by the worker, which rolls up recent days on every pass. `engage_rollup_stats` rebuilds them from the past. See [Campus days](#campus-days).
 - **Small counts.** The campus breakdown of clubs by check-ins returns a count from 1 to 4 as suppressed, with no value (`service/src/engage/reports/services.py`, `SMALL_COUNT_THRESHOLD = 5`). When the total would give a hidden count away, the next smallest count is suppressed too. The page and the CSV show both as `Hidden`, because the second one is not under 5. Totals, daily figures, events by category, and club and course-space reports are exact. [What this does not prevent](../privacy.md#81-analytics-reports) is in the privacy notes.
 - **Long lists.** The page and the JSON list up to 20 clubs, and up to 20 events for a club or space. The CSV files have every row in the range.
-- **Event feedback** is not in the reports or their CSV files. It appears on the event page, for officers as an anonymous summary.
+- **Event feedback** is not in the reports or their CSV files. Officers see it on the event page, without names.
 - **Downloads** of report CSVs have their own rate limit, the `report_export` scope, which uses `ENGAGE_THROTTLE_EXPORT`.
 
 ### Campus days

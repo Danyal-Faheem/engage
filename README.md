@@ -54,7 +54,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
 - **Get reminders and updates.** Learners get an inbox, email, reminders 24 hours and 1 hour before an event, a notice when an event they marked Interested is cancelled or moved, and web push on up to ten devices once the VAPID keys are set. Emails about registrations, cancellations, waitlists and event reviews cannot be turned off.
 - **What's on this week.** The Clubs home has a Happening soon row with up to six of this week's events, soonest first, each with its picture. Event lists and event pages say how many spots are left once an event is nearly full.
-- **Rate an event you attended.** For 14 days after it ends, a student who checked in can rate it from 1 to 5 and leave an optional comment. Officers see ratings without names.
+- **Rate an event you attended.** For 14 days after it ends, a student who checked in can rate it from 1 to 5 and leave an optional comment. Club officers see ratings without names. Campus staff can see who sent each one.
 - **Use it like an app.** The web app installs to a home screen. Only the app shell is kept offline. Event lists and check-in passes are never stored on the device.
 
 ### For club officers
@@ -71,7 +71,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 - **Edit and duplicate events.** Change an event's title, time, place, capacity or details after it is created, or copy it onto its next date as a new draft. People who RSVP'd or marked Interested get a notice when the time or place changes.
 - **Post updates to members.** Club announcements go to all members or to officers only.
 - **Finish the club page.** A checklist on the club page shows what is left to fill in.
-- **See anonymous feedback once five people have answered.** The event page shows the average, the ratings and the comments, with no names. Below five responses it shows only the count.
+- **See feedback without names.** As soon as an event has ended, its page shows how many people answered. From five answers on it also shows the average, the ratings and the comments. Officers can still [work out what one person sent](docs/privacy.md#82-event-feedback).
 - **Hand over the role.** Officer positions have terms and handover notes. Past officer seats stay on the involvement record.
 
 ### For staff and IT
@@ -237,7 +237,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 
 - **Campus records.** Learner accounts, club memberships, event registrations and attendance. Erasing an account keeps these as institutional history under the name "Former member".
 - **LMS roster copies.** For tracked courses only: the LMS account ID, username, enrolment role and dates, and group memberships. Nothing is copied for untracked courses. See [privacy](docs/privacy.md#2-what-is-copied-from-the-lms-per-user).
-- **Event feedback.** One rating and an optional comment per student and event, kept while the event exists. Officers see results only without names, and only from five responses.
+- **Event feedback.** One rating and an optional comment per student and event, kept while the event exists. Officers see results without names, once the event has ended and five people have answered. Campus staff can see who sent each answer.
 - **Event answers.** RSVP answers are kept until `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` (90 days by default) after the event ends.
 - **Notifications.** Inbox items are kept for 180 days. Email copies are kept for 30 days after they are sent or fail. Web push subscriptions are kept per device, up to ten per user.
 - **Uploaded images.** Club logos and covers, kept on disk or in S3. Images that no club uses are deleted 30 days after they are replaced or, if never used, 30 days after upload.

@@ -2774,7 +2774,7 @@ class EventFeedbackStateSerializer(serializers.Serializer):
 
 
 class EventFeedbackSummarySerializer(serializers.Serializer):
-    """The anonymous feedback summary for managers. Keys are null below the threshold."""
+    """The feedback summary for managers, without names. Keys are null below the threshold."""
 
     response_count = serializers.IntegerField()
     minimum_shown = serializers.IntegerField()

@@ -73,8 +73,8 @@ export function useSaveEventFeedback(eventId: string) {
 }
 
 /**
- * Reads the anonymous feedback summary. Only call it for an officer or staff member who runs the
- * event; anyone else gets a 403.
+ * Reads the feedback summary, which names nobody. Only call it for an officer or staff member who
+ * runs the event, once it has ended. Anyone else gets a 403, and an earlier call gets a 400.
  *
  * @param eventId - Event UUID.
  * @returns Query for the summary.

@@ -983,7 +983,7 @@ export const api = {
     },
 
     /**
-     * The anonymous feedback summary for the officers and staff who run an event. Officers see
+     * The feedback summary, without names, for the officers and staff of an event. Officers see
      * the results only once five people have answered; before that the summary holds counts only.
      * The server refuses until the event has ended.
      *

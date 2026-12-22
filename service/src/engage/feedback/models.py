@@ -16,8 +16,8 @@ COMMENT_MAX = 500
 class EventFeedback(models.Model):
     """One student's rating and optional comment on one event, one row per person and event.
 
-    Officers see only an anonymous summary. Staff can read rows in the Django admin, where they can
-    also delete an abusive answer. Erasing the student deletes the row.
+    Officers see only a summary without names. Staff can read rows in the Django admin, where they
+    can also delete an abusive answer. Erasing the student deletes the row.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
