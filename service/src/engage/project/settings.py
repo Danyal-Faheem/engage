@@ -113,6 +113,7 @@ INSTALLED_APPS = [
     "engage.lti",
     "engage.organizations",
     "engage.events",
+    "engage.imports",
     "engage.feedback",
     "engage.connectors",
     "engage.jobs",

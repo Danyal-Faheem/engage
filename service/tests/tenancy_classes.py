@@ -131,6 +131,18 @@ TENANCY: dict[str, Tenancy] = {
     "organizations.ApplicationFounder": Tenancy("chain", "application", personal_data=True),
     # Also through term.
     "organizations.OrganizationRenewal": Tenancy("chain", "organization", personal_data=True),
+    # The batch can name a login provider or an LTI registration, but only a people file does.
+    "imports.ImportBatch": Tenancy("root", personal_data=False),
+    "imports.ImportUpload": Tenancy("chain", "batch", personal_data=True),
+    "imports.ImportRow": Tenancy("chain", "batch", personal_data=True),
+    # The key names a row in the campus's old system, so two institutions can have the same one.
+    "imports.ImportedRecord": Tenancy(
+        "root", personal_data=False, install_unique=("imported_record_source_uniq",)
+    ),
+    "imports.ImportedPerson": Tenancy(
+        "root", personal_data=True, install_unique=("imported_person_source_uniq",)
+    ),
+    "imports.ImportedSeat": Tenancy("chain", "membership.organization", personal_data=True),
     "events.Event": Tenancy("chain", "organization", personal_data=False),
     "events.EventSeries": Tenancy("chain", "organization", personal_data=False),
     "events.EventReview": Tenancy("chain", "event.organization", personal_data=False),

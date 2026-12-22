@@ -38,6 +38,14 @@ from engage.events.services import _promote_waitlist
 from engage.feedback.models import EventFeedback
 from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
+from engage.imports.models import (
+    ImportBatch,
+    ImportedPerson,
+    ImportedRecord,
+    ImportedSeat,
+    ImportKind,
+    ImportRow,
+)
 from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.jobs.models import Job
 from engage.lti.models import (
@@ -146,6 +154,9 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("integrations.WebhookEndpoint", "created_by"): ("acted_references.webhook_endpoints_created"),
     ("health.HealthCheckRun", "requested_by"): "acted_references.health_check_runs_requested",
     ("health.SetupAcknowledgement", "acknowledged_by"): "acted_references.setup_acknowledgements",
+    ("imports.ImportBatch", "created_by"): "acted_references.imports_created",
+    ("imports.ImportBatch", "applied_by"): "acted_references.imports_applied",
+    ("imports.ImportedSeat", "decided_by"): "acted_references.imported_seats_decided",
 }
 
 ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
@@ -213,6 +224,9 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
     ("health.HealthCheckRun", "requested_by"): "kept_anonymized_actor",
     ("health.SetupAcknowledgement", "acknowledged_by"): "kept_anonymized_actor_note_cleared",
+    ("imports.ImportBatch", "created_by"): "kept_anonymized_actor",
+    ("imports.ImportBatch", "applied_by"): "kept_anonymized_actor",
+    ("imports.ImportedSeat", "decided_by"): "kept_anonymized_actor",
 }
 
 # Models about a person that no relation above links to that person's account. The row is theirs
@@ -236,6 +250,11 @@ INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
     ),
     "jobs.Job": ("push_notices", "push_notices_deleted_other_jobs_name_ids_only"),
     "notifications.ReminderDispatch": ("reminder_dispatches", "deleted"),
+    # The file can name many people, so an erasure cannot take one person out of it.
+    "imports.ImportUpload": ("imported_data.rows", "file_purged_within_7_days"),
+    "imports.ImportRow": ("imported_data.rows", "deleted"),
+    "imports.ImportedPerson": ("imported_data.people", "deleted"),
+    "imports.ImportedSeat": ("imported_data.officer_seats", "deleted"),
 }
 
 # Every email address column, and what erasure does with a value equal to the person's address.
@@ -295,6 +314,66 @@ def _saml_attempt_filter(user: User, pending_ids: list[Any]) -> Q | None:
         )
         has_clause = True
     return query if has_clause else None
+
+
+def _imported_people_for(user: User) -> QuerySet[ImportedPerson]:
+    """Return the people an import mapped to one of the user's sign-in identities."""
+    query = Q(pk__in=[])
+    for provider_id, subject in ProviderAccount.objects.filter(user=user).values_list(
+        "provider_id", "external_user_id"
+    ):
+        query |= Q(login_provider_id=provider_id, subject=subject)
+    for registration_id, subject in LTIIdentity.objects.filter(user=user).values_list(
+        "registration_id", "subject"
+    ):
+        query |= Q(lti_registration_id=registration_id, subject=subject)
+    return ImportedPerson.objects.filter(query)
+
+
+def _import_rows_for(user: User) -> QuerySet[ImportRow]:
+    """Return the review rows about the user, from every kind of import file.
+
+    A people file names a person by their sign-in identity and gives them a source id. The other
+    files use only that source id, so it is read first, from the people already imported and from
+    people files that are still waiting.
+    """
+    identities = Q(pk__in=[])
+    for provider_id, subject in ProviderAccount.objects.filter(user=user).values_list(
+        "provider_id", "external_user_id"
+    ):
+        identities |= Q(batch__login_provider_id=provider_id, values__subject=subject)
+    for registration_id, subject in LTIIdentity.objects.filter(user=user).values_list(
+        "registration_id", "subject"
+    ):
+        identities |= Q(batch__lti_registration_id=registration_id, values__subject=subject)
+    people_rows = ImportRow.objects.filter(identities, batch__kind=ImportKind.PEOPLE)
+    query = Q(pk__in=list(people_rows.values_list("pk", flat=True)))
+    source_ids = {
+        *_imported_people_for(user).values_list("source_key", "source_id"),
+        *people_rows.exclude(person_source_id="").values_list(
+            "batch__source_key", "person_source_id"
+        ),
+    }
+    for source_key, source_id in source_ids:
+        query |= Q(batch__source_key=source_key, person_source_id=source_id)
+    return ImportRow.objects.filter(query)
+
+
+def _forget_imported_contact(email: str) -> None:
+    """Take a person's address out of the imported club data, so a later import cannot restore it.
+
+    The stored value becomes null, which an import reads as "never write this field again". An
+    empty value would equal the club's own, and the next file would put the address back.
+
+    Args:
+        email: The address of the account being erased.
+    """
+    for imported in ImportedRecord.objects.filter(imported_values__contact_email__iexact=email):
+        imported.imported_values["contact_email"] = None
+        imported.save(update_fields=["imported_values", "updated_at"])
+    for row in ImportRow.objects.filter(values__contact_email__iexact=email):
+        row.values["contact_email"] = ""
+        row.save(update_fields=["values"])
 
 
 def _push_jobs_for(user: User) -> QuerySet[Job]:
@@ -798,7 +877,61 @@ def export_user_data(user: User) -> dict[str, Any]:
         for req in ErasureRequest.objects.filter(user=user).order_by("requested_at", "id")
     ]
 
+    imported_data = {
+        "people": [
+            {
+                "source": person.source_key,
+                "source_id": person.source_id,
+                "subject": person.subject,
+                "last_imported_at": _iso(person.last_imported_at),
+            }
+            for person in _imported_people_for(user).order_by("source_key", "source_id")
+        ],
+        "rows": [
+            {
+                "source": row.batch.source_label,
+                "kind": row.batch.kind,
+                "uploaded_at": _iso(row.batch.created_at),
+                "values": row.values,
+                "result": row.action,
+            }
+            for row in _import_rows_for(user)
+            .select_related("batch")
+            .order_by("batch__created_at", "row_number")
+        ],
+        "officer_seats": [
+            {
+                "organization_slug": seat.membership.organization.slug,
+                "officer_title": seat.officer_title,
+                "ends_on": seat.ends_on.isoformat() if seat.ends_on else None,
+                "outcome": seat.outcome,
+                "decided_at": _iso(seat.decided_at),
+            }
+            for seat in ImportedSeat.objects.filter(membership__user=user)
+            .select_related("membership__organization")
+            .order_by("id")
+        ],
+    }
+
     acted_references = {
+        "imports_created": [
+            str(pk)
+            for pk in ImportBatch.objects.filter(created_by=user)
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
+        ],
+        "imports_applied": [
+            str(pk)
+            for pk in ImportBatch.objects.filter(applied_by=user)
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
+        ],
+        "imported_seats_decided": [
+            str(pk)
+            for pk in ImportedSeat.objects.filter(decided_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
         "badge_classes_created": [
             str(pk)
             for pk in BadgeClass.objects.filter(created_by=user)
@@ -1093,6 +1226,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "record_shares": record_shares,
         "officer_term_records": officer_term_records,
         "badge_awards": badge_awards,
+        "imported_data": imported_data,
         "launch_grants": launch_grants,
         "deep_link_sessions": deep_link_sessions,
         "ags_score_jobs": ags_score_jobs,
@@ -1393,6 +1527,12 @@ def _tombstone_locked_user(
     LaunchGrant.objects.filter(user=locked).delete()
     DeepLinkSession.objects.filter(user=locked).delete()
     AgsScoreJob.objects.filter(user=locked).delete()
+    # The identities say which imported rows are about this person, so the rows go first.
+    _import_rows_for(locked).delete()
+    _imported_people_for(locked).delete()
+    ImportedSeat.objects.filter(membership__user=locked).delete()
+    if locked.email:
+        _forget_imported_contact(locked.email)
     LTIIdentity.objects.filter(user=locked).delete()
     ProviderAccount.objects.filter(user=locked).delete()
     CalendarFeedToken.objects.filter(user=locked).delete()
