@@ -92,7 +92,7 @@ Login providers, set up in Django admin or by the Moodle Connect wizard, have on
 | `ENGAGE_DEMO_CONNECTOR_SECRET` | String | none | Development only. Client secret of the Open edX connector that `engage_seed_demo` creates, which names this variable as its secret source. To sync the seeded course from the fake LMS (`ENGAGE_TEST_FAKE_LMS=1`), set it to `fake-connector-secret`. |
 | `ENGAGE_MOODLE_STAFF_ROLES` | Comma-list | `editingteacher,teacher` | Moodle role shortnames that count as staff in a roster. |
 | `ENGAGE_MOODLE_LEARNER_ROLES` | Comma-list | `student` | Moodle role shortnames that count as learners in a roster. |
-| `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path | certifi bundle | CA bundle file or directory for HTTPS calls to LMS servers, used by connectors and Dynamic Registration. `REQUESTS_CA_BUNDLE` is read first. |
+| `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path | certifi bundle | CA bundle file or directory for HTTPS calls to LMS servers. `REQUESTS_CA_BUNDLE` is read first. Set it for the web service and the worker. It covers the Open edX, Moodle and Canvas connectors, sign-in, the key check of an LTI launch, Dynamic Registration and every request to a platform registered that way. It does **not** cover LTI grades and rosters of a platform registered by hand (such as the registration the Tutor plugin creates), Open edX sign-in when the login provider has an internal base URL, the network checks of `engage_doctor`, or email. |
 
 ## Audit, Observability & Rate Limiting
 

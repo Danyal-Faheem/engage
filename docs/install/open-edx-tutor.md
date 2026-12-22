@@ -109,6 +109,38 @@ A user that does not exist yet is reported by name in the import output, with th
 
 The demo course's LTI block shares the learner's username, so demo learners are matched directly and never see the account-link page.
 
+The import leaves the tool keyset URL of that block blank. Set it as described in the next section, and check it again after every import.
+
+## Adding Engage to Your Course
+
+Copy the **Engage Community Hub** component from the demo course and paste it into your course in Studio. Do not start from a new LTI Consumer component: Open edX gives it its own LTI passport and client ID, and Engage refuses launches from a client ID it does not know. A copy keeps the passport of the original.
+
+### Set the tool keyset URL
+
+Grades and Deep Linking need the address of Engage's public keys on the LTI component itself. Set it on the demo component first, because later copies keep it:
+
+1. In Studio, edit the component and open **Advantage Settings**.
+2. Set **Tool Public Key Mode** to **Keyset URL**.
+3. Set **Tool Keyset URL** to exactly `http://engage:8000/lti/jwks/`.
+4. Save, then publish the unit.
+
+Studio shows the first field only while **Deep linking**, **Names & Roles (NRPS)** or **Assignment and Grades** is on, and the second only in the mode **Keyset URL**.
+
+Use this internal address also in production, and not Engage's public address. It is the value that init sets on the passport. If a component that shares the passport has another URL, Open edX creates a second passport with a new client ID for it, and Engage refuses its launches. Correcting the URL does not bring the old passport back, so replace that component with a new copy.
+
+### Repair a course where it is blank
+
+Launches still work without the URL, so you only notice it here:
+
+- **Deep Linking:** when you submit the selection, Open edX answers with status 403 and "You don't have access to save LTI Content Items."
+- **Grades:** no grade reaches Open edX. In the Engage admin, the job under **LTI > Ags score jobs** has the status "Failed", the error code `auth_failed` and the detail "Token endpoint rejected request (400)." This happens when the component is the only one that uses the passport: opening its unit in the LMS or in Studio then overwrites the URL on the passport with the blank one.
+
+To repair it:
+
+1. Set both fields on every Engage component of the course, as above, and publish. Do this first: a component that is still blank can clear the passport again.
+2. Run init again, which resets the URL on the passport: `tutor local do init --limit=engage` (or `tutor dev do init --limit=engage`).
+3. Send the failed grades again. Engage does not do this by itself. In the event's roster (**View Full Roster**), select **Void** and then **Restore** for each person whose grade is missing. Open edX can show a grade of 0 until the second step is sent.
+
 ## Roster Sync
 
 Engage syncs course rosters every six hours by default (the connector's sync interval). To sync one course now, run `tutor dev exec engage python service/manage.py engage_sync --course <course-uuid>` (or `tutor local exec` on a local install). The course UUID is in the URL of the course's page under **Connectors > Courses** in the Engage admin.

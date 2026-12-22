@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import socket
 import ssl
 import threading
@@ -11,6 +12,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+import requests
 
 from engage import http_guard
 from engage.http_guard import (
@@ -349,6 +351,22 @@ def test_resolve_pinned_dedups_caps_and_can_allow_private(monkeypatch: pytest.Mo
 
     _resolves_to(monkeypatch, "127.0.0.1")
     assert resolve_pinned(HOST, 443, allow_private=True) == ["127.0.0.1"]
+
+
+def test_gzip_answer_in_several_members_is_read_once(local_server: Callable[..., Any]) -> None:
+    """A member as long as the read size once made urllib3 repeat data until memory ran out.
+
+    LMS answers are read this way. Two members are enough to see it, and too few to use much memory
+    if it ever comes back.
+    """
+    members = [letter * http_guard.STREAM_CHUNK_SIZE for letter in (b"a", b"b")]
+    server = local_server()
+    server.responder = lambda _req: StubResponse(
+        200, b"".join(gzip.compress(member) for member in members), {"Content-Encoding": "gzip"}
+    )
+    with requests.get(f"http://127.0.0.1:{server.port}/", stream=True, timeout=5) as response:
+        body = read_capped_body(response.iter_content(http_guard.STREAM_CHUNK_SIZE), 1 << 20)
+    assert body == b"".join(members)
 
 
 def test_resolve_pinned_reports_an_unresolvable_host(monkeypatch: pytest.MonkeyPatch) -> None:
