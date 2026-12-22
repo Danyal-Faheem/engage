@@ -14,9 +14,12 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.audit.models import AuditEvent
+from engage.audit.services import record
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import create_imported_account, resolve_provider_user
+from engage.imports import jobs
 from engage.imports.erased import ErasedPersonError, keep_out, lti_key, provider_key
 from engage.imports.jobs import run_apply
 from engage.imports.models import (
@@ -28,7 +31,8 @@ from engage.imports.models import (
     ImportKind,
     ImportRow,
 )
-from engage.imports.services import apply_batch
+from engage.imports.services import apply_batch, set_mapping
+from engage.jobs.services import run_pending_jobs
 from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.lti.services import approve_registration
 from engage.organizations.models import Membership, Organization
@@ -412,6 +416,25 @@ def test_an_erasure_between_the_check_and_the_import_is_respected(
     assert User.objects.get() == staff
 
 
+def test_an_erasure_during_the_check_is_respected(
+    staff: User, provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The erasure finds no rows yet, and the check has already read the list."""
+    user = resolve_provider_user(provider, SARA)
+    checked_rows = jobs._checked_rows
+
+    def erase_after(batch: ImportBatch, sheet: Any) -> list[ImportRow]:
+        rows = checked_rows(batch, sheet)
+        erase_user(user)
+        return rows
+
+    monkeypatch.setattr(jobs, "_checked_rows", erase_after)
+    batch = check(staff, "people", ROW, login_provider=provider)
+
+    assert _refused(batch)
+    assert batch.counts["error"] == 1
+
+
 def test_the_list_holds_a_keyed_hash_that_is_different_for_each_sign_in(
     staff: User, provider: LoginProvider, registration: LTIRegistration, settings: Any
 ) -> None:
@@ -547,6 +570,46 @@ def test_an_import_waits_for_an_erasure_that_is_still_running_before_it_reads_th
 
     assert isinstance(refused, ErasedPersonError)
     assert User.objects.get().deleted_at is not None
+
+
+@_race_guarantee
+@pytest.mark.django_db(transaction=True)
+def test_a_check_waits_for_an_erasure_that_is_still_running(
+    staff: User,
+    provider: LoginProvider,
+    race: Callable[..., list[BaseException | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The erasure has deleted the rows it found, and nobody can see its key yet."""
+    user = resolve_provider_user(provider, SARA)
+    batch = check(staff, "people", ROW, login_provider=provider)
+    set_mapping(staff, batch, batch.mapping)
+    checked_rows = jobs._checked_rows
+    checked, at_the_end = threading.Event(), threading.Event()
+
+    def wait_after(batch: ImportBatch, sheet: Any) -> list[ImportRow]:
+        rows = checked_rows(batch, sheet)
+        checked.set()
+        assert at_the_end.wait(5)
+        return rows
+
+    def slow_record(action: str, *args: Any, **kwargs: Any) -> AuditEvent:
+        if action == "user.erased":
+            at_the_end.set()
+            time.sleep(0.3)
+        return record(action, *args, **kwargs)
+
+    def erase() -> None:
+        assert checked.wait(5)
+        erase_user(user)
+
+    monkeypatch.setattr(jobs, "_checked_rows", wait_after)
+    monkeypatch.setattr("engage.accounts.privacy.record", slow_record)
+    assert race(run_pending_jobs, erase) == [None, None]
+
+    batch.refresh_from_db()
+    assert batch.status == "validated"
+    assert _refused(batch)
 
 
 @_race_guarantee

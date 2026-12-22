@@ -190,6 +190,11 @@ def erased_outcome() -> Outcome:
 def rows_of_erased_people(batch: ImportBatch, rows: Iterable[ImportRow]) -> list[ImportRow]:
     """Return the rows about people who were erased and have not signed in since.
 
+    The accounts that the rows name stay locked until the end of the transaction, so the caller
+    stores the rows in the same one, and deletes older rows only after this. An erasure deletes
+    the rows that it finds. One that is running has ended before this returns, and a later one
+    finds the new rows.
+
     Args:
         batch: The import of a file of people.
         rows: The rows of the file, also those with errors, because they hold personal data too.
@@ -199,7 +204,11 @@ def rows_of_erased_people(batch: ImportBatch, rows: Iterable[ImportRow]) -> list
     """
     named = [(row, str(row.values.get("subject", ""))) for row in rows]
     subjects = {subject for _, subject in named if subject}
-    subjects -= _identities(batch.login_provider_id, batch.lti_registration_id, subjects).keys()
+    sign_in = (batch.login_provider_id, batch.lti_registration_id)
+    accounts = {account.user_id for account in _identities(*sign_in, subjects).values()}
+    users = User.objects.select_for_update(no_key=True).filter(pk__in=accounts)
+    list(users.order_by("pk").values("pk"))
+    subjects -= _identities(*sign_in, subjects).keys()
     if batch.lti_registration is not None:
         issuer = batch.lti_registration.issuer
         keys = {lti_key(issuer, subject): subject for subject in subjects}

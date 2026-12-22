@@ -213,9 +213,6 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
                 errors=errors,
             )
         )
-    if batch.kind == ImportKind.PEOPLE:
-        for row in rows_of_erased_people(batch, rows):
-            _store_outcome(row, erased_outcome())
     valid = [row for row in rows if not row.errors]
     check = KINDS[batch.kind].check(batch, [row.values for row in valid])
     for row in valid:
@@ -280,6 +277,9 @@ def validate_batch(payload: dict[str, Any]) -> None:
         owned = _owned(batch_id, attempt, _Status.VALIDATING)
         if owned is None:
             return
+        if owned.kind == ImportKind.PEOPLE:
+            for row in rows_of_erased_people(owned, rows):
+                _store_outcome(row, erased_outcome())
         ImportRow.objects.filter(batch=owned).delete()
         ImportRow.objects.bulk_create(rows, batch_size=_ROWS_PER_INSERT)
         owned.counts = _counts(owned)
