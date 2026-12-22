@@ -248,6 +248,7 @@ tutor local stop engage engage-worker
 # 5. Back up the database, check the copy, then remove the file from the container
 tutor local exec engage-postgres pg_dump -U engage_admin -Fc -f /tmp/engage.dump engage
 tutor local dc cp engage-postgres:/tmp/engage.dump ./engage_pre_upgrade.dump
+chmod 600 ./engage_pre_upgrade.dump   # it holds personal data
 tutor local exec -T engage-postgres pg_restore --list < ./engage_pre_upgrade.dump
 tutor local exec engage-postgres rm /tmp/engage.dump
 
@@ -308,22 +309,31 @@ docker compose exec -T postgres pg_dump -U engage_admin -Fc engage > "engage_bac
 
 ### Database Restoration (`pg_restore`)
 
-To restore from a backup onto an existing database (where `engage_app` already exists):
+To restore on a server where Engage is already installed, load the dump into a new, empty database and then swap the two. The current database stays untouched until the dump has loaded without an error:
 
 ```bash
-# 1. Ensure postgres is running
+# 1. Stop Engage. PostgreSQL keeps running.
+docker compose stop engage engage-worker
 docker compose up -d postgres
 
-# 2. Restore schema and data cleanly
-docker compose exec -T postgres pg_restore \
-  -U engage_admin \
-  -d engage \
-  --clean \
-  --if-exists < engage_backup.dump
+# 2. Load the dump into a new database
+docker compose exec -T postgres createdb -U engage_admin engage_restored
+docker compose exec -T postgres pg_restore -U engage_admin -d engage_restored --exit-on-error < engage_backup.dump
 
-# 3. Re-run init to ensure roles and migrations are aligned
+# 3. Swap the databases
+docker compose exec -T postgres psql -U engage_admin -d postgres \
+  -c "ALTER DATABASE engage RENAME TO engage_replaced" \
+  -c "ALTER DATABASE engage_restored RENAME TO engage"
+
+# 4. Only to go back to the previous release: check out its version and set its image again.
+#    Without this, step 5 migrates the restored database to the new release.
+
+# 5. Align the database role and the migrations, then start Engage
 docker compose run --rm engage-init
+docker compose up -d engage engage-worker
 ```
+
+Do not use `pg_restore --clean` on the current database to undo an upgrade. It removes only what the dump contains, so tables that the new release added stay behind and the next upgrade fails on them. When the restored site works, remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`.
 
 If restoring onto a brand-new empty Postgres volume (before `engage-init` has created `engage_app`), either create `engage_app` first (for example via `docker compose run --rm engage-init` or `service/scripts/ensure_db_role.py`) or pass `--no-owner --no-acl` to `pg_restore` before running `engage-init`.
 
