@@ -43,6 +43,7 @@ from engage.identity.services import (
 from engage.imports.models import ImportedSeat
 from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, PendingLaunch
 from engage.organizations.models import (
+    STILL_IMPORTED,
     Announcement,
     ApplicationFounder,
     Follow,
@@ -201,13 +202,20 @@ def _past_event(club: Organization, source: str = RecordSource.IMPORTED) -> Even
 
 
 def _row(description: str) -> Membership:
-    """Read ``"imported active officer"`` as an unsaved membership."""
+    """Read ``"imported active officer"`` as an unsaved membership.
+
+    A file gives a join date before the row was made. Somebody who ``rejoined`` has a later one.
+    """
     origin, state, *rest = description.split()
+    made = timezone.now() - timedelta(days=30)
+    joined = made + timedelta(days=9 if "rejoined" in rest else -700)
     return Membership(
         origin=origin,
         state=state,
         role=Role.OFFICER if "officer" in rest else Role.MEMBER,
         removed_by_id=uuid.uuid4() if "by-officer" in rest else None,
+        created_at=made,
+        decision_at=None if state == "pending" else joined,
     )
 
 
@@ -232,6 +240,20 @@ def _row(description: str) -> Membership:
         ("imported active", "imported active", ("own", "active", None)),
         ("manual active", "imported active officer", ("own", "active", "other")),
         ("imported active officer", "imported active officer", ("own", "active", "own")),
+        # The one from a file is history, so the real one stays, with the seat of either.
+        ("imported active", "manual active", ("other", "active", None)),
+        ("manual active", "imported active", ("own", "active", None)),
+        ("imported active officer", "manual active", ("other", "active", "own")),
+        ("imported active", "manual active officer", ("other", "active", "other")),
+        ("imported active", "imported active rejoined", ("other", "active", None)),
+        ("imported active rejoined", "imported active", ("own", "active", None)),
+        ("imported active rejoined", "manual active", ("own", "active", None)),
+        # A past member who joined again in Engage is in the club, whatever the other one did.
+        ("imported active rejoined", "manual left", ("own", "active", None)),
+        ("manual left", "imported active rejoined", ("other", "active", None)),
+        # Staff turned the person down, and that still holds.
+        ("manual declined", "imported active rejoined", ("own", "declined", None)),
+        ("imported active rejoined", "manual declined", ("other", "declined", None)),
         # No import explains it, so they may be two people.
         ("manual active", "manual active", None),
         ("manual left", "manual removed", None),
@@ -258,8 +280,8 @@ def test_what_two_club_memberships_become(own: str, other: str, expected: Any) -
         ("imported active", "imported declined", "other", ("other", "declined", None)),
         ("imported declined", "imported active", "", ("own", "declined", None)),
         # The person left, and joined again later.
-        ("imported active", "imported left", "own", ("own", "active", None)),
-        ("imported left", "imported active", "own other", ("other", "active", None)),
+        ("imported active rejoined", "imported left", "own", ("own", "active", None)),
+        ("imported left", "imported active rejoined", "own other", ("other", "active", None)),
         ("imported left", "manual active", "own", ("other", "active", None)),
         # A removal is stronger than a request that was turned down.
         ("imported declined", "imported removed", "", ("other", "removed", None)),
@@ -448,6 +470,76 @@ def test_someone_who_joined_again_in_engage_is_still_no_history_after_a_join(
     now = timezone.now()
     day = _campus_day_counts(now - timedelta(hours=1), now + timedelta(hours=1))
     assert day["new_members"] == 1
+
+
+@pytest.mark.parametrize("real", ["own", "other"])
+@pytest.mark.parametrize("rejoined", [False, True])
+def test_a_real_membership_does_not_become_history_in_a_join(
+    campus: Campus, real: str, rejoined: bool
+) -> None:
+    """The person is in the club in Engage with one account, and a file lists the other one."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club()
+    old = timezone.now() - timedelta(days=700)
+    for name, account in rows.items():
+        if name != real:
+            _member(account, club, Origin.IMPORTED, decision_at=old)
+        elif rejoined:
+            _member(account, club, Origin.IMPORTED, state=State.LEFT, decision_at=old)
+    request_membership(club, rows[real])
+
+    user = attach_lti_identity(campus.launch(), rows["own"])
+
+    record = build_involvement_record(user)
+    assert record["imported"] == []
+    assert [entry["joined_on"] for term in record["terms"] for entry in term["clubs"]] == [
+        timezone.localdate()
+    ]
+
+
+@pytest.mark.parametrize("rejoined", ["own", "other"])
+def test_an_earlier_leave_does_not_end_a_membership_that_was_renewed(
+    campus: Campus, rejoined: str
+) -> None:
+    """A file has a past membership, and the person joined again with that account."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    left = rows["other" if rejoined == "own" else "own"]
+    club = _club()
+    old = timezone.now() - timedelta(days=700)
+    _member(rows[rejoined], club, Origin.IMPORTED, state=State.LEFT, decision_at=old)
+    leave_membership(left, request_membership(club, left))
+    request_membership(club, rows[rejoined])
+
+    user = attach_lti_identity(campus.launch(), rows["own"])
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.state) == (user, State.ACTIVE)
+
+
+@pytest.mark.parametrize(
+    ("description", "is_history"),
+    [
+        ("imported active", True),
+        ("imported left", True),
+        ("imported active rejoined", False),
+        ("imported pending", False),
+        ("manual active", False),
+    ],
+)
+def test_a_row_and_the_database_agree_on_what_is_still_history(
+    description: str, is_history: bool
+) -> None:
+    row = _row(description)
+    row.user, row.organization = User.objects.create_user(display_name="Member"), _club()
+    row.save()
+    # The database sets the day a row is made.
+    Membership.objects.update(created_at=timezone.now() - timedelta(days=30))
+    row.refresh_from_db()
+
+    assert row.is_imported_history is is_history
+    assert Membership.objects.filter(STILL_IMPORTED).exists() is is_history
 
 
 @pytest.mark.parametrize("imported", ["own", "other"])
