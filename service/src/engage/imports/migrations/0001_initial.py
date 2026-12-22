@@ -335,6 +335,7 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 ("errors", models.JSONField(blank=True, default=list)),
+                ("changed", models.JSONField(blank=True, default=list)),
                 ("target_ref", models.CharField(blank=True, max_length=80)),
                 ("applied_at", models.DateTimeField(blank=True, null=True)),
                 (

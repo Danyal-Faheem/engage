@@ -156,6 +156,8 @@ def test_a_file_goes_from_upload_to_applied(api: APIClient) -> None:
         "action": "create",
         "values": {"source_id": "c-1", "name": "Chess"},
         "errors": [],
+        "changed": [],
+        "matches": {},
         "applied_at": None,
     }
 
@@ -336,6 +338,122 @@ def test_staff_can_count_and_list_the_rows_that_need_a_look(
     # No row is written the second time, so there is nothing to look at.
     changed = {**officer, "person_source_id": "p-2", "officer_title": "Chair"}
     assert run(staff, "memberships", changed).counts["remarks"] == 0
+
+
+def test_an_update_names_the_fields_that_it_changes(staff: User, api: APIClient) -> None:
+    club = {"source_id": "c-1", "name": "Chess", "description": "Old", "visibility": "listed"}
+    run(staff, "clubs", club)
+    Organization.objects.update(description="Edited here")
+    changed = {**club, "name": "Chess Club", "description": "New", "visibility": "unlisted"}
+    batch = check(staff, "clubs", changed, {"source_id": "c-2", "name": "Go"})
+
+    def fields() -> list[list[str]]:
+        """Return the fields that each row changes."""
+        rows = api.get(f"{BASE}{batch.pk}/rows/").json()["results"]
+        return [row["changed"] for row in rows]
+
+    assert fields() == [["name", "visibility"], []]
+    # The import decides again, and says what it did.
+    Organization.objects.update(name="Renamed here")
+    apply(staff, batch)
+    assert fields() == [["visibility"], []]
+
+
+def test_rows_name_what_engage_has_for_their_ids(
+    staff: User, api: APIClient, provider: LoginProvider
+) -> None:
+    """A file under the wrong system has IDs that exist, of other people and clubs."""
+    tom = User.objects.create_user(email="tom@example.edu", display_name="Tom Lee")
+    ProviderAccount.objects.create(provider=provider, user=tom, external_user_id="sub-2")
+    event = {
+        "source_id": "e-1",
+        "club_source_id": "c-1",
+        "title": "Spring open",
+        "starts_at": "2024-04-01 18:00",
+        "ends_at": "2024-04-01 20:00",
+    }
+    run(staff, "clubs", {"source_id": "c-1", "name": "Chess"})
+    run(staff, "people", PEOPLE, login_provider=provider)
+    run(staff, "events", event)
+    Organization.objects.update(name="Chess Society")
+    run(staff, "clubs", {"source_id": "c-1", "name": "Other club"}, source="other")
+
+    def matches(kind: str, *rows: dict[str, str], **binding: Any) -> list[dict[str, str]]:
+        """Check a file and return what Engage has for each row."""
+        batch = check(staff, kind, *rows, **binding)
+        results = api.get(f"{BASE}{batch.pk}/rows/").json()["results"]
+        return [row["matches"] for row in results]
+
+    unknown = {"source_id": "c-9", "name": "Go"}
+    assert matches("clubs", {"source_id": "c-1", "name": "Bridge"}, unknown) == [
+        {"club": "Chess Society"},
+        {},
+    ]
+    # The account that signs in with the ID, whether an import made it or not.
+    people = [PEOPLE, {**PEOPLE, "source_id": "p-2", "subject": "sub-2"}]
+    nobody = {**PEOPLE, "source_id": "p-3", "subject": "sub-3"}
+    assert matches("people", *people, nobody, login_provider=provider) == [
+        {"person": "KHAN S"},
+        {"person": "Tom Lee"},
+        {},
+    ]
+    assert matches("events", event, {**event, "source_id": "e-2"}) == [
+        {"club": "Chess Society", "event": "Spring open"},
+        {"club": "Chess Society"},
+    ]
+    assert matches(
+        "memberships",
+        {"club_source_id": "c-1", "person_source_id": "p-1"},
+        {"club_source_id": "c-9", "person_source_id": "p-1"},
+    ) == [{"club": "Chess Society", "person": "KHAN S"}, {"person": "KHAN S"}]
+    came = {"event_source_id": "e-1", "person_source_id": "p-1"}
+    assert matches("attendance", came, {**came, "person_source_id": "p-9"}) == [
+        {"event": "Spring open", "person": "KHAN S"},
+        {"event": "Spring open"},
+    ]
+
+
+@pytest.mark.parametrize("kind", ["people", "memberships", "attendance"])
+def test_a_page_of_rows_takes_as_many_queries_as_one_row(
+    staff: User,
+    api: APIClient,
+    provider: LoginProvider,
+    django_assert_num_queries: Any,
+    kind: str,
+) -> None:
+    """The people come from two sign-ins, because each has another way to the account."""
+    platform = LTIRegistration.objects.create(
+        issuer="https://moodle.example.edu", client_id="lti", enabled=True
+    )
+    run(staff, "clubs", {"source_id": "x-1", "name": "Chess"})
+    past = {"starts_at": "2024-04-01 18:00", "ends_at": "2024-04-01 20:00"}
+    run(staff, "events", {"source_id": "x-1", "club_source_id": "x-1", "title": "Gala", **past})
+    numbers = range(40)
+    everyone = [
+        {"source_id": f"p-{n}", "subject": f"sub-{n}", "display_name": f"Person {n}"}
+        for n in numbers
+    ]
+    run(staff, "people", *everyone[:20], login_provider=provider)
+    run(staff, "people", *everyone[20:], lti_registration=platform)
+    column = {"memberships": "club_source_id", "attendance": "event_source_id"}.get(kind, "")
+    rows = [{column: "x-1", "person_source_id": f"p-{n}"} for n in numbers]
+    binding: dict[str, Any] = {}
+    if kind == "people":
+        rows, binding = everyone, {"login_provider": provider}
+    one = check(staff, kind, rows[0], **binding)
+    many = check(staff, kind, *rows, **binding)
+
+    # The import, the number of its rows, the rows, and at most two for each of their IDs.
+    with django_assert_num_queries({"people": 4}.get(kind, 6)):
+        assert len(api.get(f"{BASE}{one.pk}/rows/").json()["results"]) == 1
+    with django_assert_num_queries({"people": 4}.get(kind, 6)):
+        results = api.get(f"{BASE}{many.pk}/rows/").json()["results"]
+
+    named = [row["matches"].get("person") for row in results]
+    assert named[:20] == [f"Person {n}" for n in range(20)]
+    assert named[20:] == (
+        [None] * 20 if kind == "people" else [f"Person {n}" for n in numbers[20:]]
+    )
 
 
 def test_the_error_file_is_safe_to_open_in_a_spreadsheet(staff: User, api: APIClient) -> None:

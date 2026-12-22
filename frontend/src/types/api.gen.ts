@@ -4628,6 +4628,12 @@ export interface components {
         [key: string]: unknown;
       };
       readonly errors: components["schemas"]["ImportRowNote"][];
+      /** @description The fields that an update changes. Empty for other rows. */
+      readonly changed: string[];
+      /** @description Names of what Engage has now for the IDs in the row, as ``club``, ``person`` and ``event``. One that was not found is left out. */
+      readonly matches: {
+        [key: string]: string;
+      };
       /** Format: date-time */
       readonly applied_at: string | null;
     };

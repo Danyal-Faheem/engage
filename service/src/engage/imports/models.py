@@ -162,6 +162,8 @@ class ImportRow(models.Model):
     action = models.CharField(max_length=16, choices=Action.choices)
     # A list of {"field", "code", "message"}.
     errors = models.JSONField(default=list, blank=True)
+    # The fields that an update changes, by name.
+    changed = models.JSONField(default=list, blank=True)
     # "app.Model:<pk>" of the record the row created or matched.
     target_ref = models.CharField(max_length=80, blank=True)
     # Set once the row is finished, whatever its action. A resumed job takes the rows without it.

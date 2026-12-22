@@ -250,6 +250,7 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
     """Copy an outcome to the row, without saving it."""
     row.action = outcome.action
     row.errors = outcome.notes
+    row.changed = outcome.changed
     row.target_ref = outcome.target_ref
     if outcome.forget:
         row.values = {}
@@ -413,10 +414,10 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
                 outcome = replace(outcome, notes=[*about_cells, *outcome.notes])
             _store_outcome(row, outcome)
             row.applied_at = timezone.now()
-        changed = ["action", "errors", "target_ref", "applied_at"]
+        written_fields = ["action", "errors", "changed", "target_ref", "applied_at"]
         if any(outcome.forget for outcome in outcomes):
-            changed += ["values", "source_id", "person_source_id"]
-        ImportRow.objects.bulk_update(rows, changed)
+            written_fields += ["values", "source_id", "person_source_id"]
+        ImportRow.objects.bulk_update(rows, written_fields)
         written = sum(row.action in WRITES for row in rows)
         if written:
             batch.counts["written"] = batch.counts.get("written", 0) + written

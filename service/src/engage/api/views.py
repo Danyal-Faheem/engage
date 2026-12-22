@@ -153,6 +153,7 @@ from engage.health.services import (
 from engage.identity.models import LoginProvider
 from engage.imports.files import MAX_UPLOAD_BYTES as IMPORT_MAX_BYTES
 from engage.imports.kinds import KINDS
+from engage.imports.matches import matches_of
 from engage.imports.models import ImportBatch, ImportedSeat, ImportKind, ImportRow
 from engage.imports.rows import import_fields
 from engage.imports.services import (
@@ -5717,7 +5718,8 @@ class ImportBatchViewSet(
         Returns:
             Response containing one page of rows.
         """
-        rows = self.get_object().rows.order_by("row_number")
+        batch = self.get_object()
+        rows = batch.rows.order_by("row_number")
         wanted = request.query_params.get("action")
         if wanted:
             rows = rows.filter(action=wanted)
@@ -5725,8 +5727,11 @@ class ImportBatchViewSet(
             rows = rows_with_remarks(rows)
         if _flag_param(request.query_params, "waiting"):
             rows = waiting_rows(rows)
-        page = self.paginate_queryset(rows)
-        return self.get_paginated_response(ImportRowSerializer(page, many=True).data)
+        page = cast(list[ImportRow], self.paginate_queryset(rows))
+        context = {"matches": matches_of(batch, page)}
+        return self.get_paginated_response(
+            ImportRowSerializer(page, many=True, context=context).data
+        )
 
     @extend_schema(
         request=ImportApplySerializer,

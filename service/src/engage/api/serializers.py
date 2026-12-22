@@ -3057,11 +3057,28 @@ class ImportRowSerializer(serializers.ModelSerializer):
 
     values = serializers.DictField(read_only=True)
     errors = ImportRowNoteSerializer(many=True, read_only=True)  # type: ignore[assignment]
+    changed = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="The fields that an update changes. Empty for other rows.",
+    )
+    matches = serializers.SerializerMethodField(
+        help_text=(
+            "Names of what Engage has now for the IDs in the row, as ``club``, ``person`` and "
+            "``event``. One that was not found is left out."
+        )
+    )
 
     class Meta:
         model = ImportRow
-        fields = ("row_number", "action", "values", "errors", "applied_at")
+        fields = ("row_number", "action", "values", "errors", "changed", "matches", "applied_at")
         read_only_fields = fields
+
+    @extend_schema_field(serializers.DictField(child=serializers.CharField()))
+    def get_matches(self, obj: ImportRow) -> dict[str, str]:
+        """Return the names for this row. The view looks up those of a whole page at once."""
+        matches: dict[int, dict[str, str]] = self.context["matches"]
+        return matches[obj.pk]
 
 
 class ImportedSeatSerializer(serializers.ModelSerializer):
