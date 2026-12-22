@@ -150,6 +150,8 @@ services:
     image: engage:demo
     restart: unless-stopped
     stop_signal: SIGTERM
+    # As in compose.yml: a piece of an import takes up to a minute.
+    stop_grace_period: 90s
     environment: *engage-env
     volumes:
       - demo-state:/demo-state:ro
