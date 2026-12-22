@@ -431,15 +431,15 @@ def _sample(kind: str) -> dict[str, Any]:
     return {name: values[name] for name in import_fields(kind)}
 
 
-@pytest.mark.parametrize(
-    ("kind", "column"),
-    [
-        (kind, column)
-        for kind in ImportKind
-        for column in import_fields(kind)
-        if column == "subject" or column.endswith("source_id")
-    ],
-)
+ID_COLUMNS = [
+    (kind, column)
+    for kind in ImportKind
+    for column in import_fields(kind)
+    if column == "subject" or column.endswith("source_id")
+]
+
+
+@pytest.mark.parametrize(("kind", "column"), ID_COLUMNS)
 @pytest.mark.parametrize("cell", [7, 12345678901234567890.0, date(2024, 9, 1), True])
 def test_an_identifier_must_be_a_text_cell_in_every_kind_of_file(
     kind: str, column: str, cell: Any
@@ -452,6 +452,26 @@ def test_an_identifier_must_be_a_text_cell_in_every_kind_of_file(
     assert errors == [
         {"field": column, "code": "not_text", "message": "Format this column as text."}
     ]
+
+
+@pytest.mark.parametrize(("kind", "column"), ID_COLUMNS)
+@pytest.mark.parametrize("cell", ["1.23457E+11", "1,23457E+11", "1E+11", "1.23457e+11"])
+def test_an_identifier_that_a_spreadsheet_shortened_is_an_error(
+    kind: str, column: str, cell: str
+) -> None:
+    """Two long numbers can become the same short one, and then a row names the wrong person."""
+    _, errors = RowCleaner(kind).clean({**_sample(kind), column: cell})
+
+    assert [(e["field"], e["code"]) for e in errors] == [(column, "shortened")]
+
+
+@pytest.mark.parametrize("cell", ["12e4", "12E4", "1E11", "9e107d9d", "0012", "a1.5E+11", "1+E11"])
+def test_an_identifier_that_only_looks_like_a_number_is_kept(cell: str) -> None:
+    values, errors = RowCleaner(ImportKind.PEOPLE).clean(
+        {**_sample(ImportKind.PEOPLE), "source_id": cell}
+    )
+
+    assert (values["source_id"], errors) == (cell, [])
 
 
 def test_a_blank_cell_says_nothing_and_labels_work_as_values() -> None:

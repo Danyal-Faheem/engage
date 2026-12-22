@@ -23,7 +23,7 @@ Import them in this order. Memberships need the clubs and people, events need th
 
 - **Format:** CSV in UTF-8, or XLSX. In a workbook, Engage reads the first visible sheet. The first row has the column names.
 - **Size:** at most 5 MB and 20,000 rows (`ENGAGE_IMPORT_MAX_ROWS`). Split a longer file.
-- **IDs must be text.** Format the ID columns as text in the spreadsheet before you type or paste. A number cell loses its leading zeros and rounds long numbers, so Engage refuses it.
+- **IDs must be text.** Format the ID columns as text in the spreadsheet before you type or paste. A number cell loses its leading zeros and rounds long numbers, so Engage refuses it, and an ID such as `1.23457E+11` too. **In a CSV, Engage cannot see that leading zeros are missing.** Check a few IDs in a text editor before you upload it.
 - **Dates** before 1900 are refused, because some systems write such a date when they have none.
 - **An empty cell says nothing.** A new record gets the default, and an existing one keeps its value.
 - **Formulas:** Engage reads the last result that the spreadsheet saved.

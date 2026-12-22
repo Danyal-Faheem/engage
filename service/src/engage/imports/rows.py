@@ -26,6 +26,8 @@ from .models import ImportKind
 
 # Some systems write year 1 for "no date".
 _EARLIEST_DAY = date(1900, 1, 1)
+# How a spreadsheet writes a long number. An id such as 12E4 has no plus sign.
+_SHORTENED_NUMBER = re.compile(r"-?\d+([.,]\d+)?E\+\d+", re.IGNORECASE)
 _MIDNIGHT = "Engage reads this as midnight. If the time is missing, add it to the file."
 _CELL_ERROR = "This cell shows a spreadsheet error. Correct it and upload the file again."
 
@@ -46,10 +48,16 @@ class IdentifierCell(serializers.CharField):
     """An id from another system, which must be a text cell.
 
     A spreadsheet drops leading zeros from a number and rounds a long one, so a number cell could
-    name the wrong person.
+    name the wrong person. In a CSV only the rounded form shows, such as 1.23457E+11.
     """
 
-    default_error_messages = {"not_text": "Format this column as text."}
+    default_error_messages = {
+        "not_text": "Format this column as text.",
+        "shortened": (
+            "The spreadsheet shortened this number. Format the column as text, enter the IDs again "
+            "and save the file."
+        ),
+    }
 
     def __init__(self, **kwargs: Any) -> None:
         """Set the length of a source id, unless the field gives its own.
@@ -64,6 +72,8 @@ class IdentifierCell(serializers.CharField):
         """Return the id, or refuse a cell that is not text."""
         if not isinstance(data, str):
             self.fail("not_text")
+        if _SHORTENED_NUMBER.fullmatch(data):
+            self.fail("shortened")
         return super().to_internal_value(data)
 
 
