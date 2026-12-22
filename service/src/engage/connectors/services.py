@@ -5,11 +5,11 @@ from __future__ import annotations
 import datetime
 import logging
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import islice
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
@@ -2346,6 +2346,114 @@ NUDGE_DELAY = datetime.timedelta(seconds=60)
 CATALOGUE_RERUN_WINDOW = datetime.timedelta(minutes=10)
 
 
+def _roster_flags(user: User) -> dict[str, Exists]:
+    """Return the annotations that tell whether a sync has added the user to a course.
+
+    Args:
+        user: The launching user.
+
+    Returns:
+        ``user_mirrored`` and ``user_in_space`` expressions to annotate a Course queryset with.
+    """
+    return {
+        "user_mirrored": Exists(
+            Enrollment.objects.filter(
+                course=OuterRef("pk"),
+                external_user__user=user,
+                is_active=True,
+            )
+        ),
+        # Any membership state counts. A learner who left keeps a row, so a launch does not
+        # re-queue a sync for them on every visit.
+        "user_in_space": Exists(
+            Membership.objects.filter(organization_id=OuterRef("space_id"), user=user)
+        ),
+    }
+
+
+# How long a launch waits for one step of its sync: to be picked up, and then to finish. The worker
+# polls every 30 seconds by default. After this the learner is told what to do instead.
+LAUNCH_WAIT_LIMIT = datetime.timedelta(minutes=2)
+
+CourseAccess = Literal["waiting", "unavailable"]
+
+
+def course_access_for(
+    user: User, launched_at: Mapping[uuid.UUID, datetime.datetime]
+) -> dict[uuid.UUID, CourseAccess]:
+    """Say which of the user's launched courses have not added them yet.
+
+    This grants nothing. It only explains why a course's pages are still closed, and it depends
+    only on the user's own launches and the rosters of those courses. It never looks at the page
+    that was asked for, so the answer cannot tell whether an event or a club exists.
+
+    Args:
+        user: The launching user.
+        launched_at: When the user last launched each LTIContext, by its primary key.
+
+    Returns:
+        Context primary keys mapped to ``waiting`` while the sync that this launch needs is about
+        to run or running, and to ``unavailable`` when that sync is late or failing, or ran and did
+        not find the user. A context is absent when there is nothing to wait for: the user is in
+        the course or is staff, or Engage does not mirror the course.
+    """
+    if not launched_at or user.is_staff:
+        return {}
+    now = timezone.now()
+    oldest = now - LAUNCH_WAIT_LIMIT
+    roster = _roster_flags(user)
+    jobs = SyncJob.objects.filter(course=OuterRef("pk"))
+    # A nudge can hold the course's one queued job back for NUDGE_DELAY. A retry waits longer than
+    # that, so a failing sync is not waited for.
+    coming = models.Q(
+        status=SyncJob.Status.QUEUED, not_before__range=(oldest, now + NUDGE_DELAY)
+    ) | models.Q(status=SyncJob.Status.RUNNING, claimed_at__gte=oldest)
+    ended = jobs.filter(
+        status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED), claimed_at__isnull=False
+    )
+    courses = (
+        Course.objects.filter(
+            lti_context_id__in=list(launched_at),
+            tracked=True,
+            connector__enabled=True,
+            space__status=Organization.Status.ACTIVE,
+            synced_at__isnull=False,
+        )
+        .exclude(
+            Exists(
+                Membership.objects.filter(
+                    organization_id=OuterRef("space_id"),
+                    user=user,
+                    state=Membership.State.ACTIVE,
+                )
+            )
+        )
+        .exclude(roster["user_mirrored"] & roster["user_in_space"])
+        .annotate(
+            sync_coming=Exists(jobs.filter(coming)),
+            last_tried_at=Subquery(ended.order_by("-claimed_at").values("claimed_at")[:1]),
+        )
+        .values_list(
+            "lti_context_id",
+            "synced_at",
+            "connector__sync_interval",
+            "sync_coming",
+            "last_tried_at",
+        )
+    )
+    access: dict[uuid.UUID, CourseAccess] = {}
+    for context_id, synced_at, sync_interval, sync_coming, last_tried_at in courses:
+        # A sync that started after the launch has read the roster this launch needs. Later syncs,
+        # queued by other people's launches, do not start the wait again.
+        tried = last_tried_at is not None and last_tried_at >= launched_at[context_id]
+        # A running worker syncs every tracked course once per interval. A course that missed two
+        # has no worker (ENGAGE_SYNC_ENABLED off, or stopped), so its queued job will not run.
+        worker_seen = synced_at is not None and now - synced_at <= 2 * sync_interval
+        waiting = sync_coming and worker_seen and not tried
+        access[context_id] = "waiting" if waiting else "unavailable"
+    return access
+
+
 def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     """Process an LTI launch event and ensure course tracking and synchronization.
 
@@ -2364,18 +2472,7 @@ def note_launch(context: LTIContext, *, user: User | None = None) -> None:
     retry_window_start = now - USER_LAUNCH_RETRY_WINDOW
     annotations: dict[str, Any] = {"recent_failure": _failed_since(launch_window_start)}
     if user is not None:
-        annotations["user_mirrored"] = Exists(
-            Enrollment.objects.filter(
-                course=OuterRef("pk"),
-                external_user__user=user,
-                is_active=True,
-            )
-        )
-        # Any membership state counts. A learner who left keeps a row, so a launch does not
-        # re-queue a sync for them on every visit.
-        annotations["user_in_space"] = Exists(
-            Membership.objects.filter(organization_id=OuterRef("space_id"), user=user)
-        )
+        annotations.update(_roster_flags(user))
         # The learner's link time on the connector's login provider, or None when there is no
         # such account. A value doubles as the linked gate. Sync maps through this provider only.
         # A connector with no login provider links through the LTI identity of its registration
@@ -2927,6 +3024,7 @@ __all__ = [
     "course_data_for",
     "SyncResult",
     "claim_next_job",
+    "course_access_for",
     "discover_courses",
     "enqueue_due",
     "fail_job_after_exception",

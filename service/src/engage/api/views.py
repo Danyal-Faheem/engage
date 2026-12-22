@@ -71,7 +71,7 @@ from engage.audit.services import record
 from engage.badges.services import active_awards_for
 from engage.branding import resolve_theme
 from engage.connectors.models import Course, ExternalUser
-from engage.connectors.services import course_data_for
+from engage.connectors.services import course_access_for, course_data_for
 from engage.events.calendar import event_calendar, events_calendar
 from engage.events.models import (
     Attendance,
@@ -459,6 +459,7 @@ class AuthMeView(APIView):
         data = UserMeSerializer(user).data
 
         contexts_data: list[dict[str, Any]] = []
+        launched_at: dict[uuid.UUID, datetime] = {}
         session = getattr(request, "session", None)
         if session and session.session_key:
             session_digest = _digest(session.session_key)
@@ -475,11 +476,10 @@ class AuthMeView(APIView):
                 .select_related("context", "registration__login_provider")
                 .order_by("-issued_at", "-pk")
             )
-            seen_context_ids: set[uuid.UUID] = set()
             for grant in grants:
-                if not grant.context or grant.context.pk in seen_context_ids:
+                if not grant.context or grant.context.pk in launched_at:
                     continue
-                seen_context_ids.add(grant.context.pk)
+                launched_at[grant.context.pk] = grant.issued_at
                 elevated_until = (
                     grant.elevated_role_expires_at.isoformat()
                     if grant.elevated_role_expires_at and grant.elevated_role_expires_at > now
@@ -499,8 +499,10 @@ class AuthMeView(APIView):
                 )
 
         spaces = _visible_course_spaces(user, [str(c["id"]) for c in contexts_data])
+        course_access = course_access_for(user, launched_at)
         for context in contexts_data:
             context["course_space"] = spaces.get(str(context["id"]))
+            context["course_access"] = course_access.get(uuid.UUID(context["id"]))
         data["contexts"] = contexts_data
         data["can_start_club"] = can_start_club_application(user)
         data["manages_organizations"] = [

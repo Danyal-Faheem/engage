@@ -1718,8 +1718,13 @@ def resolve_post_launch_destination(
 ) -> str:
     """Determine the post-launch redirection URL for a validated pending launch.
 
+    A target the user may not see leads to a not-found page. While the user is not on the launched
+    course's roster yet, every well-formed target leads to its own address instead, whether or not
+    it exists, so that the page can explain the wait and open once the roster sync has run.
+
     Args:
-        pending: The validated PendingLaunch instance.
+        pending: The validated PendingLaunch instance. Its launch must be noted (``note_launch``)
+            before this call, so that the sync it waits for is already queued.
         user: The authenticated User.
 
     Returns:
@@ -1743,6 +1748,7 @@ def resolve_post_launch_destination(
         return f"/deep-link/{dl_session.id}"
 
     if pending.engage_target:
+        from engage.connectors.services import course_access_for
         from engage.events.services import visible_events_for
         from engage.organizations.services import visible_organizations_for
 
@@ -1750,30 +1756,30 @@ def resolve_post_launch_destination(
         # The course id is not a path segment: the frontend and the context-scoped APIs look a
         # context up by that key.
         ctx_prefix = f"/c/{pending.context.id}" if pending.context else ""
+        not_found = f"{ctx_prefix}/404"
 
-        if pending.engage_target.startswith("org:"):
-            target_raw = pending.engage_target.split(":", 1)[1]
-            try:
-                target_uuid = uuid.UUID(target_raw)
-                org = visible_organizations_for(user).filter(pk=target_uuid).first()
-            except (ValueError, TypeError):
-                org = None
+        target_kind, _, target_raw = pending.engage_target.partition(":")
+        try:
+            target_uuid = uuid.UUID(target_raw)
+        except ValueError:
+            return not_found
+
+        if target_kind == "org":
+            org = visible_organizations_for(user).filter(pk=target_uuid).first()
             if org:
-                return f"{ctx_prefix}/clubs/{org.slug}" if ctx_prefix else f"/clubs/{org.slug}"
-            return f"{ctx_prefix}/404" if ctx_prefix else "/404"
+                return f"{ctx_prefix}/clubs/{org.slug}"
+            # The id from the launch, not the slug: a slug would say that the club exists.
+            target_path = f"{ctx_prefix}/clubs/{target_uuid}"
+        elif target_kind == "event":
+            target_path = f"{ctx_prefix}/events/{target_uuid}"
+            if visible_events_for(user).filter(pk=target_uuid).exists():
+                return target_path
+        else:
+            return not_found
 
-        if pending.engage_target.startswith("event:"):
-            target_raw = pending.engage_target.split(":", 1)[1]
-            try:
-                target_uuid = uuid.UUID(target_raw)
-                event = visible_events_for(user).filter(pk=target_uuid).first()
-            except (ValueError, TypeError):
-                event = None
-            if event:
-                return f"{ctx_prefix}/events/{event.id}" if ctx_prefix else f"/events/{event.id}"
-            return f"{ctx_prefix}/404" if ctx_prefix else "/404"
-
-        return f"{ctx_prefix}/404" if ctx_prefix else "/404"
+        if pending.context and course_access_for(user, {pending.context.id: timezone.now()}):
+            return target_path
+        return not_found
 
     return f"/c/{pending.context.id}/" if pending.context else "/"
 

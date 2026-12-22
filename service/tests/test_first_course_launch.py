@@ -1,0 +1,398 @@
+"""First launch of a course by a person whose enrolment Engage has not mirrored yet.
+
+Access comes from the roster sync alone. Until that sync has run, the launch must land on a page
+that can say so, and what it says may depend only on the person's own launch and course.
+"""
+
+from __future__ import annotations
+
+import datetime
+import secrets
+import uuid
+from dataclasses import dataclass
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.connectors.adapters import Capability, RemoteCourse, RemoteEnrollment, RemoteMember
+from engage.connectors.models import Connector, Course, Enrollment, ExternalUser, SyncJob
+from engage.connectors.services import claim_next_job, reconcile_spaces, sync_course
+from engage.events.models import Event
+from engage.identity.adapters.base import Profile
+from engage.identity.adapters.openedx import OpenEdxOAuthAdapter
+from engage.identity.models import LoginProvider
+from engage.lti.models import LTIContext, LTIDeployment, LTIRegistration, PendingLaunch
+from engage.lti.services import CORRELATION_COOKIE, ROLE_PREFIX, _digest
+from engage.organizations.models import Membership, Organization
+from test_connectors_sync import FakeConnectorAdapter
+
+pytestmark = pytest.mark.django_db
+
+COURSE_KEY = "course-v1:Campus+CS101+2026_T1"
+STUDENT_ID = "4021"
+STUDENT = "yusuf"
+LTI_SUBJECT = "lti-sub-yusuf"
+
+
+class RosterAdapter(FakeConnectorAdapter):
+    """Open edX stand-in whose roster a test can change between syncs."""
+
+    extra_capabilities: frozenset[Capability] = frozenset()
+
+    def capabilities(self) -> frozenset[Capability]:
+        """Return the stand-in's capabilities, plus those a test adds for another LMS."""
+        return super().capabilities() | self.extra_capabilities
+
+    def external_course_id_for(self, context: LTIContext) -> str | None:
+        """Map a launch context to its course key, as the Open edX adapter does."""
+        return context.context_id or None
+
+    def break_down(self) -> None:
+        """Make every later roster request fail."""
+        self._fail_with_http_error = "upstream_error"
+
+    def enrol(self, *external_user_ids: str) -> None:
+        """Replace the course roster with learners that have these LMS ids."""
+        self._enrollments = [
+            RemoteEnrollment(
+                member=RemoteMember(username=f"user-{uid}", external_user_id=uid),
+                role="learner",
+                is_active=True,
+            )
+            for uid in external_user_ids
+        ]
+
+
+@dataclass
+class Campus:
+    """The course under test and the LMS wiring around it."""
+
+    registration: LTIRegistration
+    deployment: LTIDeployment
+    context: LTIContext
+    connector: Connector
+    course: Course
+    event: Event
+    lms: RosterAdapter
+
+
+def _member_event(space: Organization) -> Event:
+    """Publish an event that only members of the space may see."""
+    now = timezone.now()
+    return Event.objects.create(
+        organization=space,
+        creator=User.objects.create_user(email=f"{uuid.uuid4().hex}@example.edu"),
+        title="Lab orientation",
+        status=Event.Status.PUBLISHED,
+        audience=Event.Audience.MEMBER,
+        starts_at=now + datetime.timedelta(days=2),
+        ends_at=now + datetime.timedelta(days=2, hours=1),
+    )
+
+
+@pytest.fixture
+def campus(monkeypatch: pytest.MonkeyPatch) -> Campus:
+    """A course with a space and an event, last synced six minutes ago without the student."""
+    monkeypatch.setenv("LMS_SECRET_ENV", "lms-test-secret")
+    provider = LoginProvider.objects.create(
+        kind="openedx",
+        name="Campus LMS",
+        base_url="https://lms.example.edu",
+        client_id="oauth-client",
+        client_secret_env="LMS_SECRET_ENV",
+    )
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage-lti",
+        auth_login_url="https://lms.example.edu/login",
+        auth_token_url="https://lms.example.edu/token",
+        platform_jwks_url="https://lms.example.edu/jwks",
+        login_provider=provider,
+    )
+    deployment = LTIDeployment.objects.create(registration=registration, deployment_id="1")
+    context = LTIContext.objects.create(
+        deployment=deployment, context_id=COURSE_KEY, title="Intro to CS", label="CS101"
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX,
+        name="Campus Open edX",
+        login_provider=provider,
+        registration=registration,
+        base_url="https://lms.example.edu",
+    )
+    lms = RosterAdapter(
+        course=RemoteCourse(
+            external_id=COURSE_KEY,
+            title="Intro to CS",
+            short_code="CS101",
+            starts_at=timezone.now(),
+            ends_at=None,
+        )
+    )
+    monkeypatch.setattr("engage.connectors.services.get_adapter", lambda _connector: lms)
+    course = Course.objects.create(
+        connector=connector,
+        external_id=COURSE_KEY,
+        title="Intro to CS",
+        tracked=True,
+        lti_context=context,
+        synced_at=timezone.now() - datetime.timedelta(minutes=6),
+    )
+    reconcile_spaces(course)
+    course.refresh_from_db()
+    assert course.space is not None
+    return Campus(
+        registration, deployment, context, connector, course, _member_event(course.space), lms
+    )
+
+
+def _launch(client: Client, campus: Campus, target: str) -> str:
+    """Launch the course from the LMS as the student and sign in with the LMS account.
+
+    Args:
+        client: The student's browser.
+        campus: The course under test.
+        target: The ``engage_target`` the LMS link carries, or an empty string for the course home.
+
+    Returns:
+        The path the launch ends on.
+    """
+    token, correlation = secrets.token_hex(32), secrets.token_hex(32)
+    PendingLaunch.objects.create(
+        token_hash=_digest(token),
+        correlation_hash=_digest(correlation),
+        registration=campus.registration,
+        deployment=campus.deployment,
+        context=campus.context,
+        subject=LTI_SUBJECT,
+        lms_user_id=STUDENT,
+        resource_link_id="res-1",
+        recognized_roles=[f"{ROLE_PREFIX}Learner"],
+        engage_target=target,
+        expires_at=timezone.now() + datetime.timedelta(minutes=5),
+    )
+    client.cookies[CORRELATION_COOKIE] = correlation
+    location: str = client.get(f"/lti/continue/{token}/")["Location"]
+    if location.startswith("/"):
+        return location  # The browser is signed in already, so there is no provider round trip.
+    state = parse_qs(urlsplit(location).query)["state"][0]
+    callback = reverse(
+        "identity:callback", kwargs={"provider_id": campus.registration.login_provider_id}
+    )
+    profile = Profile(external_user_id=STUDENT_ID, username=STUDENT, email=None, name="Yusuf")
+    with patch.object(OpenEdxOAuthAdapter, "exchange", return_value=profile):
+        landing: str = client.get(callback, {"code": "code", "state": state})["Location"]
+    return landing
+
+
+def _course_access(client: Client) -> str | None:
+    """Return what the session says about the student's place in the launched course."""
+    (context,) = client.get("/api/v1/auth/me/").json()["contexts"]
+    access: str | None = context["course_access"]
+    return access
+
+
+def _event_status(client: Client, campus: Campus, event_id: object) -> int:
+    """Return the status of the event page's API request under the launched course."""
+    url = f"/api/v1/events/{event_id}/?context={campus.context.pk}"
+    return client.get(url).status_code
+
+
+def _mirror(campus: Campus, external_user_id: str, *, user: User | None = None) -> None:
+    """Put a learner on the roster as the last sync left it, before any Engage sign-in."""
+    learner = ExternalUser.objects.create(
+        connector=campus.connector, external_user_id=external_user_id, user=user
+    )
+    Enrollment.objects.create(
+        course=campus.course, external_user=learner, role=Enrollment.Role.LEARNER
+    )
+
+
+def _use_nrps(campus: Campus) -> None:
+    """Key the roster by LTI subject, as the LTI names and roles service does."""
+    campus.connector.kind = Connector.Kind.LTI_NRPS
+    campus.connector.login_provider = None
+    campus.connector.save(update_fields=["kind", "login_provider"])
+    campus.context.nrps_memberships_url = "https://lms.example.edu/nrps/1"
+    campus.context.save(update_fields=["nrps_memberships_url"])
+
+
+def _queue_job(campus: Campus, *, not_before: datetime.datetime) -> None:
+    """Leave one queued sync of the course, as another person's launch would."""
+    SyncJob.objects.filter(course=campus.course, status=SyncJob.Status.QUEUED).delete()
+    SyncJob.objects.create(
+        connector=campus.connector,
+        course=campus.course,
+        reason=SyncJob.Reason.LAUNCH,
+        not_before=not_before,
+    )
+
+
+def _run_worker() -> None:
+    """Run every due sync job, as one pass of the worker does."""
+    while (job := claim_next_job("worker-test")) is not None:
+        sync_course(job)
+
+
+def test_first_launch_waits_for_the_roster_and_then_opens_the_event(
+    client: Client, campus: Campus
+) -> None:
+    """A student enrolled after the last sync lands on the event's page, not on a 404 page."""
+    campus.lms.enrol(STUDENT_ID)
+
+    landing = _launch(client, campus, f"event:{campus.event.pk}")
+
+    assert landing == f"/c/{campus.context.pk}/events/{campus.event.pk}"
+    assert _event_status(client, campus, campus.event.pk) == 404
+    assert _course_access(client) == "waiting"
+
+    _run_worker()
+
+    assert _course_access(client) is None
+    assert _event_status(client, campus, campus.event.pk) == 200
+
+
+def test_the_wait_says_nothing_about_the_target(client: Client, campus: Campus) -> None:
+    """Every id gives the same answer while waiting, and "not found" once the student is in."""
+    campus.lms.enrol(STUDENT_ID)
+    other_space = Organization.objects.create(
+        slug="another-course",
+        name="Another course",
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.UNLISTED,
+    )
+    private_club = Organization.objects.create(
+        slug="private-club", name="Private club", visibility=Organization.Visibility.UNLISTED
+    )
+    hidden = {
+        "events": [_member_event(other_space).pk, _member_event(private_club).pk, uuid.uuid4()],
+        "clubs": [other_space.pk, private_club.pk, uuid.uuid4()],
+    }
+    targets = [
+        (f"event:{pk}", f"/c/{campus.context.pk}/events/{pk}") for pk in hidden["events"]
+    ] + [(f"org:{pk}", f"/c/{campus.context.pk}/clubs/{pk}") for pk in hidden["clubs"]]
+
+    for target, address in targets:
+        assert _launch(client, campus, target) == address
+        assert _course_access(client) == "waiting"
+
+    _run_worker()
+
+    assert _course_access(client) is None
+    for pk in hidden["events"]:
+        assert _event_status(client, campus, pk) == 404
+    for pk in hidden["clubs"]:
+        url = f"/api/v1/organizations/{pk}/?context={campus.context.pk}"
+        assert client.get(url).status_code == 404
+    for target, _address in targets:
+        assert _launch(client, campus, target) == f"/c/{campus.context.pk}/404"
+
+
+@pytest.mark.parametrize("target", ["event:not-an-id", "event:", "org:nope", "page:1"])
+def test_a_malformed_target_is_never_waited_for(
+    client: Client, campus: Campus, target: str
+) -> None:
+    """A target that names no page goes to the not-found page, also during the wait."""
+    assert _launch(client, campus, target) == f"/c/{campus.context.pk}/404"
+
+
+@pytest.mark.parametrize("kind", [Connector.Kind.LTI_NRPS, Connector.Kind.MOODLE])
+def test_a_student_without_a_login_provider_waits_and_gets_in(
+    client: Client, campus: Campus, kind: str
+) -> None:
+    """An LTI-only launch is recognised by its LTI subject once the sync has run."""
+    _use_nrps(campus)
+    campus.connector.kind = kind
+    campus.connector.save(update_fields=["kind"])
+    campus.registration.login_provider = None
+    campus.registration.save(update_fields=["login_provider"])
+    campus.lms.extra_capabilities = frozenset({Capability.LTI_SUBJECT_IS_USER_ID})
+    campus.lms.enrol(LTI_SUBJECT)
+
+    landing = _launch(client, campus, f"event:{campus.event.pk}")
+
+    assert landing == f"/c/{campus.context.pk}/events/{campus.event.pk}"
+    assert _course_access(client) == "waiting"
+    _run_worker()
+    assert _course_access(client) is None
+    assert _event_status(client, campus, campus.event.pk) == 200
+
+
+def test_a_person_the_roster_does_not_list_stops_waiting(client: Client, campus: Campus) -> None:
+    """The wait ends with the first sync after the launch, whoever launches the course next."""
+    campus.lms.enrol("9000")
+    _launch(client, campus, f"event:{campus.event.pk}")
+    assert _course_access(client) == "waiting"
+
+    _run_worker()
+    assert _course_access(client) == "unavailable"
+
+    _queue_job(campus, not_before=timezone.now())
+    assert _course_access(client) == "unavailable"
+    assert _event_status(client, campus, campus.event.pk) == 404
+
+
+def test_a_failing_sync_is_not_waited_for(client: Client, campus: Campus) -> None:
+    """A sync that failed is retried later, so the student is told what to do instead."""
+    campus.lms.break_down()
+    _launch(client, campus, f"event:{campus.event.pk}")
+
+    _run_worker()
+
+    assert _course_access(client) == "unavailable"
+
+
+def test_a_stopped_worker_is_not_waited_for(client: Client, campus: Campus) -> None:
+    """A job that nothing picked up for two minutes ends the wait."""
+    _launch(client, campus, f"event:{campus.event.pk}")
+    assert _course_access(client) == "waiting"
+
+    SyncJob.objects.filter(course=campus.course).update(
+        not_before=timezone.now() - datetime.timedelta(minutes=2, seconds=1)
+    )
+
+    assert _course_access(client) == "unavailable"
+
+
+def test_nobody_waits_where_no_worker_runs(client: Client, campus: Campus) -> None:
+    """Without a worker the course misses its scheduled syncs, and no launch is waited for."""
+    Course.objects.filter(pk=campus.course.pk).update(
+        synced_at=timezone.now() - 3 * campus.connector.sync_interval
+    )
+    _launch(client, campus, f"event:{campus.event.pk}")
+    assert _course_access(client) == "unavailable"
+
+    # A course that was never synced has no roster to wait for: the launch behaves as before.
+    Course.objects.filter(pk=campus.course.pk).update(synced_at=None)
+    assert _launch(client, campus, f"event:{campus.event.pk}") == f"/c/{campus.context.pk}/404"
+    assert _course_access(client) is None
+
+
+@pytest.mark.parametrize("case", ["staff", "member", "left", "disabled", "archived"])
+def test_nothing_to_wait_for(client: Client, campus: Campus, case: str) -> None:
+    """The state is empty for people a sync would not change, and for courses that get no sync."""
+    _launch(client, campus, "")
+    assert _course_access(client) == "waiting"
+    student = User.objects.get(display_name="Yusuf")
+    space = campus.course.space
+    assert space is not None
+
+    if case == "staff":
+        User.objects.filter(pk=student.pk).update(is_staff=True)
+    elif case == "member":
+        # Added by hand: the roster does not list this member.
+        Membership.objects.create(organization=space, user=student, state=Membership.State.ACTIVE)
+    elif case == "left":
+        _mirror(campus, STUDENT_ID, user=student)
+        Membership.objects.create(organization=space, user=student, state=Membership.State.LEFT)
+    elif case == "disabled":
+        Connector.objects.filter(pk=campus.connector.pk).update(enabled=False)
+    else:
+        Organization.objects.filter(pk=space.pk).update(status=Organization.Status.ARCHIVED)
+
+    assert _course_access(client) is None
