@@ -309,7 +309,7 @@ class Connector(models.Model):
         """Describe where the secret comes from, without revealing it.
 
         Returns:
-            ``"environment"``, ``"database"`` or ``"none"``.
+            ``"environment"``, ``"database"``, ``"blocked"`` or ``"none"``.
         """
         return describe_secret_source(self.client_secret_env, self.client_secret_encrypted)
 

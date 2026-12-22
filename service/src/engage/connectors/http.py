@@ -107,6 +107,14 @@ _GUARD_FAILURES: dict[str, tuple[str, str]] = {
 }
 
 
+# For an adapter whose connector has no client ID or secret it can use.
+NO_SECRET_HINT = (
+    "Engage has no client ID or secret it can use for this connector. 'Client secret env' must "
+    "name a variable that is set and that is not one of Engage's own settings. engage_doctor names "
+    "the cause."
+)
+
+
 def endpoint_template(method: str, path_or_url: str) -> str:
     """Return "METHOD /path" with the query string dropped and identifiers masked.
 

@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
-from engage.connectors.http import ConnectorHttpClient, ConnectorHttpError
+from engage.connectors.http import NO_SECRET_HINT, ConnectorHttpClient, ConnectorHttpError
 from engage.connectors.models import Connector, Course
 
 if TYPE_CHECKING:
@@ -246,6 +246,7 @@ class MoodleConnectorAdapter(ConnectorAdapter):
                 "auth_failed",
                 message="Moodle web-service token is not configured",
                 endpoint=endpoint,
+                hint=NO_SECRET_HINT,
             )
         fields: dict[str, str] = {}
         for name, value in (params or {}).items():

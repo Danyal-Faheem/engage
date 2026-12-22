@@ -88,6 +88,7 @@ from engage.connectors.adapters.base import (
     RemoteMember,
 )
 from engage.connectors.http import (
+    NO_SECRET_HINT,
     TOKEN_TYPE_BEARER,
     TOKEN_TYPE_JWT,
     ConnectorHttpClient,
@@ -246,6 +247,7 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
             raise ConnectorHttpError(
                 "auth_failed",
                 message="Connector client_id or secret is not configured",
+                hint=NO_SECRET_HINT,
             )
 
         form: dict[str, str] = {"grant_type": "client_credentials"}

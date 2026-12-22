@@ -336,7 +336,12 @@ class Command(BaseCommand):
             secret: The resolved secret; only its presence is used.
             stored: The stored encrypted value, only to know whether one exists.
         """
-        if source == "none":
+        if source == "blocked":
+            self._fail(
+                f"{label}: '{env_name}' is one of Engage's own settings, so it is not used as "
+                "this secret. Put the secret in its own variable and name that one."
+            )
+        elif source == "none":
             hint = f" '{env_name}'" if env_name else ""
             self._fail(f"{label}: missing or empty environment secret{hint} and no stored secret.")
         elif not secret.strip():

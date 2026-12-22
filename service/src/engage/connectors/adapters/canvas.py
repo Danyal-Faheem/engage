@@ -15,6 +15,7 @@ import requests
 from django.conf import settings
 
 from engage.connectors.http import (
+    NO_SECRET_HINT,
     ConnectorHttpClient,
     ConnectorHttpError,
     _extract_next_link,
@@ -228,7 +229,11 @@ class CanvasConnectorAdapter(ConnectorAdapter):
         """
         token = self.connector.client_secret
         if not token:
-            raise ConnectorHttpError("auth_failed", message="Canvas access token is not configured")
+            raise ConnectorHttpError(
+                "auth_failed",
+                message="Canvas access token is not configured",
+                hint=NO_SECRET_HINT,
+            )
         return self.client.get(
             path_or_url,
             params=params,

@@ -20,6 +20,41 @@ CODE_KEY_MISSING = "secrets_key_missing"
 CODE_KEY_INVALID = "secrets_key_invalid"
 CODE_UNDECRYPTABLE = "secret_undecryptable"
 
+# Staff choose the variable that holds an LMS secret, and Engage sends its value to an address that
+# staff also choose. So a variable that holds one of Engage's own secrets is never used for that.
+# A test fails when settings.py reads a new variable and nobody decided whether it belongs here.
+BLOCKED_SECRET_ENV_PREFIXES: frozenset[str] = frozenset(
+    {
+        "DJANGO_",
+        "DATABASE_",
+        "POSTGRES_",
+        "AWS_",
+        "SECRET_KEY",
+    }
+)
+BLOCKED_SECRET_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "DJANGO_SECRET_KEY",
+        "DATABASE_URL",
+        "SECRET_KEY",
+        "DJANGO_SETTINGS_MODULE",
+        "EMAIL_HOST_PASSWORD",
+        "EMAIL_HOST_USER",
+        "ENGAGE_CACHE_URL",
+        "ENGAGE_METRICS_TOKEN",
+        "ENGAGE_SECRETS_KEY",
+        "ENGAGE_SENTRY_DSN",
+        "ENGAGE_VAPID_PRIVATE_KEY",
+        # Not read by settings.py, but present in the environment of some installs.
+        "ENGAGE_DB_ADMIN_PASSWORD",
+        "ENGAGE_DB_PASSWORD",
+        "ENGAGE_EMAIL_HOST_PASSWORD",
+        "ENGAGE_SECRET_KEY",
+        "PGPASSWORD",
+        "SENTRY_DSN",
+    }
+)
+
 
 class SecretStoreError(Exception):
     """The secret store cannot encrypt or decrypt; the message never contains a secret."""
@@ -146,6 +181,21 @@ def reencrypt(token: str) -> str:
         ) from None
 
 
+def is_blocked_secret_env(name: str) -> bool:
+    """Say whether a variable belongs to Engage itself and must not serve as an LMS secret.
+
+    Args:
+        name: Environment variable name.
+
+    Returns:
+        True for the variables that hold Engage's own secrets.
+    """
+    upper_name = name.strip().upper()
+    return upper_name in BLOCKED_SECRET_ENV_VARS or upper_name.startswith(
+        tuple(BLOCKED_SECRET_ENV_PREFIXES)
+    )
+
+
 def describe_secret_source(env_name: str, encrypted: str) -> str:
     """Say where a secret would come from, for admin and doctor output.
 
@@ -154,9 +204,11 @@ def describe_secret_source(env_name: str, encrypted: str) -> str:
         encrypted: Stored Fernet token, possibly blank.
 
     Returns:
-        ``"environment"`` when the variable is set and non-empty, ``"database"`` when a stored
-        value exists, else ``"none"``.
+        ``"blocked"`` when the variable belongs to Engage itself, ``"environment"`` when it is set
+        and non-empty, ``"database"`` when a stored value exists, else ``"none"``.
     """
+    if env_name and is_blocked_secret_env(env_name):
+        return "blocked"
     if env_name and os.environ.get(env_name, "").strip():
         return "environment"
     return "database" if encrypted else "none"
@@ -168,12 +220,21 @@ def resolve_client_secret(env_name: str, encrypted: str, *, owner: str = "") -> 
     Args:
         env_name: Environment variable name, possibly blank.
         encrypted: Stored Fernet token, possibly blank.
-        owner: Row identifier for the log line when decryption fails. Never a secret.
+        owner: Row identifier for the log lines. Never a secret.
 
     Returns:
-        The secret, or an empty string when none is available or it cannot be decrypted.
+        The secret, or an empty string when none is available or it cannot be decrypted. A
+        variable that belongs to Engage itself counts as unset, so a row saved before its name was
+        refused cannot send it anywhere.
     """
-    if env_name:
+    if env_name and is_blocked_secret_env(env_name):
+        logger.warning(
+            "Did not use %s as the secret of %s: it is one of Engage's own settings. Put the "
+            "secret in its own variable and name that one.",
+            env_name,
+            owner or "a record",
+        )
+    elif env_name:
         value = os.environ.get(env_name, "")
         if value.strip():
             return value

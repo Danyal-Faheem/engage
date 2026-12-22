@@ -16,25 +16,11 @@ from django.db import models
 from django.utils import timezone
 
 from engage.http_guard import GuardError, parse_target
-from engage.secret_store import describe_secret_source, resolve_client_secret
-
-BLOCKED_SECRET_ENV_PREFIXES: frozenset[str] = frozenset(
-    {
-        "DJANGO_",
-        "DATABASE_",
-        "POSTGRES_",
-        "AWS_",
-        "SECRET_KEY",
-    }
-)
-
-BLOCKED_SECRET_ENV_VARS: frozenset[str] = frozenset(
-    {
-        "DJANGO_SECRET_KEY",
-        "DATABASE_URL",
-        "SECRET_KEY",
-        "DJANGO_SETTINGS_MODULE",
-    }
+from engage.secret_store import (
+    BLOCKED_SECRET_ENV_VARS,
+    describe_secret_source,
+    is_blocked_secret_env,
+    resolve_client_secret,
 )
 
 
@@ -99,12 +85,16 @@ def validate_secret_env_name(value: str, field_name: str = "client_secret_env") 
         raise ValidationError(
             {field_name: "Must be an uppercase alphanumeric environment variable name."}
         )
-    upper_name = env_name.upper()
-    if upper_name in BLOCKED_SECRET_ENV_VARS or any(
-        upper_name.startswith(prefix) for prefix in BLOCKED_SECRET_ENV_PREFIXES
-    ):
-        raise ValidationError({field_name: "Restricted environment variable name."})
-    return upper_name
+    if is_blocked_secret_env(env_name):
+        raise ValidationError(
+            {
+                field_name: (
+                    "This is one of Engage's own settings. Put the secret in its own variable, for "
+                    "example ENGAGE_CONNECTOR_OPENEDX_SECRET, and name that one."
+                )
+            }
+        )
+    return env_name
 
 
 def validate_sp_private_key_env(value: str) -> None:
@@ -312,7 +302,7 @@ class LoginProvider(models.Model):
         """Describe where the secret comes from, without revealing it.
 
         Returns:
-            ``"environment"``, ``"database"`` or ``"none"``.
+            ``"environment"``, ``"database"``, ``"blocked"`` or ``"none"``.
         """
         return describe_secret_source(self.client_secret_env, self.client_secret_encrypted)
 
@@ -525,7 +515,7 @@ class SAMLProviderConfig(models.Model):
         """Describe where the SP private key comes from without revealing it.
 
         Returns:
-            ``"environment"``, ``"database"``, or ``"none"``.
+            ``"environment"``, ``"database"``, ``"blocked"`` or ``"none"``.
         """
         return describe_secret_source(self.sp_private_key_env, self.sp_private_key_encrypted)
 

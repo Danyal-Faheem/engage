@@ -452,6 +452,36 @@ def test_malformed_secret_never_reaches_the_doctor_the_log_or_the_job(
     assert "SENSITIVE" not in f"{job.error_detail}{output.getvalue()}{logged}"
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_connector_that_names_an_engage_secret_sends_nothing_and_says_why(
+    kind: str,
+    make_connector: MakeConnector,
+    local_server: Callable[..., LocalServer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row saved before the name was refused fails its sync, and the doctor names the fault."""
+    monkeypatch.setenv("ENGAGE_SECRETS_KEY", "SENSITIVE-0042")
+    server = local_server()
+    server.responder = _lms
+    connector = make_connector(kind, "https://lms.example.edu", f"http://127.0.0.1:{server.port}")
+    connector.client_secret_env = "ENGAGE_SECRETS_KEY"
+    connector.save()
+
+    with pytest.raises(ConnectorHttpError) as error:
+        get_adapter(connector).get_course("2")
+    assert error.value.error_code == "auth_failed"
+    assert "one of Engage's own settings" in error.value.detail()
+
+    output = io.StringIO()
+    try:
+        call_command("engage_doctor", stdout=output, stderr=output, skip_network=True)
+    except CommandError:
+        pass  # the doctor fails on this row
+    assert "'ENGAGE_SECRETS_KEY' is one of Engage's own settings" in output.getvalue()
+    assert "SENSITIVE" not in output.getvalue()
+    assert server.requests == []
+
+
 @pytest.mark.django_db
 def test_doctor_names_an_unexpected_exception_without_its_text(
     make_connector: MakeConnector,

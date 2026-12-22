@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
 from datetime import timedelta
 from io import StringIO
+from pathlib import Path
 from typing import Any
 
 import jwt
@@ -21,7 +23,11 @@ from engage import secret_store
 from engage.accounts.models import User
 from engage.connectors.models import Connector
 from engage.events.models import CalendarFeedToken, Event
-from engage.identity.models import LoginProvider, SAMLProviderConfig
+from engage.identity.models import (
+    LoginProvider,
+    SAMLProviderConfig,
+    validate_secret_env_name,
+)
 from engage.integrations.models import WebhookEndpoint
 from engage.lti.models import ToolKey
 from engage.lti.tool_keys import (
@@ -34,6 +40,31 @@ from engage.organizations.models import Organization
 
 KEY_A = secret_store.generate_key()
 KEY_B = secret_store.generate_key()
+
+# Every variable that settings.py reads is either refused as the name of an LMS secret or listed
+# here. If a new one fails the test below, decide: add a secret to BLOCKED_SECRET_ENV_VARS in
+# secret_store.py, and anything else to this list.
+NOT_SECRET_SETTINGS = frozenset(
+    """
+    APP_PUBLIC_HOSTS CSRF_TRUSTED_ORIGINS DEFAULT_FROM_EMAIL EMAIL_HOST EMAIL_PORT EMAIL_TIMEOUT
+    EMAIL_USE_SSL EMAIL_USE_TLS ENGAGE_ALLOW_INSECURE_DEV ENGAGE_AUDIT_RETENTION_DAYS
+    ENGAGE_BASE_DIR ENGAGE_CACHE_DIR ENGAGE_CLUB_APPLICATIONS ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS
+    ENGAGE_CLUB_RENEWAL_GRACE_DAYS ENGAGE_DEMO_MODE ENGAGE_DR_ALLOW_PRIVATE_HOSTS
+    ENGAGE_EMAIL_BACKEND ENGAGE_EVENT_ANSWER_RETENTION_DAYS ENGAGE_EVENT_APPROVAL
+    ENGAGE_INSECURE_LOCAL ENGAGE_LINK_PREVIEWS ENGAGE_LOG_FORMAT ENGAGE_LOG_LEVEL
+    ENGAGE_LTI_VALIDATOR ENGAGE_MEDIA_BACKEND ENGAGE_MEDIA_ROOT ENGAGE_MOODLE_LEARNER_ROLES
+    ENGAGE_MOODLE_STAFF_ROLES ENGAGE_PUBLIC_BASE_URL ENGAGE_PUBLIC_CALENDAR
+    ENGAGE_RECOMMENDATION_MIN_PEERS ENGAGE_SPACE_ARCHIVE_AFTER_DAYS ENGAGE_SPA_DIR
+    ENGAGE_SYNC_MAX_ENROLLMENTS ENGAGE_SYNC_RETENTION_DAYS ENGAGE_TEST_FAKE_CANVAS
+    ENGAGE_TEST_FAKE_LMS ENGAGE_TEST_FAKE_OAUTH ENGAGE_TEST_FAKE_SSO ENGAGE_THROTTLE_ANON
+    ENGAGE_THROTTLE_ATTENDANCE_CORRECTION ENGAGE_THROTTLE_AUTH_CALLBACK ENGAGE_THROTTLE_AUTH_LOGIN
+    ENGAGE_THROTTLE_CALENDAR_FEED ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS
+    ENGAGE_THROTTLE_CALENDAR_TOKEN ENGAGE_THROTTLE_COHOST ENGAGE_THROTTLE_EXPORT
+    ENGAGE_THROTTLE_FEEDBACK ENGAGE_THROTTLE_PUSH_SUBSCRIBE ENGAGE_THROTTLE_SAML_ACS
+    ENGAGE_THROTTLE_USER ENGAGE_TRUSTED_PROXY_COUNT ENGAGE_TRUST_PROXY ENGAGE_VAPID_PUBLIC_KEY
+    ENGAGE_VAPID_SUBJECT LTI_FRAME_ANCESTORS STATIC_STORAGE_BACKEND
+    """.split()
+)
 
 
 def _provider(**extra: Any) -> LoginProvider:
@@ -98,6 +129,105 @@ def test_env_wins_over_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MY_SECRET_ENV")
     assert provider.client_secret == "from-db"
     assert provider.secret_source == "database"
+
+
+def _names_read_by_settings() -> set[str]:
+    """Collect the literal names that settings.py passes to its environment helpers."""
+    source = Path(str(apps.get_app_config("identity").path)).parent / "project" / "settings.py"
+    readers = {"_env", "_env_bool", "_env_list", "_validated_positive_int", "_validated_rate"}
+    names = set()
+    for node in ast.walk(ast.parse(source.read_text())):
+        if (
+            isinstance(node, ast.Call)
+            and (ast.unparse(node.func) in readers | {"os.environ.get", "os.getenv"})
+            and isinstance(node.args[0], ast.Constant)
+        ):
+            names.add(str(node.args[0].value))
+        elif isinstance(node, ast.Subscript) and ast.unparse(node.value) == "os.environ":
+            assert isinstance(node.slice, ast.Constant)
+            names.add(str(node.slice.value))
+    return names
+
+
+def test_every_setting_is_refused_as_a_secret_name_or_known_to_be_harmless() -> None:
+    """A new secret setting must not become a value staff can send to a host of their choice."""
+    names = _names_read_by_settings()
+    assert {"DATABASE_URL", "ENGAGE_SECRETS_KEY", "ENGAGE_THROTTLE_USER"} <= names
+    undecided = {
+        name
+        for name in names
+        if not secret_store.is_blocked_secret_env(name) and name not in NOT_SECRET_SETTINGS
+    }
+    assert undecided == set()
+    assert not {n for n in NOT_SECRET_SETTINGS if secret_store.is_blocked_secret_env(n)}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AWS_SECRET_ACCESS_KEY",
+        "DATABASE_ADMIN_URL",
+        "DJANGO_SECRET_KEY",
+        "EMAIL_HOST_PASSWORD",
+        "EMAIL_HOST_USER",
+        "ENGAGE_CACHE_URL",
+        "ENGAGE_DB_ADMIN_PASSWORD",
+        "ENGAGE_DB_PASSWORD",
+        "ENGAGE_EMAIL_HOST_PASSWORD",
+        "ENGAGE_METRICS_TOKEN",
+        "ENGAGE_SECRETS_KEY",
+        "ENGAGE_SECRET_KEY",
+        "ENGAGE_SENTRY_DSN",
+        "ENGAGE_VAPID_PRIVATE_KEY",
+        "PGPASSWORD",
+        "POSTGRES_ADMIN_PASSWORD",
+        "SENTRY_DSN",
+        " engage_secrets_key ",
+    ],
+)
+def test_secrets_of_engage_itself_are_refused_as_an_lms_secret(name: str) -> None:
+    assert secret_store.is_blocked_secret_env(name)
+    with pytest.raises(ValidationError, match="own variable|uppercase"):
+        validate_secret_env_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ENGAGE_OAUTH_OPENEDX_SECRET",
+        "ENGAGE_OAUTH_CLIENT_SECRET",
+        "ENGAGE_CONNECTOR_OPENEDX_SECRET",
+        "ENGAGE_CONNECTOR_CLIENT_SECRET",
+        "ENGAGE_CONNECTOR_MOODLE_TOKEN",
+        "ENGAGE_CONNECTOR_CANVAS_TOKEN",
+        "ENGAGE_MOODLE_OAUTH_SECRET",
+        "ENGAGE_DEMO_CONNECTOR_SECRET",
+        "FAKE_CANVAS_API_TOKEN",
+    ],
+)
+def test_names_that_installs_use_for_lms_secrets_still_work(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(name, "lms-secret")
+    assert validate_secret_env_name(name) == name
+    assert secret_store.resolve_client_secret(name, "") == "lms-secret"
+
+
+@pytest.mark.django_db
+@override_settings(ENGAGE_SECRETS_KEYS=(KEY_A,))
+def test_a_row_that_already_names_an_engage_secret_never_gets_its_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Rows saved before the name was refused fall back to the stored secret, or to none."""
+    monkeypatch.setenv("ENGAGE_SECRETS_KEY", KEY_A)
+    provider = _provider(client_secret_env="ENGAGE_SECRETS_KEY")
+    assert provider.client_secret == ""
+    assert provider.secret_source == "blocked"
+    assert "ENGAGE_SECRETS_KEY" in caplog.text
+    assert KEY_A not in caplog.text
+    provider.client_secret_encrypted = secret_store.encrypt("from-db")
+    assert provider.client_secret == "from-db"
+    assert provider.secret_source == "blocked"
 
 
 @pytest.mark.django_db
