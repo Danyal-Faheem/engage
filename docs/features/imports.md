@@ -11,6 +11,8 @@ It is in the top bar, under **Manage > Import data**. The list has every import,
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. The problems can be downloaded as a CSV file.
 4. **Apply.** Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.
 
+Finish an import within 7 days of the upload. After that Engage deletes the file and cancels the import.
+
 You can cancel an import before you apply it, and also after it failed. Cancelling undoes nothing: the rows that were imported before it failed stay, and Engage says how many there are. There is no undo.
 
 ### What each state means
@@ -28,7 +30,7 @@ The page of an import updates by itself. You can leave it and come back.
 | Imported with errors | It is done, but the rows with an error were left out. | Correct them in your file and upload it again. |
 | Nothing imported | Errors left nothing to write. | Correct your file and upload it again. |
 | File not read | The file has a problem, or Engage had one. Nothing was imported. | Upload a corrected file, or **Try again**. |
-| Rows not checked | The check stopped. Nothing was imported, and your columns are kept. | **Check the rows** again. |
+| Rows not checked | The check stopped. Nothing was imported, and your columns are kept. | **Check the rows** again, within 7 days of the upload. |
 | Stopped while importing | Some rows can be imported already. They stay. | **Import the rest**, or cancel. |
 | Cancelled | Someone cancelled it, or it waited so long that Engage did. Rows that were imported before stay. | Upload the file again. |
 

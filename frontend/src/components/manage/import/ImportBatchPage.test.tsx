@@ -286,6 +286,20 @@ describe("the steps of an import", () => {
     expect(screen.getByText(/^Next, import the memberships/)).toBeVisible();
   });
 
+  it.each([
+    ["uploaded", null],
+    ["validated", "2026-10-05T10:30:00Z"],
+    ["failed", null],
+  ] as const)("says how long the file of an import that waits is kept (%s)", async (status, at) => {
+    open({ status, validated_at: at });
+
+    expect(
+      await screen.findByText(
+        "Engage deletes the file 7 days after the upload. Finish this import before that.",
+      ),
+    ).toBeVisible();
+  });
+
   it("says how far a running import is", async () => {
     open({ status: "applying", counts: { create: 20000, written: 7300 } });
 

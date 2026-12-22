@@ -203,6 +203,11 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
           <span className="sr-only">Status: </span>
           <ImportStatus batch={batch} className="text-body font-semibold" />
         </div>
+        {(isMapping || stage === "review") && (
+          <p className="text-small text-muted">
+            Engage deletes the file 7 days after the upload. Finish this import before that.
+          </p>
+        )}
       </header>
 
       {refusal && !isAboutForm && (
@@ -331,7 +336,10 @@ const MappingStep: React.FC<MappingStepProps> = ({
       {batch.status === "failed" && (
         <Alert variant="danger" title="The rows were not checked">
           <p>{batch.error_message}</p>
-          <p>{writtenText(batch.counts)} Your columns are kept, so you can check the rows again.</p>
+          <p>
+            {writtenText(batch.counts)} Your columns are kept. You can check the rows again until
+            Engage deletes the file.
+          </p>
         </Alert>
       )}
       <section aria-labelledby="import-columns" className="space-y-4">
