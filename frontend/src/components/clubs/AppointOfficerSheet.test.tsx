@@ -125,6 +125,7 @@ describe("AppointOfficerSheet", () => {
     const { user, onAppointed, onClose } = await open({ position: TREASURER });
     expect(lastDay()).toHaveValue(THIS_TERM_ENDS);
     expect(screen.getByLabelText("Position")).toHaveDisplayValue("Treasurer");
+    expect(screen.getByText(`Treasurer · ${CLUB.name}`)).toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: /Sam Lee/ }));
     expect(screen.getByRole("button", { name: "Change Sam Lee" })).toHaveFocus();

@@ -188,7 +188,7 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
       isOpen={target !== null}
       onClose={requestClose}
       title="Appoint an officer"
-      subtitle={organization.name}
+      subtitle={[position?.title, organization.name].filter(Boolean).join(" · ")}
     >
       {isAskingToDiscard ? (
         <div className="space-y-4">
