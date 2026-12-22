@@ -46,10 +46,10 @@ tutor local exec engage python service/manage.py engage_doctor
 
 Campus staff see the same checks in the app, under **Manage > Setup health** (`/manage/setup`). The page needs a staff account and a browser session, so API tokens cannot read it. While a check fails, staff also see a banner on the home page. Each person can hide it for 7 days.
 
-- **Checks.** Opening the page runs the checks that need no request to another system. The page leaves out internal URLs, IP addresses, file paths and error details, and refers to `engage_doctor` for them. It names an LMS by the host name in its LTI issuer. It never shows a secret.
-- **Connection tests.** **Check connections** asks the background worker to run the reachability and connector tests. One test can run every 5 minutes for the whole install. After 60 seconds it goes on to no other provider, tool or connector. The one in progress still finishes: a test reads only one page of a list, and each request has its own time limit. Engage keeps the last result. If a test has not finished after 5 minutes, the page says that the worker may not be running.
-- **Test email.** While the email item is open, **Send a test email** queues a message to your own address, at most three times an hour. If it does not arrive, look at **Outbound emails** in Django admin for the reason.
-- **Manual items.** Marking an item as done, and taking it back, is written to the audit log. The note is visible to all campus staff.
+- **Checks.** Opening the page runs the checks that need no request to another system. The page leaves out internal URLs, IP addresses, file paths and error details, and refers to `engage_doctor` for them. It names an LTI registration by its client ID. It never shows a secret.
+- **Connection tests.** **Check connections** asks the background worker to run the reachability and connector tests. One test can run every 5 minutes for the whole install. After 60 seconds it goes on to no other provider, tool or connector. The one in progress still finishes: a test reads only one page of a list, and each request has its own time limit. The page shows the last results until the new ones are there. If a test has not finished after 5 minutes, the page says that the worker may not be running.
+- **Test email.** **Send a test email** queues a message to your own address, at most three times an hour. If it does not arrive, look at **Outbound emails** in Django admin for the reason.
+- **Manual items.** Marking an item as done, and taking it back, is written to the audit log. The note is visible to all campus staff, so leave out names and passwords.
 
 The page needs the web service and the database. If it does not load, run `engage_doctor` on the server.
 
@@ -62,7 +62,7 @@ The page needs the web service and the database. If it does not load, run `engag
 | Public address | `ENGAGE_PUBLIC_BASE_URL` is set and starts with `https://`. |
 | Campus time zone | `ENGAGE_TIME_ZONE` is set. |
 | Background worker | No job, email, grade or roster sync has waited more than 5 minutes past the time it was due. When nothing waits, a stopped worker does not show. |
-| Email | The mail server accepted an email in the last 7 days. |
+| Email | The mail server accepted the newest email, in the last 7 days. An email that failed opens the item again. |
 | Push notifications | The VAPID keys are set and valid. |
 | Name, logo and colour | One of them differs from Engage's own. |
 | Current term | A term covers today. Add terms in Django admin, under **Organizations > Terms**. Club renewals and officer seats follow them. |
