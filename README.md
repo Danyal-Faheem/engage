@@ -253,7 +253,7 @@ Eight settings cover most installs. The full reference is [docs/configuration.md
 - The web service connects with a non-superuser database role, which `engage_doctor` checks. The container runs as UID 999.
 - Audit events are append-only. The model refuses updates, and the admin is read-only.
 - Webhooks are signed with HMAC-SHA256 and refuse private and local addresses.
-- Rate limits cover sign-in, check-in, exports, calendar feeds and API-token reads. In production with the default database cache, only these scoped limits apply. Set `ENGAGE_CACHE_URL` or `ENGAGE_CACHE_DIR` to turn on the general API limits.
+- Rate limits cover sign-in, check-in, exports, calendar feeds and links, API-token reads, feedback, push subscriptions, attendance corrections and co-host changes. In production with the default database cache, only these scoped limits apply. Set `ENGAGE_CACHE_URL` or `ENGAGE_CACHE_DIR` to turn on the general API limits.
 - A learner can download their data and delete their account. Deletion keeps memberships and attendance under the name "Former member".
 
 Operators: read [docs/privacy.md](docs/privacy.md) for what is copied from the LMS and how long it is kept. The accessibility statement, a self-assessment against WCAG 2.2 AA, is [docs/accessibility-vpat.md](docs/accessibility-vpat.md).

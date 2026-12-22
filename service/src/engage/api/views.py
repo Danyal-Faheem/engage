@@ -562,6 +562,27 @@ def _calendar_link_body(raw_token: str | None, *, active: bool) -> dict[str, Any
     return {"active": active, "token": raw_token, "feed_path": feed_path}
 
 
+def _limit_action(request: Request, view: Any, scope: str) -> None:
+    """Count this request against a rate limit scope, and refuse it once the budget is spent.
+
+    For a view or action that also serves reads. DRF applies ``view.throttle_scope`` to every
+    method, so the handler calls this itself for the requests that count. Only the scoped throttle
+    runs, so the global per-user budget is not used twice.
+
+    Args:
+        request: The incoming HTTP request.
+        view: The view answering it.
+        scope: A key of ``DEFAULT_THROTTLE_RATES``.
+
+    Raises:
+        Throttled: When the caller has used up the budget.
+    """
+    view.throttle_scope = scope
+    throttle = FailOpenScopedRateThrottle()
+    if not throttle.allow_request(request, view):
+        view.throttled(request, throttle.wait() or 0.0)
+
+
 class CalendarTokenView(APIView):
     """Show, create and rotate the user's external calendar subscription feed link."""
 
@@ -601,6 +622,7 @@ class CalendarTokenView(APIView):
         Returns:
             Response containing the new raw token and feed path.
         """
+        _limit_action(request, self, "calendar_token")
         user = cast(User, request.user)
         raw_token, _ = rotate_calendar_feed_token(user)
         return Response(_calendar_link_body(raw_token, active=True), status=status.HTTP_200_OK)
@@ -610,6 +632,7 @@ class CalendarTokenRevokeView(APIView):
     """Turn off the user's calendar feed link without issuing a new one."""
 
     permission_classes = [IsAuthenticated]
+    throttle_scope = "calendar_token"
 
     @extend_schema(
         request=None,
@@ -1793,6 +1816,7 @@ class MyPushSubscriptionsView(APIView):
         Raises:
             ValidationError: If the endpoint or keys are not acceptable.
         """
+        _limit_action(request, self, "push_subscribe")
         if not push_enabled():
             return Response(
                 {"detail": "Web push is not set up on this server."},
@@ -1835,6 +1859,7 @@ class MyPushSubscriptionCheckView(APIView):
     """Tell the signed-in learner whether a browser's push endpoint is one of their own devices."""
 
     permission_classes = [IsAuthenticated]
+    throttle_scope = "push_subscribe"
 
     @extend_schema(request=PushCheckSerializer, responses={200: PushStatusSerializer})
     def post(self, request: Request) -> Response:
@@ -3862,6 +3887,7 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         methods=["post", "delete"],
         url_path="co-hosts",
         http_method_names=["post", "delete", "options"],
+        throttle_scope="cohost",
     )
     def co_hosts(self, request: Request, pk: str | None = None) -> Response:
         """Add a co-hosting club to an event, or remove one (the hosting club's officers only).
@@ -3988,6 +4014,7 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         user = cast(User, request.user)
         event = self.get_object()
         if request.method == "PUT":
+            _limit_action(request, self, "feedback")
             serializer = EventFeedbackWriteSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
             data = serializer.validated_data
@@ -4154,11 +4181,7 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
             raise ValidationError("Send either a pass or a PIN, not both.")
         if pin is not None:
             # Only PIN guesses are rate limited; officer overrides below must not be throttled.
-            # Run the scoped throttle directly so UserRateThrottle is not deducted a second time.
-            self.throttle_scope = "checkin"
-            checkin_throttle = FailOpenScopedRateThrottle()
-            if not checkin_throttle.allow_request(request, self):
-                self.throttled(request, checkin_throttle.wait() or 0.0)
+            _limit_action(request, self, "checkin")
             attendance = self_check_in(user, self.get_object(), pin)
             return Response(AttendanceSerializer(attendance, context={"request": request}).data)
 
@@ -4212,7 +4235,12 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         cancelled = cancel_registration(user, reg)
         return Response(RegistrationSerializer(cancelled, context={"request": request}).data)
 
-    @action(detail=True, methods=["post"], url_path="void-attendance")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="void-attendance",
+        throttle_scope="attendance_correction",
+    )
     def void_attendance_action(self, request: Request, pk: str | None = None) -> Response:
         """Void the attendance of a registration (event managers only).
 
@@ -4228,7 +4256,12 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         voided = void_attendance(user, attendance)
         return Response(AttendanceSerializer(voided, context={"request": request}).data)
 
-    @action(detail=True, methods=["post"], url_path="restore-attendance")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="restore-attendance",
+        throttle_scope="attendance_correction",
+    )
     def restore_attendance_action(self, request: Request, pk: str | None = None) -> Response:
         """Restore a voided attendance of a registration (event managers only).
 

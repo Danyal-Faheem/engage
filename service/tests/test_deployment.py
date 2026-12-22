@@ -980,6 +980,11 @@ _COMPOSE_PROXY_AND_THROTTLE_VARS = (
     "ENGAGE_THROTTLE_SAML_ACS",
     "ENGAGE_THROTTLE_CALENDAR_FEED",
     "ENGAGE_THROTTLE_EXPORT",
+    "ENGAGE_THROTTLE_FEEDBACK",
+    "ENGAGE_THROTTLE_CALENDAR_TOKEN",
+    "ENGAGE_THROTTLE_PUSH_SUBSCRIBE",
+    "ENGAGE_THROTTLE_ATTENDANCE_CORRECTION",
+    "ENGAGE_THROTTLE_COHOST",
 )
 
 
@@ -996,7 +1001,9 @@ def test_compose_passes_proxy_and_throttle_variables_with_settings_defaults() ->
     for service_name in ("engage-init", "engage"):
         env_vars = compose["services"][service_name]["environment"]
         for name in _COMPOSE_PROXY_AND_THROTTLE_VARS:
-            match = re.search(rf'_validated_\w+\("{name}",\s*"?([^")]+)"?\)', settings_source)
+            match = re.search(
+                rf'_validated_\w+\(\s*"{name}",\s*"?([^")\s]+)"?\s*\)', settings_source
+            )
             assert match is not None, name
             assert env_vars[name] == f"${{{name}:-{match.group(1)}}}", f"{service_name}: {name}"
 

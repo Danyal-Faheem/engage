@@ -438,6 +438,15 @@ ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLB
 ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "60/min")
 ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
 ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
+# Writes a signed-in person makes, counted per account. Attendance corrections are high on
+# purpose: an officer fixing a roster at the door must not be stopped.
+ENGAGE_THROTTLE_FEEDBACK: str = _validated_rate("ENGAGE_THROTTLE_FEEDBACK", "30/hour")
+ENGAGE_THROTTLE_CALENDAR_TOKEN: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_TOKEN", "10/hour")
+ENGAGE_THROTTLE_PUSH_SUBSCRIBE: str = _validated_rate("ENGAGE_THROTTLE_PUSH_SUBSCRIBE", "30/hour")
+ENGAGE_THROTTLE_ATTENDANCE_CORRECTION: str = _validated_rate(
+    "ENGAGE_THROTTLE_ATTENDANCE_CORRECTION", "120/hour"
+)
+ENGAGE_THROTTLE_COHOST: str = _validated_rate("ENGAGE_THROTTLE_COHOST", "30/hour")
 # Campus-wide and per-club .ics feeds that need no sign-in. Off by default: an institution choice.
 ENGAGE_PUBLIC_CALENDAR: bool = _env_bool("ENGAGE_PUBLIC_CALENDAR", False)
 # Open Graph tags on public event and club pages, so a pasted link shows its title and picture.
@@ -513,6 +522,11 @@ REST_FRAMEWORK = {
         "club_founder": "30/hour",
         # Filing a report is cheap, so each account gets a small hourly budget against abuse.
         "content_report": "10/hour",
+        "feedback": ENGAGE_THROTTLE_FEEDBACK,
+        "calendar_token": ENGAGE_THROTTLE_CALENDAR_TOKEN,
+        "push_subscribe": ENGAGE_THROTTLE_PUSH_SUBSCRIBE,
+        "attendance_correction": ENGAGE_THROTTLE_ATTENDANCE_CORRECTION,
+        "cohost": ENGAGE_THROTTLE_COHOST,
     },
 }
 
