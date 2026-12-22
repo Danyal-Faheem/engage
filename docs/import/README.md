@@ -84,7 +84,7 @@ An officer seat waits for approval by campus staff. Someone who left gets no sea
 | `source_id` | Yes | The event's ID in the other system. |
 | `club_source_id` | Yes | `source_id` of the club. |
 | `title` | Yes | Text. |
-| `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00`. A date without a time is refused, but a date cell of a workbook is read as midnight. Engage adds a remark to a start at midnight that has no offset, because the real time may be missing. An end gets none. |
+| `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00`. A date without a time is refused, but a date cell of a workbook is read as midnight. Engage adds a remark to a start or a check-in at midnight that has no offset, because the real time may be missing. An end gets none. |
 | `timezone` | | Such as `America/New_York`. The campus time zone when empty, also when the event was imported with another one before. |
 | `location`, `description` | | Text. |
 | `category` | | `workshop`, `social`, `speaker`, `competition` or `meeting` |
