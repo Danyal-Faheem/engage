@@ -16,7 +16,7 @@ from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
-from engage.events.models import Attendance, Event, Registration
+from engage.events.models import Attendance, Event, EventHost, Registration
 from engage.events.services import (
     add_co_host,
     cancel_event,
@@ -535,6 +535,7 @@ def test_officers_of_the_host_or_a_co_host_cannot_rate_the_event(
     event = _ended_event(staff, club, "Officers refused")
     partner = create_organization(staff, slug="fb-refused-partner", name="Refused Partner")
     add_co_host(staff, event, partner)
+    EventHost.objects.update(created_at=event.starts_at)
     host_officer = User.objects.create_user(email="fb-refused-host@example.edu")
     co_officer = User.objects.create_user(email="fb-refused-co@example.edu")
     appoint_officer(
@@ -550,6 +551,20 @@ def test_officers_of_the_host_or_a_co_host_cannot_rate_the_event(
             save_feedback(officer, event, rating=4, comment="")
 
     assert not EventFeedback.objects.filter(event=event).exists()
+
+
+def test_a_co_host_added_after_the_event_stops_nobody_from_answering(
+    staff: User, club: Organization, president: User, learner: User
+) -> None:
+    event = _ended_event(staff, club, "Late co-host")
+    _attend(staff, event, learner)
+    partner = create_organization(staff, slug="fb-late-partner", name="Late Partner")
+    appoint_officer(staff, create_membership_for_staff(staff, partner, learner), title="Treasurer")
+
+    add_co_host(president, event, partner)
+
+    assert feedback_status(learner, event).can_give is True
+    save_feedback(learner, event, rating=2, comment="")
 
 
 def test_staff_who_hold_no_office_may_rate_and_are_counted(staff: User, club: Organization) -> None:

@@ -118,7 +118,9 @@ def attended_events(user: User) -> QuerySet[Event]:
 def _officer_user_ids(event: Event) -> QuerySet[Any]:
     """List the users who run an event as officers: of the host club or an active co-host club.
 
-    Staff who hold no officer seat are not listed. Erased and deactivated accounts are left out.
+    A co-host added once the event has ended does not count: its officers attended as students, so
+    they may rate the event. Staff who hold no officer seat are not listed. Erased and deactivated
+    accounts are left out.
 
     Args:
         event: The event.
@@ -127,7 +129,9 @@ def _officer_user_ids(event: Event) -> QuerySet[Any]:
         A values queryset of user ids, for use inside other filters.
     """
     co_hosts = EventHost.objects.filter(
-        event=event, organization__status=Organization.Status.ACTIVE
+        event=event,
+        created_at__lt=event.ends_at,
+        organization__status=Organization.Status.ACTIVE,
     ).values("organization_id")
     return (
         Membership.objects.filter(
