@@ -17,6 +17,7 @@ import type { ImportedSeat } from "../../../types";
 import { Alert } from "../../common/Alert";
 import { Button } from "../../common/Button";
 import { EmptyState } from "../../common/EmptyState";
+import { FormFooter } from "../../common/FormParts";
 import { Skeleton } from "../../common/Skeleton";
 
 /** What came of a decision. */
@@ -172,7 +173,7 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
               next ones follow when you have decided these.
             </p>
           )}
-          <div className="flex flex-wrap items-center gap-2">
+          <FormFooter note={chosenIds.length === 0 && "Choose at least one seat first."}>
             <Button
               disabled={chosenIds.length === 0 || decide.isPending}
               isLoading={decide.isPending && decide.variables.approve}
@@ -190,10 +191,7 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
             >
               Decline
             </Button>
-            {chosenIds.length === 0 && (
-              <p className="text-small text-muted">Choose at least one seat first.</p>
-            )}
-          </div>
+          </FormFooter>
         </>
       )}
     </section>

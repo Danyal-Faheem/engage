@@ -1,7 +1,7 @@
 import { onlineManager } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../../lib/api";
 import { makeSeat } from "../../../test/imports";
 import { renderWithProviders } from "../../../test/render";
@@ -23,8 +23,20 @@ function stubSeats(seats: ImportedSeat[]) {
   });
 }
 
+beforeEach(() => {
+  // The bar with the buttons measures itself, and jsdom has no layout to measure.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+});
+
 afterEach(() => {
   onlineManager.setOnline(true);
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
