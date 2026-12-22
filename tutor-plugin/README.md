@@ -196,10 +196,11 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_EMAIL_USE_TLS` | `{{ SMTP_USE_TLS }}` | STARTTLS, rendered as `EMAIL_USE_TLS`. Do not enable together with `ENGAGE_EMAIL_USE_SSL`. |
 | `ENGAGE_EMAIL_USE_SSL` | `{{ SMTP_USE_SSL }}` | Implicit TLS (SMTPS), rendered as `EMAIL_USE_SSL`. |
 | `ENGAGE_DEFAULT_FROM_EMAIL` | `{{ CONTACT_EMAIL }}` | Sender address for outbound email, rendered as `DEFAULT_FROM_EMAIL`. |
-| `ENGAGE_AUDIT_RETENTION_DAYS` | `730` | Days to keep audit log rows. At least `1`. **A lower value deletes older rows** the next time the init job runs, or within an hour. The same goes for the next three. |
+| `ENGAGE_AUDIT_RETENTION_DAYS` | `730` | Days to keep audit log rows. At least `1`. **A lower value deletes older rows** the next time the init job runs, or within an hour. The same goes for the next four. |
 | `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` | `90` | Days to keep RSVP answers after an event ends. |
 | `ENGAGE_SYNC_RETENTION_DAYS` | `30` | Days to keep ended enrolments, finished jobs and other synced course data. See [`docs/configuration.md`](../docs/configuration.md#course-data--recommendations). |
 | `ENGAGE_IMPORT_RETENTION_DAYS` | `30` | Days to keep the rows of a finished import, which hold personal data from the file. |
+| `ENGAGE_IMPORT_UNCLAIMED_DAYS` | `400` | Days after the last import of a person before their account is erased, when nobody has signed in to it. |
 | `ENGAGE_IMPORT_MAX_ROWS` | `20000` | The most rows one import file may have. At least `1`. |
 | `ENGAGE_IMPORT_COUNTS_FOR_BADGES` | `false` | Lets imported attendance, officer seats and memberships earn badges when `true`. See [`docs/configuration.md`](../docs/configuration.md#audit-observability--rate-limiting). |
 | `ENGAGE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. Any other value stops Engage from starting. |

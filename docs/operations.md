@@ -88,6 +88,7 @@ docker compose exec engage python service/manage.py engage_purge_expired --dry-r
 - `CheckInAttempt`: Purged if the 24-hour rate-limiting window has passed or the associated event has ended.
 - `Job` & `OutboundEmail`: Terminal rows (`succeeded`/`failed` jobs after `finished_at`, `sent`/`failed` emails after `updated_at`) are purged after `ENGAGE_SYNC_RETENTION_DAYS` (30 days by default).
 - `ImportUpload` & `ImportRow`: An import file is purged 7 days after the upload, and an import that is still waiting then is cancelled. The rows are purged `ENGAGE_IMPORT_RETENTION_DAYS` (30 days by default) after the import ended. An import that is being applied is left alone.
+- `User` & `ImportedPerson`: An account from an import that nobody has signed in to is erased `ENGAGE_IMPORT_UNCLAIMED_DAYS` (400 days by default) after the last file that had the person, at most 500 in each run. When a club loses an officer this way, the log has a warning with the club's address, so staff can appoint someone. The link between a person's id in the other system and their sign-in is deleted after the same time.
 - `AuditEvent`: Append-only audit log rows are purged `ENGAGE_AUDIT_RETENTION_DAYS` (730 days by default) after `at`.
 
 Deletions run in batches of 500 records per transaction.

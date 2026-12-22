@@ -1,25 +1,35 @@
-"""Deleting the working data of imports: the files, the rows and the chosen columns.
+"""Deleting what imports leave behind: their working data, and accounts that nobody ever used.
 
-It holds people's names, ids and addresses, and it is needed only while staff work on an import.
-The batch itself stays, as the record of who imported what.
+The working data is the files, the rows and the chosen columns. It holds people's names, ids and
+addresses, and it is needed only while staff work on an import. The batch itself stays, as the
+record of who imported what.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 
+from engage.accounts.models import User
+from engage.accounts.privacy import erase_user
 from engage.jobs.models import Job
+from engage.organizations.models import Membership
 
 from .jobs import fail_apply
-from .models import ImportBatch, ImportRow, ImportUpload
+from .models import ImportBatch, ImportedPerson, ImportRow, ImportUpload
 from .services import cancel_locked, job_key, locked_batch
+
+logger = logging.getLogger("engage.imports")
 
 # Days that a file waits for staff. After that its import is cancelled and needs a new upload.
 UPLOAD_RETENTION_DAYS = 7
+# Accounts that one run erases. Each takes about a tenth of a second, and the worker does nothing
+# else in that time. The next run takes the rest.
+ACCOUNTS_PER_RUN = 500
 
 _APPLYING = ImportBatch.Status.APPLYING
 
@@ -67,6 +77,54 @@ def purge_import_data(*, now: datetime, dry_run: bool = False) -> dict[str, int]
             batch.headers = []
             batch.mapping = {}
             batch.save(update_fields=["headers", "mapping"])
+    return counts
+
+
+def purge_unclaimed_accounts(*, now: datetime, dry_run: bool = False) -> dict[str, int]:
+    """Erase imported accounts that nobody signed in to, and forget people not imported lately.
+
+    The time counts from the last file that had the person. A club can lose an officer this way,
+    also its last one, so the log names the club.
+
+    Args:
+        now: The reference time.
+        dry_run: When True, only count what would be erased and deleted.
+
+    Returns:
+        The number of accounts and of remembered people, by model name.
+    """
+    keep_days: int = settings.ENGAGE_IMPORT_UNCLAIMED_DAYS
+    cutoff = now - timedelta(days=keep_days)
+    unclaimed = User.objects.filter(
+        unclaimed_since__lte=cutoff, last_login__isnull=True, is_staff=False, is_superuser=False
+    )
+    forgotten = ImportedPerson.objects.filter(last_imported_at__lte=cutoff)
+    counts = {"User": unclaimed.count(), "ImportedPerson": forgotten.count()}
+    if dry_run:
+        return counts
+
+    counts["User"] = 0
+    oldest = unclaimed.order_by("unclaimed_since").values_list("pk", flat=True)
+    for pk in list(oldest[:ACCOUNTS_PER_RUN]):
+        with transaction.atomic():
+            # Since the list was made, the person can have signed in or been in another file.
+            account = unclaimed.select_for_update(no_key=True).filter(pk=pk).first()
+            if account is None:
+                continue
+            clubs = list(
+                Membership.objects.filter(
+                    user=account, role=Membership.Role.OFFICER, state=Membership.State.ACTIVE
+                ).values_list("organization__slug", flat=True)
+            )
+            erase_user(account, reason="unclaimed", block_reimport=False)
+        counts["User"] += 1
+        for slug in clubs:
+            logger.warning(
+                "Club %s lost an officer: nobody signed in to the imported account. "
+                "Appoint someone else.",
+                slug,
+            )
+    forgotten.delete()
     return counts
 
 

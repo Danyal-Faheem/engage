@@ -1022,6 +1022,7 @@ _COMPOSE_ENGAGE_SERVICES = {"engage-init", "engage", "engage-worker"}
                 "ENGAGE_EVENT_ANSWER_RETENTION_DAYS",
                 "ENGAGE_SYNC_RETENTION_DAYS",
                 "ENGAGE_IMPORT_RETENTION_DAYS",
+                "ENGAGE_IMPORT_UNCLAIMED_DAYS",
             ),
             _COMPOSE_ENGAGE_SERVICES,
         ),
@@ -1097,6 +1098,7 @@ def test_an_empty_s3_region_is_left_to_boto3() -> None:
         "ENGAGE_EVENT_ANSWER_RETENTION_DAYS",
         "ENGAGE_SYNC_RETENTION_DAYS",
         "ENGAGE_IMPORT_RETENTION_DAYS",
+        "ENGAGE_IMPORT_UNCLAIMED_DAYS",
     ],
 )
 @pytest.mark.parametrize("value", ["0", "-1"])

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import io
+import logging
+import time
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -10,15 +13,28 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import connection
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.audit.models import AuditEvent
-from engage.imports.models import ImportBatch, ImportedRecord, ImportRow, ImportUpload
+from engage.identity.adapters.base import Profile
+from engage.identity.models import LoginProvider, ProviderAccount
+from engage.identity.services import create_imported_account, resolve_provider_user
+from engage.imports.models import (
+    ErasedImportKey,
+    ImportBatch,
+    ImportedPerson,
+    ImportedRecord,
+    ImportRow,
+    ImportUpload,
+)
+from engage.imports.purge import purge_unclaimed_accounts
 from engage.imports.services import apply_batch, create_batch, set_mapping
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
-from engage.organizations.models import Organization
+from engage.organizations.models import Membership, Organization
+from imports_support import NOTHING, run, sent
 
 STATUSES = ["reading", "uploaded", "validating", "validated", "failed", "applying", "applied"]
 
@@ -67,10 +83,14 @@ def age(batch: ImportBatch, **ago: Any) -> None:
 
 
 def purge(**options: Any) -> list[str]:
-    """Run the purge and return its lines about imports."""
+    """Run the purge and return its lines about the files and rows of imports."""
     out = io.StringIO()
     call_command("engage_purge_expired", stdout=out, **options)
-    return [line for line in out.getvalue().splitlines() if "Import" in line]
+    return [
+        line
+        for line in out.getvalue().splitlines()
+        if "ImportUpload" in line or "ImportRow" in line
+    ]
 
 
 @pytest.mark.parametrize("status", STATUSES[::-1])
@@ -181,3 +201,148 @@ def test_an_import_whose_job_is_gone_is_marked_as_failed_and_can_be_repeated(sta
     run_pending_jobs()
     batch.refresh_from_db()
     assert batch.status == "applied"
+
+
+# Accounts that nobody ever used
+
+
+SARA = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
+PROFILE = Profile(external_user_id="sub-1", username="sara", email="sara@example.edu", name="Sara")
+
+
+@pytest.fixture
+def provider(db: None) -> LoginProvider:
+    """The sign-in that the people in a file use."""
+    return LoginProvider.objects.create(
+        kind="openedx",
+        name="Open edX",
+        base_url="https://lms.example.edu",
+        client_id="c",
+        client_secret_env="TEST_SECRET",
+    )
+
+
+def _imported(staff: User, provider: LoginProvider, **ago: Any) -> User:
+    """Import a person, that long ago."""
+    run(staff, "people", SARA, login_provider=provider)
+    then = timezone.now() - timedelta(**ago)
+    User.objects.filter(unclaimed_since__isnull=False).update(unclaimed_since=then)
+    ImportedPerson.objects.update(last_imported_at=then)
+    return ProviderAccount.objects.get(external_user_id="sub-1").user
+
+
+def test_an_account_that_nobody_used_is_erased_after_the_set_time(
+    staff: User, provider: LoginProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    user = _imported(staff, provider, days=399, hours=23)
+    club = Organization.objects.create(slug="chess", name="Chess")
+    Membership.objects.create(organization=club, user=user, role="officer", state="active")
+    assert purge_unclaimed_accounts(now=timezone.now()) == {"User": 0, "ImportedPerson": 0}
+
+    later = timezone.now() + timedelta(hours=2)
+    counted = purge_unclaimed_accounts(now=later, dry_run=True)
+    assert ProviderAccount.objects.count() == 1
+    with caplog.at_level(logging.WARNING, logger="engage.imports"):
+        assert purge_unclaimed_accounts(now=later)["User"] == counted["User"] == 1
+
+    user.refresh_from_db()
+    assert user.deleted_at is not None
+    assert (user.is_active, user.unclaimed_since, user.display_name) == (
+        False,
+        None,
+        "Former member",
+    )
+    assert Membership.objects.get().state == "left"
+    assert not ImportedPerson.objects.exists()
+    assert not ProviderAccount.objects.exists()
+    assert "Club chess lost an officer" in caplog.text
+    assert "KHAN" not in caplog.text and str(user.pk) not in caplog.text
+    assert sent() == NOTHING
+
+    # Nobody asked for this, so the next file can bring the person back.
+    assert not ErasedImportKey.objects.exists()
+    assert run(staff, "people", SARA, login_provider=provider).counts["create"] == 1
+
+
+def test_an_account_whose_sign_in_was_unlinked_is_erased_too(
+    staff: User, provider: LoginProvider
+) -> None:
+    user = _imported(staff, provider, days=401)
+    ProviderAccount.objects.all().delete()
+
+    assert purge_unclaimed_accounts(now=timezone.now()) == {"User": 1, "ImportedPerson": 1}
+
+    user.refresh_from_db()
+    assert user.deleted_at is not None
+
+
+@pytest.mark.parametrize("used", ["signed_in", "imported_again", "last_login", "staff"])
+def test_no_other_account_is_erased(staff: User, provider: LoginProvider, used: str) -> None:
+    user = _imported(staff, provider, days=401)
+    if used == "signed_in":
+        resolve_provider_user(provider, PROFILE)
+    elif used == "imported_again":
+        run(staff, "people", SARA, login_provider=provider)
+    elif used == "last_login":
+        User.objects.filter(pk=user.pk).update(last_login=timezone.now())
+    else:
+        User.objects.filter(pk=user.pk).update(is_staff=True)
+
+    call_command("engage_purge_expired", stdout=io.StringIO())
+
+    user.refresh_from_db()
+    assert (user.deleted_at, user.is_active) == (None, True)
+    # The link to the other system goes all the same, unless a file had the person again.
+    assert ImportedPerson.objects.exists() == (used == "imported_again")
+
+
+def test_one_run_erases_a_limited_number_and_the_next_takes_the_rest(
+    staff: User, provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("engage.imports.purge.ACCOUNTS_PER_RUN", 2)
+    people = ({**SARA, "source_id": f"p-{n}", "subject": f"sub-{n}"} for n in range(3))
+    run(staff, "people", *people, login_provider=provider)
+    later = timezone.now() + timedelta(days=401)
+
+    assert [purge_unclaimed_accounts(now=later)["User"] for _ in range(3)] == [2, 1, 0]
+
+
+def test_the_time_can_be_set(staff: User, provider: LoginProvider, settings: Any) -> None:
+    settings.ENGAGE_IMPORT_UNCLAIMED_DAYS = 10
+    _imported(staff, provider, days=11)
+    out = io.StringIO()
+
+    call_command("engage_purge_expired", stdout=out)
+
+    assert "\nUser: 1 row(s) purged.\n" in out.getvalue()
+
+
+@pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="needs two connections at the same time, so PostgreSQL only",
+)
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("delay", [0.0, 0.003, 0.006, 0.01, 0.015, 0.02, 0.03])
+@pytest.mark.parametrize("other", ["sign_in", "import"])
+def test_a_person_who_turns_up_during_the_purge_always_has_an_account(
+    staff: User,
+    provider: LoginProvider,
+    race: Callable[..., list[BaseException | None]],
+    delay: float,
+    other: str,
+) -> None:
+    _imported(staff, provider, days=401)
+
+    def turn_up() -> None:
+        time.sleep(delay)
+        if other == "sign_in":
+            resolve_provider_user(provider, PROFILE)
+        else:
+            create_imported_account(display_name="KHAN S", subject="sub-1", provider=provider)
+
+    assert race(lambda: purge_unclaimed_accounts(now=timezone.now()), turn_up) == [None, None]
+
+    user = ProviderAccount.objects.get().user
+    assert (user.is_active, user.deleted_at) == (True, None)
+    assert user.display_name == ("Sara" if other == "sign_in" else "KHAN S")
+    assert (user.unclaimed_since is None) == (other == "sign_in")

@@ -16,7 +16,7 @@ from engage.audit.models import AuditEvent
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt, RegistrationAnswer
 from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
-from engage.imports.purge import purge_import_data
+from engage.imports.purge import purge_import_data, purge_unclaimed_accounts
 from engage.jobs.models import Job
 from engage.lti.models import (
     AgsScoreJob,
@@ -41,7 +41,8 @@ class Command(BaseCommand):
 
     help = (
         "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors, "
-        "import files and rows, unreferenced media)."
+        "import files and rows, unreferenced media) and erase imported accounts that nobody signed "
+        "in to."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -208,7 +209,9 @@ class Command(BaseCommand):
                 total_count += model_count
                 self.stdout.write(f"{name}: {model_count} row(s) purged.")
 
-        for name, count in purge_import_data(now=now, dry_run=dry_run).items():
+        imports = purge_import_data(now=now, dry_run=dry_run)
+        imports |= purge_unclaimed_accounts(now=now, dry_run=dry_run)
+        for name, count in imports.items():
             total_count += count
             self.stdout.write(
                 f"{prefix}{name}: {count} row(s) {'would be purged' if dry_run else 'purged'}."
