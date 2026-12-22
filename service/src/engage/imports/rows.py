@@ -198,6 +198,10 @@ class MembershipRowSerializer(serializers.Serializer[Any]):
                 raise serializers.ValidationError(
                     {field: "This date is in the future or before 1900."}
                 )
+        if left_on and not joined_on:
+            raise serializers.ValidationError(
+                {"joined_on": "Add the day they joined. A past membership needs both dates."}
+            )
         if joined_on and left_on and left_on < joined_on:
             raise serializers.ValidationError({"left_on": "This is before the join date."})
         title, position = attrs.get("officer_title"), attrs.get("position")

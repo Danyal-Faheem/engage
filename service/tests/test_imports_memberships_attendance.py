@@ -178,7 +178,6 @@ def test_a_file_never_brings_back_a_member_or_changes_one(
         ({"role": "member"}, "unchanged"),
         ({"role": "officer"}, "skip"),
         ({"joined_on": "2020-01-01"}, "skip"),
-        ({"left_on": "2024-05-01"}, "skip"),
     ],
 )
 def test_a_difference_with_a_live_membership_is_reported(
@@ -187,6 +186,18 @@ def test_a_difference_with_a_live_membership_is_reported(
     create_membership_for_staff(staff, campus, person())
 
     assert outcome(run(staff, "memberships", {**MEMBER, **row}))[0] == action
+
+
+def test_someone_who_left_the_club_elsewhere_stays_a_member_here(
+    staff: User, campus: Organization
+) -> None:
+    create_membership_for_staff(staff, campus, person())
+    today = timezone.localdate().isoformat()
+
+    batch = run(staff, "memberships", {**MEMBER, "joined_on": today, "left_on": today})
+
+    assert outcome(batch) == ("skip", [("", "kept")])
+    assert Membership.objects.get().state == "active"
 
 
 def test_a_membership_needs_its_club_and_its_person_first(
@@ -299,7 +310,9 @@ def test_an_unknown_position_or_term_is_an_error(staff: User, campus: Organizati
 
 
 def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> None:
-    batch = run(staff, "memberships", {**OFFICER, "left_on": "2024-05-01"})
+    batch = run(
+        staff, "memberships", {**OFFICER, "joined_on": "2023-09-01", "left_on": "2024-05-01"}
+    )
 
     assert outcome(batch) == ("create", [("role", "no_seat")])
     assert seen(batch) == {"create": 1}
@@ -314,7 +327,8 @@ def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> 
         ({"position": "President", "role": "member"}, "role"),
         ({"role": "officer", "position": "President", "officer_title": "Chair"}, "officer_title"),
         ({"joined_on": "0001-01-01"}, "joined_on"),
-        ({"left_on": "2999-01-01"}, "left_on"),
+        ({"joined_on": "2024-01-01", "left_on": "2999-01-01"}, "left_on"),
+        ({"left_on": "2024-05-01"}, "joined_on"),
         ({"joined_on": "2024-05-01", "left_on": "2024-01-01"}, "left_on"),
     ],
 )

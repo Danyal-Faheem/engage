@@ -65,8 +65,8 @@ A club that is in Engage already, but was not imported, is not matched by its na
 | `officer_title` | | For an officer without a position in Engage, such as `President`. |
 | `position` | | The title of a position that the club has in Engage. Use this or `officer_title`. |
 | `term` | | The name of a term in Engage. |
-| `joined_on` | | `2024-09-01` |
-| `left_on` | | For someone who left. They are not in the member list. |
+| `joined_on` | | `2024-09-01`. The day of the import when empty. |
+| `left_on` | | For someone who left. They are not in the member list. Needs `joined_on`, because the involvement record shows when they joined. |
 
 An officer seat waits for approval by campus staff. Someone who left gets no seat.
 
