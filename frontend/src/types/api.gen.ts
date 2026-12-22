@@ -458,9 +458,6 @@ export interface paths {
      *
      *     Returns:
      *         The series.
-     *
-     *     Raises:
-     *         PermissionDenied: If the caller cannot manage the club.
      */
     get: operations["event_series_retrieve"];
     put?: never;

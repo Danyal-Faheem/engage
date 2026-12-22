@@ -190,6 +190,7 @@ from engage.organizations.services import (
     list_officer_positions,
     live_record_share_for_token,
     managed_organizations_for,
+    officer_organization_ids,
     post_announcement,
     reactivate_organization,
     recommended_organizations_for,
@@ -4545,21 +4546,29 @@ class EventSeriesViewSet(
     mixins.RetrieveModelMixin,
     viewsets.GenericViewSet,
 ):
-    """Create, read and change repeating events. Only managers of the hosting club may use them."""
+    """Create, read and change repeating events. Only managers of the hosting club may use them.
+
+    A series the caller cannot manage gets the same 404 as a missing one, so a reply never shows
+    that it exists.
+    """
 
     queryset = EventSeries.objects.none()
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "post", "patch", "head", "options"]
 
     def get_queryset(self) -> QuerySet[EventSeries]:
-        """Return series with their club loaded.
+        """Return the series the caller may manage, with their club loaded.
 
         Returns:
-            QuerySet of EventSeries.
+            Every series for campus staff, and the series of their own clubs for officers.
         """
         if getattr(self, "swagger_fake_view", False):
             return EventSeries.objects.none()
-        return EventSeries.objects.select_related("organization")
+        user = cast(User, self.request.user)
+        queryset = EventSeries.objects.select_related("organization")
+        if user.is_staff:
+            return queryset
+        return queryset.filter(organization_id__in=officer_organization_ids(user))
 
     def get_serializer_class(self) -> type:
         """Select the serializer for the current action.
@@ -4655,14 +4664,8 @@ class EventSeriesViewSet(
 
         Returns:
             The series.
-
-        Raises:
-            PermissionDenied: If the caller cannot manage the club.
         """
-        series = self.get_object()
-        if not can_manage_organization(cast(User, request.user), series.organization):
-            raise PermissionDenied("You cannot manage this series.")
-        return self._series_response(series)
+        return self._series_response(self.get_object())
 
     @extend_schema(
         parameters=_SERIES_SCOPE_PARAMETERS,
@@ -4683,11 +4686,9 @@ class EventSeriesViewSet(
             The changed date for ``this``, or the series (the new one for ``following``).
         """
         user = cast(User, request.user)
+        # The lookup comes before the scope and body are read, so a non-manager gets 404 whatever
+        # they hold, and never a 400 that shows the series exists.
         series = self.get_object()
-        # The manager check comes before the body is read, so a non-manager gets 403 whatever the
-        # body holds, and never a 400 that shows which fields are valid.
-        if not can_manage_organization(user, series.organization):
-            raise PermissionDenied("You cannot change this series.")
         scope, occurrence_id = _series_scope(request)
         body = request.data
         if not isinstance(body, dict):

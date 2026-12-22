@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -117,20 +119,74 @@ def test_non_officers_cannot_create_read_change_publish_or_cancel_a_series(
     client = _client(learner)
 
     assert client.post("/api/v1/event-series/", _body(club), format="json").status_code == 403
-    assert client.get(f"/api/v1/event-series/{series.pk}/").status_code == 403
+    assert client.get(f"/api/v1/event-series/{series.pk}/").status_code == 404
     assert (
         client.patch(
             f"/api/v1/event-series/{series.pk}/?scope=all",
             {"title": "Mine"},
             format="json",
         ).status_code
-        == 403
+        == 404
     )
-    assert client.post(f"/api/v1/event-series/{series.pk}/publish/").status_code == 403
-    assert client.post(f"/api/v1/event-series/{series.pk}/cancel/?scope=all").status_code == 403
+    assert client.post(f"/api/v1/event-series/{series.pk}/publish/").status_code == 404
+    assert client.post(f"/api/v1/event-series/{series.pk}/cancel/?scope=all").status_code == 404
     series.refresh_from_db()
     assert series.title == "Robotics"
     assert series.published_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("method", "suffix", "body"),
+    [
+        ("get", "", None),
+        ("head", "", None),
+        ("options", "", None),
+        ("patch", "?scope=all", {"title": "Mine"}),
+        ("patch", "?scope=all", {"title": "x" * 300}),
+        ("patch", "?scope=sometimes", {}),
+        ("put", "", {"title": "Mine"}),
+        ("delete", "", None),
+        ("post", "publish/", None),
+        ("post", "cancel/?scope=all", None),
+        ("post", "cancel/?scope=sometimes", None),
+        ("options", "publish/", None),
+        ("options", "cancel/", None),
+    ],
+)
+def test_a_series_of_another_club_answers_exactly_like_a_missing_one(
+    staff: User,
+    club: Organization,
+    learner: User,
+    clock: None,
+    method: str,
+    suffix: str,
+    body: dict[str, Any] | None,
+) -> None:
+    """The caller is an officer elsewhere, and only a member of the club that runs the series."""
+    series = _series(staff, club)
+    own_club = Organization.objects.create(slug="chess", name="Chess", created_by=staff)
+    for joined, role in ((club, Membership.Role.MEMBER), (own_club, Membership.Role.OFFICER)):
+        Membership.objects.create(
+            organization=joined, user=learner, state=Membership.State.ACTIVE, role=role
+        )
+    client = _client(learner)
+
+    def answer(series_id: object) -> tuple[int, bytes]:
+        url = f"/api/v1/event-series/{series_id}/{suffix}"
+        response = client.generic(
+            method.upper(),
+            url,
+            b"" if body is None else json.dumps(body),
+            content_type="application/json",
+        )
+        return response.status_code, response.content
+
+    hidden = answer(series.pk)
+
+    assert hidden == answer(uuid4())
+    # OPTIONS, PUT and DELETE answer before any lookup.
+    assert hidden[0] == {"options": 200, "put": 405, "delete": 405}.get(method, 404)
 
 
 @pytest.mark.django_db

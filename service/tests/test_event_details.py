@@ -717,10 +717,10 @@ def test_the_series_scopes_take_the_link_and_refuse_a_bad_one(
     refused = _client(co_host_officer).patch(
         f"{url}?scope=this&occurrence={first.pk}", {"free_food": True}, format="json"
     )
-    assert refused.status_code == 403
+    assert refused.status_code == 404
 
 
-def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
+def test_a_non_manager_gets_404_for_a_bad_series_link_not_400(
     staff: User, club: Organization, co_host_officer: User
 ) -> None:
     series = create_event_series(
@@ -732,15 +732,15 @@ def test_a_non_manager_gets_403_for_a_bad_series_link_not_400(
         {"online_url": "http://insecure.example.org/"},
         format="json",
     )
-    assert refused.status_code == 403
+    assert refused.status_code == 404
 
-    # The manager check comes before the body is read, so any bad body is refused the same way.
+    # The lookup comes before the body is read, so any bad body is refused the same way.
     too_long = _client(co_host_officer).patch(
         f"/api/v1/event-series/{series.pk}/?scope=all",
         {"title": "x" * 300},
         format="json",
     )
-    assert too_long.status_code == 403
+    assert too_long.status_code == 404
 
 
 def test_a_co_host_officer_is_refused_a_repeating_date_through_the_api(
