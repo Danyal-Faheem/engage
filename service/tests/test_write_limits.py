@@ -97,8 +97,8 @@ def _feedback(client: APIClient, campus: Campus) -> list[Response]:
 
 
 def _calendar(client: APIClient, campus: Campus) -> list[Response]:
-    """Create a calendar link, then turn it off."""
-    return [client.post(CALENDAR_URL), client.post(f"{CALENDAR_URL}revoke/")]
+    """Create a calendar link, then reset it."""
+    return [client.post(CALENDAR_URL), client.post(CALENDAR_URL)]
 
 
 def _push(client: APIClient, campus: Campus) -> list[Response]:
@@ -161,6 +161,19 @@ def test_writes_are_limited_per_account_and_reads_are_not(
     assert first.get(read_url).status_code == 200
     second = write_twice(_client(campus.second), campus)
     assert all(response.status_code in {200, 204} for response in second)
+
+
+def test_a_calendar_link_can_be_turned_off_after_the_limit(
+    campus: Campus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leaked link can always be turned off, even when no new one can be made yet."""
+    monkeypatch.setitem(ScopedRateThrottle.THROTTLE_RATES, "calendar_token", "1/hour")
+    client = _client(campus.first)
+    assert [response.status_code for response in _calendar(client, campus)] == [200, 429]
+
+    assert client.post(f"{CALENDAR_URL}revoke/").status_code == 200
+
+    assert client.get(CALENDAR_URL).json()["active"] is False
 
 
 def test_a_device_can_be_removed_after_the_push_limit(

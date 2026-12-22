@@ -630,10 +630,12 @@ class CalendarTokenView(APIView):
 
 
 class CalendarTokenRevokeView(APIView):
-    """Turn off the user's calendar feed link without issuing a new one."""
+    """Turn off the user's calendar feed link without issuing a new one.
+
+    It has no hourly limit, so that a leaked link can always be turned off.
+    """
 
     permission_classes = [IsAuthenticated]
-    throttle_scope = "calendar_token"
 
     @extend_schema(
         request=None,
