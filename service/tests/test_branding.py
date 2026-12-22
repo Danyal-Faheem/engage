@@ -79,7 +79,9 @@ def test_logo_url_must_be_https_or_same_origin(value: str, expected: bool) -> No
 
 
 @pytest.mark.django_db
-def test_endpoint_defaults_to_neutral_wordmark(client: Client) -> None:
+def test_endpoint_defaults_to_neutral_wordmark(client: Client, settings: Any) -> None:
+    settings.ENGAGE_TIME_ZONE = ""
+
     response = client.get(reverse("theme"))
 
     assert response.status_code == 200
