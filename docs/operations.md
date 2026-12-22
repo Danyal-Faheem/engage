@@ -247,6 +247,13 @@ To replace the key, run `python service/manage.py engage_rotate_tool_key`. Do th
 - An LMS where you pasted the public key, rather than the `/lti/jwks/` URL, needs the new public key pasted in.
 - `/lti/jwks/` keeps serving the old public key for 7 days, so requests already signed still verify. An LMS therefore accepts the old key for at least that long. The old private key is deleted from the database at once, but older backups still hold it.
 
+If the worker cannot decrypt the key, it tries each grade five times over about eight minutes, then marks it failed with the error `tool_key_unreadable` and logs a warning. Engage does not send these grades again by itself, and there is no command for it. To send them:
+
+1. Restore the `ENGAGE_SECRETS_KEY` that encrypted the key, or rotate the key as above and wait until each LMS has the new one. Restart the web and worker processes, then check that `engage_doctor` passes.
+2. In Django admin, open the LTI registration of each affected LMS. Untick **Enabled** and save, then tick **Enabled** and save. Turning it on queues the grades again, and the worker sends them.
+
+Engage refuses launches from that LMS while its registration is off, so do both saves together. To find the failed grades, search for `tool_key_unreadable` in the AGS score jobs list.
+
 ### Database Backup (`pg_dump`)
 
 Execute a consistent PostgreSQL binary backup using the admin credentials:

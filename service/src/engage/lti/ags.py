@@ -1095,6 +1095,12 @@ def _finalize_retry(
                     "updated_at",
                 ]
             )
+            if error_code == "tool_key_unreadable":
+                logger.warning(
+                    "Grade job %s failed for good: the LTI signing key cannot be decrypted. Fix "
+                    "ENGAGE_SECRETS_KEY, then send it again (docs/operations.md, LTI Signing Key).",
+                    locked.pk,
+                )
             return locked
         delay_seconds = min(30 * (2 ** (locked.attempts - 1)), 3600)
         locked.status = AgsScoreJob.Status.QUEUED
@@ -1450,18 +1456,22 @@ def _upsert_backfill_score_job(
             )
             return True
 
-        blocked_disabled = job.error_code == "registration_disabled" and job.status in {
-            AgsScoreJob.Status.QUEUED,
-            AgsScoreJob.Status.FAILED,
-            AgsScoreJob.Status.SKIPPED,
-        }
+        # Both are set on this server before anything is sent, so the LMS never saw the grade.
+        blocked_here = job.error_code in {"registration_disabled", "tool_key_unreadable"} and (
+            job.status
+            in {
+                AgsScoreJob.Status.QUEUED,
+                AgsScoreJob.Status.FAILED,
+                AgsScoreJob.Status.SKIPPED,
+            }
+        )
         state_changed = job.target_state != target_state
         attendance_advanced = event_ts > job.event_timestamp and (
             job.last_sent_timestamp is None
             or event_ts.replace(microsecond=0)
             >= job.last_sent_timestamp.replace(microsecond=0) + timedelta(seconds=1)
         )
-        needs_requeue = blocked_disabled or state_changed or attendance_advanced
+        needs_requeue = blocked_here or state_changed or attendance_advanced
         if not needs_requeue:
             return False
 
@@ -1501,7 +1511,10 @@ def backfill_ags_scores_for_registration(
     *,
     now: datetime | None = None,
 ) -> int:
-    """Queue or re-queue AGS score jobs for attendance recorded while ``registration`` was disabled.
+    """Queue or re-queue AGS score jobs that this server could not send for ``registration``.
+
+    Covers attendance recorded while the registration was disabled, and grades that failed because
+    the LTI signing key could not be decrypted. Runs when a disabled registration is enabled.
 
     Args:
         registration: Enabled ``LTIRegistration`` to back-fill.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -83,6 +84,7 @@ from engage.lti.services import (
 )
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import Membership, Organization
+from engage.secret_store import generate_key
 
 HEADER_DL = "HTTP_X_ENGAGE_DEEP_LINK"
 
@@ -2344,6 +2346,64 @@ def test_resource_id_fallback_does_not_bind_to_other_placement_resource_link(
     assert li.lineitem_url == "https://lms.example.test/api/ags/101/lineitems/placement-a"
     assert len(created_payloads) == 1
     assert created_payloads[0]["resourceLinkId"] == "rl-placement-a"
+
+
+@pytest.mark.django_db
+def test_grades_lost_to_an_unreadable_signing_key_are_sent_after_the_registration_is_reenabled(
+    registration: LTIRegistration,
+    context: LTIContext,
+    event: Event,
+    instructor: User,
+    learner: User,
+    settings: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Five attempts with a wrong secrets key fail the grade; the documented recovery sends it."""
+    from engage.lti.services import approve_registration
+
+    rotate_tool_key()
+    EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url="https://lms.example.test/api/ags/101/lineitems/unreadable",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-unreadable")
+    check_in_registration(instructor, register_for_event(event, learner))
+    job = AgsScoreJob.objects.get(user=learner)
+
+    working_keys = settings.ENGAGE_SECRETS_KEYS
+    settings.ENGAGE_SECRETS_KEYS = (generate_key(),)
+    with caplog.at_level(logging.WARNING, logger="engage.lti.ags"):
+        for _attempt in range(5):
+            job.refresh_from_db()
+            process_next_ags_score_job(now=job.not_before + timedelta(seconds=1))
+    job.refresh_from_db()
+    assert (job.status, job.error_code) == (AgsScoreJob.Status.FAILED, "tool_key_unreadable")
+    [warning] = caplog.records
+    assert str(job.pk) in warning.getMessage()
+    assert learner.display_name not in warning.getMessage()
+
+    settings.ENGAGE_SECRETS_KEYS = working_keys
+    registration.enabled = False
+    registration.save(update_fields=["enabled"])
+    staff = User.objects.create_user(email="staff-unreadable@example.edu", is_staff=True)
+    assert approve_registration(registration, approved_by=staff) is True
+    job.refresh_from_db()
+    assert (job.status, job.attempts, job.error_code) == (AgsScoreJob.Status.QUEUED, 0, "")
+
+    sent: list[str] = []
+
+    def lms(method: str, url: str, **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+        sent.append(url)
+        body = {"access_token": "t", "token_type": "bearer", "expires_in": 60}
+        return 200, {}, json.dumps(body).encode()
+
+    # Patched below the token request, so the restored key really signs the client assertion.
+    with patch("engage.lti.advantage._send_manual_request", side_effect=lms):
+        processed = process_next_ags_score_job(now=job.not_before + timedelta(seconds=1))
+    assert processed is not None and processed.status == AgsScoreJob.Status.SUCCEEDED
+    assert sent == [registration.auth_token_url, f"{job.line_item.lineitem_url}/scores"]
 
 
 @pytest.mark.django_db
