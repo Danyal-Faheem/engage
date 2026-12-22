@@ -68,6 +68,15 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_VAPID_PUBLIC_KEY", ""),
         ("ENGAGE_VAPID_PRIVATE_KEY", ""),
         ("ENGAGE_VAPID_SUBJECT", "mailto:{{ CONTACT_EMAIL }}"),
+        # Days to keep data, 1 or more. A lower value deletes older rows at the next init or purge.
+        ("ENGAGE_AUDIT_RETENTION_DAYS", 730),
+        ("ENGAGE_EVENT_ANSWER_RETENTION_DAYS", 90),
+        ("ENGAGE_SYNC_RETENTION_DAYS", 30),
+        ("ENGAGE_LOG_LEVEL", "INFO"),
+        # "text" or "json".
+        ("ENGAGE_LOG_FORMAT", "text"),
+        # Bearer token for GET /metrics, a secret like ENGAGE_VAPID_PRIVATE_KEY. "" keeps it off.
+        ("ENGAGE_METRICS_TOKEN", ""),
     ]
 )
 

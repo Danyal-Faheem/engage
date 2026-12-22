@@ -192,6 +192,12 @@ Once imported, learners can access the Engage community immediately:
 | `ENGAGE_EMAIL_USE_TLS` | `{{ SMTP_USE_TLS }}` | STARTTLS, rendered as `EMAIL_USE_TLS`. Do not enable together with `ENGAGE_EMAIL_USE_SSL`. |
 | `ENGAGE_EMAIL_USE_SSL` | `{{ SMTP_USE_SSL }}` | Implicit TLS (SMTPS), rendered as `EMAIL_USE_SSL`. |
 | `ENGAGE_DEFAULT_FROM_EMAIL` | `{{ CONTACT_EMAIL }}` | Sender address for outbound email, rendered as `DEFAULT_FROM_EMAIL`. |
+| `ENGAGE_AUDIT_RETENTION_DAYS` | `730` | Days to keep audit log rows. At least `1`. **A lower value deletes older rows** the next time the init job runs, or within an hour. The same goes for the next two. |
+| `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` | `90` | Days to keep RSVP answers after an event ends. |
+| `ENGAGE_SYNC_RETENTION_DAYS` | `30` | Days to keep ended enrolments, finished jobs and other synced course data. See [`docs/configuration.md`](../docs/configuration.md#course-data--recommendations). |
+| `ENGAGE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. Any other value stops Engage from starting. |
+| `ENGAGE_LOG_FORMAT` | `text` | `text` or `json`. Any other value stops Engage from starting. |
+| `ENGAGE_METRICS_TOKEN` | `""` | Bearer token for `GET /metrics`, rendered on `engage` only. Empty keeps `/metrics` off. Secret, written into the compose files like `SMTP_PASSWORD`. |
 
 ### Reverse proxies and `ENGAGE_TRUSTED_PROXY_COUNT`
 

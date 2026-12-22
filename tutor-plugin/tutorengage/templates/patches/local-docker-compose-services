@@ -50,6 +50,15 @@ engage:
     EMAIL_USE_TLS: "{% if ((ENGAGE_EMAIL_USE_TLS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     EMAIL_USE_SSL: "{% if ((ENGAGE_EMAIL_USE_SSL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|replace("$", "$$")|tojson }}
+    # Tutor dev merges this file under its own, so these reach the dev services too. The purge runs in
+    # the worker and the init job, and by hand in the web service: all three need the retention values.
+    ENGAGE_AUDIT_RETENTION_DAYS: "{{ ENGAGE_AUDIT_RETENTION_DAYS }}"
+    ENGAGE_EVENT_ANSWER_RETENTION_DAYS: "{{ ENGAGE_EVENT_ANSWER_RETENTION_DAYS }}"
+    ENGAGE_SYNC_RETENTION_DAYS: "{{ ENGAGE_SYNC_RETENTION_DAYS }}"
+    ENGAGE_LOG_LEVEL: "{{ ENGAGE_LOG_LEVEL }}"
+    ENGAGE_LOG_FORMAT: "{{ ENGAGE_LOG_FORMAT }}"
+    # A null value must not become the token "None".
+    ENGAGE_METRICS_TOKEN: {{ (ENGAGE_METRICS_TOKEN or "")|replace("$", "$$")|tojson }}
   # Uploaded club images. Same directory as the permissions service chowns, see that patch.
   volumes:
     - ../../data/engage-media:/app/media
@@ -83,6 +92,11 @@ engage-worker:
     EMAIL_USE_TLS: "{% if ((ENGAGE_EMAIL_USE_TLS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     EMAIL_USE_SSL: "{% if ((ENGAGE_EMAIL_USE_SSL|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}1{% else %}0{% endif %}"
     DEFAULT_FROM_EMAIL: {{ ENGAGE_DEFAULT_FROM_EMAIL|replace("$", "$$")|tojson }}
+    ENGAGE_AUDIT_RETENTION_DAYS: "{{ ENGAGE_AUDIT_RETENTION_DAYS }}"
+    ENGAGE_EVENT_ANSWER_RETENTION_DAYS: "{{ ENGAGE_EVENT_ANSWER_RETENTION_DAYS }}"
+    ENGAGE_SYNC_RETENTION_DAYS: "{{ ENGAGE_SYNC_RETENTION_DAYS }}"
+    ENGAGE_LOG_LEVEL: "{{ ENGAGE_LOG_LEVEL }}"
+    ENGAGE_LOG_FORMAT: "{{ ENGAGE_LOG_FORMAT }}"
   command: ["python", "service/manage.py", "engage_worker", "--loop", "--interval", "{{ ENGAGE_WORKER_INTERVAL }}"]
   # The image HEALTHCHECK probes gunicorn on :8000, which the worker never serves, so it stayed
   # unhealthy. The loop touches the heartbeat file, and this checks its age. The limit is the

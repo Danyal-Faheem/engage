@@ -962,3 +962,57 @@ def test_email_host_login_and_sender_dollar_signs_are_escaped_for_compose(
     assert env_vars["EMAIL_HOST"] == "smtp$$relay.example.edu"
     assert env_vars["EMAIL_HOST_USER"] == "mail$$user@example.edu"
     assert env_vars["DEFAULT_FROM_EMAIL"] == "no$$reply@example.edu"
+
+
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.yml"), "engage-worker"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_retention_and_logging_reach_every_engage_service(tutor_config, template, service):
+    """The purge runs in all three, so one left on the default would delete data kept for longer.
+
+    Tutor dev merges these files under its own, so they are rendered only in the local ones.
+    """
+    _, env, config = tutor_config
+    defaults = {
+        "ENGAGE_AUDIT_RETENTION_DAYS": "730",
+        "ENGAGE_EVENT_ANSWER_RETENTION_DAYS": "90",
+        "ENGAGE_SYNC_RETENTION_DAYS": "30",
+        "ENGAGE_LOG_LEVEL": "INFO",
+        "ENGAGE_LOG_FORMAT": "text",
+    }
+    chosen = {
+        "ENGAGE_AUDIT_RETENTION_DAYS": 3650,
+        "ENGAGE_EVENT_ANSWER_RETENTION_DAYS": 14,
+        "ENGAGE_SYNC_RETENTION_DAYS": 60,
+        "ENGAGE_LOG_LEVEL": "WARNING",
+        "ENGAGE_LOG_FORMAT": "json",
+    }
+
+    def rendered(settings):
+        document = yaml.safe_load(env.render_file(settings, *template))
+        environment = document["services"][service]["environment"]
+        return {name: environment.get(name) for name in defaults}
+
+    assert rendered(config) == defaults
+    assert rendered({**config, **chosen}) == {name: str(value) for name, value in chosen.items()}
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [("", ""), (None, ""), ('pa$$ "word"', 'pa$$$$ "word"'), (12345, "12345")],
+)
+def test_metrics_token_reaches_only_the_web_service(tutor_config, token, expected):
+    """Only the web service serves /metrics. Compose reads `$$` as a literal `$`."""
+    _, env, config = tutor_config
+    config = {**config, "ENGAGE_METRICS_TOKEN": token}
+    services = yaml.safe_load(env.render_file(config, "local", "docker-compose.yml"))["services"]
+    jobs = yaml.safe_load(env.render_file(config, "local", "docker-compose.jobs.yml"))["services"]
+
+    assert services["engage"]["environment"]["ENGAGE_METRICS_TOKEN"] == expected
+    assert "ENGAGE_METRICS_TOKEN" not in services["engage-worker"]["environment"]
+    assert "ENGAGE_METRICS_TOKEN" not in jobs["engage-job"]["environment"]
