@@ -13,7 +13,7 @@ from tutor import hooks
 from tutor.types import Config
 
 from . import __version__
-from .commands import engage_command
+from .commands import TOOL_KEYSET_URL, engage_command
 
 TEMPLATES = importlib.resources.files("tutorengage") / "templates"
 PATCHES = TEMPLATES / "patches"
@@ -104,6 +104,7 @@ def _fernet_key(byte_count: int) -> str:
 
 
 hooks.Filters.ENV_TEMPLATE_FILTERS.add_item(("fernet_key", _fernet_key))
+hooks.Filters.ENV_TEMPLATE_VARIABLES.add_item(("engage_tool_keyset_url", TOOL_KEYSET_URL))
 
 
 @hooks.Filters.APP_PUBLIC_HOSTS.add()
