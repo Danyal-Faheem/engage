@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 import { renderWithProviders } from "../../test/render";
 import type { Attendance, CampusEvent, EventFeedbackState, UserMe } from "../../types";
 import { EventDetailView } from "./EventDetailView";
@@ -53,9 +53,14 @@ afterEach(() => {
 
 describe("EventDetailView feedback form", () => {
   /** Opens the event page for a student whose check-in was voided. */
-  function openWithVoidedCheckIn(feedback: Partial<EventFeedbackState>): void {
+  function openWithVoidedCheckIn(
+    feedback: Partial<EventFeedbackState>,
+    { isHidden = false }: { isHidden?: boolean } = {},
+  ): void {
     vi.spyOn(api.auth, "getMe").mockResolvedValue({ is_staff: false } as UserMe);
-    vi.spyOn(api.events, "getDetail").mockResolvedValue(ENDED_EVENT);
+    const detail = vi.spyOn(api.events, "getDetail");
+    if (isHidden) detail.mockRejectedValue(new ApiError(404, "Not found."));
+    else detail.mockResolvedValue(ENDED_EVENT);
     vi.spyOn(api.involvement, "get").mockResolvedValue({
       memberships: [],
       registrations: [],
@@ -84,6 +89,22 @@ describe("EventDetailView feedback form", () => {
     expect(await screen.findByRole("heading", { name: "Rover lab" })).toBeVisible();
     await vi.waitFor(() => expect(api.events.feedback).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "How was it?" })).toBeNull();
+  });
+
+  it("still asks for a rating when the event page is no longer open to the student", async () => {
+    openWithVoidedCheckIn({ can_give: true }, { isHidden: true });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Rover lab" })).toBeVisible();
+    expect(screen.getByText(/This event's page is no longer open to you\./)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send feedback" })).toBeVisible();
+    expect(screen.queryByText("Lab 101")).toBeNull();
+  });
+
+  it("finds no event when the page is hidden and there is nothing to rate", async () => {
+    openWithVoidedCheckIn({ can_give: false }, { isHidden: true });
+
+    expect(await screen.findByText("Event not found")).toBeVisible();
+    expect(screen.queryByText("Rover lab")).toBeNull();
   });
 });
 

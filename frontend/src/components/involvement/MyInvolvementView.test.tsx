@@ -1,0 +1,56 @@
+import { screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../lib/api";
+import { renderWithProviders } from "../../test/render";
+import type { Attendance, EventFeedbackState } from "../../types";
+import { MyInvolvementView } from "./MyInvolvementView";
+
+/** Opens My activity for a student whose only check-in was voided. */
+function openWithVoidedCheckIn(feedback: Partial<EventFeedbackState>): void {
+  vi.spyOn(api.events, "list").mockResolvedValue({ count: 0, results: [] } as never);
+  vi.spyOn(api.involvement, "get").mockResolvedValue({
+    memberships: [],
+    registrations: [],
+    attendances: [
+      {
+        id: "attendance-1",
+        is_voided: true,
+        checked_in_at: "2025-03-04T13:05:00Z",
+        registration: {
+          event: { id: "event-1", title: "Rover lab", organization: { name: "Robotics Society" } },
+        },
+      } as Attendance,
+    ],
+  });
+  vi.spyOn(api.events, "feedback").mockResolvedValue({
+    can_give: false,
+    closes_at: "2025-03-18T15:00:00Z",
+    rating: null,
+    comment: "",
+    ...feedback,
+  });
+  renderWithProviders(<MyInvolvementView />, { route: "/me" });
+}
+
+describe("MyInvolvementView voided check-ins", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("links to the event while the student can still rate it", async () => {
+    openWithVoidedCheckIn({ can_give: true });
+
+    const link = await screen.findByRole("link", { name: "Rover lab" });
+    expect(link).toHaveAttribute("href", "/events/event-1");
+    expect(screen.getByText("Check-in removed. You can still rate this event.")).toBeVisible();
+    expect(screen.getByText("0 clubs · 0 RSVPs · 0 attended")).toBeVisible();
+  });
+
+  it("leaves the event out when the student cannot rate it", async () => {
+    openWithVoidedCheckIn({ can_give: false });
+
+    expect(await screen.findByText("No attendance recorded.")).toBeVisible();
+    await vi.waitFor(() => expect(api.events.feedback).toHaveBeenCalled());
+    expect(screen.queryByText("Rover lab")).toBeNull();
+  });
+});

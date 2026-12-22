@@ -2,12 +2,13 @@ import type React from "react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useCourseContext } from "../../context/CourseContext";
+import { useEventFeedback } from "../../hooks/useEventFeedback";
 import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { pickNextUp } from "../../lib/eventList";
 import { pluralize } from "../../lib/utils";
-import type { CampusEvent } from "../../types";
+import type { Attendance, CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -34,6 +35,37 @@ function shortDate(value: string): string {
     month: "short",
     year: "numeric",
   });
+}
+
+/** Props for {@link RemovedCheckInRow}. */
+interface RemovedCheckInRowProps {
+  /** A check-in that an officer has voided. */
+  attendance: Attendance;
+  /** Course prefix of the links, or an empty string. */
+  base: string;
+}
+
+/**
+ * A voided check-in, listed only while the student can still rate the event. One voided after the
+ * event ended still counts for feedback, and the event may no longer be listed anywhere else.
+ *
+ * @param props - The check-in and the link prefix.
+ * @returns The row, or null when there is nothing to rate.
+ */
+function RemovedCheckInRow({ attendance, base }: RemovedCheckInRowProps): React.JSX.Element | null {
+  const event = attendance.registration.event;
+  const { data } = useEventFeedback(event.id);
+  if (!data?.can_give) return null;
+  return (
+    <ListRow
+      title={event.title}
+      to={`${base}/events/${event.id}`}
+      meta={[shortDate(attendance.checked_in_at), event.organization?.name ?? event.location]}
+      footer={
+        <p className="text-small text-muted">Check-in removed. You can still rate this event.</p>
+      }
+    />
+  );
 }
 
 /**
@@ -110,6 +142,9 @@ export const MyInvolvementView: React.FC = () => {
   );
   const attendances = (involvement?.attendances ?? []).filter(
     (attendance) => !attendance.is_voided,
+  );
+  const removedCheckIns = (involvement?.attendances ?? []).filter(
+    (attendance) => attendance.is_voided,
   );
 
   const clubCount = memberships.length;
@@ -213,6 +248,13 @@ export const MyInvolvementView: React.FC = () => {
             title="No attendance recorded."
             description="Check in at an event with the code the officer shows."
           />
+        )}
+        {removedCheckIns.length > 0 && (
+          <ul>
+            {removedCheckIns.map((attendance) => (
+              <RemovedCheckInRow key={attendance.id} attendance={attendance} base={base} />
+            ))}
+          </ul>
         )}
       </section>
 

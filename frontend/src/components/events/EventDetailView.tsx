@@ -64,6 +64,7 @@ import { EventFeedbackPrompt } from "./EventFeedbackPrompt";
 import { EventFeedbackSummary } from "./EventFeedbackSummary";
 import { EventOfficerTools } from "./EventOfficerTools";
 import { EventPosterLink } from "./EventPosterLink";
+import { HiddenEventPage } from "./HiddenEventPage";
 import { MyPassDialog } from "./MyPassDialog";
 import {
   RsvpQuestionsSheet,
@@ -304,8 +305,8 @@ export const EventDetailView: React.FC = () => {
   // The RSVP questions sheet, open for an RSVP or a waitlist join; null while closed.
   const [sheetAction, setSheetAction] = useState<RsvpSheetAction | null>(null);
 
-  const { data: event, isLoading, isError } = useEvent(id, contextId);
-  const { data: involvement } = useInvolvement();
+  const { data: event, isLoading, isError, error: eventError } = useEvent(id, contextId);
+  const { data: involvement, isLoading: isInvolvementLoading } = useInvolvement();
 
   const rsvpMutation = useRsvpEvent();
   const cancelRsvpMutation = useCancelRsvpEvent();
@@ -334,7 +335,10 @@ export const EventDetailView: React.FC = () => {
     }
   };
 
-  if (isLoading) {
+  // A student who attended can still rate an event that was hidden from them since.
+  const isHidden = eventError instanceof ApiError && eventError.status === 404;
+
+  if (isLoading || (isHidden && isInvolvementLoading)) {
     return (
       <div role="status" aria-busy="true" className="mx-auto max-w-4xl space-y-4">
         <span className="sr-only">Loading event</span>
@@ -348,7 +352,10 @@ export const EventDetailView: React.FC = () => {
   }
 
   if (isError || !event) {
-    return (
+    const attended = isHidden
+      ? involvement?.attendances.find((attendance) => attendance.registration.event.id === id)
+      : undefined;
+    const notFound = (
       <div className="mx-auto max-w-md pt-12">
         <EmptyState
           icon={<Calendar aria-hidden="true" />}
@@ -361,6 +368,11 @@ export const EventDetailView: React.FC = () => {
           }
         />
       </div>
+    );
+    return attended ? (
+      <HiddenEventPage event={attended.registration.event} notFound={notFound} />
+    ) : (
+      notFound
     );
   }
 
