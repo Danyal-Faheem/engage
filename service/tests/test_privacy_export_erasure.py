@@ -14,6 +14,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.core.management import CommandError, call_command
+from django.db.models import CharField, EmailField
 from django.test import Client, RequestFactory
 from django.urls import reverse
 from django.utils import timezone
@@ -22,6 +23,7 @@ from rest_framework.test import APIClient
 from engage.accounts.admin import ErasureRequestAdmin
 from engage.accounts.models import ErasureRequest, User
 from engage.accounts.privacy import (
+    ERASED_EMAIL_FIELDS,
     ERASED_OR_ANONYMIZED_USER_RELATIONS,
     EXPORTED_USER_RELATIONS,
     INDIRECT_PERSONAL_DATA,
@@ -320,6 +322,18 @@ def test_every_model_with_personal_data_is_in_a_privacy_registry() -> None:
         for key in section.split("."):
             assert key in found, f"the data export has no section {section}"
             found = found[key]
+
+
+def test_every_email_address_column_says_what_erasure_does() -> None:
+    """A contact field can hold a person's address on a record that is not about the person."""
+    columns = {
+        (model._meta.label, field.name)
+        for model in apps.get_models()
+        for field in model._meta.concrete_fields
+        if isinstance(field, EmailField) or (isinstance(field, CharField) and field.name == "email")
+    }
+
+    assert columns == ERASED_EMAIL_FIELDS.keys()
 
 
 @pytest.mark.django_db

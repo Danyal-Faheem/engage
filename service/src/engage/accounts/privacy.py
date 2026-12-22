@@ -228,6 +228,17 @@ INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
     "notifications.ReminderDispatch": ("reminder_dispatches", "deleted"),
 }
 
+# Every email address column, and what erasure does with a value equal to the person's address.
+# Two of them are contact fields on records that are not about the person, so no relation above
+# finds them. Free text is not searched. A test checks that every address column is here.
+ERASED_EMAIL_FIELDS: dict[tuple[str, str], str] = {
+    ("accounts.User", "email"): "cleared",
+    ("lti.PendingLaunch", "email"): "row_deleted",
+    ("notifications.OutboundEmail", "to"): "row_deleted",
+    ("organizations.Organization", "contact_email"): "cleared",
+    ("organizations.OrganizationApplication", "advisor_email"): "cleared_with_advisor_name",
+}
+
 
 def _iso(value: datetime | None) -> str | None:
     """Serialize an optional datetime to ISO 8601 format."""
@@ -1082,6 +1093,8 @@ def _lock_erasure_scope(user: User, *, now: datetime) -> None:
     lock an event together with its organization, so an erasure that locked a club before the
     events could wait on a registration that holds the event while that registration waits on the
     club. The sets are read before they are locked, so rows created after the read are not covered.
+    The clubs are those of the user's open memberships, and any that show the user's email address
+    as their contact.
 
     Args:
         user: The locked User being erased.
@@ -1109,8 +1122,10 @@ def _lock_erasure_scope(user: User, *, now: datetime) -> None:
         .values_list("organization_id", flat=True)
         .distinct()
     )
-    if org_ids:
-        list(Organization.objects.select_for_update().filter(pk__in=org_ids).order_by("pk"))
+    clubs = Q(pk__in=org_ids)
+    if user.email:
+        clubs |= Q(contact_email__iexact=user.email)
+    list(Organization.objects.select_for_update().filter(clubs).order_by("pk"))
 
 
 def _end_memberships_for_erasure(user: User, *, actor: User | None, now: datetime) -> int:
@@ -1288,6 +1303,12 @@ def _tombstone_locked_user(
         Completed ErasureRequest instance.
     """
     actor = locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
+    # Before the memberships, because club rows are always locked first. An account without an
+    # address is skipped here and below, because a blank value would match every blank field.
+    if locked.email:
+        Organization.objects.filter(contact_email__iexact=locked.email).update(
+            contact_email="", updated_at=now
+        )
     _end_memberships_for_erasure(locked, actor=actor, now=now)
     _cancel_future_registrations_for_erasure(locked, actor=actor, now=now)
     pending_filter = _pending_launch_filter(locked)
@@ -1335,6 +1356,11 @@ def _tombstone_locked_user(
     OrganizationApplication.objects.filter(reviewer=locked).update(reviewer=None)
     OrganizationRenewal.objects.filter(submitted_by=locked).update(submitted_by=None)
     OrganizationRenewal.objects.filter(reviewer=locked).update(reviewer=None)
+    if locked.email:
+        # The address shows that the advisor is this person, so the name beside it goes too.
+        OrganizationApplication.objects.filter(advisor_email__iexact=locked.email).update(
+            advisor_name="", advisor_email="", updated_at=now
+        )
 
     target_user_id = str(locked.pk)
     for ev in AuditEvent.objects.filter(changes__user_id=target_user_id):
@@ -1415,16 +1441,17 @@ def erase_user(
 
     Locks are taken in one order: the User row (without key, so foreign-key checks from event
     writers do not wait on it), then the Events of future registrations, then the clubs of open
-    memberships, then the membership and registration rows. The scope is read and locked once, at
-    the timestamp the erasure uses, so the cancel and membership scans cover exactly the rows
-    that were locked.
+    memberships and those that show the user's address as their contact, then the membership and
+    registration rows. The scope is read and locked once, at the timestamp the erasure uses, so
+    the cancel and membership scans cover exactly the rows that were locked.
 
     Active and pending memberships become ``LEFT`` and any officer role is demoted, so the
     account no longer counts toward an organization's officer quorum. Registrations for events
     that have not started are cancelled, except where the registration already has live
     attendance. Past registrations, attendance records, audit events, and authored
     organization/event foreign keys are preserved for institutional integrity and resolve to
-    ``"Former member"``. No email is queued to the user.
+    ``"Former member"``. No email is queued to the user. A club contact address or application
+    advisor equal to the user's email address is cleared.
     External identities (``ProviderAccount``, ``LTIIdentity``) are deleted so any future SSO or
     LTI login creates a fresh account instead of reviving the tombstone.
 
