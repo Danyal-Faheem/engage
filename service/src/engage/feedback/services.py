@@ -13,7 +13,7 @@ from typing import Any, TypedDict
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Avg, Count, Exists, OuterRef, Q, QuerySet
+from django.db.models import Avg, Count, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -244,9 +244,9 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
     guarantee: the results are live, so a manager who reads them before and after one person
     answers can work out what that person sent. The payload never carries ids, names or timestamps.
 
-    Only people with a check-in that is not voided count, and officers of the hosting or a co-host
-    club are left out of every figure, so the officers who run the event cannot see their own
-    ratings counted in the results.
+    Every answer counts. Who may answer is settled when each answer is sent and is not checked
+    again here, so an answer stays when its check-in is voided, when its author becomes an officer
+    or their club a co-host, and when the end of the event moves.
 
     Args:
         actor: The signed-in user asking. Must run the event.
@@ -263,11 +263,7 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
         raise PermissionDenied("You cannot see feedback for this event.")
     if timezone.now() < event.ends_at:
         raise ValidationError(_RESULTS_REFUSAL)
-    rows = (
-        EventFeedback.objects.filter(event=event)
-        .filter(Exists(_checked_in(event).filter(registration__user=OuterRef("user"))))
-        .exclude(user_id__in=_officer_user_ids(event))
-    )
+    rows = EventFeedback.objects.filter(event=event)
     count = rows.count()
     if count < MIN_RESPONSES_SHOWN:
         return {

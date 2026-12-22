@@ -21,6 +21,9 @@ from engage.events.services import (
     cancel_event,
     create_event,
     publish_event,
+    remove_co_host,
+    restore_attendance,
+    void_attendance,
 )
 from engage.feedback.models import EventFeedback
 from engage.feedback.services import feedback_status, feedback_summary, save_feedback
@@ -31,6 +34,7 @@ from engage.organizations.services import (
     appoint_officer,
     create_membership_for_staff,
     create_organization,
+    remove_officer_role,
 )
 from test_api import auth_header_for_user
 
@@ -451,35 +455,38 @@ def test_the_summary_is_anonymous_and_its_comments_are_sorted(
     assert str(event.pk) not in payload
 
 
-def test_officers_who_rated_before_taking_office_are_left_out_of_the_results(
+def test_an_answer_stays_in_the_results_when_its_author_takes_office_later(
     staff: User, club: Organization
 ) -> None:
-    event = _ended_event(staff, club, "Officers rated first")
-    partner = create_organization(staff, slug="fb-rated-partner", name="Rated Partner")
-    host_officer = User.objects.create_user(email="fb-rated-host@example.edu")
-    co_officer = User.objects.create_user(email="fb-rated-co@example.edu")
-    add_co_host(staff, event, partner)
-    for person in (host_officer, co_officer):
-        _attend(staff, event, person)
-        save_feedback(person, event, rating=1, comment="Officer note")
-    for index, student in enumerate(_peers(5, prefix="fb-rated-student")):
-        _attend(staff, event, student)
-        save_feedback(student, event, rating=5, comment=f"Student note {index}")
-    appoint_officer(
-        staff, create_membership_for_staff(staff, club, host_officer), title="President"
-    )
-    appoint_officer(
-        staff, create_membership_for_staff(staff, partner, co_officer), title="Treasurer"
-    )
+    event, people = _rated_event(staff, club, "Rated, then took office")
 
-    summary = feedback_summary(staff, event)
+    appoint_officer(staff, create_membership_for_staff(staff, club, people[0]), title="Secretary")
 
-    assert summary["response_count"] == 5
-    assert summary["distribution"] == {"1": 0, "2": 0, "3": 0, "4": 0, "5": 5}
-    assert summary["average"] == 5.0
-    assert summary["comments"] == [f"Student note {index}" for index in range(5)]
-    assert feedback_status(host_officer, event).can_give is False
-    assert feedback_status(co_officer, event).can_give is False
+    # They can no longer change the answer, but the one they gave as a student still counts.
+    assert feedback_status(people[0], event).can_give is False
+    assert feedback_summary(staff, event)["response_count"] == len(people)
+
+
+def test_co_host_and_officer_changes_do_not_change_the_results(
+    staff: User, club: Organization, president: User
+) -> None:
+    event, people = _rated_event(staff, club, "Co-host swap")
+    partner = create_organization(staff, slug="fb-swap-partner", name="Swap Partner")
+    appoint_officer(
+        staff, create_membership_for_staff(staff, partner, people[0]), title="Treasurer"
+    )
+    member = create_membership_for_staff(staff, club, people[1])
+    before = _summary_bytes(president, event)
+
+    add_co_host(president, event, partner)
+    assert _summary_bytes(president, event) == before
+    remove_co_host(president, event, partner)
+    assert _summary_bytes(president, event) == before
+
+    officer = appoint_officer(staff, member, title="Secretary")
+    assert _summary_bytes(president, event) == before
+    remove_officer_role(staff, officer)
+    assert _summary_bytes(president, event) == before
 
 
 def test_officers_of_the_host_or_a_co_host_cannot_rate_the_event(
@@ -515,24 +522,76 @@ def test_staff_who_hold_no_office_may_rate_and_are_counted(staff: User, club: Or
     assert EventFeedback.objects.filter(event=event, user=staff, rating=2).exists()
 
 
-def test_a_check_in_voided_after_rating_takes_that_rating_out_of_the_results(
-    staff: User, club: Organization
+def test_voiding_most_check_ins_does_not_narrow_the_results(
+    staff: User, club: Organization, president: User
 ) -> None:
-    event = _ended_event(staff, club, "Voided after rating")
-    peers = _peers(6, prefix="fb-void")
-    for person in peers:
-        _attend(staff, event, person)
-        save_feedback(person, event, rating=3, comment=f"Note from {person.email}")
-    Attendance.objects.filter(registration__user=peers[0]).update(voided_at=timezone.now())
+    event, _people = _rated_event(staff, club, "Void most")
+    before = _summary_bytes(president, event)
 
-    summary = feedback_summary(staff, event)
+    for row in Attendance.objects.filter(registration__event=event)[:5]:
+        void_attendance(president, row)
 
-    assert summary["response_count"] == 5
-    assert summary["distribution"] is not None
-    assert sum(summary["distribution"].values()) == 5
-    assert summary["comments"] is not None
-    assert f"Note from {peers[0].email}" not in summary["comments"]
-    assert len(summary["comments"]) == 5
+    assert _summary_bytes(president, event) == before
+
+
+def test_cancelling_an_ended_event_does_not_change_the_results(
+    staff: User, club: Organization, president: User
+) -> None:
+    event, _people = _rated_event(staff, club, "Cancelled afterwards")
+    before = _summary_bytes(president, event)
+
+    cancel_event(president, event)
+
+    assert _summary_bytes(president, event) == before
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("void", "move"),
+        ("void", "move", "restore"),
+        ("void", "restore", "move"),
+        ("move", "void"),
+        ("move", "void", "restore"),
+    ],
+)
+@pytest.mark.parametrize(
+    "moved_by",
+    [
+        pytest.param(timedelta(days=-3), id="earlier"),
+        # Later, but already over. An earlier void then falls before the end.
+        pytest.param(timedelta(minutes=-1), id="later"),
+        # The event runs again, so the check-in can be voided before the new end.
+        pytest.param(timedelta(hours=5), id="into the future"),
+    ],
+)
+def test_a_rating_stays_whatever_happens_to_its_check_in_and_the_end(
+    staff: User,
+    club: Organization,
+    president: User,
+    clock: Callable[[datetime], None],
+    order: tuple[str, ...],
+    moved_by: timedelta,
+) -> None:
+    event, people = _rated_event(staff, club, "Any order")
+    attendance = Attendance.objects.get(registration__event=event, registration__user=people[0])
+    before = _summary_bytes(president, event)
+
+    now = timezone.now()
+    for step in order:
+        now += timedelta(hours=1)
+        clock(now)
+        if step == "void":
+            void_attendance(president, attendance)
+        elif step == "restore":
+            restore_attendance(president, attendance)
+        else:
+            _move_end(president, event, now + moved_by)
+        if event.ends_at <= now:
+            assert _summary_bytes(president, event) == before
+
+    clock(max(now, event.ends_at))
+    assert _summary_bytes(president, event) == before
 
 
 def test_feedback_is_exported_and_erased_with_the_account(
